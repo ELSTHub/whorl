@@ -8,7 +8,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use whorl_model::workspace::role;
 use whorl_model::{has_permission, in_workspace, valid_role, workspace_of};
-use whorl_store::{KEY_PREFIX, Store};
+use whorl_store::Store;
 
 use crate::error::{AppError, codes};
 use crate::runtime::{InjectionLostList, LauncherRuntime, VerifyLocks, WindowRuntime, record_of};
@@ -479,6 +479,7 @@ pub async fn scope_mw(State(app): State<SharedApp>, mut req: Request, next: Next
 #[cfg(test)]
 mod tests {
     use super::*;
+    use whorl_store::KEY_PREFIX;
 
     #[test]
     fn api_key_requires_exact_match() {

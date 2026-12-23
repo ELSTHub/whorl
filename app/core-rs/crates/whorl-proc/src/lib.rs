@@ -28,6 +28,7 @@ mod proc_platform;
 mod proc_unix;
 #[cfg(windows)]
 mod proc_windows;
+pub mod window;
 
 #[cfg(not(windows))]
 use dir_lock_unix as dir_lock_platform;

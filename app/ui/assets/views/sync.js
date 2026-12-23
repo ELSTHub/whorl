@@ -49,9 +49,20 @@ function screenSize() {
 
 export async function renderSync(root) {
   const isCurrent = createViewGuard(root);
-  const [st, windows] = await Promise.all([api.syncState(), api.listWindows()]);
+  const [st, windows, status] = await Promise.all([
+    api.syncState(),
+    api.listWindows(),
+    api.getSyncStatus().catch(() => null)
+  ]);
   if (!isCurrent()) return;
-  let state = st;
+  // 运行时状态以后端 /sync/status 为准（Web 模式与桌面壳同一入口）。
+  const state = status && typeof status === 'object'
+    ? Object.assign({}, st, {
+      running: Boolean(status.running),
+      masterId: status.masterId || st.masterId,
+      slaveIds: Array.isArray(status.slaveIds) && (status.running || status.masterId) ? status.slaveIds : st.slaveIds
+    })
+    : st;
   const running = windows.filter((w) => w.status === 'running');
   const candidates = windows.length ? windows : [];
 
@@ -316,28 +327,23 @@ export async function renderSync(root) {
       return;
     }
     const nextRunning = !state.running;
-    const whorlSync = typeof window !== 'undefined' && window.whorl && window.whorl.sync ? window.whorl.sync : null;
     try {
-      if (whorlSync) {
-        if (nextRunning) {
-          await whorlSync.start(state.masterId, state.slaveIds, {});
-        } else {
-          await whorlSync.stop();
-        }
-      }
-      state.running = nextRunning;
+      // 直调 whorl-server 的 /sync/start | /sync/stop：Web 模式与桌面壳走同一套后端控制器。
+      const res = nextRunning
+        ? await api.startSync(state.masterId, state.slaveIds, {})
+        : await api.stopSync();
+      state.running = Boolean(res && typeof res.running === 'boolean' ? res.running : nextRunning);
       await api.saveSyncState(state);
       if (!isCurrent()) return;
+      const slaveCount = Array.isArray(res && res.slaveIds) ? res.slaveIds.length : state.slaveIds.length;
       toggle.innerHTML = state.running
         ? `${icon('square', 16)}<span>停止同步</span>`
         : `${icon('play', 16)}<span>启动同步</span>`;
-      root.querySelector('.panel__note').textContent = `1 主 ${state.slaveIds.length} 从 · ${state.running ? '主 · 进行中' : '未启动'}`;
+      root.querySelector('.panel__note').textContent = `1 主 ${slaveCount} 从 · ${state.running ? '主 · 进行中' : '未启动'}`;
       drawMap();
       toast(state.running ? '同步已启动' : '同步已停止', {
         desc: state.running
-          ? (whorlSync
-            ? `${state.slaveIds.length} 个从窗口正在跟随主窗口输入（桌面壳 IPC）`
-            : `已保存同步配置（纯网页端不接桌面壳 IPC，请在桌面壳中启用输入广播）`)
+          ? `${slaveCount} 个从窗口正在跟随主窗口输入`
           : '各窗口恢复独立操作',
         type: 'ok'
       });

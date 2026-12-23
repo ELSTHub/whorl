@@ -3490,6 +3490,138 @@
         "summary": "写多窗口同步配置（patch 语义）"
       }
     },
+    "/sync/start": {
+      "post": {
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "参数错误"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "鉴权失败"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "cdp_unavailable / window_not_running"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "CDP 连接或注入失败"
+          }
+        },
+        "summary": "启动 1 主 N 从输入同步（CDP 事件录制 + Input.dispatch* 广播）",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "masterId": {
+                    "type": "string",
+                    "description": "主窗口 id（运行中，非零 CDP）"
+                  },
+                  "slaveIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "从窗口 id 列表（至少一个，主窗口会被剔除）"
+                  },
+                  "opts": {
+                    "type": "object",
+                    "additionalProperties": true,
+                    "description": "{scale, forwardClick, forwardWheel, forwardKey}"
+                  }
+                },
+                "required": [
+                  "masterId",
+                  "slaveIds"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/sync/status": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "鉴权失败"
+          }
+        },
+        "summary": "读多窗口同步运行时状态（主从、转发计数、最近错误）"
+      }
+    },
+    "/sync/stop": {
+      "post": {
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "鉴权失败"
+          }
+        },
+        "summary": "停止多窗口同步（幂等）",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JSONObject"
+              }
+            }
+          }
+        }
+      }
+    },
     "/updates": {
       "get": {
         "responses": {

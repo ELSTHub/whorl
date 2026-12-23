@@ -1,4 +1,4 @@
-//! HTTP API：94 条路由、Bearer 鉴权、CORS、X-Workspace / X-Role 门控、错误信封、/openapi.json。
+//! HTTP API：97 条路由、Bearer 鉴权、CORS、X-Workspace / X-Role 门控、错误信封、/openapi.json。
 //!
 //! 对应 Go `internal/server`。路由表与 Go `server.go` 的 `m.HandleFunc` 一一对应：
 //! 本轮完整实现的处理器见 [`router::IMPLEMENTED_ROUTES`]，其余挂 501 `not_implemented` 占位，
@@ -24,6 +24,7 @@ pub mod routes_windows_runtime;
 pub mod runtime;
 pub mod serve;
 pub mod server;
+pub mod sync_ctrl;
 pub mod ui;
 pub mod util;
 pub mod wire;

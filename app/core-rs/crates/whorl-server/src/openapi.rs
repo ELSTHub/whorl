@@ -513,6 +513,27 @@ fn body_spec(key: &str) -> Option<(Value, &'static str)> {
         ),
         "put /settings" => (r("Settings"), ""),
         "put /sync" => (r("SyncSwitches"), ""),
+        "post /sync/start" => (
+            obj_schema(
+                vec![
+                    ("masterId", str_d("主窗口 id（运行中，非零 CDP）")),
+                    (
+                        "slaveIds",
+                        arr_d(str_d(""), "从窗口 id 列表（至少一个，主窗口会被剔除）"),
+                    ),
+                    (
+                        "opts",
+                        json!({
+                            "type": "object",
+                            "additionalProperties": true,
+                            "description": "{scale, forwardClick, forwardWheel, forwardKey}"
+                        }),
+                    ),
+                ],
+                &["masterId", "slaveIds"],
+            ),
+            "",
+        ),
         "put /network" => (
             r("Network"),
             "三模式；relay 模式下 relay.{id|host,port,protocol} 必填。",

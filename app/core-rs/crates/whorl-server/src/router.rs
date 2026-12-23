@@ -1,4 +1,4 @@
-//! 路由表（94 条，与 Go `server.go` 的 `m.HandleFunc` 一一对应）与分发。
+//! 路由表（97 条：Go 历史的 94 条 + Whorl 原生 3 条 `/sync/*` 控制面）与分发。
 //!
 //! axum 0.8 的 `matchit` 对 `{id}` 与 `{*rest}` 在同一层级混用有限制，这里用**单条兜底路由**
 //! `Router::fallback(dispatch)`，按 [`ROUTES`] 的"方法 + 路径形状"匹配后分发到处理器或
@@ -15,11 +15,12 @@ use crate::app::{SharedApp, auth_mw, cors_mw, scope_mw};
 use crate::error::AppError;
 use crate::{
     groups, proxies, routes_accounts, routes_extensions, routes_mail_agent, routes_misc,
-    routes_scripts, routes_windows_runtime, server, workspaces,
+    routes_scripts, routes_windows_runtime, server, sync_ctrl, workspaces,
 };
 
-/// 全部 94 条路由（`METHOD`, 路径形状）。顺序 = Go goldens `routes.txt` 排序后的顺序。
-pub const ROUTES: [(&str, &str); 94] = [
+/// 全部 97 条路由（`METHOD`, 路径形状）。前 94 条顺序 = Go goldens `routes.txt` 排序后的顺序，
+/// 末尾 3 条是 Whorl 原生的多窗口同步控制面路由。
+pub const ROUTES: [(&str, &str); 97] = [
     ("DELETE", "/accounts/{id}"),
     ("DELETE", "/extensions/{id}"),
     ("DELETE", "/groups/{id}"),
@@ -53,6 +54,7 @@ pub const ROUTES: [(&str, &str); 94] = [
     ("GET", "/scripts/{id}"),
     ("GET", "/settings"),
     ("GET", "/sync"),
+    ("GET", "/sync/status"),
     ("GET", "/updates"),
     ("GET", "/windows"),
     ("GET", "/windows/{id}"),
@@ -91,6 +93,8 @@ pub const ROUTES: [(&str, &str); 94] = [
     ("POST", "/runs/{id}/cancel"),
     ("POST", "/scripts"),
     ("POST", "/scripts/{id}/run"),
+    ("POST", "/sync/start"),
+    ("POST", "/sync/stop"),
     ("POST", "/updates/check"),
     ("POST", "/windows"),
     ("POST", "/windows/arrange"),
@@ -116,8 +120,8 @@ pub const ROUTES: [(&str, &str); 94] = [
     ("PUT", "/workspaces/{id}/quota"),
 ];
 
-/// 本轮完整实现的 94 条路由（"METHOD /path"）。
-pub const IMPLEMENTED_ROUTES: [&str; 94] = [
+/// 本轮完整实现的 97 条路由（"METHOD /path"）。
+pub const IMPLEMENTED_ROUTES: [&str; 97] = [
     "GET /health",
     "GET /openapi.json",
     "GET /workspaces",
@@ -192,7 +196,10 @@ pub const IMPLEMENTED_ROUTES: [&str; 94] = [
     "GET /network",
     "PUT /network",
     "GET /sync",
+    "GET /sync/status",
     "PUT /sync",
+    "POST /sync/start",
+    "POST /sync/stop",
     "GET /apiKey",
     "POST /apiKey/reset",
     "GET /export",
@@ -429,6 +436,9 @@ pub async fn dispatch(State(app): State<SharedApp>, req: Request) -> Response {
         "PUT /network" => routes_misc::put_network(State(app), req).await,
         "GET /sync" => routes_misc::get_sync(State(app), req).await,
         "PUT /sync" => routes_misc::put_sync(State(app), req).await,
+        "GET /sync/status" => sync_ctrl::sync_status(State(app), req).await,
+        "POST /sync/start" => sync_ctrl::sync_start(State(app), req).await,
+        "POST /sync/stop" => sync_ctrl::sync_stop(State(app), req).await,
         "GET /apiKey" => routes_misc::get_api_key(State(app), req).await,
         "POST /apiKey/reset" => routes_misc::reset_api_key(State(app), req).await,
         "GET /export" => routes_misc::export_all(State(app), req).await,

@@ -1191,6 +1191,18 @@ export const api = {
 
   syncState: () => call('/sync', {}, () => mock.syncState(), 'sync'),
   saveSyncState: (p) => call('/sync', { method: 'PUT', body: p }, () => mock.saveSyncState(p), 'sync'),
+  /* 1 主 N 从同步运行时控制面：由 whorl-server 的 SyncController 驱动，Web 与桌面壳同一入口。
+     POST /sync/start 在零 CDP（409 cdp_unavailable）等后端明确拒绝时原样上抛，
+     视图用 formatApiError 转成可操作提示。 */
+  startSync: (masterId, slaveIds, opts) => mutateJson('/sync/start',
+    jsonOpts('POST', { masterId, slaveIds: slaveIds || [], opts: opts || {} }),
+    () => ({ running: true, masterId, slaveIds: (slaveIds || []).slice(), mock: true })),
+  stopSync: () => mutateJson('/sync/stop', jsonOpts('POST', {}),
+    () => ({ running: false, masterId: null, slaveIds: [], mock: true })),
+  getSyncStatus: () => realOr('/sync/status', {}, () => ({
+    running: false, masterId: null, slaveIds: [], forwarded: { click: 0, wheel: 0, key: 0 },
+    connectedSlaves: 0, lastError: '', startedAt: null, mock: true
+  })),
   /* 分组改名/排序/删除：后端早就有（PUT/DELETE /groups/{id}），UI 之前只做了新建，
      于是"建错的分组删不掉"，只能去改 store —— 这正是空壳审计里的那 9 条之一。 */
   updateGroup: (id, p) => call('/groups/' + encodeURIComponent(id), { method: 'PUT', body: p },

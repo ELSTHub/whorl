@@ -10,8 +10,8 @@
  *   - application menu (文件 / 视图 / 窗口 / 帮助)
  *   - tray with minimize-on-close behaviour
  *   - IPC surface backing window.whorl
- *   - proxy 407 bridge (proxy-auth.js), window arrangement (windows.js),
- *     CDP mirroring (sync.js), kernel self-check (updater.js)
+ *   - window arrangement (windows.js),
+ *     kernel self-check (updater.js); multi-window sync forwards to whorl-server /sync/*
  *   - deterministic shutdown of the Go child, aux windows and the CDP endpoint
  */
 
@@ -27,9 +27,7 @@ const {
 } = electron;
 
 const { Backend } = require('./backend');
-const { ProxyAuthBridge } = require('./proxy-auth');
 const { WindowArranger, grid } = require('./windows');
-const { SyncManager } = require('./sync');
 const { TrayController } = require('./tray');
 const { KernelCheck } = require('./updater');
 const { EnvControl, bootstrapDisplaySync } = require('./env-control');
@@ -219,7 +217,6 @@ const state = {
   mainWindow: null,
   auxWindows: new Set(),
   backend: null,
-  proxyBridge: null,
   arranger: null,
   sync: null,
   tray: null,
@@ -807,9 +804,6 @@ async function startBackendFlow() {
   if (r.ok) {
     log(`health ok via ${r.how} (version=${r.version || 'unknown'})`);
     send('backend-up', state.backendStatus);
-    if (state.proxyBridge) {
-      state.proxyBridge.refresh().then((c) => log(`proxy-auth: cache primed, ${c.size} entries`)).catch(() => {});
-    }
   } else {
     log(`backend unavailable: ${redact(r.error || 'unknown')}`);
     send('backend-down', { ...state.backendStatus, error: r.error || 'unreachable' });
@@ -854,30 +848,45 @@ function registerIpc() {
   ipcMain.handle('window:newAux', guard(async (opts) => openAuxWindow(opts || {})));
   ipcMain.handle('window:closeAux', guard(async () => ({ closed: closeAuxWindows() })));
 
+  // 多窗口同步的运行时控制器已下沉到 whorl-server（/sync/start|stop|status）；
+  // 这里只保留极薄的 HTTP 转发，不再在壳内维护第二套 CDP 同步引擎。
+  const syncHttp = {
+    status: () => state.backend.requestJsonSafe('GET', '/sync/status', undefined, { timeout: 5000 }),
+    start: (masterId, slaveIds, opts) => state.backend.requestJsonSafe('POST', '/sync/start',
+      { masterId, slaveIds: slaveIds || [], opts: opts || {} }, { timeout: 30000 }),
+    stop: () => state.backend.requestJsonSafe('POST', '/sync/stop', {}, { timeout: 5000 }),
+  };
+  state.sync = syncHttp;
+
   ipcMain.handle('sync:start', guard(async ({ masterId, slaveIds, opts } = {}) => {
-    const r = await state.sync.start(masterId, slaveIds, { ...(opts || {}), port: CDP_PORT });
-    send('sync-state', state.sync.status());
+    const r = await syncHttp.start(masterId, slaveIds, opts || {});
+    send('sync-state', r);
     return r;
   }));
   ipcMain.handle('sync:stop', guard(async () => {
-    const r = await state.sync.stop();
-    send('sync-state', state.sync.status());
+    const r = await syncHttp.stop();
+    send('sync-state', r);
     return r;
   }));
-  ipcMain.handle('sync:status', guard(async () => state.sync.status()));
+  ipcMain.handle('sync:status', guard(async () => syncHttp.status()));
 
   ipcMain.handle('kernel:info', guard(async () => state.kernel.info()));
   ipcMain.handle('kernel:selfCheck', guard(async () => runKernelSelfCheck(false)));
 
-  ipcMain.handle('proxy:refresh', guard(async () => {
-    const c = await state.proxyBridge.refresh();
-    return { entries: c.size, hosts: [...c.keys()], stats: state.proxyBridge.stats };
-  }));
+  // The Electron shell no longer runs a 407 bridge: credentialed proxies for
+  // fingerprint profiles are handled by whorl-proxybridge inside the kernel
+  // launcher. Keep both channels as empty compatible responses for stale UI.
+  const EMPTY_PROXY_STATS = { challenges: 0, answered: 0, unknownHost: 0, blocked: 0, refreshes: 0 };
+  ipcMain.handle('proxy:refresh', guard(async () => ({
+    entries: 0,
+    hosts: [],
+    stats: { ...EMPTY_PROXY_STATS },
+  })));
   ipcMain.handle('proxy:stats', guard(async () => ({
-    stats: state.proxyBridge.stats,
-    hosts: [...state.proxyBridge.cache.keys()],
-    loadedAt: state.proxyBridge.loadedAt,
-    recent: state.proxyBridge.recent(),
+    stats: { ...EMPTY_PROXY_STATS },
+    hosts: [],
+    loadedAt: 0,
+    recent: [],
   })));
 
   ipcMain.handle('ui:config', guard(async () => ({
@@ -1048,18 +1057,11 @@ if (!gotLock) {
       if (state.mainWindow && !state.uiLoaded) loadUi(state.mainWindow).catch((e) => log(`reload after backend up failed: ${e.message}`));
     });
 
-    state.proxyBridge = new ProxyAuthBridge({
-      fetchProxies: () => state.backend.fetchProxies(),
-      log,
-    }).attachToApp(app);
-
     state.arranger = new WindowArranger({
       log,
       getElectronWindows: () => [...state.auxWindows],
       getCdpPort: () => CDP_PORT,
     });
-
-    state.sync = new SyncManager({ log, port: CDP_PORT });
 
     // EnvControl 需要后端已就绪才拿得到 api-key；ensureKey 在 startBackendFlow 之后补。
     state.env = new EnvControl({
@@ -1183,7 +1185,7 @@ if (!gotLock) {
           },
           '/aux/list': () => [...state.auxWindows].filter((w) => w && !w.isDestroyed()).map((w) => ({ id: w.id, bounds: w.getBounds(), url: w.webContents.getURL() })),
           '/arrange': (body) => runArrange(body || {}),
-          '/sync/start': (body) => state.sync.start(body.masterId, body.slaveIds, { ...(body.opts || {}), port: CDP_PORT }),
+          '/sync/start': (body) => state.sync.start(body.masterId, body.slaveIds, body.opts || {}),
           '/sync/stop': () => state.sync.stop(),
           '/sync/status': () => state.sync.status(),
           // env.* —— 与 UI 的 window.whorl.env.* 走同一条实现，测试不另开旁路

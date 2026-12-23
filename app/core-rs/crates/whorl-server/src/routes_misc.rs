@@ -1983,6 +1983,11 @@ struct ReadyWindow {
     state: String,
 }
 
+struct ReadyOsWindow {
+    win: Window,
+    info: whorl_proc::window::OsWindowInfo,
+}
+
 fn cdp_window_info(v: &Value) -> (i64, i64, i64, i64, i64, String) {
     let wid = v.get("windowId").and_then(Value::as_i64).unwrap_or(0);
     let b = v.get("bounds").cloned().unwrap_or(Value::Null);
@@ -2090,12 +2095,52 @@ pub async fn arrange_windows(State(app): State<SharedApp>, req: Request) -> Resp
             }
         }
         let mut ready: Vec<ReadyWindow> = Vec::new();
+        let mut os_ready: Vec<ReadyOsWindow> = Vec::new();
         let mut seen: std::collections::HashMap<i64, String> = std::collections::HashMap::new();
+        let mut seen_os: HashSet<u64> = HashSet::new();
         for w in &cands {
             let live = crate::runtime::live_session(&app, &w.id).await;
             if let Some(s) = &live {
                 live_windows += 1;
                 if s.port == 0 {
+                    // 零 CDP 回退：按内核 pid 查找真实可见 OS 顶层窗口；找到则纳入统一网格，
+                    // 找不到（fake pid / 无头 / 无 DISPLAY）仍按原逻辑计入 zero_cdp_windows。
+                    let mut found = Vec::new();
+                    if s.pid > 0 {
+                        let pid = s.pid;
+                        let listed = tokio::task::spawn_blocking(move || {
+                            whorl_proc::window::find_top_level_windows_for_pid(pid)
+                        })
+                        .await;
+                        match listed {
+                            Ok(Ok(list)) => {
+                                for info in list {
+                                    if seen_os.insert(info.handle) {
+                                        found.push(info);
+                                    }
+                                }
+                            }
+                            Ok(Err(e)) => {
+                                tracing::warn!(
+                                    "[whorl] arrange: enumerate os windows for pid {pid} failed: {e}"
+                                );
+                            }
+                            Err(e) => {
+                                tracing::warn!(
+                                    "[whorl] arrange: enumerate os windows task for pid {pid} failed: {e}"
+                                );
+                            }
+                        }
+                    }
+                    if !found.is_empty() {
+                        for info in found {
+                            os_ready.push(ReadyOsWindow {
+                                win: w.clone(),
+                                info,
+                            });
+                        }
+                        continue;
+                    }
                     zero_cdp_windows += 1;
                     zero_cdp_ids.push(w.id.clone());
                     skipped.push(arrange_skip(
@@ -2185,9 +2230,10 @@ pub async fn arrange_windows(State(app): State<SharedApp>, req: Request) -> Resp
                 state,
             });
         }
-        if !ready.is_empty() {
+        let total_ready = ready.len() + os_ready.len();
+        if total_ready > 0 {
             let (cells, c, r) = arrange_grid(
-                ready.len() as i64,
+                total_ready as i64,
                 columns,
                 gap,
                 display.width,
@@ -2265,6 +2311,51 @@ pub async fn arrange_windows(State(app): State<SharedApp>, req: Request) -> Resp
                                 );
                             }
                         }
+                    }
+                }
+                applied.push(Value::Object(item));
+            }
+            for (rw, cell) in os_ready.iter().zip(cells.iter().skip(ready.len())) {
+                let mut item = Map::new();
+                item.insert("windowId".into(), json!(rw.win.id));
+                if !rw.win.name.is_empty() {
+                    item.insert("name".into(), json!(rw.win.name));
+                }
+                item.insert("engine".into(), json!("os"));
+                item.insert("osWindowHandle".into(), json!(rw.info.handle));
+                item.insert("column".into(), json!(cell.column));
+                item.insert("row".into(), json!(cell.row));
+                item.insert("left".into(), json!(cell.left));
+                item.insert("top".into(), json!(cell.top));
+                item.insert("width".into(), json!(cell.width));
+                item.insert("height".into(), json!(cell.height));
+                let target = whorl_proc::window::WindowRect {
+                    left: i32::try_from(cell.left).unwrap_or(i32::MAX),
+                    top: i32::try_from(cell.top).unwrap_or(i32::MAX),
+                    width: i32::try_from(cell.width).unwrap_or(i32::MAX),
+                    height: i32::try_from(cell.height).unwrap_or(i32::MAX),
+                };
+                let handle = rw.info.handle;
+                let set_res = tokio::task::spawn_blocking(move || {
+                    whorl_proc::window::set_window_bounds(handle, target)
+                })
+                .await;
+                match set_res {
+                    Ok(Ok(rb)) => {
+                        item.insert(
+                            "readBack".into(),
+                            json!({
+                                "left": rb.left, "top": rb.top,
+                                "width": rb.width, "height": rb.height,
+                                "windowState": "normal",
+                            }),
+                        );
+                    }
+                    Ok(Err(e)) => {
+                        item.insert("error".into(), json!(format!("set_window_failed: {e}")));
+                    }
+                    Err(e) => {
+                        item.insert("error".into(), json!(format!("set_window_failed: {e}")));
                     }
                 }
                 applied.push(Value::Object(item));

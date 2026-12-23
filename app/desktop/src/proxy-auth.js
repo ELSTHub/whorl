@@ -1,5 +1,10 @@
 'use strict';
 /**
+ * DEPRECATED: no longer wired into main.js. Credentialed proxies for
+ * fingerprint profiles are handled by whorl-proxybridge in the kernel
+ * launcher; the Electron shell itself opens no proxied session. Kept only
+ * for tools/test-proxy-auth.js and parse/redact unit coverage.
+ *
  * Proxy 407 authentication bridge (OPENSOURCE.md §6.3).
  *
  * Chromium's --proxy-server does not accept `user:pass@host`. In Electron the 407

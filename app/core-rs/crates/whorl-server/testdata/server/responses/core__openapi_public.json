@@ -6,7 +6,7 @@
       "version": "0.1.0"
     },
     "openapi": "3.1.0",
-    "pathCount": 67,
+    "pathCount": 70,
     "pathKeys": [
       "/accounts",
       "/accounts/batch",
@@ -53,6 +53,9 @@
       "/scripts/{id}/run",
       "/settings",
       "/sync",
+      "/sync/start",
+      "/sync/status",
+      "/sync/stop",
       "/updates",
       "/updates/check",
       "/windows",

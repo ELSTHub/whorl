@@ -79,6 +79,8 @@ pub struct App {
     pub allowed_origins: std::collections::HashSet<String>,
     /// 显式打开 CDP 调试端口。
     pub debug_cdp: bool,
+    /// 多窗口同步运行时控制器（1 主 N 从，`/sync/start|stop|status`）。
+    pub sync_ctrl: Arc<crate::sync_ctrl::SyncController>,
 }
 
 /// 一次请求解析出来的身份上下文（Go `requestScope`）。
@@ -145,6 +147,7 @@ impl App {
                 .filter(|o| !o.is_empty() && o != "*")
                 .collect(),
             debug_cdp: cfg.debug_cdp,
+            sync_ctrl: Arc::new(crate::sync_ctrl::SyncController::new()),
         }
     }
 

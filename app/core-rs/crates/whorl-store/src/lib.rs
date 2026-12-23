@@ -35,6 +35,7 @@ mod accounts;
 mod dpapi_windows;
 mod extensions;
 mod lock;
+pub mod paths;
 mod rpa;
 mod workspaces;
 

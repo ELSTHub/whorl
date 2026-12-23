@@ -497,21 +497,34 @@ class Backend extends EventEmitter {
    * silently returning an object the caller would misread as data.
    */
   async getJsonSafe(p, { timeout = 15000 } = {}) {
+    return this.requestJsonSafe('GET', p, undefined, { timeout });
+  }
+
+  /**
+   * Authenticated JSON request (GET/POST/...) for shell-side callers. The HTTP
+   * status + backend error envelope are attached to the thrown Error so callers
+   * (e.g. sync:start 409 cdp_unavailable) can surface the real reason.
+   */
+  async requestJsonSafe(method, p, body, { timeout = 15000 } = {}) {
     const k = this.apiKey || (await this.ensureApiKey());
     const key = this.apiKey || (k && k.key);
     const headers = {};
     if (key) headers.Authorization = `Bearer ${key}`;
-    try {
-      const r = await httpRequest({ host: this.host, port: this.port, method: 'GET', path: p, headers, timeout });
-      if (r.status >= 400) {
-        const e = new Error(`HTTP ${r.status} ${p}${r.json && r.json.message ? `: ${r.json.message}` : ''}`);
-        e.status = r.status;
-        throw e;
-      }
-      return r.json !== null ? r.json : r.text;
-    } catch (e) {
+    const text = body === undefined ? undefined : JSON.stringify(body);
+    if (text !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      headers['Content-Length'] = Buffer.byteLength(text);
+    }
+    const r = await httpRequest({ host: this.host, port: this.port, method, path: p, headers, body: text, timeout });
+    if (r.status >= 400) {
+      const be = r.json && r.json.error ? r.json.error : null;
+      const msg = (be && be.message) || (r.json && r.json.message) || `HTTP ${r.status} ${method} ${p}`;
+      const e = new Error(msg);
+      e.status = r.status;
+      e.code = (be && be.code) || '';
       throw e;
     }
+    return r.json !== null ? r.json : r.text;
   }
 }
 

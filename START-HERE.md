@@ -4,7 +4,7 @@
 > **Rust 单二进制后端（`app/core-rs`，19 个 crate） + 零构建原生 ESM 前端（`app/ui`） + Electron 桌面壳（`app/desktop`）**。
 >
 > - **默认安全口径**：生产**零 CDP**（不分配调试端口）+ 全平台**默认无头**（有头/调试端口均显式 opt-in）。
-> - **演进路线**：支持面向日常主力（Daily）、养号防关联（Stealth）、AI Agent 与爬虫（Agent/Crawler）的统一演进，详见 [`docs/ROADMAP.md`](docs/ROADMAP.md)。
+> - **演进路线**：面向日常主力（Daily）、养号防关联（Stealth）、AI Agent 与爬虫（Agent/Crawler）的统一演进，详见 [`docs/ROADMAP.md`](docs/ROADMAP.md)。
 
 ---
 
@@ -37,11 +37,11 @@ cargo build --manifest-path app/core-rs/Cargo.toml --locked --release --bin whor
 
 | 文档 | 内容 |
 |---|---|
-| [`README.md`](README.md) | 项目主文档：架构、94 条路由 / 67 OpenAPI paths、指纹能力表、验证口径、已知限制（39 条） |
+| [`README.md`](README.md) | 项目主文档：核心架构、快速上手、安全与隐私模型、当前状态与已知限制 |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | **演进路线图与内核选型**：三位一体定位、内核选型策略、已修复清单与四阶段里程碑 |
 | [`SETUP.md`](SETUP.md) | 本地环境搭建：Rust 工具链、Electron 运行时、内核获取与校验、Windows 打包安装 |
-| [`STATUS.md`](STATUS.md) | 当前工程状态摘要（附早期 Go 阶段历史存档索引） |
-| [`WINDOWS-PORT.md`](WINDOWS-PORT.md) | Windows 移植记录、已知平台差距与复现命令 |
+| [`STATUS.md`](STATUS.md) | 当前 Rust 开源基线的工程状态摘要、CI 门禁与待办事项 |
+| [`WINDOWS-PORT.md`](WINDOWS-PORT.md) | Windows 平台适配记录、已知平台差距与复现命令 |
 | [`app/core-rs/ARCHITECTURE.md`](app/core-rs/ARCHITECTURE.md) | Rust 19-crate 架构契约、依赖方向与加密存储规范 |
 | [`native/README.md`](native/README.md) | 面向 Chromium 官方源码的 C++ Native 补丁源包（`0001..0006`）与构建步骤 |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | 开源贡献指南、本地必跑门禁与 PR 规范 |
@@ -63,7 +63,7 @@ Rust 后端 (app/core-rs, 19 crates, 94 routes, AES-256-GCM + DPAPI + 跨进程�
 Chromium 150 内核进程 (默认零 CDP + 默认无头；按需显式 --debug-cdp / --headful)
           │ 生产零 CDP: MV3 扩展 document_start + SW provenance 握手 + whorl-extctl
           ▼
-JS 注入层 (whorl-inject) / 未来自编译 Native Patch (native/patches)
+JS 注入层 (whorl-inject) / 自编译 Native Patch 源包 (native/patches)
 ```
 
 ---
@@ -88,4 +88,4 @@ node scripts/check-repo-hygiene.mjs
 .\app\core-rs\target\release\whorl.exe verify 1        # 自动以临时 debug-CDP 启动并逐项读回比对
 ```
 
-> **提示**：`verify` 只验证“期望配置是否真实落到页面上”，不等价于外部检测站结论；外部检测协议与历史实测见 [`app/evidence/detectprobe/README.md`](app/evidence/detectprobe/README.md) 与 [`app/evidence/detectprobe/150.0.7871.186/baseline-summary.md`](app/evidence/detectprobe/150.0.7871.186/baseline-summary.md)。
+> **提示**：`verify` 只验证“期望配置是否真实落到页面上”，不等价于外部检测站结论；外部检测套件（`whorl-detectprobe sites`）采集说明与已知基线差距见 [`SETUP.md`](SETUP.md) 与 [`WINDOWS-PORT.md`](WINDOWS-PORT.md)。本地采集的原始 JSON 证据默认写入被 Git 忽略的 `app/evidence/detectprobe/` 目录。

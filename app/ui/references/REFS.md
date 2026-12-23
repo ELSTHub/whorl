@@ -44,5 +44,5 @@
 7. **工具条元素间距 8px、控件高 36px；工具条与表格之间 12px**
    判定：`.toolbar` 的 `gap === '8px'`、`.input`/`.select` 的 `height === '36px'`、`.toolbar` 的 `margin-bottom === '12px'`。
 
-8. **字段分组顺序：归属 → 资源 → 环境 → 布局 → 启动 → 同步 → 风控 → 指纹**（与 RE REPORT §5.2 的分组列一致）
-   判定：`window-form` 三 Tab 内 `.fieldset__title` 的文本序列与 `artifacts/REPORT.md` 5.2 表的分组列顺序一一对应。
+8. **字段分组顺序：归属 → 资源 → 环境 → 布局 → 启动 → 同步 → 风控 → 指纹**
+   判定：`window-form` 三 Tab 内 `.fieldset__title` 的文本序列按上述 8 组固定顺序排列。

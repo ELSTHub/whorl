@@ -1,0 +1,70 @@
+[
+  {
+    "name": "fetch-empty-url",
+    "msg": "下载 URL 为空"
+  },
+  {
+    "name": "fetch-empty-sha",
+    "msg": "缺少期望 sha256，拒绝无校验下载"
+  },
+  {
+    "name": "fetch-empty-dest",
+    "msg": "下载目录为空"
+  },
+  {
+    "name": "extract-args-empty",
+    "msg": "不认识的归档格式（只支持 .zip / .tar.xz）: ."
+  },
+  {
+    "name": "extract-archive-is-dir",
+    "msg": "归档路径是目录: \u003cTMP\u003e\\dir.zip"
+  },
+  {
+    "name": "extract-unknown-suffix",
+    "msg": "不认识的归档格式（只支持 .zip / .tar.xz）: bad.rar"
+  },
+  {
+    "name": "zip-traversal",
+    "msg": "zip 成员路径含上级目录，拒绝解压: ../evil.txt"
+  },
+  {
+    "name": "zip-absolute",
+    "msg": "zip 成员使用绝对路径，拒绝解压: /abs.txt"
+  },
+  {
+    "name": "zip-drive",
+    "msg": "zip 成员使用绝对路径，拒绝解压: C:/x.txt"
+  },
+  {
+    "name": "zip-two-tops",
+    "msg": "解压结果顶层必须是唯一目录，实际 dirs=[a b] files=[c.txt]"
+  },
+  {
+    "name": "zip-empty",
+    "msg": "解压结果顶层必须是唯一目录，实际 dirs=[] files=[]"
+  },
+  {
+    "name": "integrity-empty-dir",
+    "msg": "完整性检查目录为空"
+  },
+  {
+    "name": "integrity-not-dir",
+    "msg": "内核路径不是目录: \u003cTMP\u003e\\file.txt"
+  },
+  {
+    "name": "verify-empty-sha",
+    "msg": "expected sha256 为空"
+  },
+  {
+    "name": "verify-mismatch",
+    "msg": "sha256 不匹配: expected=0000000000000000000000000000000000000000000000000000000000000000 got=5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"
+  },
+  {
+    "name": "install-no-version",
+    "msg": "清单里没有版本 \"0.0.0.0\"，且未显式提供 URL/SHA256"
+  },
+  {
+    "name": "install-empty-root",
+    "msg": "安装根目录为空"
+  }
+]

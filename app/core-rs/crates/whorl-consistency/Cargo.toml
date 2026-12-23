@@ -1,0 +1,21 @@
+[package]
+name = "whorl-consistency"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+whorl-model = { workspace = true }
+whorl-fpgen = { workspace = true }
+chrono-tz = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+whorl-golden = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

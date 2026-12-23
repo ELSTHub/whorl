@@ -1,0 +1,122 @@
+[
+  {
+    "name": "win",
+    "expectedPhysical": [
+      1600,
+      900
+    ],
+    "actualW": 1600,
+    "actualH": 900,
+    "known": true,
+    "result": {
+      "expectedWidth": 1600,
+      "expectedHeight": 900,
+      "devicePixelRatio": 1,
+      "actualWidth": 1600,
+      "actualHeight": 900,
+      "known": true,
+      "leaks": false
+    },
+    "string": "headful 屏幕一致：1600x900 @1（display 1600x900）"
+  },
+  {
+    "name": "win",
+    "expectedPhysical": [
+      1600,
+      900
+    ],
+    "actualW": 1601,
+    "actualH": 900,
+    "known": true,
+    "result": {
+      "expectedWidth": 1600,
+      "expectedHeight": 900,
+      "devicePixelRatio": 1,
+      "actualWidth": 1601,
+      "actualHeight": 900,
+      "known": true,
+      "leaks": true
+    },
+    "string": "headful CSS 泄漏真实分辨率：期望 1600x900 @1，display 实际 1601x900 —— CSS @media (device-width:1601px) 会命中；需让 X display 等于 1600x900"
+  },
+  {
+    "name": "win",
+    "expectedPhysical": [
+      1600,
+      900
+    ],
+    "actualW": 1600,
+    "actualH": 901,
+    "known": true,
+    "result": {
+      "expectedWidth": 1600,
+      "expectedHeight": 900,
+      "devicePixelRatio": 1,
+      "actualWidth": 1600,
+      "actualHeight": 901,
+      "known": true,
+      "leaks": true
+    },
+    "string": "headful CSS 泄漏真实分辨率：期望 1600x900 @1，display 实际 1600x901 —— CSS @media (device-width:1600px) 会命中；需让 X display 等于 1600x900"
+  },
+  {
+    "name": "win",
+    "expectedPhysical": [
+      1600,
+      900
+    ],
+    "actualW": 0,
+    "actualH": 0,
+    "known": true,
+    "result": {
+      "expectedWidth": 1600,
+      "expectedHeight": 900,
+      "devicePixelRatio": 1,
+      "actualWidth": 0,
+      "actualHeight": 0,
+      "known": false,
+      "leaks": false
+    },
+    "string": "headful 屏幕一致性未知（display 几何读不到；期望 1600x900 @1）"
+  },
+  {
+    "name": "win",
+    "expectedPhysical": [
+      1600,
+      900
+    ],
+    "actualW": 1600,
+    "actualH": 900,
+    "known": false,
+    "result": {
+      "expectedWidth": 1600,
+      "expectedHeight": 900,
+      "devicePixelRatio": 1,
+      "actualWidth": 1600,
+      "actualHeight": 900,
+      "known": false,
+      "leaks": false
+    },
+    "string": "headful 屏幕一致性未知（display 几何读不到；期望 1600x900 @1）"
+  },
+  {
+    "name": "win",
+    "expectedPhysical": [
+      1600,
+      900
+    ],
+    "actualW": 1600,
+    "actualH": 0,
+    "known": true,
+    "result": {
+      "expectedWidth": 1600,
+      "expectedHeight": 900,
+      "devicePixelRatio": 1,
+      "actualWidth": 1600,
+      "actualHeight": 0,
+      "known": false,
+      "leaks": false
+    },
+    "string": "headful 屏幕一致性未知（display 几何读不到；期望 1600x900 @1）"
+  }
+]

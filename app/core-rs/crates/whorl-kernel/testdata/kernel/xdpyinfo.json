@@ -1,0 +1,11 @@
+{
+  "parts": [
+    "name of display: :0\n  dimensions:    2880x1800 pixels (508x318 millimeters)\n",
+    "dimensions:    2560X1440 pixels\n",
+    "dimensions: 1280x720\n",
+    "  dimensions:    0x720 pixels\n",
+    "no dimensions here\n",
+    "dimensions: 1920 pixels\n"
+  ],
+  "sample": "name of display:    :99\nversion number:    11.0\ndimensions:    1920x1080 pixels (488x274 millimeters)\n"
+}

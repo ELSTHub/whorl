@@ -1,0 +1,48 @@
+{
+  "appliedProbeJS": {
+    "": "(function(){try{var n=(function(){try{var ks=Object.getOwnPropertyNames(window);for(var i=0;i\u003cks.length;i++){var n=ks[i];if(!/^_nx[0-9a-f]{12}$/.test(n))continue;var v=window[n];if(v\u0026\u0026typeof v==='object')return n;}}catch(e){}return ''})();return !!(n\u0026\u0026window[n]\u0026\u0026window[n].applied===true);}catch(e){return false}})()",
+    "__fpv1__": "(function(){try{var v=window['__fpv1__'];if(v\u0026\u0026v.applied===true)return true;var n=(function(){try{var ks=Object.getOwnPropertyNames(window);for(var i=0;i\u003cks.length;i++){var n=ks[i];if(!/^_nx[0-9a-f]{12}$/.test(n))continue;var v=window[n];if(v\u0026\u0026typeof v==='object')return n;}}catch(e){}return ''})();if(n){var w=window[n];return !!(w\u0026\u0026w.applied===true);}}catch(e){}return false})()",
+    "_nx0123456789ab": "(function(){try{var v=window['_nx0123456789ab'];if(v\u0026\u0026v.applied===true)return true;var n=(function(){try{var ks=Object.getOwnPropertyNames(window);for(var i=0;i\u003cks.length;i++){var n=ks[i];if(!/^_nx[0-9a-f]{12}$/.test(n))continue;var v=window[n];if(v\u0026\u0026typeof v==='object')return n;}}catch(e){}return ''})();if(n){var w=window[n];return !!(w\u0026\u0026w.applied===true);}}catch(e){}return false})()",
+    "a'b\\c\nd": "(function(){try{var v=window['a\\'b\\\\c\\nd'];if(v\u0026\u0026v.applied===true)return true;var n=(function(){try{var ks=Object.getOwnPropertyNames(window);for(var i=0;i\u003cks.length;i++){var n=ks[i];if(!/^_nx[0-9a-f]{12}$/.test(n))continue;var v=window[n];if(v\u0026\u0026typeof v==='object')return n;}}catch(e){}return ''})();if(n){var w=window[n];return !!(w\u0026\u0026w.applied===true);}}catch(e){}return false})()",
+    "中文": "(function(){try{var v=window['中文'];if(v\u0026\u0026v.applied===true)return true;var n=(function(){try{var ks=Object.getOwnPropertyNames(window);for(var i=0;i\u003cks.length;i++){var n=ks[i];if(!/^_nx[0-9a-f]{12}$/.test(n))continue;var v=window[n];if(v\u0026\u0026typeof v==='object')return n;}}catch(e){}return ''})();if(n){var w=window[n];return !!(w\u0026\u0026w.applied===true);}}catch(e){}return false})()"
+  },
+  "jsString": {
+    "": "''",
+    "__fpv1__": "'__fpv1__'",
+    "_nx01": "'_nx01'",
+    "a\nb\rc\u0001d": "'a\\nb\\rcd'",
+    "a'b": "'a\\'b'",
+    "a\\b": "'a\\\\b'",
+    "中文": "'中文'"
+  },
+  "markerHintOf": {
+    "a": "",
+    "b": "__fpv1__",
+    "c": "_nx0123456789ab",
+    "d": "__fpv1__",
+    "e": "__fpv1__"
+  },
+  "wsURLPort": {
+    "": 0,
+    "ws://127.0.0.1/devtools/browser/abc": 0,
+    "ws://127.0.0.1:9300/devtools/browser/abc": 9300,
+    "ws://[::1]:9301/devtools/browser/xyz": 9301,
+    "ws://h:9300": 9300,
+    "ws://localhost:1234/devtools/browser/": 1234,
+    "wss://127.0.0.1:65535/devtools/browser/a": 65535
+  },
+  "markerDiscoveryJS": "(function(){try{var ks=Object.getOwnPropertyNames(window);for(var i=0;i\u003cks.length;i++){var n=ks[i];if(!/^_nx[0-9a-f]{12}$/.test(n))continue;var v=window[n];if(v\u0026\u0026typeof v==='object')return n;}}catch(e){}return ''})()",
+  "probeTargetTitle": "whorl-probe",
+  "injectDeadlineMs": {
+    "app": 3000,
+    "background_page": 3000,
+    "iframe": 1500,
+    "other": 3000,
+    "page": 3000,
+    "service_worker": 2000,
+    "shared_worker": 2000,
+    "webview": 3000,
+    "worker": 2000,
+    "worklet": 2000
+  }
+}

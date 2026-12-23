@@ -1,0 +1,200 @@
+//! Window 模型 → Chromium 命令行参数 / 环境变量（Go `internal/kernel`）。
+//!
+//! 双层设计：`core` 只输出实测生效的 flag；`compat` 原样复刻原产品的 buildOptions。
+//! 公开名字与 Go 导出符号对应（snake_case），json 名与 Go tag 一致。
+
+mod anchor;
+pub mod args;
+pub mod download;
+mod manifest;
+mod screenleak;
+mod version;
+
+pub use anchor::{
+    default_window_height, default_window_width, screen_for_launch, window_position, window_size,
+};
+pub use args::{
+    Arg, DEFAULT_DISABLE_FEATURES, FONT_ENV_KEYS, LOCALE_ENV_KEYS, PROXY_FEATURE_DROPS, args,
+    args_compat, args_core, clamp_device_memory, dedupe, desktop_pointer_blink_settings, env,
+    explain, explain_all, extension_load_list, flag, host_resolver_rules, is_abs_path,
+    is_positional, kernel_supports, kw, locale_to_accept_language, merge_blink_features,
+    merge_blink_settings, override_env, platform_name, proxy_active, proxy_url, split_arg,
+    touch_pointer_blink_settings_laptop, touch_pointer_blink_settings_tablet,
+};
+pub use download::{
+    Cancel, FetchOptions, InstallOptions, InstallResult, Integrity, KernelError, KernelMeta,
+    ProgressFn, StageFn, expected_digest, extract_archive, extract_tar_xz, extract_zip, fetch,
+    file_sha256, install, integrity_of, normalize_sha256, verify_file, version_from_meta,
+    write_kernel_meta,
+};
+pub use manifest::{
+    Entry, PLATFORM_LINUX, PLATFORM_WINDOWS, alt_exec_name, entries, entries_for, exec_candidates,
+    exec_name, exec_name_for, find_installed_exec, lookup, lookup_dir, lookup_for,
+    manifest_entries, platform, platform_for,
+};
+pub use screenleak::{
+    HeadfulScreenLeak, evaluate_headful_screen, expected_physical, parse_xdpyinfo_dimensions,
+};
+pub use version::{parse_version, query_version};
+
+use serde::{Deserialize, Serialize};
+use whorl_fpgen::Fingerprint;
+use whorl_model::Window;
+
+/// Chromium 主版本号，用于内核门控。
+pub const KERNEL_MAJOR_CURRENT: i64 = 150;
+/// `--fingerprint-search-engine` 的最低内核主版本。
+pub const MIN_MAJOR_SEARCH_ENGINE: i64 = 144;
+/// `--fingerprint-max-touch-points` 的最低内核主版本。
+pub const MIN_MAJOR_MAX_TOUCH_POINTS: i64 = 144;
+/// `--fingerprint-portable-cookies` 的最低内核主版本。
+pub const MIN_MAJOR_PORTABLE_COOKIES: i64 = 144;
+
+/// 参数模式（Go `kernel.Mode`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Mode {
+    /// 只输出实测生效的 flag。
+    #[default]
+    Core,
+    /// 原样复刻 Whorl 的 buildOptions。
+    Compat,
+}
+
+/// 网络链路结论（Go `kernel.Route`）：direct | system | relay。
+///
+/// json 名与 `whorl-net` 的 `Route`（netroute 输出）一致：`mode` / `proxyServer` / `source` / `noProxy`。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Route {
+    /// direct | system | relay（只用于溯源与打印）。
+    #[serde(default)]
+    pub mode: String,
+    /// 非空 → 输出 `--proxy-server=<值>` + 堵 DNS 泄漏的那几条。
+    #[serde(default, rename = "proxyServer")]
+    pub proxy_server: String,
+    /// direct / env:HTTP_PROXY / relay-local / bound-proxy / relay-error / env:none。
+    #[serde(default)]
+    pub source: String,
+    /// true → 输出 `--no-proxy-server`（仅在 `proxy_server` 为空时生效）。
+    #[serde(default, rename = "noProxy")]
+    pub no_proxy: bool,
+}
+
+/// 每次启动都不同、但和指纹无关的运行时参数（Go `kernel.Opts`）。
+#[derive(Debug, Clone, Default)]
+pub struct Opts {
+    /// `--user-data-dir`。
+    pub user_data_dir: std::path::PathBuf,
+    /// `--remote-debugging-port`；仅 `debug_cdp` 为 true 且 >0 时输出。
+    pub port: i64,
+    /// 显式打开 CDP 调试端口（验收/排障/自动化测试）。生产默认 false（零 CDP）。
+    pub debug_cdp: bool,
+    /// 显式允许 `--no-sandbox`（仅无沙箱容器应急）。生产默认 false。
+    pub no_sandbox: bool,
+    /// 显式允许 `--enable-unsafe-swiftshader`（仅无 GPU 测试机）。生产默认 false。
+    pub swiftshader: bool,
+    /// 复刻旧基线（golden 对照用）：额外输出 --no-sandbox / --enable-automation /
+    /// --enable-unsafe-swiftshader。生产永远 false；这些标志是页面可读的自曝面。
+    pub legacy_baseline: bool,
+    /// 是否 `--headless=new`。
+    pub headless: bool,
+    /// headful 时的 DISPLAY（写进 Env，仅 unix 宿主有意义）。
+    pub display: String,
+    /// 内核二进制所在宿主（"linux" / "windows"）；空 = 编译目标。
+    pub host_platform: String,
+    /// 打开内核自带的 canvas 噪声（默认关）。
+    pub kernel_canvas_noise: bool,
+    /// 每环境 fontconfig 配置路径；非空且非 Windows 宿主时写 FONTCONFIG_FILE。
+    pub font_config_file: String,
+    /// 临时 MV3 注入扩展目录。
+    pub extension_dir: std::path::PathBuf,
+    /// 用户插件目录。
+    pub user_extension_dirs: Vec<std::path::PathBuf>,
+    /// 追加在最后的额外参数。
+    pub extra_args: Vec<String>,
+    /// 网络链路结论；None = 旧行为（proxy != nil 才走代理）。
+    pub route: Option<Route>,
+}
+
+/// `env(w, o)`：进程环境变量（`K=V` 形态，与 Go `[]string` 逐项对应）。
+#[must_use]
+pub fn env_for(w: &Window, o: &Opts) -> Vec<String> {
+    env(w, o)
+}
+
+/// `window_position` 的便捷入口：内部走 `whorl_fpgen::from_window`。
+#[must_use]
+pub fn window_position_for(w: &Window) -> (i64, i64) {
+    let fp = whorl_fpgen::from_window(w);
+    window_position(w, &fp)
+}
+
+/// 期望值直通：`whorl_fpgen::expected_for`。
+#[must_use]
+pub fn expected_for(w: &Window) -> whorl_fpgen::Expected {
+    whorl_fpgen::expected_for(w)
+}
+
+/// 与 `Fingerprint` 组合的尺寸入口（`WindowSize(w, fp)` 的别名，便于按 Go 名检索）。
+#[must_use]
+pub fn window_size_of(w: &Window, fp: &Fingerprint) -> (i64, i64) {
+    window_size(w, fp)
+}
+
+/// 解析内核可执行文件：`env_kernel` 是 `WHORL_KERNEL` 的值（文件或目录），`home` 是 `<home>`。
+///
+/// 优先级：显式文件 → 显式目录（`<dir>/chrome(.exe)` 或 `<dir>/<版本>/chrome(.exe)` 取最高版本）
+/// → `<home>/kernel` 同样两种布局。找不到返回 `None`。
+#[must_use]
+pub fn resolve_kernel(home: &str, env_kernel: &str) -> Option<std::path::PathBuf> {
+    let name = exec_name();
+    let chrome_in = |dir: &std::path::Path| -> Option<std::path::PathBuf> {
+        let direct = dir.join(name);
+        if let Ok(st) = std::fs::metadata(&direct)
+            && st.is_file()
+        {
+            return Some(absolutize(&direct));
+        }
+        let mut best: Option<(String, std::path::PathBuf)> = None;
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for ent in rd.flatten() {
+                let p = ent.path().join(name);
+                if let Ok(st) = std::fs::metadata(&p)
+                    && st.is_file()
+                {
+                    let key = ent.file_name().to_string_lossy().into_owned();
+                    if best.as_ref().is_none_or(|(k, _)| key > *k) {
+                        best = Some((key, absolutize(&p)));
+                    }
+                }
+            }
+        }
+        best.map(|(_, p)| p)
+    };
+    if !env_kernel.is_empty() {
+        let p = std::path::Path::new(env_kernel);
+        if let Ok(st) = std::fs::metadata(p)
+            && st.is_file()
+        {
+            return Some(absolutize(p));
+        }
+        if let Some(found) = chrome_in(p) {
+            return Some(found);
+        }
+    }
+    if !home.is_empty()
+        && let Some(found) = chrome_in(&std::path::Path::new(home).join("kernel"))
+    {
+        return Some(found);
+    }
+    None
+}
+
+fn absolutize(p: &std::path::Path) -> std::path::PathBuf {
+    if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|c| c.join(p))
+            .unwrap_or_else(|_| p.to_path_buf())
+    }
+}

@@ -1,0 +1,547 @@
+[
+  {
+    "name": "writes-proxy-timezone",
+    "inTz": "Asia/Seoul",
+    "inLocale": "ko-KR",
+    "manual": false,
+    "languageManual": false,
+    "auto": null,
+    "proxyTz": "America/Phoenix",
+    "noProxy": false,
+    "align": {
+      "applied": true,
+      "proxyTimezone": "America/Phoenix",
+      "oldTimezone": "Asia/Seoul",
+      "newTimezone": "America/Phoenix",
+      "timezoneMismatch": false,
+      "oldLocale": "ko-KR",
+      "newLocale": "en-US",
+      "localeRepaired": true,
+      "note": "窗口时区已按代理出口自动对齐"
+    },
+    "outTz": "America/Phoenix",
+    "outLocale": "en-US",
+    "summary": {
+      "exitIp": "",
+      "proxyCountry": "",
+      "proxyTimezone": "",
+      "windowTimezone": "",
+      "windowLocale": "",
+      "timezoneAligned": false,
+      "localeAllowed": false,
+      "issues": null
+    }
+  },
+  {
+    "name": "manual-timezone",
+    "inTz": "Asia/Seoul",
+    "inLocale": "ko-KR",
+    "manual": true,
+    "languageManual": true,
+    "auto": null,
+    "proxyTz": "America/Phoenix",
+    "noProxy": false,
+    "align": {
+      "applied": false,
+      "proxyTimezone": "America/Phoenix",
+      "timezoneMismatch": true,
+      "localeRepaired": false,
+      "note": "窗口时区是显式设置（timezoneManual=true），不覆盖；如需自动对齐请提交一次 {\"timezone\":\"\"} 取消手工值"
+    },
+    "outTz": "Asia/Seoul",
+    "outLocale": "ko-KR",
+    "summary": {
+      "exitIp": "",
+      "proxyCountry": "",
+      "proxyTimezone": "",
+      "windowTimezone": "",
+      "windowLocale": "",
+      "timezoneAligned": false,
+      "localeAllowed": false,
+      "issues": null
+    }
+  },
+  {
+    "name": "manual-timezone-equal",
+    "inTz": "America/Phoenix",
+    "inLocale": "en-US",
+    "manual": true,
+    "languageManual": false,
+    "auto": null,
+    "proxyTz": "America/Phoenix",
+    "noProxy": false,
+    "align": {
+      "applied": false,
+      "proxyTimezone": "America/Phoenix",
+      "timezoneMismatch": false,
+      "localeRepaired": false,
+      "note": "窗口时区是显式设置，且与出口一致"
+    },
+    "outTz": "America/Phoenix",
+    "outLocale": "en-US",
+    "summary": {
+      "exitIp": "",
+      "proxyCountry": "",
+      "proxyTimezone": "",
+      "windowTimezone": "",
+      "windowLocale": "",
+      "timezoneAligned": false,
+      "localeAllowed": false,
+      "issues": null
+    }
+  },
+  {
+    "name": "switch-off",
+    "inTz": "Asia/Seoul",
+    "inLocale": "ko-KR",
+    "manual": false,
+    "languageManual": false,
+    "auto": false,
+    "proxyTz": "America/Phoenix",
+    "noProxy": false,
+    "align": {
+      "applied": false,
+      "proxyTimezone": "America/Phoenix",
+      "timezoneMismatch": true,
+      "localeRepaired": false,
+      "note": "autoTimezoneFromProxy=false：按用户意愿保留窗口时区"
+    },
+    "outTz": "Asia/Seoul",
+    "outLocale": "ko-KR",
+    "summary": {
+      "exitIp": "",
+      "proxyCountry": "",
+      "proxyTimezone": "",
+      "windowTimezone": "",
+      "windowLocale": "",
+      "timezoneAligned": false,
+      "localeAllowed": false,
+      "issues": null
+    }
+  },
+  {
+    "name": "switch-on-explicit",
+    "inTz": "Asia/Seoul",
+    "inLocale": "ko-KR",
+    "manual": false,
+    "languageManual": false,
+    "auto": true,
+    "proxyTz": "America/Phoenix",
+    "noProxy": false,
+    "align": {
+      "applied": true,
+      "proxyTimezone": "America/Phoenix",
+      "oldTimezone": "Asia/Seoul",
+      "newTimezone": "America/Phoenix",
+      "timezoneMismatch": false,
+      "oldLocale": "ko-KR",
+      "newLocale": "en-US",
+      "localeRepaired": true,
+      "note": "窗口时区已按代理出口自动对齐"
+    },
+    "outTz": "America/Phoenix",
+    "outLocale": "en-US",
+    "summary": {
+      "exitIp": "",
+      "proxyCountry": "",
+      "proxyTimezone": "",
+      "windowTimezone": "",
+      "windowLocale": "",
+      "timezoneAligned": false,
+      "localeAllowed": false,
+      "issues": null
+    }
+  },
+  {
+    "name": "no-proxy",
+    "inTz": "Asia/Shanghai",
+    "inLocale": "zh-CN",
+    "manual": false,
+    "languageManual": false,
+    "auto": null,
+    "proxyTz": "",
+    "noProxy": true,
+    "align": {
+      "applied": false,
+      "timezoneMismatch": false,
+      "localeRepaired": false,
+      "note": "窗口没有绑定代理，时区保持窗口声明值"
+    },
+    "outTz": "Asia/Shanghai",
+    "outLocale": "zh-CN",
+    "summary": {
+      "exitIp": "",
+      "proxyCountry": "",
+      "proxyTimezone": "",
+      "windowTimezone": "",
+      "windowLocale": "",
+      "timezoneAligned": false,
+      "localeAllowed": false,
+      "issues": null
+    }
+  },
+  {
+    "name": "unchecked-proxy",
+    "inTz": "Asia/Seoul",
+    "inLocale": "ko-KR",
+    "manual": false,
+    "languageManual": false,
+    "auto": null,
+    "proxyTz": "",
+    "noProxy": false,
+    "align": {
+      "applied": false,
+      "timezoneMismatch": false,
+      "localeRepaired": false,
+      "note": "代理尚未检测（timezone 为空）；先 POST /proxies/{id}/check 或等下一次 open 的探测"
+    },
+    "outTz": "Asia/Seoul",
+    "outLocale": "ko-KR",
+    "summary": {
+      "exitIp": "",
+      "proxyCountry": "",
+      "proxyTimezone": "",
+      "windowTimezone": "",
+      "windowLocale": "",
+      "timezoneAligned": false,
+      "localeAllowed": false,
+      "issues": null
+    }
+  },
+  {
+    "name": "idempotent",
+    "inTz": "America/Phoenix",
+    "inLocale": "en-US",
+    "manual": false,
+    "languageManual": false,
+    "auto": null,
+    "proxyTz": "America/Phoenix",
+    "noProxy": false,
+    "align": {
+      "applied": false,
+      "proxyTimezone": "America/Phoenix",
+      "timezoneMismatch": false,
+      "localeRepaired": false,
+      "note": "窗口时区已等于出口时区，无需改动"
+    },
+    "outTz": "America/Phoenix",
+    "outLocale": "en-US",
+    "summary": {
+      "exitIp": "",
+      "proxyCountry": "",
+      "proxyTimezone": "",
+      "windowTimezone": "",
+      "windowLocale": "",
+      "timezoneAligned": false,
+      "localeAllowed": false,
+      "issues": null
+    }
+  },
+  {
+    "name": "idempotent-repairs-locale",
+    "inTz": "America/Phoenix",
+    "inLocale": "ko-KR",
+    "manual": false,
+    "languageManual": false,
+    "auto": null,
+    "proxyTz": "America/Phoenix",
+    "noProxy": false,
+    "align": {
+      "applied": false,
+      "proxyTimezone": "America/Phoenix",
+      "timezoneMismatch": false,
+      "oldLocale": "ko-KR",
+      "newLocale": "en-US",
+      "localeRepaired": true,
+      "note": "窗口时区已等于出口时区，无需改动"
+    },
+    "outTz": "America/Phoenix",
+    "outLocale": "en-US",
+    "summary": {
+      "exitIp": "",
+      "proxyCountry": "",
+      "proxyTimezone": "",
+      "windowTimezone": "",
+      "windowLocale": "",
+      "timezoneAligned": false,
+      "localeAllowed": false,
+      "issues": null
+    }
+  },
+  {
+    "name": "uncovered-timezone-keeps-locale",
+    "inTz": "Asia/Seoul",
+    "inLocale": "ko-KR",
+    "manual": false,
+    "languageManual": false,
+    "auto": null,
+    "proxyTz": "Antarctica/Troll",
+    "noProxy": false,
+    "align": {
+      "applied": true,
+      "proxyTimezone": "Antarctica/Troll",
+      "oldTimezone": "Asia/Seoul",
+      "newTimezone": "Antarctica/Troll",
+      "timezoneMismatch": false,
+      "localeRepaired": false,
+      "note": "时区 Antarctica/Troll 不在语言真值表覆盖范围内，语言保持不变"
+    },
+    "outTz": "Antarctica/Troll",
+    "outLocale": "ko-KR",
+    "summary": {
+      "exitIp": "",
+      "proxyCountry": "",
+      "proxyTimezone": "",
+      "windowTimezone": "",
+      "windowLocale": "",
+      "timezoneAligned": false,
+      "localeAllowed": false,
+      "issues": null
+    }
+  },
+  {
+    "name": "invalid-tz",
+    "inTz": "Asia/Seoul",
+    "inLocale": "ko-KR",
+    "manual": false,
+    "languageManual": false,
+    "auto": null,
+    "proxyTz": "GMT+8",
+    "noProxy": false,
+    "align": {
+      "applied": false,
+      "proxyTimezone": "GMT+8",
+      "timezoneMismatch": false,
+      "localeRepaired": false,
+      "note": "代理返回的时区 GMT+8 不是合法 IANA 名，拒绝写入窗口（保持 Asia/Seoul）"
+    },
+    "outTz": "Asia/Seoul",
+    "outLocale": "ko-KR",
+    "summary": {
+      "exitIp": "",
+      "proxyCountry": "",
+      "proxyTimezone": "",
+      "windowTimezone": "",
+      "windowLocale": "",
+      "timezoneAligned": false,
+      "localeAllowed": false,
+      "issues": null
+    }
+  },
+  {
+    "name": "trimmed-valid-tz",
+    "inTz": "Asia/Seoul",
+    "inLocale": "ko-KR",
+    "manual": false,
+    "languageManual": false,
+    "auto": null,
+    "proxyTz": "  America/New_York  ",
+    "noProxy": false,
+    "align": {
+      "applied": true,
+      "proxyTimezone": "America/New_York",
+      "oldTimezone": "Asia/Seoul",
+      "newTimezone": "America/New_York",
+      "timezoneMismatch": false,
+      "oldLocale": "ko-KR",
+      "newLocale": "en-US",
+      "localeRepaired": true,
+      "note": "窗口时区已按代理出口自动对齐"
+    },
+    "outTz": "America/New_York",
+    "outLocale": "en-US",
+    "summary": {
+      "exitIp": "",
+      "proxyCountry": "",
+      "proxyTimezone": "",
+      "windowTimezone": "",
+      "windowLocale": "",
+      "timezoneAligned": false,
+      "localeAllowed": false,
+      "issues": null
+    }
+  },
+  {
+    "name": "empty-locale-repaired",
+    "inTz": "Asia/Seoul",
+    "inLocale": "",
+    "manual": false,
+    "languageManual": false,
+    "auto": null,
+    "proxyTz": "Europe/Paris",
+    "noProxy": false,
+    "align": {
+      "applied": true,
+      "proxyTimezone": "Europe/Paris",
+      "oldTimezone": "Asia/Seoul",
+      "newTimezone": "Europe/Paris",
+      "timezoneMismatch": false,
+      "newLocale": "fr-FR",
+      "localeRepaired": true,
+      "note": "窗口时区已按代理出口自动对齐"
+    },
+    "outTz": "Europe/Paris",
+    "outLocale": "fr-FR",
+    "summary": {
+      "exitIp": "",
+      "proxyCountry": "",
+      "proxyTimezone": "",
+      "windowTimezone": "",
+      "windowLocale": "",
+      "timezoneAligned": false,
+      "localeAllowed": false,
+      "issues": null
+    }
+  },
+  {
+    "name": "already-valid-locale-kept",
+    "inTz": "Asia/Seoul",
+    "inLocale": "en-US",
+    "manual": false,
+    "languageManual": false,
+    "auto": null,
+    "proxyTz": "America/Los_Angeles",
+    "noProxy": false,
+    "align": {
+      "applied": true,
+      "proxyTimezone": "America/Los_Angeles",
+      "oldTimezone": "Asia/Seoul",
+      "newTimezone": "America/Los_Angeles",
+      "timezoneMismatch": false,
+      "localeRepaired": false,
+      "note": "窗口时区已按代理出口自动对齐"
+    },
+    "outTz": "America/Los_Angeles",
+    "outLocale": "en-US",
+    "summary": {
+      "exitIp": "",
+      "proxyCountry": "",
+      "proxyTimezone": "",
+      "windowTimezone": "",
+      "windowLocale": "",
+      "timezoneAligned": false,
+      "localeAllowed": false,
+      "issues": null
+    }
+  },
+  {
+    "name": "move-to-uncovered-valid-locale",
+    "inTz": "Asia/Tokyo",
+    "inLocale": "ja-JP",
+    "manual": false,
+    "languageManual": false,
+    "auto": null,
+    "proxyTz": "Africa/Accra",
+    "noProxy": false,
+    "align": {
+      "applied": true,
+      "proxyTimezone": "Africa/Accra",
+      "oldTimezone": "Asia/Tokyo",
+      "newTimezone": "Africa/Accra",
+      "timezoneMismatch": false,
+      "localeRepaired": false,
+      "note": "时区 Africa/Accra 不在语言真值表覆盖范围内，语言保持不变"
+    },
+    "outTz": "Africa/Accra",
+    "outLocale": "ja-JP",
+    "summary": {
+      "exitIp": "",
+      "proxyCountry": "",
+      "proxyTimezone": "",
+      "windowTimezone": "",
+      "windowLocale": "",
+      "timezoneAligned": false,
+      "localeAllowed": false,
+      "issues": null
+    }
+  },
+  {
+    "name": "move-to-uncovered-invalid-locale",
+    "inTz": "Asia/Tokyo",
+    "inLocale": "ja-JP",
+    "manual": false,
+    "languageManual": false,
+    "auto": null,
+    "proxyTz": "Africa/Accra",
+    "noProxy": false,
+    "align": {
+      "applied": true,
+      "proxyTimezone": "Africa/Accra",
+      "oldTimezone": "Asia/Tokyo",
+      "newTimezone": "Africa/Accra",
+      "timezoneMismatch": false,
+      "localeRepaired": false,
+      "note": "时区 Africa/Accra 不在语言真值表覆盖范围内，语言保持不变"
+    },
+    "outTz": "Africa/Accra",
+    "outLocale": "ja-JP",
+    "summary": {
+      "exitIp": "",
+      "proxyCountry": "",
+      "proxyTimezone": "",
+      "windowTimezone": "",
+      "windowLocale": "",
+      "timezoneAligned": false,
+      "localeAllowed": false,
+      "issues": null
+    }
+  },
+  {
+    "name": "switch-off-aligned",
+    "inTz": "America/Phoenix",
+    "inLocale": "en-US",
+    "manual": false,
+    "languageManual": false,
+    "auto": false,
+    "proxyTz": "America/Phoenix",
+    "noProxy": false,
+    "align": {
+      "applied": false,
+      "proxyTimezone": "America/Phoenix",
+      "timezoneMismatch": false,
+      "localeRepaired": false,
+      "note": "autoTimezoneFromProxy=false：按用户意愿保留窗口时区"
+    },
+    "outTz": "America/Phoenix",
+    "outLocale": "en-US",
+    "summary": {
+      "exitIp": "",
+      "proxyCountry": "",
+      "proxyTimezone": "",
+      "windowTimezone": "",
+      "windowLocale": "",
+      "timezoneAligned": false,
+      "localeAllowed": false,
+      "issues": null
+    }
+  },
+  {
+    "name": "invalid-tz-locale-mismatch",
+    "inTz": "Asia/Seoul",
+    "inLocale": "ko-KR",
+    "manual": false,
+    "languageManual": false,
+    "auto": null,
+    "proxyTz": "Not/AZone",
+    "noProxy": false,
+    "align": {
+      "applied": false,
+      "proxyTimezone": "Not/AZone",
+      "timezoneMismatch": false,
+      "localeRepaired": false,
+      "note": "代理返回的时区 Not/AZone 不是合法 IANA 名，拒绝写入窗口（保持 Asia/Seoul）"
+    },
+    "outTz": "Asia/Seoul",
+    "outLocale": "ko-KR",
+    "summary": {
+      "exitIp": "",
+      "proxyCountry": "",
+      "proxyTimezone": "",
+      "windowTimezone": "",
+      "windowLocale": "",
+      "timezoneAligned": false,
+      "localeAllowed": false,
+      "issues": null
+    }
+  }
+]

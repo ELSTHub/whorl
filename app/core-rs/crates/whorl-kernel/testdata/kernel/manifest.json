@@ -1,0 +1,94 @@
+{
+  "entries": [
+    {
+      "version": "150.0.7871.186",
+      "platform": "windows",
+      "url": "https://github.com/adryfish/fingerprint-chromium/releases/download/150.0.7871.186/ungoogled-chromium_150.0.7871.186-1.1_windows_x64.zip",
+      "sha256": "4d549c326e51ebbabf562fd365eb5380d9d4a81200da2c60f075c688d9a77e03",
+      "sizeBytes": 193743241,
+      "dirName": "ungoogled-chromium_150.0.7871.186-1.1_windows_x64",
+      "archiveName": "ungoogled-chromium_150.0.7871.186-1.1_windows_x64.zip",
+      "publishedAt": "2026-08-19",
+      "minMajor": 150,
+      "type": "chrome"
+    }
+  ],
+  "execName": "chrome.exe",
+  "linux": [
+    {
+      "version": "150.0.7871.186",
+      "platform": "linux",
+      "url": "https://github.com/adryfish/fingerprint-chromium/releases/download/150.0.7871.186/ungoogled-chromium-150.0.7871.186-1-x86_64_linux.tar.xz",
+      "sha256": "48eff860053efd9ad498d51370f0a1f59f983df39c02a72ad2a8682cdead4055",
+      "sizeBytes": 145806232,
+      "dirName": "ungoogled-chromium-150.0.7871.186-1-x86_64_linux",
+      "archiveName": "ungoogled-chromium_150.0.7871.186-1_x86_64_linux.tar.xz",
+      "publishedAt": "2026-08-19",
+      "minMajor": 150,
+      "type": "chrome"
+    }
+  ],
+  "lookup": {
+    "entry": {
+      "version": "150.0.7871.186",
+      "platform": "windows",
+      "url": "https://github.com/adryfish/fingerprint-chromium/releases/download/150.0.7871.186/ungoogled-chromium_150.0.7871.186-1.1_windows_x64.zip",
+      "sha256": "4d549c326e51ebbabf562fd365eb5380d9d4a81200da2c60f075c688d9a77e03",
+      "sizeBytes": 193743241,
+      "dirName": "ungoogled-chromium_150.0.7871.186-1.1_windows_x64",
+      "archiveName": "ungoogled-chromium_150.0.7871.186-1.1_windows_x64.zip",
+      "publishedAt": "2026-08-19",
+      "minMajor": 150,
+      "type": "chrome"
+    },
+    "ok": true
+  },
+  "lookupDir": {
+    "entry": {
+      "version": "150.0.7871.186",
+      "platform": "linux",
+      "url": "https://github.com/adryfish/fingerprint-chromium/releases/download/150.0.7871.186/ungoogled-chromium-150.0.7871.186-1-x86_64_linux.tar.xz",
+      "sha256": "48eff860053efd9ad498d51370f0a1f59f983df39c02a72ad2a8682cdead4055",
+      "sizeBytes": 145806232,
+      "dirName": "ungoogled-chromium-150.0.7871.186-1-x86_64_linux",
+      "archiveName": "ungoogled-chromium_150.0.7871.186-1_x86_64_linux.tar.xz",
+      "publishedAt": "2026-08-19",
+      "minMajor": 150,
+      "type": "chrome"
+    },
+    "ok": true
+  },
+  "lookupFor": {
+    "entry": {
+      "version": "150.0.7871.186",
+      "platform": "windows",
+      "url": "https://github.com/adryfish/fingerprint-chromium/releases/download/150.0.7871.186/ungoogled-chromium_150.0.7871.186-1.1_windows_x64.zip",
+      "sha256": "4d549c326e51ebbabf562fd365eb5380d9d4a81200da2c60f075c688d9a77e03",
+      "sizeBytes": 193743241,
+      "dirName": "ungoogled-chromium_150.0.7871.186-1.1_windows_x64",
+      "archiveName": "ungoogled-chromium_150.0.7871.186-1.1_windows_x64.zip",
+      "publishedAt": "2026-08-19",
+      "minMajor": 150,
+      "type": "chrome"
+    },
+    "ok": true
+  },
+  "missing": {
+    "ok": false
+  },
+  "platform": "windows",
+  "windows": [
+    {
+      "version": "150.0.7871.186",
+      "platform": "windows",
+      "url": "https://github.com/adryfish/fingerprint-chromium/releases/download/150.0.7871.186/ungoogled-chromium_150.0.7871.186-1.1_windows_x64.zip",
+      "sha256": "4d549c326e51ebbabf562fd365eb5380d9d4a81200da2c60f075c688d9a77e03",
+      "sizeBytes": 193743241,
+      "dirName": "ungoogled-chromium_150.0.7871.186-1.1_windows_x64",
+      "archiveName": "ungoogled-chromium_150.0.7871.186-1.1_windows_x64.zip",
+      "publishedAt": "2026-08-19",
+      "minMajor": 150,
+      "type": "chrome"
+    }
+  ]
+}

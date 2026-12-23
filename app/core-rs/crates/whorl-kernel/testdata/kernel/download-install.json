@@ -1,0 +1,14 @@
+{
+  "version": "1.2.3.4",
+  "dirName": "kernel-1.2.3.4",
+  "chromePathRel": "chrome.exe",
+  "metaVersion": "1.2.3.4",
+  "metaDirName": "kernel-1.2.3.4",
+  "metaUrlSuffix": "/kernel-1.2.3.4.zip",
+  "integrityOk": true,
+  "integrityVersion": "1.2.3.4",
+  "integrityFiles": 3,
+  "integrityChromeSha256": "75b8851440e91612a08ff2ef7fd7543b555835f3265993768a796bd6f16269f1",
+  "alreadyInstalled": "kernel: 该版本已安装: \u003cTMP\u003e\\root\\kernel-1.2.3.4",
+  "replacedPrefix": "\u003cTMP\u003e\\root\\kernel-1.2.3.4.old-"
+}

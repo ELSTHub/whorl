@@ -1,0 +1,34 @@
+{
+  "body": {
+    "account": "pu",
+    "createdAt": "<ts>",
+    "flag": "",
+    "hasPassword": true,
+    "host": "1.1.1.1",
+    "id": "<id>",
+    "latency": 0,
+    "maskedPassword": "***",
+    "name": "1.1.1.1:8080",
+    "port": 8080,
+    "protocol": "http",
+    "raw": "http://pu:***@1.1.1.1:8080",
+    "remark": "",
+    "renewable": false,
+    "status": "unknown",
+    "updatedAt": "<ts>",
+    "username": "pu",
+    "workspaceId": "default"
+  },
+  "errorCode": "",
+  "headers": {
+    "allow": "",
+    "content-type": "application/json; charset=utf-8",
+    "retry-after": "",
+    "x-whorl-not-implemented": ""
+  },
+  "method": "POST",
+  "path": "/proxies",
+  "scenario": "core",
+  "status": 201,
+  "step": "create_proxy"
+}

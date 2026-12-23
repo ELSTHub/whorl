@@ -1,0 +1,1437 @@
+//! 已就绪子命令的移植：输出、错误和判定均对齐 Go `cmd/whorl`。
+
+use std::fmt::Write as _;
+use std::io::Write as _;
+
+use anyhow::{Result, anyhow};
+use whorl_fpgen::Fingerprint;
+use whorl_kernel::{Mode, Opts};
+use whorl_model::Window;
+
+use crate::app::{
+    boot, boot_with_home, build_script_for_window, first_n, go_float_g, go_string_slice,
+    port_range_for, proxy_of, resolve_window, screen_of, short_sha, trunc_display,
+};
+use crate::cli::{
+    ApikeyArgs, CheckArgs, CreateArgs, ExplainArgs, FingerprintArgs, FpcanvasArgs, InjectArgs,
+    KernelCommand, KernelInstallArgs, ListArgs, MailmockArgs, OpenArgs, VerifyArgs,
+};
+use crate::verify;
+
+const VERIFY_DEBUG_MODE_NOTICE: &str =
+    "调试形态 verify：本次以 --debug-cdp 起临时内核读回，不代表生产零 CDP 窗口的原生状态";
+
+fn annotate_verify_debug_mode(mut payload: serde_json::Value) -> serde_json::Value {
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert(
+            "verifyMode".to_string(),
+            serde_json::Value::String("debug-cdp".to_string()),
+        );
+        obj.insert(
+            "verifyModeNotice".to_string(),
+            serde_json::Value::String(VERIFY_DEBUG_MODE_NOTICE.to_string()),
+        );
+    }
+    payload
+}
+
+/// `apikey`：输出当前 key / 重置 / JSON。`--home` 等价于 WHORL_HOME。
+pub fn cmd_apikey(args: &ApikeyArgs) -> Result<()> {
+    let a = boot_with_home(Some(args.home.as_str()))?;
+    let key = if args.reset {
+        a.st.reset_api_key()?
+    } else {
+        a.st.ensure_api_key()?
+    };
+    if args.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({"value": key}))?
+        );
+    } else {
+        println!("{key}");
+    }
+    Ok(())
+}
+
+/// `list` 的人类可读表格/JSON；与 Go 一致，运行态以 runtime.json 活 PID 为准。
+pub fn cmd_list(args: &ListArgs) -> Result<()> {
+    let a = boot()?;
+    let list = a.st.list_windows();
+    if args.json {
+        let payload = serde_json::json!({"items": list, "total": list.len()});
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+        return Ok(());
+    }
+    if list.is_empty() {
+        println!("（没有任何环境，用 `whorl create --name 测试 --os windows --count 3` 创建）");
+        return Ok(());
+    }
+    println!(
+        "{:<3} {:<24} {:<10} {:<8} {:<6} {:<8} {:<22} {:<9} 状态",
+        "#", "ID", "名称", "系统", "核数", "内存", "时区", "语言"
+    );
+    println!("{:-<120}", "");
+    for w in &list {
+        let running = whorl_launcher::record_of(&a.home, &w.id)
+            .filter(|rec| whorl_launcher::runtime::pid_alive(rec.pid));
+        let status = match running {
+            Some(rec) => format!("{}:{}", whorl_model::status::RUNNING, rec.port),
+            None => whorl_model::status::IDLE.to_string(),
+        };
+        let exp = whorl_fpgen::expected_for(w);
+        println!(
+            "{:<3} {:<24} {:<10} {:<8} {:<6} {:<8} {:<22} {:<9} {}",
+            w.seq,
+            w.id,
+            trunc_display(&w.name, 10),
+            w.os_type,
+            exp.cpu_cores,
+            format!("{}G", exp.device_memory),
+            exp.timezone,
+            exp.locale,
+            status
+        );
+    }
+    println!("\n共 {} 个环境", list.len());
+    Ok(())
+}
+
+/// `create`：批量生成并落盘。`--lang` / `--timezone` 先立 manual 再走 consistency.Align。
+pub fn cmd_create(args: &CreateArgs) -> Result<()> {
+    let a = boot()?;
+    if !matches!(args.os_type.as_str(), "windows" | "macos" | "linux") {
+        return Err(anyhow!("--os 必须是 windows|macos|linux"));
+    }
+    if !(1..=200).contains(&args.count) {
+        return Err(anyhow!("--count 必须在 1..200"));
+    }
+    let count = usize::try_from(args.count).map_err(|_| anyhow!("--count 必须在 1..200"))?;
+    let mut created: Vec<Window> = Vec::with_capacity(count);
+    let mut aligns: Vec<whorl_consistency::AlignResult> = Vec::with_capacity(count);
+    let base = whorl_model::now_millis();
+    for i in 0..count {
+        let mut w = whorl_model::defaults::default_window_fingerprint(&args.os_type);
+        w.name = if count > 1 {
+            format!("{} {}", args.name, i + 1)
+        } else {
+            args.name.clone()
+        };
+        w.remark = args.remark.clone();
+        w.proxy_id = args.proxy.clone();
+        let mut s = args.seed;
+        if s == 0 {
+            s = base + i64::try_from(i).unwrap_or(i64::MAX).saturating_mul(7919);
+        } else if count > 1 {
+            s += i64::try_from(i).unwrap_or(i64::MAX);
+        }
+        let fp = whorl_fpgen::generate(&args.os_type, s);
+        whorl_fpgen::apply(&mut w, &fp);
+        if !args.locale.is_empty() {
+            w.language_view = args.locale.clone();
+            w.language_manual = true;
+        }
+        if !args.timezone.is_empty() {
+            w.timezone = args.timezone.clone();
+            w.timezone_manual = true;
+        }
+        let proxy = proxy_of(&a.st, &w);
+        let align = whorl_consistency::align(&mut w, proxy.as_ref());
+        w.normalize_defaults();
+        if let Err(e) = w.validate() {
+            return Err(anyhow!("第 {} 个环境校验失败: {e}", i + 1));
+        }
+        let saved = a.st.add_window(w)?;
+        created.push(saved);
+        aligns.push(align);
+    }
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&created)?);
+        return Ok(());
+    }
+    println!("已创建 {} 个环境：\n", created.len());
+    for (i, w) in created.iter().enumerate() {
+        let exp = whorl_fpgen::expected_for(w);
+        println!("  #{}  {}", w.seq, w.id);
+        println!(
+            "      名称={} 系统={} 平台={} 核数={} 内存={}G 屏幕={} 时区={} 语言={}",
+            w.name,
+            w.os_type,
+            exp.platform,
+            exp.cpu_cores,
+            exp.device_memory,
+            screen_of(w),
+            exp.timezone,
+            exp.locale
+        );
+        println!(
+            "      种子={} GPU={}",
+            w.seed,
+            trunc_display(&exp.gpu_renderer, 60)
+        );
+        if let Some(al) = aligns.get(i) {
+            if al.applied {
+                println!(
+                    "      时区对齐: 按代理出口改为 {}（原 {}）",
+                    al.new_timezone, al.old_timezone
+                );
+            } else if al.timezone_mismatch {
+                println!(
+                    "      ⚠ 时区不一致: 窗口 {} ≠ 出口 {}（按用户显式值保留，未覆盖）",
+                    w.timezone, al.proxy_timezone
+                );
+            } else if al.proxy_timezone.is_empty() {
+                println!(
+                    "      时区对齐: 代理未检测，保持 {}（检测后会自动对齐）",
+                    w.timezone
+                );
+            }
+        }
+    }
+    println!("\n数据目录: {}", a.home);
+    Ok(())
+}
+
+/// Go `printFingerprint` 的纯输出函数：所有期望值走 ExpectedFor，fp 仅供派生明细。
+///
+/// # Errors
+/// 写入 out 失败时返回。
+pub fn print_fingerprint(
+    out: &mut dyn std::io::Write,
+    w: &Window,
+    fp: &Fingerprint,
+) -> std::io::Result<()> {
+    let exp = whorl_fpgen::expected_for(w);
+    let mut text = String::new();
+    let _ = writeln!(text, "种子          {}", fp.seed);
+    let _ = writeln!(
+        text,
+        "OS / 平台     {} / {}（UA-CH: {} {}）",
+        fp.os_type, exp.platform, exp.ua_platform, fp.platform_version
+    );
+    let _ = writeln!(text, "UA            {}", exp.user_agent);
+    let _ = writeln!(text, "品牌          {} {}", fp.brand, fp.brand_version);
+    let _ = writeln!(
+        text,
+        "CPU / 内存    {} 核 / {} GB（deviceMemory={}）",
+        exp.cpu_cores, fp.memory_gb, exp.device_memory
+    );
+    let _ = writeln!(
+        text,
+        "屏幕          {}x{} @{}（可用区 {}x{}，色深 {}）",
+        exp.screen_width,
+        exp.screen_height,
+        go_float_g(exp.device_pixel_ratio),
+        exp.avail_width,
+        exp.avail_height,
+        fp.color_depth
+    );
+    let _ = writeln!(text, "触控点        {}", exp.max_touch_points);
+    let _ = writeln!(
+        text,
+        "时区 / 语言   {} / {}（{}，offset={}）",
+        exp.timezone,
+        exp.locale,
+        go_string_slice(&exp.languages),
+        exp.tz_offset
+    );
+    if exp.timezone != fp.timezone || exp.locale != fp.locale {
+        let _ = writeln!(
+            text,
+            "              ↳ 期望值来自窗口显式字段；seed 派生值为 {} / {}（未生效，仅作对照）",
+            fp.timezone, fp.locale
+        );
+    }
+    let _ = writeln!(text, "GPU vendor    {}", exp.gpu_vendor);
+    let _ = writeln!(text, "GPU renderer  {}", exp.gpu_renderer);
+    let _ = writeln!(text, "WebGL 镜像    {}", fp.gpu.mirror);
+    let _ = writeln!(
+        text,
+        "注入种子      canvas={} audio={} rects={} cookie={}",
+        fp.canvas_seed, fp.audio_seed, fp.rects_seed, fp.cookie_seed
+    );
+    let _ = writeln!(
+        text,
+        "字体 {} 个     {}…",
+        fp.fonts.len(),
+        first_n(&fp.fonts, 5).join(", ")
+    );
+    let _ = writeln!(
+        text,
+        "语音 {} 个     {}…",
+        fp.speech_voices.len(),
+        first_n(&fp.speech_voices, 3).join(", ")
+    );
+    let _ = writeln!(
+        text,
+        "光照/能力     {}…",
+        first_n(&fp.lighting, 3).join(", ")
+    );
+    let _ = writeln!(
+        text,
+        "窗口          {}x{} @ ({},{}) {}",
+        w.window_width, w.window_height, w.window_x, w.window_y, w.screen_location
+    );
+    let _ = writeln!(text, "WebRTC        {}", w.web_rtc);
+    let problems = whorl_fpgen::validate(fp);
+    if !problems.is_empty() {
+        let _ = writeln!(
+            text,
+            "\n⚠ 该窗口的 seed 派生指纹有 {} 处内部矛盾（不影响期望值，但 regenerate 后会落到窗口上）：",
+            problems.len()
+        );
+        for p in problems {
+            let _ = writeln!(text, "  - {p}");
+        }
+    }
+    out.write_all(text.as_bytes())
+}
+
+fn print_network_route(
+    out: &mut dyn std::io::Write,
+    st: &whorl_model::NetworkState,
+    res: &whorl_net::Resolution,
+    err: Option<&str>,
+    core: &[String],
+) -> std::io::Result<()> {
+    let mut text = String::new();
+    let _ = writeln!(text, "\n=== 网络链路 ===");
+    let _ = writeln!(text, "  mode          {}（store 值 {}）", res.mode, st.mode);
+    if res.proxy_server.is_empty() {
+        let _ = writeln!(text, "  proxyServer   （不设）");
+    } else {
+        let _ = writeln!(text, "  proxyServer   {}", res.proxy_server);
+    }
+    let _ = writeln!(text, "  source        {}", res.source);
+    if res.no_proxy {
+        let _ = writeln!(text, "  noProxy       true（内核会收到 --no-proxy-server）");
+    } else {
+        let _ = writeln!(text, "  noProxy       false");
+    }
+    if !res.relay_host.is_empty() {
+        let _ = writeln!(
+            text,
+            "  relay         {}（{}，id={}）",
+            res.relay_host, res.relay_protocol, st.relay.id
+        );
+    }
+    if res.target.is_empty() {
+        let _ = writeln!(text, "  target        （无：链路末端直连）");
+    } else {
+        let _ = writeln!(text, "  target        {}", res.target);
+    }
+    if !res.env_key.is_empty() {
+        let _ = writeln!(text, "  envKey        {}", res.env_key);
+    }
+    for warn in &res.warnings {
+        let _ = writeln!(text, "  ⚠ {warn}");
+    }
+    if let Some(e) = err {
+        let _ = writeln!(text, "  ⚠ 解析错误: {e}");
+    }
+    let names = [
+        "--proxy-server",
+        "--no-proxy-server",
+        "--dns-over-https-mode",
+        "--test-type",
+        "--host-resolver-rules",
+        "--disable-non-proxied-udp",
+    ];
+    let got: Vec<&String> = core
+        .iter()
+        .filter(|s| {
+            let head = match s.find('=') {
+                Some(i) if i > 0 => &s[..i],
+                _ => s.as_str(),
+            };
+            names.contains(&head)
+        })
+        .collect();
+    if got.is_empty() {
+        let _ = writeln!(text, "  ArgsCore 代理参数  （无）");
+    } else {
+        let _ = writeln!(text, "  ArgsCore 代理参数");
+        for s in got {
+            let _ = writeln!(text, "    {s}");
+        }
+    }
+    out.write_all(text.as_bytes())
+}
+
+fn network_json(res: &whorl_net::Resolution, err: Option<&str>) -> serde_json::Value {
+    let mut raw = res.effective();
+    if let Some(e) = err {
+        raw.insert(
+            "error".to_string(),
+            serde_json::Value::String(e.to_string()),
+        );
+    }
+    // whorl-net 的 map 按语义顺序插入；Go map 编码按 key 排序，这里归一成字典序。
+    let mut m = serde_json::Map::new();
+    let mut keys: Vec<String> = raw.keys().cloned().collect();
+    keys.sort();
+    for k in keys {
+        if let Some(v) = raw.remove(&k) {
+            m.insert(k, v);
+        }
+    }
+    serde_json::Value::Object(m)
+}
+
+/// `fingerprint`：真实调用 fpgen / kernel / netroute，打印 JSON 或分节文本。
+pub async fn cmd_fingerprint(args: &FingerprintArgs) -> Result<()> {
+    let a = boot()?;
+    let w = resolve_window(&a.st, args.query.first().map(String::as_str).unwrap_or(""))?;
+    let fp = whorl_fpgen::from_window(&w);
+    let px = proxy_of(&a.st, &w);
+    let st = a.st.network_state();
+    let reg = whorl_net::default_registry();
+    let (res, net_err) = match reg.ensure(st.clone(), px.as_ref(), None).await {
+        Ok(r) => (r, None),
+        Err((r, e)) => (r, Some(e.to_string())),
+    };
+    let route = res.kernel_route();
+    let (start_port, _) = port_range_for(a.st.settings().start_port);
+    let opts = Opts {
+        user_data_dir: std::path::Path::new(&a.home)
+            .join(whorl_launcher::DIR_PROFILES)
+            .join(&w.id),
+        port: start_port,
+        headless: true,
+        route: Some(route),
+        ..Opts::default()
+    };
+    let core = whorl_kernel::args(&w, px.as_ref(), Mode::Core, &opts);
+    let compat = whorl_kernel::args(&w, px.as_ref(), Mode::Compat, &opts);
+    let mut no_route_opts = opts.clone();
+    no_route_opts.route = None;
+    let core_no_proxy = whorl_kernel::args(&w, None, Mode::Core, &no_route_opts);
+    let env = whorl_kernel::env(&w, &opts);
+    let result = if args.json {
+        let mut payload = serde_json::Map::new();
+        payload.insert("argsCompat".to_string(), serde_json::to_value(&compat)?);
+        payload.insert("argsCore".to_string(), serde_json::to_value(&core)?);
+        payload.insert(
+            "argsNoProxy".to_string(),
+            serde_json::to_value(&core_no_proxy)?,
+        );
+        payload.insert("env".to_string(), serde_json::to_value(&env)?);
+        payload.insert(
+            "expected".to_string(),
+            serde_json::to_value(whorl_fpgen::expected_for(&w))?,
+        );
+        payload.insert("fingerprint".to_string(), serde_json::to_value(&fp)?);
+        payload.insert(
+            "network".to_string(),
+            network_json(&res, net_err.as_deref()),
+        );
+        payload.insert("problems".to_string(), {
+            let problems = whorl_fpgen::validate(&fp);
+            if problems.is_empty() {
+                // Go fpgen.Validate 无矛盾时返回 nil slice，encoding/json 编成 null。
+                serde_json::Value::Null
+            } else {
+                serde_json::to_value(&problems)?
+            }
+        });
+        payload.insert(
+            "proxy".to_string(),
+            serde_json::to_value(px.as_ref()).unwrap_or(serde_json::Value::Null),
+        );
+        payload.insert("window".to_string(), serde_json::to_value(&w)?);
+        let payload = serde_json::Value::Object(payload);
+        let text = serde_json::to_string_pretty(&payload)?;
+        println!("{text}");
+        Ok(())
+    } else {
+        let stdout = std::io::stdout();
+        let mut out = stdout.lock();
+        let mut text: Vec<u8> =
+            format!("=== 环境 {}（#{} {}）===\n\n", w.id, w.seq, w.name).into_bytes();
+        print_fingerprint(&mut text, &w, &fp)?;
+        text.push(b'\n');
+        // 后续各节继续写入同一内存缓冲，最后一次性输出。
+        let _ = writeln!(
+            text,
+            "=== ArgsCore（{} 条，只含实测生效的 flag）===",
+            core.len()
+        );
+        for s in &core {
+            let _ = writeln!(text, "  {s}");
+        }
+        let _ = write!(
+            text,
+            "\n=== ArgsCore（无代理，{} 条）===\n",
+            core_no_proxy.len()
+        );
+        for s in &core_no_proxy {
+            let _ = writeln!(text, "  {s}");
+        }
+        let _ = write!(
+            text,
+            "\n=== ArgsCompat（{} 条，原产品 buildOptions 原样输出）===\n",
+            compat.len()
+        );
+        for s in &compat {
+            let _ = writeln!(text, "  {s}");
+        }
+        let _ = writeln!(text, "\n=== 参数说明（core 模式，标注是否实测生效）===");
+        for arg in whorl_kernel::explain(&core) {
+            let mark = if arg.live {
+                "✓ 生效"
+            } else {
+                "✗ 不生效/compat"
+            };
+            // Go kernel.Arg.String() 的形态是 `name=value`（无 `--`），与 Display 不同。
+            let label = if arg.value.is_empty() {
+                arg.name.clone()
+            } else {
+                format!("{}={}", arg.name, arg.value)
+            };
+            let _ = writeln!(text, "  {:<42} {}  {}", label, mark, arg.note);
+        }
+        let _ = writeln!(text, "\n=== 环境变量 ===");
+        for e in &env {
+            let _ = writeln!(text, "  {e}");
+        }
+        out.write_all(&text)?;
+        print_network_route(&mut out, &st, &res, net_err.as_deref(), &core)?;
+        Ok(())
+    };
+    reg.close_all().await;
+    result
+}
+
+/// `inject`：脚本走 stdout，摘要走 stderr，`--preview` 只打摘要。
+pub fn cmd_inject(args: &InjectArgs) -> Result<()> {
+    let a = boot()?;
+    let w = resolve_window(&a.st, args.query.first().map(String::as_str).unwrap_or(""))?;
+    let fp = whorl_fpgen::from_window(&w);
+    let preview = whorl_inject::preview(&w, &fp);
+    if args.preview {
+        print!("{preview}");
+        return Ok(());
+    }
+    eprint!("{preview}");
+    println!("{}", whorl_inject::script_for(&w, &fp, ""));
+    Ok(())
+}
+
+/// `explain`：kernel.ExplainAll 按 Name 排序，`--live` 只留生效项。
+pub fn cmd_explain(args: &ExplainArgs) -> Result<()> {
+    let mut all = whorl_kernel::explain_all();
+    all.sort_by(|a, b| a.name.cmp(&b.name));
+    println!("{:<38} {:<12} 说明", "flag", "状态");
+    println!("{:-<120}", "");
+    let mut n = 0usize;
+    for a in &all {
+        if args.live && !a.live {
+            continue;
+        }
+        let mark = if a.live {
+            "✓ 生效"
+        } else {
+            "✗ compat-only"
+        };
+        println!("{:<38} {:<12} {}", format!("--{}", a.name), mark, a.note);
+        n += 1;
+    }
+    println!("\n共 {n} 条");
+    Ok(())
+}
+
+/// Go `kernelVersion`：执行内核 `--version`，空输出视为失败。
+pub fn kernel_version(path: &str) -> Result<String, String> {
+    whorl_kernel::query_version(path)
+}
+
+/// `check`：内核 / 数据目录 / 依赖 / CDP。CDP 永远尝试本地 /json/version。
+pub async fn cmd_check(_args: &CheckArgs) -> Result<()> {
+    let a = boot()?;
+    let mut fail = 0i64;
+    let ok = |label: &str, detail: &str| println!("  [ OK ] {:<22} {}", label, detail);
+    let bad = |label: &str, detail: &str, fail: &mut i64| {
+        *fail += 1;
+        println!("  [FAIL] {:<22} {}", label, detail);
+    };
+    let warn = |label: &str, detail: &str| println!("  [WARN] {:<22} {}", label, detail);
+    println!("whorl {} 自检\n", crate::cli::VERSION);
+    println!("内核:");
+    let kp = std::path::Path::new(&a.kernel);
+    if a.kernel.is_empty() {
+        bad("kernel 路径", "未找到内核", &mut fail);
+        eprintln!(
+            "{}",
+            whorl_launcher::kernelpath::kernel_search_help_with_home(&a.home)
+        );
+    } else if std::fs::metadata(kp).map(|m| !m.is_file()).unwrap_or(true) {
+        bad(
+            "kernel 路径",
+            &format!("{} 不存在或不是文件", a.kernel),
+            &mut fail,
+        );
+        eprintln!(
+            "{}",
+            whorl_launcher::kernelpath::kernel_search_help_with_home(&a.home)
+        );
+    } else {
+        match kernel_version(&a.kernel) {
+            Ok(ver) => ok("kernel --version", &ver),
+            Err(e) => bad("kernel --version", &e, &mut fail),
+        }
+        ok("kernel 路径", &a.kernel);
+        if let Ok(st) = std::fs::metadata(kp) {
+            ok(
+                "kernel 大小",
+                &format!("{:.0} MB", st.len() as f64 / 1024.0 / 1024.0),
+            );
+        }
+    }
+    println!("\n数据目录:");
+    ok("home", &a.home);
+    for sub in ["", whorl_launcher::DIR_PROFILES, whorl_launcher::DIR_LOGS] {
+        let p = if sub.is_empty() {
+            std::path::PathBuf::from(&a.home)
+        } else {
+            std::path::Path::new(&a.home).join(sub)
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+            let mut b = std::fs::DirBuilder::new();
+            b.recursive(true).mode(0o700);
+            match b.create(&p) {
+                Ok(()) => ok(
+                    &format!("可写 {}", crate::app::or_dot(sub)),
+                    &p.to_string_lossy(),
+                ),
+                Err(e) => bad(&format!("目录 {}", p.display()), &e.to_string(), &mut fail),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            match std::fs::create_dir_all(&p) {
+                Ok(()) => ok(
+                    &format!("可写 {}", crate::app::or_dot(sub)),
+                    &p.to_string_lossy(),
+                ),
+                Err(e) => bad(&format!("目录 {}", p.display()), &e.to_string(), &mut fail),
+            }
+        }
+    }
+    for f in [
+        whorl_store::FILE_STORE,
+        whorl_store::FILE_KEY,
+        whorl_store::FILE_PREVIOUS,
+    ] {
+        let p = std::path::Path::new(&a.home).join(f);
+        if let Ok(st) = std::fs::metadata(&p) {
+            let t = st
+                .modified()
+                .map(|m| {
+                    chrono::DateTime::<chrono::Local>::from(m)
+                        .format("%H:%M:%S")
+                        .to_string()
+                })
+                .unwrap_or_default();
+            ok(f, &format!("{} bytes, mtime {}", st.len(), t));
+        } else {
+            warn(f, "尚未生成（首次写入后才会有）");
+        }
+    }
+    let data = a.st.data();
+    ok(
+        "store 内容",
+        &format!(
+            "windows={} proxies={} groups={} seq={}",
+            data.windows.len(),
+            data.proxies.len(),
+            data.groups.len(),
+            data.seq
+        ),
+    );
+    println!("\n依赖:");
+    match crate::app::look_path("node") {
+        Some(p) => ok("node", &p.to_string_lossy()),
+        None => warn("node", "未找到（inject 脚本语法检查需要它）"),
+    }
+    #[cfg(windows)]
+    ok(
+        "有头模式",
+        "可直接使用（Windows 原生窗口，无需 DISPLAY / xvfb-run）",
+    );
+    #[cfg(not(windows))]
+    {
+        if let Some(p) = crate::app::look_path("xvfb-run") {
+            ok("xvfb-run", &p.to_string_lossy());
+        } else {
+            warn("xvfb-run", "未找到（headful 验证需要它）");
+        }
+        if let Ok(d) = std::env::var("DISPLAY") {
+            if !d.is_empty() {
+                ok("DISPLAY", &d);
+            } else {
+                ok("DISPLAY", "未设置 → 默认走 headless");
+            }
+        } else {
+            ok("DISPLAY", "未设置 → 默认走 headless");
+        }
+    }
+    let n = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(0);
+    if n > 0 {
+        ok("CPU", &format!("{n} 核"));
+    }
+    println!("\nCDP / 运行态:");
+    let recs = whorl_launcher::runtime::list_runtime(&a.home);
+    if recs.is_empty() {
+        ok("runtime.json", "无运行中实例");
+    } else {
+        for r in &recs {
+            let alive = if r.pid <= 0 {
+                false
+            } else {
+                u32::try_from(r.pid).is_ok_and(whorl_proc::is_alive)
+            };
+            if !alive {
+                warn(
+                    "残留记录",
+                    &format!(
+                        "{} pid={} 已死（whorl close --all 可清理）",
+                        r.window_id, r.pid
+                    ),
+                );
+                continue;
+            }
+            let label = format!("{} CDP:{}", r.window_id, r.port);
+            match version_at_port(r.port).await {
+                Ok(vi) => ok(&label, &vi.browser),
+                Err(e) => warn(&label, &e.to_string()),
+            }
+        }
+    }
+    println!("\n结果: {fail} 项失败");
+    if fail > 0 {
+        return Err(anyhow!("{fail} 项自检失败"));
+    }
+    Ok(())
+}
+
+/// Go `launcher.Version(ctx, port)`：GET /json/version，超时 3s，读最多 8192 byte。
+pub async fn version_at_port(port: i64) -> Result<whorl_cdp::VersionInfo> {
+    let port = u16::try_from(port).map_err(|_| anyhow!("端口不合法: {port}"))?;
+    whorl_cdp::http_json_version(port)
+        .await
+        .map_err(|e| anyhow!(e.to_string()))
+}
+
+/// `mailmock`（Go `cmd/mailmock/main.go`）：起一个本地 mock IMAP，手验邮件链路。
+///
+/// 返回进程退出码：监听失败按 Go 原文写 stderr 并给 1，Ctrl-C 正常收尾给 0。
+pub async fn cmd_mailmock(args: &MailmockArgs) -> Result<i32> {
+    let now = chrono::Local::now();
+    let cap = usize::try_from(args.count).unwrap_or(0);
+    let mut msgs: Vec<whorl_mail::Message> = Vec::with_capacity(cap);
+    for i in 0..args.count {
+        let code = format!("{:06}", 400000 + i);
+        // Go：now.Add(time.Duration(i-*count) * time.Minute).Format(time.RFC1123Z)
+        let date = (now + chrono::Duration::minutes(i - args.count))
+            .format("%a, %d %b %Y %H:%M:%S %z")
+            .to_string();
+        msgs.push(whorl_mail::Message {
+            seq: i + 1,
+            subject: format!("【Demo】第 {} 封验证码", i + 1),
+            from: "noreply@demo.local".to_string(),
+            to: args.user.clone(),
+            date,
+            body: format!(
+                "您的验证码是 {code}，10 分钟内有效。\n这是一封 mock 邮件（不是真实收信）。"
+            ),
+            ..whorl_mail::Message::default()
+        });
+    }
+    let srv =
+        match whorl_mail::MockServer::on_port("127.0.0.1", args.port, &args.user, &args.pass, msgs)
+            .await
+        {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("起 mock IMAP 失败: {e}");
+                return Ok(1);
+            }
+        };
+    println!("mock IMAP 已就绪 127.0.0.1:{}", srv.port());
+    println!(
+        "  用户 {} / 密码 {}（不是真实服务器）",
+        args.user, args.pass
+    );
+    println!(
+        "  预置 {} 封，第一封验证码 {:06}",
+        srv.messages().len(),
+        400000
+    );
+    println!("  Ctrl-C 退出");
+    let _ = tokio::signal::ctrl_c().await;
+    srv.close().await;
+    Ok(0)
+}
+
+/// Go `cmd/fpcanvas/main.go` 的 `const expr`：逐字照抄，别改（跨环境对比靠它）。
+const FPCANVAS_EXPR: &str = r#"(function(){
+  var c=document.createElement('canvas');c.width=280;c.height=60;
+  var x=c.getContext('2d');
+  x.textBaseline='alphabetic';x.font='16px "Arial"';
+  x.fillStyle='#123456';x.fillText('Whorl canvas test 0123456789', 4, 30);
+  x.strokeStyle='rgba(20,90,200,0.8)';x.strokeText('stroke-sample', 8, 52);
+  var d=x.getImageData(0,0,280,60).data;
+  var h=0;for(var i=0;i<d.length;i+=4){h=(h*31+d[i]+d[i+1]*7+d[i+2]*13)|0}
+  return h;
+})()"#;
+
+/// `fpcanvas`（Go `cmd/fpcanvas/main.go`）：在某个已运行环境的第一页上算文字 canvas 哈希。
+///
+/// 退出码对齐 Go：缺 `-port` → 2；任何一步失败 → 1（stderr 文案逐字）；成功 → 0。
+pub async fn cmd_fpcanvas(args: &FpcanvasArgs) -> Result<i32> {
+    let port = args.port;
+    if port <= 0 {
+        eprintln!("需要 -port");
+        return Ok(2);
+    }
+    // Go：`context.WithTimeout(context.Background(), 40*time.Second)` 罩住整条链路。
+    let work = async {
+        let vi = version_at_port(port)
+            .await
+            .map_err(|e| format!("读 CDP 版本失败: {e}"))?;
+        let c = whorl_cdp::Client::connect(&vi.web_socket_debugger_url)
+            .await
+            .map_err(|e| format!("连 CDP 失败: {e}"))?;
+        let page = c
+            .first_page()
+            .await
+            .map_err(|e| format!("取页面失败: {e}"))?;
+        let sid = c
+            .attach(&page.target_id)
+            .await
+            .map_err(|e| format!("attach 失败: {e}"))?;
+        let raw = c
+            .eval(&sid, FPCANVAS_EXPR)
+            .await
+            .map_err(|e| format!("eval 失败: {e}"))?;
+        c.close();
+        // Go：`var n int64; _ = json.Unmarshal(raw, &n)` —— 解不出就留 0。
+        Ok::<i64, String>(raw.as_i64().unwrap_or(0))
+    };
+    match tokio::time::timeout(std::time::Duration::from_secs(40), work).await {
+        Ok(Ok(n)) => {
+            println!("port={port} textCanvasHash={n}");
+            Ok(0)
+        }
+        Ok(Err(msg)) => {
+            eprintln!("{msg}");
+            Ok(1)
+        }
+        Err(_) => {
+            eprintln!("fpcanvas 超时（40 秒）");
+            Ok(1)
+        }
+    }
+}
+
+/// `kernel path|list|install`。
+pub async fn cmd_kernel(command: &KernelCommand) -> Result<()> {
+    match command {
+        KernelCommand::Path(_) => {
+            let p = whorl_launcher::kernelpath::resolve_kernel();
+            if p.as_os_str().is_empty() {
+                eprint!("{}", whorl_launcher::kernelpath::kernel_search_help());
+                std::process::exit(1);
+            }
+            println!("{}", p.to_string_lossy());
+            Ok(())
+        }
+        KernelCommand::List(_) => {
+            let entries = whorl_kernel::entries();
+            println!("{:<16} {:<10} {:<46} 校验", "版本", "大小", "目录名");
+            for e in &entries {
+                println!(
+                    "{:<16} {:<10} {:<46} {}",
+                    e.version,
+                    format!("{:.1} MB", e.size_bytes as f64 / 1024.0 / 1024.0),
+                    e.dir_name,
+                    short_sha(&e.sha256)
+                );
+            }
+            if let Some(first) = entries.first() {
+                println!("\n安装：whorl kernel install {}", first.version);
+            }
+            Ok(())
+        }
+        KernelCommand::Install(args) => cmd_kernel_install(args).await,
+    }
+}
+
+async fn cmd_kernel_install(args: &KernelInstallArgs) -> Result<()> {
+    let ver = match args.version.first() {
+        Some(v) if !v.is_empty() => v.clone(),
+        _ => {
+            let entries = whorl_kernel::entries();
+            let Some(first) = entries.first() else {
+                return Err(anyhow!("内置清单为空，无法确定要装的版本"));
+            };
+            first.version.clone()
+        }
+    };
+    let root = if args.root.is_empty() {
+        std::path::Path::new(&whorl_launcher::kernelpath::default_home())
+            .join("kernel")
+            .to_string_lossy()
+            .into_owned()
+    } else {
+        args.root.clone()
+    };
+    println!("安装内核 {ver} → {root}");
+    let start_time = std::time::Instant::now();
+    // Go：signal.NotifyContext(os.Interrupt, SIGTERM)；Ctrl-C 时置 Cancel，安装流程在每个阶段前检查并清理半截目录。
+    let cancel = std::sync::Arc::new(whorl_kernel::Cancel::new());
+    let cancel_sig = cancel.clone();
+    let _sig_task = tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            cancel_sig.cancel();
+        }
+    });
+    let on_stage: whorl_kernel::StageFn = std::sync::Arc::new(|stage: &str| {
+        let names = [
+            ("downloading", "下载中"),
+            ("verifying", "校验 sha256"),
+            ("extracting", "解压中"),
+            ("finalizing", "落盘"),
+        ];
+        match names.iter().find(|(k, _)| *k == stage) {
+            Some((_, label)) => println!("  [{label}] {stage}"),
+            None => println!("  [{stage}]"),
+        }
+    });
+    let last_pct = std::sync::atomic::AtomicI64::new(0);
+    let on_progress: whorl_kernel::ProgressFn =
+        std::sync::Arc::new(move |done: i64, total: i64| {
+            if total <= 0 {
+                return;
+            }
+            let pct = done * 100 / total;
+            let last = last_pct.load(std::sync::atomic::Ordering::Relaxed);
+            if pct >= last + 10 || done == total {
+                last_pct.store(pct, std::sync::atomic::Ordering::Relaxed);
+                println!(
+                    "    {pct:3}%  {:.1} MB / {:.1} MB",
+                    done as f64 / 1024.0 / 1024.0,
+                    total as f64 / 1024.0 / 1024.0
+                );
+            }
+        });
+    let mut opts = whorl_kernel::InstallOptions::new(ver.clone(), root.clone());
+    opts.force = args.force;
+    opts.on_stage = Some(on_stage);
+    opts.on_progress = Some(on_progress);
+    opts.cancel = Some(cancel);
+    let opts_for_task = opts;
+    // install 是阻塞的（reqwest::blocking + 同步解压），放到 blocking 线程里，避免堵住 tokio 运行时（Ctrl-C 任务要能跑）。
+    let res = tokio::task::spawn_blocking(move || whorl_kernel::install(&opts_for_task))
+        .await
+        .map_err(|e| anyhow!("安装任务异常退出: {e}"))?;
+    let res = match res {
+        Ok(r) => r,
+        Err(whorl_kernel::KernelError::AlreadyInstalled(target)) => {
+            return Err(anyhow!(
+                "{}: {target}\n（要覆盖加 --force；正在被窗口使用的内核不要原地覆盖）",
+                whorl_kernel::KernelError::AlreadyInstalled(target.clone())
+            ));
+        }
+        Err(e) => return Err(anyhow!("{e}")),
+    };
+    println!(
+        "\n完成：{}\n  chrome  {}\n  sha256  {}\n  耗时    {}",
+        res.dir,
+        res.chrome_path,
+        crate::app::short_sha(&res.sha256),
+        crate::app::go_duration_ms(start_time.elapsed())
+    );
+    println!("\n下一个进程启动时会自动用上（<home>/kernel 是 ResolveKernel 的第 3 优先级）。");
+    Ok(())
+}
+
+/// `open`：真实接 whorl_launcher::Manager::open（核心/兼容模式、超时、端口段、路由、代理出口 IP）。
+pub async fn cmd_open(args: &OpenArgs) -> Result<()> {
+    let a = boot()?;
+    let w = resolve_window(&a.st, args.query.first().map(String::as_str).unwrap_or(""))?;
+    let mode = if args.compat {
+        Mode::Compat
+    } else {
+        Mode::Core
+    };
+    let px = proxy_of(&a.st, &w);
+    let st_net = a.st.network_state();
+    let reg = whorl_net::default_registry();
+    let (res, net_err) = match reg.ensure(st_net, px.as_ref(), None).await {
+        Ok(r) => (r, None),
+        Err((r, e)) => (r, Some(e)),
+    };
+    if let Some(e) = &net_err {
+        println!("警告（网络链路）: {e}");
+    }
+    let (start, end) = port_range_for(a.st.settings().start_port);
+    let mut opts = whorl_launcher::OpenOptions::default()
+        .with_mode(mode)
+        .with_headless(!args.headful)
+        .with_ready_timeout(args.timeout.as_std().unwrap_or(std::time::Duration::ZERO))
+        .with_port_range(start, end);
+    // detach：内核不挂 Job，CLI 退出后继续存活（注入由扩展维持）。
+    opts = opts.with_detach(args.detach);
+    opts = opts.with_debug_cdp(args.debug_cdp);
+    opts.route = Some(res.kernel_route());
+    if !args.display.is_empty() && !cfg!(windows) {
+        opts = opts.with_display(args.display.clone());
+    }
+    if let Some(p) = px.as_ref() {
+        opts.proxy_exit_ip = p.exit_ip.clone();
+    }
+    println!("启动中…  窗口={} 系统={} 种子={}", w.id, w.os_type, w.seed);
+    let start_time = std::time::Instant::now();
+    let mgr = crate::app::manager(&a);
+    let sess = mgr
+        .open(&w, px.as_ref(), opts)
+        .await
+        .map_err(|e| anyhow!("{e}"))?;
+    let elapsed = start_time.elapsed();
+    let _ = a.st.patch_window(&w.id, |x| {
+        x.status = whorl_model::status::RUNNING.to_string();
+        x.last_open_at = whorl_model::now_millis();
+    });
+    println!("已启动  耗时={}", crate::app::go_duration_ms(elapsed));
+    println!("  pid={}  CDP 端口={}", sess.pid, sess.port);
+    println!("  版本={}", sess.version);
+    println!("  数据目录={}", sess.user_data_dir);
+    println!("  日志={}", sess.log_path);
+    println!("  CDP: http://127.0.0.1:{}/json/version", sess.port);
+    for warn in &sess.warnings {
+        println!("  警告: {warn}");
+    }
+
+    // --detach：起进程后立即返回，内核留在后台。
+    //
+    // 注入的主机制是扩展（document_start，渲染器自己跑），**不依赖 CDP 连接**，
+    // 所以本进程退出后注入依然有效 —— detach 是完全可用的。
+    //
+    // 只有一种情况需要警告：扩展没装成（内核禁扩展 / 脚本写盘失败），此时只剩
+    // CDP 兜底，而 CDP 连接会随本进程消失。那种情况必须把话说死，不能静默降级。
+    if args.detach {
+        if sess.ext_active() {
+            println!("\n后台运行中（扩展注入已生效，本进程退出后继续有效）。");
+            println!(
+                "  pid={}  端口={}  注入=扩展(document_start)",
+                sess.pid, sess.port
+            );
+            println!("  关闭: whorl close {}", w.id);
+            return Ok(());
+        }
+        eprintln!(
+            "\n⚠ detach 模式且扩展注入未生效：本进程退出后注入链会断。\n  \
+             后续导航 / 新弹窗会读到真实指纹（已打开的页面脚本副本还在，但那不覆盖新 document）。\n  \
+             请检查内核是否支持 --load-extension，或改用 `whorl serve` + POST /windows/{}/open。",
+            w.id
+        );
+        println!("\n关闭: whorl close {}", w.id);
+        return Ok(());
+    }
+
+    run_foreground(&mgr, &w, &sess).await
+}
+
+/// Go `runForeground`：等内核退出（mgr.wait 清理 runtime）或 Ctrl-C（mgr.close）。
+async fn run_foreground(
+    mgr: &whorl_launcher::Manager,
+    w: &Window,
+    sess: &whorl_launcher::Session,
+) -> Result<()> {
+    println!("\n前台运行中（注入连接已保持）。退出：Ctrl-C 或关掉浏览器窗口");
+    tokio::select! {
+        _ = sess.wait_exit() => {
+            mgr.wait(sess).await;
+            println!("内核进程已退出。");
+            Ok(())
+        }
+        _ = tokio::signal::ctrl_c() => {
+            println!("\n收到信号，正在关闭…");
+            let result = mgr.close(&w.id).await;
+            if let Err(e) = result {
+                return Err(anyhow!("关闭失败: {e}"));
+            }
+            println!("已关闭。");
+            Ok(())
+        }
+    }
+}
+
+/// `close`：真实走 Manager::close，并同步 PatchWindow status=idle（与 Go 一样即便关闭出错也回落 idle）。
+pub async fn cmd_close(all: bool, query: &str) -> Result<()> {
+    let a = boot()?;
+    let mgr = crate::app::manager(&a);
+    if all {
+        let recs = whorl_launcher::runtime::list_runtime(&a.home);
+        if recs.is_empty() {
+            println!("没有运行中的实例");
+            return Ok(());
+        }
+        for r in &recs {
+            let start = std::time::Instant::now();
+            if let Err(e) = mgr.close(&r.window_id).await {
+                println!("  {}: {e}", r.window_id);
+                continue;
+            }
+            let _ = a.st.patch_window(&r.window_id, |x| {
+                x.status = whorl_model::status::IDLE.to_string();
+            });
+            println!(
+                "  已关闭 {} (pid {})，耗时 {}",
+                r.window_id,
+                r.pid,
+                crate::app::go_duration_ms(start.elapsed())
+            );
+        }
+        return Ok(());
+    }
+    let w = resolve_window(&a.st, query)?;
+    let start = std::time::Instant::now();
+    let result = mgr.close(&w.id).await;
+    let _ = a.st.patch_window(&w.id, |x| {
+        x.status = whorl_model::status::IDLE.to_string();
+    });
+    if let Err(e) = result {
+        return Err(anyhow!("{e}"));
+    }
+    println!(
+        "已关闭 {}，耗时 {}",
+        w.id,
+        crate::app::go_duration_ms(start.elapsed())
+    );
+    Ok(())
+}
+
+/// `verify`：真实走 launcher 的 adopt_or_open / verify_session / compare_with_proxy /
+/// close_owned；文本与 JSON 两种输出共用同一硬指标退出判据。
+pub async fn cmd_verify(args: &VerifyArgs) -> Result<i32> {
+    let a = boot()?;
+    let w = resolve_window(&a.st, args.query.first().map(String::as_str).unwrap_or(""))?;
+    let fp = whorl_fpgen::from_window(&w);
+    let px = proxy_of(&a.st, &w);
+    let progress = |line: &str| {
+        if args.json {
+            eprint!("{line}");
+        } else {
+            print!("{line}");
+        }
+    };
+    progress(&format!(
+        "验证环境 {}（#{} {}）种子={}\n",
+        w.id, w.seq, w.name, w.seed
+    ));
+    progress(&format!("（{VERIFY_DEBUG_MODE_NOTICE}）\n"));
+    let script = build_script_for_window(&w, px.as_ref());
+    let (start, end) = port_range_for(a.st.settings().start_port);
+    let timeout_ns = args.timeout.nanos();
+    let timeout = if timeout_ns <= 0 {
+        std::time::Duration::ZERO
+    } else {
+        std::time::Duration::from_nanos(timeout_ns as u64)
+    };
+    // verify 靠 CDP 读回，是显式验收入口，必须带调试端口。
+    let opts = whorl_launcher::OpenOptions::default()
+        .with_headless(true)
+        .with_debug_cdp(true)
+        .with_ready_timeout(timeout)
+        .with_port_range(start, end);
+    let mgr = crate::app::manager(&a);
+    let open_start = std::time::Instant::now();
+    let open_future = mgr.adopt_or_open(&w, px.as_ref(), &script, opts);
+    let (sess, own, open_warn) = tokio::time::timeout(timeout, open_future)
+        .await
+        .map_err(|_| anyhow!("启动超时（{}）", crate::app::go_duration_ms(timeout)))?
+        .map_err(|e| anyhow!("{e}"))?;
+    let open_ms = open_start.elapsed().as_millis() as i64;
+    if let Some(warn) = &open_warn {
+        progress(&format!("警告（注入）: {warn}\n"));
+    }
+    let mode = if own.owned {
+        "新建"
+    } else {
+        "复用已开实例"
+    };
+    let _ = (fp.timezone.as_str(), fp.locale.as_str());
+    progress(&format!(
+        "启动完成 {} {}ms  pid={}  CDP 端口={}  版本={}\n\n",
+        mode, open_ms, sess.pid, sess.port, sess.version
+    ));
+
+    // 收尾（与 Go defer 同语义）：本进程新建且非 --keep → CloseOwned；否则保留并提示。
+    let verify_result: Result<(Vec<whorl_launcher::verify::Row>, whorl_launcher::Actual)> =
+        tokio::time::timeout(timeout, async {
+            let actual = whorl_launcher::verify_session(&sess)
+                .await
+                .map_err(|e| anyhow!("读回失败: {e}"))?;
+            let proxy_tz = px.as_ref().map(|p| p.timezone.clone()).unwrap_or_default();
+            let rows = whorl_launcher::compare_with_proxy(&w, &fp, &actual, &proxy_tz);
+            Ok((rows, actual))
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(anyhow!(
+                "读回超时（{}）",
+                crate::app::go_duration_ms(timeout)
+            ))
+        });
+    let cleanup_line = if own.owned && !args.keep {
+        let close_start = std::time::Instant::now();
+        let _ = mgr.close_owned(&w.id, own).await;
+        format!("\n已关闭实例（{}ms）\n", close_start.elapsed().as_millis())
+    } else if own.owned {
+        format!(
+            "\n保留实例：CDP http://127.0.0.1:{}/json/version\n",
+            sess.port
+        )
+    } else {
+        "\n复用会话，未关闭（环境本来就在运行；runtime.json 记录未动）\n".to_string()
+    };
+    let (rows, actual) = match verify_result {
+        Ok(v) => v,
+        Err(e) => {
+            progress(&cleanup_line);
+            return Err(e);
+        }
+    };
+    let (hard_pass, total) = whorl_launcher::count_hard(&rows);
+    let fail_n = total.saturating_sub(hard_pass);
+    let sum = whorl_launcher::summarize(&rows);
+    let screen_warns = verify::verify_screen_warnings(&w, &fp);
+    if args.json {
+        let payload = verify::verify_json_payload(
+            &w.id,
+            i64::from(sess.pid),
+            i64::from(sess.port),
+            open_ms,
+            &rows,
+            fail_n,
+            total,
+            &sum,
+            &screen_warns,
+            &actual,
+        );
+        let payload = annotate_verify_debug_mode(payload);
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+        verify::verify_soft_hint(&mut std::io::stderr(), fail_n, &sum)?;
+        progress(&cleanup_line);
+        return match verify::verify_exit_error(fail_n) {
+            Ok(()) => Ok(0),
+            Err(e) => Err(anyhow!("{e}")),
+        };
+    }
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    verify::print_verify_rows(&mut out, &rows)?;
+    if !screen_warns.is_empty() {
+        verify::print_screen_warnings(&mut out, &screen_warns)?;
+    }
+    writeln!(
+        out,
+        "\n硬指标（platform/UA/核数/内存/语言/时区）：{}/{} 通过（表 {} 行，fail {}，信息行 {}）",
+        sum.hard_pass, sum.hard_total, sum.rows_total, sum.fail, sum.info
+    )?;
+    drop(out);
+    verify::verify_soft_hint(&mut std::io::stderr(), fail_n, &sum)?;
+    print!("{cleanup_line}");
+    match verify::verify_exit_error(fail_n) {
+        Ok(()) => Ok(0),
+        Err(e) => Err(anyhow!("{e}")),
+    }
+}
+
+#[cfg(feature = "server-runtime")]
+/// `serve`：基础 HTTP API 真启动 + 死实例清理 + 存活窗口后台接管 + Ctrl-C 关闭全部。
+pub async fn cmd_serve(args: &crate::cli::ServeArgs) -> Result<()> {
+    let a = boot_with_home(Some(args.home.as_str()))?;
+    let addr = if args.addr == "127.0.0.1:52800" && args.port > 0 {
+        format!("127.0.0.1:{}", args.port)
+    } else {
+        args.addr.clone()
+    };
+    if !args.ui.is_empty() && !std::path::Path::new(&args.ui).is_dir() {
+        return Err(anyhow!("--ui 目录不可用: {}", args.ui));
+    }
+    let key = a.st.ensure_api_key()?;
+    // 启动前清掉上次残留的死实例记录（与 Go serve 一致：仅当 pid 不存活时 Close）。
+    let mgr = crate::app::manager(&a);
+    for r in whorl_launcher::runtime::list_runtime(&a.home) {
+        if !whorl_launcher::runtime::pid_alive(r.pid) {
+            let _ = mgr.close(&r.window_id).await;
+        }
+    }
+    let windows_by_id: std::collections::HashMap<String, Window> =
+        a.st.list_windows()
+            .into_iter()
+            .map(|w| (w.id.clone(), w))
+            .collect();
+    let mut cfg = whorl_server::Config::new(a.st.clone(), key.clone());
+    cfg.addr = addr.clone();
+    cfg.kernel_path = a.kernel.clone();
+    cfg.ui_dir = args.ui.clone();
+    cfg.debug_cdp = args.debug_cdp;
+    let app = std::sync::Arc::new(whorl_server::App::new(cfg));
+    if app.role_header_enabled() {
+        println!("  角色演示  X-Role 已启用（WHORL_ALLOW_ROLE_HEADER）—— 这是演示开关，不是鉴权");
+    } else {
+        println!("  角色演示  X-Role 已关闭（默认）—— 真实边界只有 api-key");
+    }
+    // 接管上一个 serve 遗留的存活窗口（后台执行，不阻塞监听）。
+    let reattach_mgr = mgr.clone();
+    let reattach_home = a.home.clone();
+    let reattach_store = a.st.clone();
+    let reattach_app = app.clone();
+    tokio::spawn(async move {
+        let start = std::time::Instant::now();
+        let mut ok_list: Vec<String> = Vec::new();
+        let mut lost_list: Vec<(String, String)> = Vec::new();
+        let mut lost_items: Vec<whorl_server::runtime::InjectionLost> = Vec::new();
+        for rec in whorl_launcher::runtime::list_runtime(&reattach_home) {
+            if !whorl_launcher::runtime::pid_alive(rec.pid) {
+                continue;
+            }
+            let script = match windows_by_id.get(&rec.window_id) {
+                Some(w) => build_script_for_window(w, proxy_of(&reattach_store, w).as_ref()),
+                None => String::new(),
+            };
+            let wid = rec.window_id.clone();
+            let backup = rec.clone();
+            match reattach_mgr.reattach(rec, &script).await {
+                Ok(_) => ok_list.push(wid),
+                Err(e) => {
+                    let reason = e.to_string();
+                    lost_list.push((wid.clone(), reason.clone()));
+                    lost_items.push(whorl_server::runtime::InjectionLost {
+                        window_id: wid,
+                        pid: backup.pid,
+                        port: backup.port,
+                        reason,
+                    });
+                    // 落盘 injection_lost（Go `ReattachAll` 的 `putRuntime`）：内存清单
+                    // 随进程消失，runtime.json 的标记不会 —— 下一任 serve / CLI 仍能看见。
+                    let mut marked = backup;
+                    marked.injection_lost = true;
+                    if let Err(pe) = whorl_launcher::runtime::put_runtime(&reattach_home, &marked) {
+                        eprintln!("  写回 injectionLost 标记失败 {}: {pe}", marked.window_id);
+                    }
+                }
+            }
+        }
+        // 内存清单：`GET /windows` 的 `injectionLost` 字段（Go `SetInjectionLost`）。
+        // 少了这一步，存活的裸指纹窗口在 UI / Agent 侧是**静默降级**。
+        if !lost_items.is_empty() {
+            reattach_app.set_injection_lost(lost_items);
+        }
+        if !ok_list.is_empty() {
+            println!(
+                "  已接管    {} 个存活窗口（注入链已恢复）: {}",
+                ok_list.len(),
+                go_string_slice(&ok_list)
+            );
+        }
+        if !lost_list.is_empty() {
+            eprintln!(
+                "\n⚠ {} 个存活窗口的注入链无法恢复（injectionLost）:",
+                lost_list.len()
+            );
+            for (id, reason) in &lost_list {
+                eprintln!("  - {id}: {reason}");
+            }
+            eprintln!("  这些窗口仍在运行，但**后续导航会读到真实指纹**。建议关掉重开。\n");
+        }
+        if !ok_list.is_empty() || !lost_list.is_empty() {
+            println!(
+                "  接管耗时  {}",
+                crate::app::go_duration_ms(start.elapsed())
+            );
+        }
+    });
+    if args.print_key {
+        println!("{key}");
+    }
+    println!("whorl serve {}", crate::cli::VERSION);
+    println!("  地址      http://{addr}");
+    println!("  api-key   {key}");
+    println!("  数据目录  {}", a.home);
+    if !a.kernel.is_empty() {
+        println!("  内核      {}", a.kernel);
+    } else {
+        println!(
+            "  内核      {}",
+            whorl_launcher::kernelpath::kernel_hint_line()
+        );
+        eprintln!(
+            "\n{}",
+            whorl_launcher::kernelpath::kernel_search_help_with_home(&a.home)
+        );
+    }
+    if !args.ui.is_empty() {
+        println!("  静态站点  {}", args.ui);
+        println!("            （非 API 路径免鉴权托管；API 优先）");
+    }
+    println!("\n  curl -H 'Authorization: Bearer {key}' http://{addr}/windows\n");
+    let serve_result = tokio::select! {
+        r = whorl_server::serve::serve(app) => r.map_err(|e| anyhow!("{e}")),
+        _ = tokio::signal::ctrl_c() => {
+            println!("\n收到信号，关闭所有实例…");
+            mgr.close_all().await;
+            Ok(())
+        }
+    };
+    if serve_result.is_err() {
+        mgr.close_all().await;
+    }
+    serve_result
+}
+
+#[cfg(not(feature = "server-runtime"))]
+/// `serve`：关闭 `server-runtime` 特征时不引入 whorl-server。
+pub async fn cmd_serve(args: &crate::cli::ServeArgs) -> Result<()> {
+    let _ = args;
+    Err(anyhow!(
+        "待接: serve（此构建关闭了 server-runtime 特征，不含 whorl-server；重新启用默认特征即可起 HTTP API）"
+    ))
+}
+
+// detectprobe 在 run_main 中直接调用 `whorl_detectprobe::cli::main_with_args` 并返回其退出码。
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_debug_mode_annotation_is_explicit() {
+        let payload = serde_json::json!({
+            "windowId": "w1",
+            "warnings": [],
+            "rows": []
+        });
+        let out = annotate_verify_debug_mode(payload);
+        assert_eq!(out["verifyMode"], "debug-cdp");
+        assert_eq!(
+            out["verifyModeNotice"],
+            "调试形态 verify：本次以 --debug-cdp 起临时内核读回，不代表生产零 CDP 窗口的原生状态"
+        );
+        assert_eq!(out["windowId"], "w1");
+        assert!(out["rows"].is_array());
+        assert!(out["warnings"].is_array());
+        assert_eq!(
+            VERIFY_DEBUG_MODE_NOTICE,
+            "调试形态 verify：本次以 --debug-cdp 起临时内核读回，不代表生产零 CDP 窗口的原生状态"
+        );
+    }
+}

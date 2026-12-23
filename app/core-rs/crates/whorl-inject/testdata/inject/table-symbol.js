@@ -1,0 +1,1 @@
+{'marlett':1,'webdings':1,'wingdings':1,'wingdings 2':1,'wingdings 3':1,'symbol':1,'segoe mdl2 assets':1,'segoe ui symbol':1,'segoe ui emoji':1,'segoe fluent icons':1,'apple symbols':1,'apple color emoji':1,'noto color emoji':1,'emoji':1,'dingbats':1,'zapf dingbats':1}

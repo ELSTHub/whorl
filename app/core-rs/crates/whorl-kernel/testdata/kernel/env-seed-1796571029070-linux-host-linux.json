@@ -1,0 +1,11 @@
+{
+  "env": [
+    "TZ=America/Mexico_City",
+    "LANG=es-MX",
+    "LANGUAGE=es-MX",
+    "LC_ALL=es-MX",
+    "NO_AT_BRIDGE=1",
+    "FONTCONFIG_PATH=/etc/fonts"
+  ],
+  "name": "seed-1796571029070-linux-host-linux"
+}

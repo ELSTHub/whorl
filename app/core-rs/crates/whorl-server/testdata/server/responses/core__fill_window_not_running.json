@@ -1,0 +1,20 @@
+{
+  "body": {
+    "error": {
+      "code": "window_not_running",
+      "message": "环境 win_nope 未在运行（先在 UI 里打开它，或用 POST /windows/{id}/open）"
+    }
+  },
+  "errorCode": "window_not_running",
+  "headers": {
+    "allow": "",
+    "content-type": "application/json; charset=utf-8",
+    "retry-after": "",
+    "x-whorl-not-implemented": ""
+  },
+  "method": "POST",
+  "path": "/accounts/{{acc1}}/fill",
+  "scenario": "core",
+  "status": 409,
+  "step": "fill_window_not_running"
+}

@@ -1,0 +1,98 @@
+[
+  {
+    "osType": "windows",
+    "osVersion": "Windows 10 22H2",
+    "value": "10.0.0",
+    "ok": true
+  },
+  {
+    "osType": "windows",
+    "osVersion": "Windows 11 21H2",
+    "value": "13.0.0",
+    "ok": true
+  },
+  {
+    "osType": "windows",
+    "osVersion": "Windows 11 24H2",
+    "value": "19.0.0",
+    "ok": true
+  },
+  {
+    "osType": "windows",
+    "osVersion": "23H2",
+    "value": "15.0.0",
+    "ok": true
+  },
+  {
+    "osType": "windows",
+    "osVersion": "Windows 11",
+    "value": "15.0.0",
+    "ok": true
+  },
+  {
+    "osType": "windows",
+    "osVersion": "  windows   10   22h2 ",
+    "value": "10.0.0",
+    "ok": true
+  },
+  {
+    "osType": "windows",
+    "osVersion": "Windows 7 SP1",
+    "value": "",
+    "ok": false
+  },
+  {
+    "osType": "windows",
+    "osVersion": "",
+    "value": "",
+    "ok": false
+  },
+  {
+    "osType": "macos",
+    "osVersion": "macOS 12.6 Monterey",
+    "value": "12.6.0",
+    "ok": true
+  },
+  {
+    "osType": "macos",
+    "osVersion": "macOS 15.1 Sequoia",
+    "value": "15.1.0",
+    "ok": true
+  },
+  {
+    "osType": "macos",
+    "osVersion": "macOS Sonoma",
+    "value": "14.5.0",
+    "ok": true
+  },
+  {
+    "osType": "macos",
+    "osVersion": "os x 10_15_7",
+    "value": "10.15.7",
+    "ok": true
+  },
+  {
+    "osType": "macos",
+    "osVersion": "Haiku R1",
+    "value": "",
+    "ok": false
+  },
+  {
+    "osType": "linux",
+    "osVersion": "Ubuntu 24.04",
+    "value": "6.8.0",
+    "ok": true
+  },
+  {
+    "osType": "linux",
+    "osVersion": "Debian 12",
+    "value": "6.1.0",
+    "ok": true
+  },
+  {
+    "osType": "linux",
+    "osVersion": "Slackware 15",
+    "value": "",
+    "ok": false
+  }
+]

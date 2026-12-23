@@ -1,0 +1,26 @@
+[
+  {
+    "name": "win",
+    "timezone": "Europe/Vienna",
+    "locale": "de-AT",
+    "tzOffset": -60
+  },
+  {
+    "name": "mac",
+    "timezone": "America/Vancouver",
+    "locale": "en-CA",
+    "tzOffset": 480
+  },
+  {
+    "name": "linux",
+    "timezone": "America/Mexico_City",
+    "locale": "es-MX",
+    "tzOffset": 360
+  },
+  {
+    "name": "declared",
+    "timezone": "Asia/Tokyo",
+    "locale": "ja-JP",
+    "tzOffset": -540
+  }
+]

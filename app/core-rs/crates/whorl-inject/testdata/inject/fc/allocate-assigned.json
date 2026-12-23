@@ -1,0 +1,68 @@
+[
+ {
+  "Claim": "Segoe UI",
+  "Face": "Cantarell",
+  "File": "/usr/share/fonts/opentype/cantarell/Cantarell-Regular.otf",
+  "Sig": {
+   "IM": 79.033,
+   "W": 121.921,
+   "TQBF": 178.297,
+   "PUNC": 25.428
+  }
+ },
+ {
+  "Claim": "Arial",
+  "Face": "Open Sans",
+  "File": "/usr/share/fonts/truetype/open-sans/OpenSans-Regular.ttf",
+  "Sig": {
+   "IM": 81.803,
+   "W": 110.801,
+   "TQBF": 185.232,
+   "PUNC": 28.922
+  }
+ },
+ {
+  "Claim": "Times New Roman",
+  "Face": "Symbola",
+  "File": "/usr/share/fonts/truetype/ancient-scripts/Symbola_hint.ttf",
+  "Sig": {
+   "IM": 78.867,
+   "W": 122.285,
+   "TQBF": 173.438,
+   "PUNC": 24.287
+  }
+ },
+ {
+  "Claim": "Courier New",
+  "Face": "Source Han Mono SC",
+  "File": "/usr/share/fonts/opentype/source-han-cjk/SourceHanMono.ttc",
+  "Sig": {
+   "IM": 88.045,
+   "W": 80.041,
+   "TQBF": 240.122,
+   "PUNC": 56.028
+  }
+ },
+ {
+  "Claim": "Calibri",
+  "Face": "Lohit Devanagari",
+  "File": "/usr/share/fonts/truetype/lohit-devanagari/Lohit-Devanagari.ttf",
+  "Sig": {
+   "IM": 71.789,
+   "W": 94.805,
+   "TQBF": 170.684,
+   "PUNC": 27.387
+  }
+ },
+ {
+  "Claim": "Cambria Math",
+  "Face": "Z003",
+  "File": "/usr/share/fonts/opentype/urw-base35/Z003-MediumItalic.otf",
+  "Sig": {
+   "IM": 59.04,
+   "W": 108.193,
+   "TQBF": 141.541,
+   "PUNC": 25.44
+  }
+ }
+]

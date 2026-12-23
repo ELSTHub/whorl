@@ -1,0 +1,17 @@
+{
+  "body": {
+    "__text__": "Method Not Allowed\n"
+  },
+  "errorCode": "",
+  "headers": {
+    "allow": "GET, HEAD",
+    "content-type": "text/plain; charset=utf-8",
+    "retry-after": "",
+    "x-whorl-not-implemented": ""
+  },
+  "method": "POST",
+  "path": "/health",
+  "scenario": "core",
+  "status": 405,
+  "step": "method_not_allowed_health"
+}

@@ -1,0 +1,515 @@
+[
+  {
+    "name": "seed-880303-windows",
+    "osType": "windows",
+    "seed": 880303,
+    "rows": [
+      {
+        "hostPlatform": "linux",
+        "display": "",
+        "fontConfigFile": "",
+        "env": [
+          "TZ=Europe/Vienna",
+          "LANG=de-AT",
+          "LANGUAGE=de-AT",
+          "LC_ALL=de-AT",
+          "NO_AT_BRIDGE=1",
+          "FONTCONFIG_PATH=/etc/fonts"
+        ]
+      },
+      {
+        "hostPlatform": "linux",
+        "display": ":99",
+        "fontConfigFile": "/tmp/fonts.conf",
+        "env": [
+          "TZ=Europe/Vienna",
+          "LANG=de-AT",
+          "LANGUAGE=de-AT",
+          "LC_ALL=de-AT",
+          "NO_AT_BRIDGE=1",
+          "FONTCONFIG_PATH=/etc/fonts",
+          "FONTCONFIG_FILE=/tmp/fonts.conf",
+          "DISPLAY=:99"
+        ]
+      },
+      {
+        "hostPlatform": "windows",
+        "display": "",
+        "fontConfigFile": "",
+        "env": [
+          "TZ=Europe/Vienna",
+          "LANG=de-AT",
+          "LANGUAGE=de-AT",
+          "LC_ALL=de-AT"
+        ]
+      },
+      {
+        "hostPlatform": "windows",
+        "display": ":99",
+        "fontConfigFile": "/tmp/fonts.conf",
+        "env": [
+          "TZ=Europe/Vienna",
+          "LANG=de-AT",
+          "LANGUAGE=de-AT",
+          "LC_ALL=de-AT"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "seed-880303-macos",
+    "osType": "macos",
+    "seed": 880303,
+    "rows": [
+      {
+        "hostPlatform": "linux",
+        "display": "",
+        "fontConfigFile": "",
+        "env": [
+          "TZ=Europe/Vienna",
+          "LANG=de-AT",
+          "LANGUAGE=de-AT",
+          "LC_ALL=de-AT",
+          "NO_AT_BRIDGE=1",
+          "FONTCONFIG_PATH=/etc/fonts"
+        ]
+      },
+      {
+        "hostPlatform": "linux",
+        "display": ":99",
+        "fontConfigFile": "/tmp/fonts.conf",
+        "env": [
+          "TZ=Europe/Vienna",
+          "LANG=de-AT",
+          "LANGUAGE=de-AT",
+          "LC_ALL=de-AT",
+          "NO_AT_BRIDGE=1",
+          "FONTCONFIG_PATH=/etc/fonts",
+          "FONTCONFIG_FILE=/tmp/fonts.conf",
+          "DISPLAY=:99"
+        ]
+      },
+      {
+        "hostPlatform": "windows",
+        "display": "",
+        "fontConfigFile": "",
+        "env": [
+          "TZ=Europe/Vienna",
+          "LANG=de-AT",
+          "LANGUAGE=de-AT",
+          "LC_ALL=de-AT"
+        ]
+      },
+      {
+        "hostPlatform": "windows",
+        "display": ":99",
+        "fontConfigFile": "/tmp/fonts.conf",
+        "env": [
+          "TZ=Europe/Vienna",
+          "LANG=de-AT",
+          "LANGUAGE=de-AT",
+          "LC_ALL=de-AT"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "seed-880303-linux",
+    "osType": "linux",
+    "seed": 880303,
+    "rows": [
+      {
+        "hostPlatform": "linux",
+        "display": "",
+        "fontConfigFile": "",
+        "env": [
+          "TZ=Europe/Vienna",
+          "LANG=de-AT",
+          "LANGUAGE=de-AT",
+          "LC_ALL=de-AT",
+          "NO_AT_BRIDGE=1",
+          "FONTCONFIG_PATH=/etc/fonts"
+        ]
+      },
+      {
+        "hostPlatform": "linux",
+        "display": ":99",
+        "fontConfigFile": "/tmp/fonts.conf",
+        "env": [
+          "TZ=Europe/Vienna",
+          "LANG=de-AT",
+          "LANGUAGE=de-AT",
+          "LC_ALL=de-AT",
+          "NO_AT_BRIDGE=1",
+          "FONTCONFIG_PATH=/etc/fonts",
+          "FONTCONFIG_FILE=/tmp/fonts.conf",
+          "DISPLAY=:99"
+        ]
+      },
+      {
+        "hostPlatform": "windows",
+        "display": "",
+        "fontConfigFile": "",
+        "env": [
+          "TZ=Europe/Vienna",
+          "LANG=de-AT",
+          "LANGUAGE=de-AT",
+          "LC_ALL=de-AT"
+        ]
+      },
+      {
+        "hostPlatform": "windows",
+        "display": ":99",
+        "fontConfigFile": "/tmp/fonts.conf",
+        "env": [
+          "TZ=Europe/Vienna",
+          "LANG=de-AT",
+          "LANGUAGE=de-AT",
+          "LC_ALL=de-AT"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "seed-100001-windows",
+    "osType": "windows",
+    "seed": 100001,
+    "rows": [
+      {
+        "hostPlatform": "linux",
+        "display": "",
+        "fontConfigFile": "",
+        "env": [
+          "TZ=America/Vancouver",
+          "LANG=en-CA",
+          "LANGUAGE=en-CA",
+          "LC_ALL=en-CA",
+          "NO_AT_BRIDGE=1",
+          "FONTCONFIG_PATH=/etc/fonts"
+        ]
+      },
+      {
+        "hostPlatform": "linux",
+        "display": ":99",
+        "fontConfigFile": "/tmp/fonts.conf",
+        "env": [
+          "TZ=America/Vancouver",
+          "LANG=en-CA",
+          "LANGUAGE=en-CA",
+          "LC_ALL=en-CA",
+          "NO_AT_BRIDGE=1",
+          "FONTCONFIG_PATH=/etc/fonts",
+          "FONTCONFIG_FILE=/tmp/fonts.conf",
+          "DISPLAY=:99"
+        ]
+      },
+      {
+        "hostPlatform": "windows",
+        "display": "",
+        "fontConfigFile": "",
+        "env": [
+          "TZ=America/Vancouver",
+          "LANG=en-CA",
+          "LANGUAGE=en-CA",
+          "LC_ALL=en-CA"
+        ]
+      },
+      {
+        "hostPlatform": "windows",
+        "display": ":99",
+        "fontConfigFile": "/tmp/fonts.conf",
+        "env": [
+          "TZ=America/Vancouver",
+          "LANG=en-CA",
+          "LANGUAGE=en-CA",
+          "LC_ALL=en-CA"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "seed-100001-macos",
+    "osType": "macos",
+    "seed": 100001,
+    "rows": [
+      {
+        "hostPlatform": "linux",
+        "display": "",
+        "fontConfigFile": "",
+        "env": [
+          "TZ=America/Vancouver",
+          "LANG=en-CA",
+          "LANGUAGE=en-CA",
+          "LC_ALL=en-CA",
+          "NO_AT_BRIDGE=1",
+          "FONTCONFIG_PATH=/etc/fonts"
+        ]
+      },
+      {
+        "hostPlatform": "linux",
+        "display": ":99",
+        "fontConfigFile": "/tmp/fonts.conf",
+        "env": [
+          "TZ=America/Vancouver",
+          "LANG=en-CA",
+          "LANGUAGE=en-CA",
+          "LC_ALL=en-CA",
+          "NO_AT_BRIDGE=1",
+          "FONTCONFIG_PATH=/etc/fonts",
+          "FONTCONFIG_FILE=/tmp/fonts.conf",
+          "DISPLAY=:99"
+        ]
+      },
+      {
+        "hostPlatform": "windows",
+        "display": "",
+        "fontConfigFile": "",
+        "env": [
+          "TZ=America/Vancouver",
+          "LANG=en-CA",
+          "LANGUAGE=en-CA",
+          "LC_ALL=en-CA"
+        ]
+      },
+      {
+        "hostPlatform": "windows",
+        "display": ":99",
+        "fontConfigFile": "/tmp/fonts.conf",
+        "env": [
+          "TZ=America/Vancouver",
+          "LANG=en-CA",
+          "LANGUAGE=en-CA",
+          "LC_ALL=en-CA"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "seed-100001-linux",
+    "osType": "linux",
+    "seed": 100001,
+    "rows": [
+      {
+        "hostPlatform": "linux",
+        "display": "",
+        "fontConfigFile": "",
+        "env": [
+          "TZ=America/Vancouver",
+          "LANG=en-CA",
+          "LANGUAGE=en-CA",
+          "LC_ALL=en-CA",
+          "NO_AT_BRIDGE=1",
+          "FONTCONFIG_PATH=/etc/fonts"
+        ]
+      },
+      {
+        "hostPlatform": "linux",
+        "display": ":99",
+        "fontConfigFile": "/tmp/fonts.conf",
+        "env": [
+          "TZ=America/Vancouver",
+          "LANG=en-CA",
+          "LANGUAGE=en-CA",
+          "LC_ALL=en-CA",
+          "NO_AT_BRIDGE=1",
+          "FONTCONFIG_PATH=/etc/fonts",
+          "FONTCONFIG_FILE=/tmp/fonts.conf",
+          "DISPLAY=:99"
+        ]
+      },
+      {
+        "hostPlatform": "windows",
+        "display": "",
+        "fontConfigFile": "",
+        "env": [
+          "TZ=America/Vancouver",
+          "LANG=en-CA",
+          "LANGUAGE=en-CA",
+          "LC_ALL=en-CA"
+        ]
+      },
+      {
+        "hostPlatform": "windows",
+        "display": ":99",
+        "fontConfigFile": "/tmp/fonts.conf",
+        "env": [
+          "TZ=America/Vancouver",
+          "LANG=en-CA",
+          "LANGUAGE=en-CA",
+          "LC_ALL=en-CA"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "seed-1796571029070-windows",
+    "osType": "windows",
+    "seed": 1796571029070,
+    "rows": [
+      {
+        "hostPlatform": "linux",
+        "display": "",
+        "fontConfigFile": "",
+        "env": [
+          "TZ=America/Mexico_City",
+          "LANG=es-MX",
+          "LANGUAGE=es-MX",
+          "LC_ALL=es-MX",
+          "NO_AT_BRIDGE=1",
+          "FONTCONFIG_PATH=/etc/fonts"
+        ]
+      },
+      {
+        "hostPlatform": "linux",
+        "display": ":99",
+        "fontConfigFile": "/tmp/fonts.conf",
+        "env": [
+          "TZ=America/Mexico_City",
+          "LANG=es-MX",
+          "LANGUAGE=es-MX",
+          "LC_ALL=es-MX",
+          "NO_AT_BRIDGE=1",
+          "FONTCONFIG_PATH=/etc/fonts",
+          "FONTCONFIG_FILE=/tmp/fonts.conf",
+          "DISPLAY=:99"
+        ]
+      },
+      {
+        "hostPlatform": "windows",
+        "display": "",
+        "fontConfigFile": "",
+        "env": [
+          "TZ=America/Mexico_City",
+          "LANG=es-MX",
+          "LANGUAGE=es-MX",
+          "LC_ALL=es-MX"
+        ]
+      },
+      {
+        "hostPlatform": "windows",
+        "display": ":99",
+        "fontConfigFile": "/tmp/fonts.conf",
+        "env": [
+          "TZ=America/Mexico_City",
+          "LANG=es-MX",
+          "LANGUAGE=es-MX",
+          "LC_ALL=es-MX"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "seed-1796571029070-macos",
+    "osType": "macos",
+    "seed": 1796571029070,
+    "rows": [
+      {
+        "hostPlatform": "linux",
+        "display": "",
+        "fontConfigFile": "",
+        "env": [
+          "TZ=America/Mexico_City",
+          "LANG=es-MX",
+          "LANGUAGE=es-MX",
+          "LC_ALL=es-MX",
+          "NO_AT_BRIDGE=1",
+          "FONTCONFIG_PATH=/etc/fonts"
+        ]
+      },
+      {
+        "hostPlatform": "linux",
+        "display": ":99",
+        "fontConfigFile": "/tmp/fonts.conf",
+        "env": [
+          "TZ=America/Mexico_City",
+          "LANG=es-MX",
+          "LANGUAGE=es-MX",
+          "LC_ALL=es-MX",
+          "NO_AT_BRIDGE=1",
+          "FONTCONFIG_PATH=/etc/fonts",
+          "FONTCONFIG_FILE=/tmp/fonts.conf",
+          "DISPLAY=:99"
+        ]
+      },
+      {
+        "hostPlatform": "windows",
+        "display": "",
+        "fontConfigFile": "",
+        "env": [
+          "TZ=America/Mexico_City",
+          "LANG=es-MX",
+          "LANGUAGE=es-MX",
+          "LC_ALL=es-MX"
+        ]
+      },
+      {
+        "hostPlatform": "windows",
+        "display": ":99",
+        "fontConfigFile": "/tmp/fonts.conf",
+        "env": [
+          "TZ=America/Mexico_City",
+          "LANG=es-MX",
+          "LANGUAGE=es-MX",
+          "LC_ALL=es-MX"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "seed-1796571029070-linux",
+    "osType": "linux",
+    "seed": 1796571029070,
+    "rows": [
+      {
+        "hostPlatform": "linux",
+        "display": "",
+        "fontConfigFile": "",
+        "env": [
+          "TZ=America/Mexico_City",
+          "LANG=es-MX",
+          "LANGUAGE=es-MX",
+          "LC_ALL=es-MX",
+          "NO_AT_BRIDGE=1",
+          "FONTCONFIG_PATH=/etc/fonts"
+        ]
+      },
+      {
+        "hostPlatform": "linux",
+        "display": ":99",
+        "fontConfigFile": "/tmp/fonts.conf",
+        "env": [
+          "TZ=America/Mexico_City",
+          "LANG=es-MX",
+          "LANGUAGE=es-MX",
+          "LC_ALL=es-MX",
+          "NO_AT_BRIDGE=1",
+          "FONTCONFIG_PATH=/etc/fonts",
+          "FONTCONFIG_FILE=/tmp/fonts.conf",
+          "DISPLAY=:99"
+        ]
+      },
+      {
+        "hostPlatform": "windows",
+        "display": "",
+        "fontConfigFile": "",
+        "env": [
+          "TZ=America/Mexico_City",
+          "LANG=es-MX",
+          "LANGUAGE=es-MX",
+          "LC_ALL=es-MX"
+        ]
+      },
+      {
+        "hostPlatform": "windows",
+        "display": ":99",
+        "fontConfigFile": "/tmp/fonts.conf",
+        "env": [
+          "TZ=America/Mexico_City",
+          "LANG=es-MX",
+          "LANGUAGE=es-MX",
+          "LC_ALL=es-MX"
+        ]
+      }
+    ]
+  }
+]

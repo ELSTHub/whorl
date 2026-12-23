@@ -1,0 +1,20 @@
+{
+  "inject": "/tmp/whorl-ext",
+  "out": [
+    "/tmp/whorl-ext",
+    "/opt/a",
+    "C:\\whorl\\ext",
+    "\\\\server\\share\\ext",
+    "/opt/a/"
+  ],
+  "users": [
+    "/opt/a",
+    "/tmp/whorl-ext",
+    "relative/x",
+    "",
+    "  ",
+    "C:\\whorl\\ext",
+    "\\\\server\\share\\ext",
+    "/opt/a/"
+  ]
+}

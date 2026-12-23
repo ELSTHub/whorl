@@ -1,0 +1,79 @@
+{
+  "fileNameOf": [
+    {
+      "in": "https://x/y/kernel.zip",
+      "out": "kernel.zip"
+    },
+    {
+      "in": "https://x/y/kernel.zip?token=1",
+      "out": "kernel.zip"
+    },
+    {
+      "in": "https://x/y/kernel.zip#frag",
+      "out": "kernel.zip"
+    },
+    {
+      "in": "https://x/y/a%20b.tar.xz",
+      "out": "a%20b.tar.xz"
+    },
+    {
+      "in": "https://x/y/",
+      "out": "y"
+    },
+    {
+      "in": "https://x",
+      "out": "x"
+    },
+    {
+      "in": "",
+      "out": "kernel-archive.zip"
+    },
+    {
+      "in": "C:\\cache\\k.zip",
+      "out": "k.zip"
+    }
+  ],
+  "normalizeSHA": [
+    {
+      "in": "  ABCdef  ",
+      "out": "abcdef"
+    },
+    {
+      "in": "",
+      "out": ""
+    }
+  ],
+  "defaultArchiveName": "kernel-archive.zip",
+  "expectedDigest": [
+    {
+      "in": "ungoogled-chromium_150.0.7871.186-1.1_windows_x64",
+      "out": "4d549c326e51ebbabf562fd365eb5380d9d4a81200da2c60f075c688d9a77e03"
+    },
+    {
+      "in": "ungoogled-chromium-150.0.7871.186-1-x86_64_linux",
+      "out": "48eff860053efd9ad498d51370f0a1f59f983df39c02a72ad2a8682cdead4055"
+    },
+    {
+      "in": "nope",
+      "out": ""
+    }
+  ],
+  "versionFromMeta": [
+    {
+      "in": "vm-with-meta",
+      "out": "9.9.9.9"
+    },
+    {
+      "in": "ungoogled-chromium_150.0.7871.186-1.1_windows_x64",
+      "out": "150.0.7871.186"
+    },
+    {
+      "in": "kernel-1.2.3.4",
+      "out": "1.2.3.4"
+    },
+    {
+      "in": "noversion",
+      "out": ""
+    }
+  ]
+}

@@ -1,0 +1,77 @@
+{
+  "windows": [],
+  "proxies": [],
+  "groups": [],
+  "accounts": [],
+  "extensions": [],
+  "scripts": [],
+  "runs": [],
+  "workspaces": [
+    {
+      "id": "default",
+      "name": "本机工作空间",
+      "owner": "local",
+      "createdAt": 0
+    }
+  ],
+  "members": [
+    {
+      "id": "mem_local_owner",
+      "workspaceId": "default",
+      "name": "local",
+      "role": "owner",
+      "createdAt": 0
+    }
+  ],
+  "quotas": [
+    {
+      "workspaceId": "default",
+      "maxWindows": 200,
+      "maxProxies": 50,
+      "usedWindows": 0,
+      "usedProxies": 0
+    }
+  ],
+  "mail": {
+    "host": "",
+    "port": 0,
+    "username": "",
+    "password": "",
+    "tls": false,
+    "insecure": false,
+    "mailbox": "",
+    "updatedAt": 0
+  },
+  "settings": {
+    "apiKey": "",
+    "apiAddr": "",
+    "kernelPath": "",
+    "defaultOsType": "",
+    "defaultCore": "",
+    "headless": false,
+    "display": "",
+    "startPort": 0,
+    "verifyOnOpen": false
+  },
+  "sync": {
+    "masterId": "",
+    "slaveIds": null,
+    "running": false,
+    "columns": 0,
+    "gap": 0
+  },
+  "network": {
+    "mode": "",
+    "relay": {
+      "id": "",
+      "host": "",
+      "port": 0,
+      "protocol": "",
+      "username": "",
+      "password": ""
+    },
+    "updatedAt": ""
+  },
+  "seq": 0,
+  "updatedAt": 0
+}

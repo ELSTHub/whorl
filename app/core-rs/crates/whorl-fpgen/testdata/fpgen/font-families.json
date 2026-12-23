@@ -1,0 +1,21 @@
+[
+  {
+    "input": [
+      "Arial",
+      "Segoe UI",
+      "Arial",
+      "",
+      "Segoe UI",
+      "宋体"
+    ],
+    "out": [
+      "Arial",
+      "Segoe UI",
+      "宋体"
+    ]
+  },
+  {
+    "input": [],
+    "out": []
+  }
+]

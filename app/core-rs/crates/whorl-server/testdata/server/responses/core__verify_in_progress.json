@@ -1,0 +1,20 @@
+{
+  "body": {
+    "error": {
+      "code": "verify_in_progress",
+      "message": "这个环境的 verify 正在进行，请等前一个返回后再试（并发 verify 会争抢同一台临时内核）"
+    }
+  },
+  "errorCode": "verify_in_progress",
+  "headers": {
+    "allow": "",
+    "content-type": "application/json; charset=utf-8",
+    "retry-after": "1",
+    "x-whorl-not-implemented": ""
+  },
+  "method": "GET",
+  "path": "/windows/{{win1}}/verify",
+  "scenario": "core",
+  "status": 409,
+  "step": "verify_in_progress"
+}

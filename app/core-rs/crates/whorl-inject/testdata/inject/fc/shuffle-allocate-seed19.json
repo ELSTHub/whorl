@@ -1,0 +1,31 @@
+{
+ "assigned": [
+  {
+   "claim": "Segoe UI",
+   "face": "Cantarell"
+  },
+  {
+   "claim": "Arial",
+   "face": "Open Sans"
+  },
+  {
+   "claim": "Times New Roman",
+   "face": "Lohit Devanagari"
+  },
+  {
+   "claim": "Courier New",
+   "face": "Source Han Mono SC"
+  },
+  {
+   "claim": "Calibri",
+   "face": "Z003"
+  },
+  {
+   "claim": "Cambria Math",
+   "face": "Symbola"
+  }
+ ],
+ "dropped": [
+  "Lucida Console"
+ ]
+}

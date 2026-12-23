@@ -1,0 +1,356 @@
+[
+  {
+    "name": "accept-lang",
+    "value": "",
+    "note": "Accept-Language 与 navigator.languages 的来源",
+    "live": true
+  },
+  {
+    "name": "blink-settings",
+    "value": "",
+    "note": "按需改 Blink 行为（如 pictureSwitch=false 时关图片加载）",
+    "live": true
+  },
+  {
+    "name": "disable-dev-shm-usage",
+    "value": "",
+    "note": "容器里 /dev/shm 太小会导致渲染进程崩溃",
+    "live": true
+  },
+  {
+    "name": "disable-extensions-except",
+    "value": "",
+    "note": "只允许上面的注入扩展，关掉 profile 里其它扩展（否则 chrome.runtime/plugins 形状会变）",
+    "live": true
+  },
+  {
+    "name": "disable-features",
+    "value": "",
+    "note": "统一关掉会干扰指纹一致性或暴露自动化特征的 feature 集",
+    "live": true
+  },
+  {
+    "name": "disable-gpu-fingerprint",
+    "value": "",
+    "note": "Chrome 144 已删除，改用 --disable-spoofing=gpu",
+    "live": false
+  },
+  {
+    "name": "disable-non-proxied-udp",
+    "value": "",
+    "note": "WebRTC 只走代理 UDP，内核默认行为，显式保留",
+    "live": true
+  },
+  {
+    "name": "disable-quic",
+    "value": "",
+    "note": "走代理时禁用 QUIC/HTTP3（UDP 会绕过 --proxy-server 的 TCP 隧道）",
+    "live": true
+  },
+  {
+    "name": "disable-spoofing",
+    "value": "",
+    "note": "选择性关闭伪装：font,audio,canvas,clientrects,gpu（Chrome 144+ 新写法）",
+    "live": true
+  },
+  {
+    "name": "disable-webgl",
+    "value": "",
+    "note": "关闭 WebGL 时用这个替代 gpu-renderer，避免参数冲突",
+    "live": true
+  },
+  {
+    "name": "dns-over-https-mode",
+    "value": "",
+    "note": "走代理时必须设为 off，否则 DoH 绕过代理解析域名",
+    "live": true
+  },
+  {
+    "name": "enable-automation",
+    "value": "",
+    "note": "原产品保留的基线；反检测靠内核 patch，删了也不代表过关",
+    "live": true
+  },
+  {
+    "name": "enable-blink-features",
+    "value": "",
+    "note": "开一个 Blink runtime feature（当前只用于 WebShare：声称 windows/macos 时才开，真 Linux Chrome 没有 share）",
+    "live": true
+  },
+  {
+    "name": "enable-unsafe-swiftshader",
+    "value": "",
+    "note": "无 GPU 时用 SwiftShader 软渲染，保证 WebGL 可用",
+    "live": true
+  },
+  {
+    "name": "fingerprint",
+    "value": "",
+    "note": "总种子。不传则内核大部分伪装不生效；所有子维度由它派生",
+    "live": true
+  },
+  {
+    "name": "fingerprint-allow-3p-cookies",
+    "value": "",
+    "note": "固定允许第三方 Cookie，配合禁用 ThirdPartyStoragePartitioning",
+    "live": false
+  },
+  {
+    "name": "fingerprint-brand",
+    "value": "",
+    "note": "浏览器品牌，改 UA 尾部与 userAgentData.brands",
+    "live": true
+  },
+  {
+    "name": "fingerprint-brand-version",
+    "value": "",
+    "note": "品牌版本号，写进 UA 尾部（Edg/x、OPR/x、Vivaldi/x）",
+    "live": true
+  },
+  {
+    "name": "fingerprint-device-memory",
+    "value": "",
+    "note": "兼容名，当前内核不认识，静默忽略 → core 层改用 --fingerprint-memory",
+    "live": false
+  },
+  {
+    "name": "fingerprint-device-scale-factor",
+    "value": "",
+    "note": "未接线，DPR 用 --force-device-scale-factor",
+    "live": false
+  },
+  {
+    "name": "fingerprint-gpu-renderer",
+    "value": "",
+    "note": "Chrome 144 已删除该 switch，传了无效 → 改由 JS 注入覆盖 UNMASKED_RENDERER",
+    "live": false
+  },
+  {
+    "name": "fingerprint-gpu-vendor",
+    "value": "",
+    "note": "Chrome 144 已删除，无效",
+    "live": false
+  },
+  {
+    "name": "fingerprint-hardware-concurrency",
+    "value": "",
+    "note": "navigator.hardwareConcurrency",
+    "live": true
+  },
+  {
+    "name": "fingerprint-max-touch-points",
+    "value": "",
+    "note": "触控点数；未实测，compat-only（core 层不输出，注入层设 0）",
+    "live": false
+  },
+  {
+    "name": "fingerprint-memory",
+    "value": "",
+    "note": "navigator.deviceMemory（注意：不是 --fingerprint-device-memory）",
+    "live": true
+  },
+  {
+    "name": "fingerprint-noise",
+    "value": "",
+    "note": "Canvas/Audio/Rects 抖动总开关，布尔字符串；未实测，compat-only",
+    "live": false
+  },
+  {
+    "name": "fingerprint-platform",
+    "value": "",
+    "note": "平台伪装：windows|macos|linux，同时改 navigator.platform / UA / UA-CH",
+    "live": true
+  },
+  {
+    "name": "fingerprint-platform-version",
+    "value": "",
+    "note": "UA-CH 的 platformVersion（Win10=10.0.0，Win11=13/15.0.0）",
+    "live": true
+  },
+  {
+    "name": "fingerprint-portable-cookies",
+    "value": "",
+    "note": "跨内核 Cookie 可移植；未实测，compat-only",
+    "live": false
+  },
+  {
+    "name": "fingerprint-screen-height",
+    "value": "",
+    "note": "同上，无效",
+    "live": false
+  },
+  {
+    "name": "fingerprint-screen-width",
+    "value": "",
+    "note": "switch 名存在但未接线，实测无效 → 屏幕尺寸改由 --ozone-override-screen-size 从内核侧接管",
+    "live": false
+  },
+  {
+    "name": "fingerprint-search-engine",
+    "value": "",
+    "note": "默认搜索引擎；未实测，compat-only",
+    "live": false
+  },
+  {
+    "name": "fingerprint-storage-quota",
+    "value": "",
+    "note": "storage.estimate() 配额，默认 10240（10GB）；未实测，compat-only",
+    "live": false
+  },
+  {
+    "name": "fingerprint-taskbar-height",
+    "value": "",
+    "note": "screen.height 与 availHeight 的差值来源；未实测，compat-only",
+    "live": false
+  },
+  {
+    "name": "fingerprint-timezone",
+    "value": "",
+    "note": "从未存在（真实 flag 是 --timezone），传了无效",
+    "live": false
+  },
+  {
+    "name": "fingerprint-webrtc-ip",
+    "value": "",
+    "note": "从未存在，WebRTC 泄漏靠内核默认策略 + JS 注入兜底",
+    "live": false
+  },
+  {
+    "name": "fingerprint-windows-font-metrics",
+    "value": "",
+    "note": "Windows 字体度量修正；开启时内核要求 disable-features 里必须含 MediaRouter",
+    "live": false
+  },
+  {
+    "name": "force-device-scale-factor",
+    "value": "",
+    "note": "内核侧设备像素比；与 ozone 屏幕尺寸配对，保证 screen.width 与 device-width 查询同一个数",
+    "live": true
+  },
+  {
+    "name": "force-webrtc-ip-handling-policy",
+    "value": "",
+    "note": "WebRTC IP 策略：disable_non_proxied_udp，只允许经代理的 UDP；与旧 --disable-non-proxied-udp 并存，直连模式不新增限制",
+    "live": true
+  },
+  {
+    "name": "headless",
+    "value": "",
+    "note": "无头模式；headful 下 outerWidth/innerWidth 才是真实窗口值",
+    "live": false
+  },
+  {
+    "name": "host-resolver-rules",
+    "value": "",
+    "note": "MAP * ~NOTFOUND 让所有非代理解析失败，堵 DNS 泄漏",
+    "live": true
+  },
+  {
+    "name": "ignore-certificate-errors",
+    "value": "",
+    "note": "忽略 TLS 错误（deviceTlsErrorIgnoreSwitch）",
+    "live": true
+  },
+  {
+    "name": "ignore-gpu-blocklist",
+    "value": "",
+    "note": "忽略 GPU 黑名单，保证无 GPU 环境下 WebGL 仍可用（否则 GPU 指纹直接缺失）",
+    "live": true
+  },
+  {
+    "name": "lang",
+    "value": "",
+    "note": "浏览器 UI 语言，必须与 --accept-lang 双写，否则 navigator.languages 与 HTTP 头不一致",
+    "live": true
+  },
+  {
+    "name": "load-extension",
+    "value": "",
+    "note": "加载本环境的临时注入扩展（document_start 主世界注入，不依赖 CDP 连接）",
+    "live": true
+  },
+  {
+    "name": "mute-audio",
+    "value": "",
+    "note": "关闭音频输出时用，避免无声环境成为特征",
+    "live": true
+  },
+  {
+    "name": "no-default-browser-check",
+    "value": "",
+    "note": "跳过默认浏览器检查",
+    "live": true
+  },
+  {
+    "name": "no-first-run",
+    "value": "",
+    "note": "跳过首启向导",
+    "live": true
+  },
+  {
+    "name": "no-proxy-server",
+    "value": "",
+    "note": "显式禁用一切代理（含系统代理）：direct 模式与 relay 无节点时的兜底，内核不再读环境变量与系统设置",
+    "live": true
+  },
+  {
+    "name": "no-sandbox",
+    "value": "",
+    "note": "root/容器下必需，否则渲染进程起不来",
+    "live": true
+  },
+  {
+    "name": "ozone-override-screen-size",
+    "value": "",
+    "note": "内核侧覆盖物理屏幕尺寸（物理像素 = DIP×DPR）；唯一能同时改 screen.* 与 CSS @media device-width 的开关",
+    "live": false
+  },
+  {
+    "name": "proxy-server",
+    "value": "",
+    "note": "代理地址 scheme://host:port；不支持 in-URL 认证，用户名密码走 CDP 407 拦截",
+    "live": true
+  },
+  {
+    "name": "remote-allow-origins",
+    "value": "",
+    "note": "允许任意 Origin 连 CDP（本机调试必需）",
+    "live": true
+  },
+  {
+    "name": "remote-debugging-port",
+    "value": "",
+    "note": "CDP 端口，用于注入脚本与 verify 读回",
+    "live": true
+  },
+  {
+    "name": "test-type",
+    "value": "",
+    "note": "配合代理时加，抑制部分企业策略与首启弹窗",
+    "live": true
+  },
+  {
+    "name": "timezone",
+    "value": "",
+    "note": "IANA 时区，改 Intl 与 Date（真实 flag 名，注意不是 --fingerprint-timezone）",
+    "live": true
+  },
+  {
+    "name": "user-data-dir",
+    "value": "",
+    "note": "每个环境独立的数据目录，Cookie/缓存天然隔离",
+    "live": true
+  },
+  {
+    "name": "window-position",
+    "value": "",
+    "note": "窗口起始坐标，由 screenLocation 七向锚点 + 屏幕/任务栏尺寸计算",
+    "live": true
+  },
+  {
+    "name": "window-size",
+    "value": "",
+    "note": "窗口内容区尺寸（含边框差异，最终以 JS 注入的 innerWidth 为准）",
+    "live": true
+  }
+]

@@ -1,0 +1,223 @@
+{
+  "seed": 880303,
+  "osType": "windows",
+  "platform": "Win32",
+  "uaPlatform": "Windows",
+  "platformVersion": "15.0.0",
+  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36",
+  "brand": "Chrome",
+  "brandVersion": "150.0.0.0",
+  "fullVersionList": [
+    {
+      "brand": "Chromium",
+      "version": "150.0.7871.186"
+    },
+    {
+      "brand": "Google Chrome",
+      "version": "150.0.7871.186"
+    }
+  ],
+  "cpuCores": 4,
+  "memoryGb": 8,
+  "deviceMemory": 8,
+  "screenWidth": 1600,
+  "screenHeight": 900,
+  "availWidth": 1600,
+  "availHeight": 860,
+  "colorDepth": 24,
+  "pixelDepth": 24,
+  "devicePixelRatio": 1,
+  "maxTouchPoints": 10,
+  "timezone": "Europe/Vienna",
+  "locale": "de-AT",
+  "languages": [
+    "de-AT",
+    "de"
+  ],
+  "acceptLanguage": "de-AT,de",
+  "gpu": {
+    "vendor": "Google Inc. (NVIDIA)",
+    "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    "version": "WebGL 1.0 (OpenGL ES 2.0 Chromium)",
+    "mirror": "ANGLE (N",
+    "maxTexture": 16384,
+    "extensions": [
+      "ANGLE_instanced_arrays",
+      "EXT_blend_minmax",
+      "EXT_clip_control",
+      "EXT_color_buffer_half_float",
+      "EXT_depth_clamp",
+      "EXT_disjoint_timer_query",
+      "EXT_float_blend",
+      "EXT_frag_depth",
+      "EXT_polygon_offset_clamp",
+      "EXT_shader_texture_lod",
+      "EXT_texture_compression_bptc",
+      "EXT_texture_compression_rgtc",
+      "EXT_texture_filter_anisotropic",
+      "EXT_texture_mirror_clamp_to_edge",
+      "EXT_sRGB",
+      "KHR_parallel_shader_compile",
+      "OES_element_index_uint",
+      "OES_fbo_render_mipmap",
+      "OES_standard_derivatives",
+      "OES_texture_float",
+      "OES_texture_float_linear",
+      "OES_texture_half_float",
+      "OES_texture_half_float_linear",
+      "OES_vertex_array_object",
+      "WEBGL_blend_func_extended",
+      "WEBGL_color_buffer_float",
+      "WEBGL_compressed_texture_s3tc",
+      "WEBGL_debug_renderer_info",
+      "WEBGL_debug_shaders",
+      "WEBGL_depth_texture",
+      "WEBGL_draw_buffers",
+      "WEBGL_lose_context",
+      "WEBGL_multi_draw",
+      "WEBGL_polygon_mode"
+    ]
+  },
+  "fonts": [
+    "Arial",
+    "Arial Black",
+    "Bahnschrift",
+    "Calibri",
+    "Cambria",
+    "Cambria Math",
+    "Candara",
+    "Comic Sans MS",
+    "Consolas",
+    "Corbel",
+    "Courier New",
+    "Gabriola",
+    "Gadugi",
+    "Georgia",
+    "Impact",
+    "Ink Free",
+    "Javanese Text",
+    "Leelawadee UI",
+    "Lucida Console",
+    "Lucida Sans Unicode",
+    "MS Gothic",
+    "MV Boli",
+    "Marlett",
+    "Microsoft Himalaya",
+    "Microsoft JhengHei",
+    "Microsoft YaHei",
+    "MingLiU-ExtB",
+    "Mongolian Baiti",
+    "Myanmar Text",
+    "Palatino Linotype",
+    "Segoe Fluent Icons",
+    "Segoe MDL2 Assets",
+    "Segoe Script",
+    "Segoe UI",
+    "Segoe UI Emoji",
+    "Sylfaen",
+    "Symbol",
+    "Tahoma",
+    "Times New Roman",
+    "Trebuchet MS",
+    "Verdana",
+    "Wingdings",
+    "宋体",
+    "微软雅黑",
+    "黑体"
+  ],
+  "speechVoices": [
+    "Microsoft Michael - German (Austria)",
+    "Microsoft David - English (United States)",
+    "Microsoft Hazel - English (United Kingdom)",
+    "Microsoft Huihui - Chinese (Simplified, PRC)",
+    "Microsoft Haruka - Japanese (Japan)",
+    "Microsoft Hedda - German (Germany)",
+    "Microsoft Hortense - French (France)",
+    "Microsoft Helena - Spanish (Spain)",
+    "Microsoft Irina - Russian (Russia)"
+  ],
+  "voiceList": [
+    {
+      "name": "Microsoft Michael - German (Austria)",
+      "lang": "de-AT",
+      "voiceURI": "Microsoft Michael Desktop - German (Austria)",
+      "localService": true,
+      "default": true
+    },
+    {
+      "name": "Microsoft David - English (United States)",
+      "lang": "en-US",
+      "voiceURI": "Microsoft David Desktop - English (United States)",
+      "localService": true,
+      "default": false
+    },
+    {
+      "name": "Microsoft Hazel - English (United Kingdom)",
+      "lang": "en-GB",
+      "voiceURI": "Microsoft Hazel Desktop - English (United Kingdom)",
+      "localService": true,
+      "default": false
+    },
+    {
+      "name": "Microsoft Huihui - Chinese (Simplified, PRC)",
+      "lang": "zh-CN",
+      "voiceURI": "Microsoft Huihui Desktop - Chinese (Simplified, PRC)",
+      "localService": true,
+      "default": false
+    },
+    {
+      "name": "Microsoft Haruka - Japanese (Japan)",
+      "lang": "ja-JP",
+      "voiceURI": "Microsoft Haruka Desktop - Japanese (Japan)",
+      "localService": true,
+      "default": false
+    },
+    {
+      "name": "Microsoft Hedda - German (Germany)",
+      "lang": "de-DE",
+      "voiceURI": "Microsoft Hedda Desktop - German (Germany)",
+      "localService": true,
+      "default": false
+    },
+    {
+      "name": "Microsoft Hortense - French (France)",
+      "lang": "fr-FR",
+      "voiceURI": "Microsoft Hortense Desktop - French (France)",
+      "localService": true,
+      "default": false
+    },
+    {
+      "name": "Microsoft Helena - Spanish (Spain)",
+      "lang": "es-ES",
+      "voiceURI": "Microsoft Helena Desktop - Spanish (Spain)",
+      "localService": true,
+      "default": false
+    },
+    {
+      "name": "Microsoft Irina - Russian (Russia)",
+      "lang": "ru-RU",
+      "voiceURI": "Microsoft Irina Desktop - Russian (Russia)",
+      "localService": true,
+      "default": false
+    }
+  ],
+  "lighting": [
+    "MAX_FRAGMENT_UNIFORM_VECTORS=1024",
+    "MAX_RENDERBUFFER_SIZE=16384",
+    "MAX_TEXTURE_SIZE=16384",
+    "MAX_VARYING_VECTORS=30",
+    "MAX_VERTEX_UNIFORM_VECTORS=1024",
+    "SHADING_LANGUAGE_VERSION=WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.0 Chromium)"
+  ],
+  "webGpu": {
+    "vendor": "nvidia",
+    "architecture": "ampere",
+    "device": "",
+    "description": ""
+  },
+  "webGpuOn": true,
+  "canvasSeed": 2408518173,
+  "audioSeed": 490377262,
+  "rectsSeed": 1272286498,
+  "cookieSeed": "c10c2aeea87a07b8"
+}

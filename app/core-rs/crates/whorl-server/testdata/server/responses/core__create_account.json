@@ -1,0 +1,29 @@
+{
+  "body": {
+    "boundWindowIds": [],
+    "createdAt": "<ts>",
+    "email": "a@x.com",
+    "groupId": "",
+    "hasPassword": true,
+    "id": "<id>",
+    "lastUsedAt": 0,
+    "note": "",
+    "phone": "",
+    "platform": "facebook",
+    "status": "active",
+    "updatedAt": "<ts>",
+    "username": "alice"
+  },
+  "errorCode": "",
+  "headers": {
+    "allow": "",
+    "content-type": "application/json; charset=utf-8",
+    "retry-after": "",
+    "x-whorl-not-implemented": ""
+  },
+  "method": "POST",
+  "path": "/accounts",
+  "scenario": "core",
+  "status": 201,
+  "step": "create_account"
+}

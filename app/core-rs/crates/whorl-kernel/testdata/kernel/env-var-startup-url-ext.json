@@ -1,0 +1,13 @@
+{
+  "env": [
+    "TZ=Europe/Amsterdam",
+    "LANG=nl-NL",
+    "LANGUAGE=nl-NL",
+    "LC_ALL=nl-NL",
+    "NO_AT_BRIDGE=1",
+    "FONTCONFIG_PATH=/etc/fonts",
+    "FONTCONFIG_FILE=/data/profiles/win_ff/fonts.conf",
+    "DISPLAY=:99"
+  ],
+  "name": "var-startup-url-ext"
+}

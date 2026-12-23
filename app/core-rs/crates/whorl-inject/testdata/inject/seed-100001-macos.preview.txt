@@ -1,0 +1,7 @@
+platform=MacIntel ua=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KH…
+screen=1280x720@2 avail=1280x695 colorDepth=24
+hwc=16 mem=8 langs=[en-CA en] tz=America/Vancouver(offset=480)
+gpu=Google Inc. (Apple) | ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Pro, Unspecified Version)
+seeds canvas=3309777654 audio=3454171775 rects=2958074842 noise=true webrtc=strip
+fonts=52 speechVoices=12
+storage quota=10240MB usage=512MB

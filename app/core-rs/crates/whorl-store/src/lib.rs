@@ -1,0 +1,1324 @@
+//! 加密存储：main-store.json + 密钥（Windows 为 DPAPI 保护的 main-store.key.dpapi，其余平台为 main-store.key），
+//! AES-256-GCM 信封 {iv, authTag, data} 三段 base64，原子写与 .previous 回落。
+//!
+//! 对应 Go `internal/store`。公共入口是 [`Store`]：`open` / `data` / `update` / `with_data`，
+//! 以及 API key 的 `api_key` / `ensure_api_key` / `reset_api_key` / `touch_api_key`。
+//! 领域读写全部经 `data` / `update` 闭包完成（`Data` 的字段名与 Go 逐字对应）。
+//!
+//! 并发模型：同一 `Store` 句柄的 clone 通过进程内 `Mutex` 串行，跨句柄 / 跨进程通过
+//! `<home>/main-store.json.lock` 排它文件锁串行（Windows `LockFileEx` / Unix `flock`）；
+//! 每次 `with_data` / `update` / `try_update` 在锁内从磁盘重载，既保证跨进程即时可见，
+//! 也避免并发写互相覆盖。
+
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use aes_gcm::aead::{Aead, KeyInit, Payload};
+use aes_gcm::{Aes256Gcm, Key, Nonce};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use thiserror::Error;
+use whorl_model::defaults::{default_network_state, default_quota, default_window_fingerprint};
+use whorl_model::workspace::role;
+use whorl_model::{
+    Account, Extension, Group, LOCAL_OWNER, LogEntry, Member, ModelError, NetworkState, Proxy,
+    Quota, Relay, Run, Script, Settings, Step, SyncState, WORKSPACE_DEFAULT_ID,
+    WORKSPACE_DEFAULT_NAME, Window, Workspace, canonicalize_keys, network, status,
+};
+
+mod accounts;
+#[cfg(windows)]
+mod dpapi_windows;
+mod extensions;
+mod lock;
+mod rpa;
+mod workspaces;
+
+#[cfg(windows)]
+pub use dpapi_windows::{protect_key, unprotect_key};
+pub use workspaces::{filter_groups, filter_proxies, filter_windows};
+
+/// 主存储文件名（照抄原产品）。
+pub const FILE_STORE: &str = "main-store.json";
+/// 写入中的临时文件。
+pub const FILE_TMP: &str = "main-store.json.tmp";
+/// 上一版备份。
+pub const FILE_PREVIOUS: &str = "main-store.json.previous";
+/// 跨进程读写锁文件。
+pub const FILE_LOCK: &str = "main-store.json.lock";
+/// 密钥文件名。
+pub const FILE_KEY: &str = "main-store.key";
+/// Windows DPAPI 保护后的密钥文件名。
+#[cfg(windows)]
+pub const FILE_KEY_DPAPI: &str = "main-store.key.dpapi";
+/// 新签发 api-key 的前缀。
+pub const KEY_PREFIX: &str = "whorl_";
+/// 老 api-key 前缀（校验侧兼容）。
+pub const KEY_PREFIX_LEGACY: &str = "whorl_";
+
+const NONCE_BYTES: usize = 12;
+const TAG_BYTES: usize = 16;
+const KEY_BYTES: usize = 32;
+const ENVELOPE_VERSION: i64 = 1;
+
+/// 磁盘上的信封格式：`iv` / `authTag` / `data` 三段 base64，`version` 恒为 1。
+///
+/// 反序列化是手写的（不 derive），对齐 Go `json.Unmarshal(raw, &env)` 的三条口径：
+/// 1. 键名精确优先、其次大小写不敏感 —— `IV` / `AuthTag` / `Data` / `Version` 都能解；
+/// 2. 缺键 = 零值 —— 老库没有 `version` 键照常解密（Go 解析后完全不校验它）；
+/// 3. `null` = 零值；只有类型不符才报错（Go 返回 `UnmarshalTypeError`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Envelope {
+    /// 12 字节 GCM nonce 的 base64。
+    pub iv: String,
+    /// 16 字节 GCM tag 的 base64（从 RustCrypto 输出的 `ct‖tag` 尾部拆出）。
+    #[serde(rename = "authTag")]
+    pub auth_tag: String,
+    /// 密文（不含 tag）的 base64。
+    pub data: String,
+    /// 信封版本，新建时写 1。Go 侧是 `int` 且不参与校验，所以用 `i64` 不设范围
+    /// （`-1` / `4294967296` 都能读），落盘恒写 1。
+    pub version: i64,
+}
+
+impl Envelope {
+    /// 全部 json 键（供大小写不敏感归一）。
+    pub const JSON_KEYS: &'static [&'static str] = &["iv", "authTag", "data", "version"];
+}
+
+/// Go 口径的中间形态：每个字段都是 `Option`（缺键 / `null` → `None` → 零值）。
+#[derive(Deserialize)]
+struct RawEnvelope {
+    #[serde(default)]
+    iv: Option<String>,
+    #[serde(default, rename = "authTag")]
+    auth_tag: Option<String>,
+    #[serde(default)]
+    data: Option<String>,
+    #[serde(default)]
+    version: Option<i64>,
+}
+
+impl<'de> Deserialize<'de> for Envelope {
+    fn deserialize<D>(d: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let mut v = Value::deserialize(d)?;
+        canonicalize_keys(&mut v, Envelope::JSON_KEYS);
+        let raw: RawEnvelope =
+            serde_json::from_value(v).map_err(<D::Error as serde::de::Error>::custom)?;
+        Ok(Envelope {
+            iv: raw.iv.unwrap_or_default(),
+            auth_tag: raw.auth_tag.unwrap_or_default(),
+            data: raw.data.unwrap_or_default(),
+            version: raw.version.unwrap_or_default(),
+        })
+    }
+}
+
+/// 本机保存的 IMAP 配置（密码随载荷加密）。对应 Go `store.MailConfig`。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct MailConfig {
+    /// IMAP 主机。
+    #[serde(default, deserialize_with = "whorl_model::null_as_default")]
+    pub host: String,
+    /// IMAP 端口。
+    #[serde(default, deserialize_with = "whorl_model::null_as_default")]
+    pub port: i64,
+    /// 登录名。
+    #[serde(default, deserialize_with = "whorl_model::null_as_default")]
+    pub username: String,
+    /// 密码（整份载荷加密）。
+    #[serde(default, deserialize_with = "whorl_model::null_as_default")]
+    pub password: String,
+    /// 是否 TLS。
+    #[serde(default, deserialize_with = "whorl_model::null_as_default")]
+    pub tls: bool,
+    /// 是否跳过证书校验。
+    #[serde(default, deserialize_with = "whorl_model::null_as_default")]
+    pub insecure: bool,
+    /// 邮箱文件夹。
+    #[serde(default, deserialize_with = "whorl_model::null_as_default")]
+    pub mailbox: String,
+    /// 更新时间（unix 毫秒）。
+    #[serde(
+        default,
+        rename = "updatedAt",
+        deserialize_with = "whorl_model::null_as_default"
+    )]
+    pub updated_at: i64,
+}
+
+impl MailConfig {
+    /// 全部 json 键（供大小写不敏感归一）。
+    pub const JSON_KEYS: &'static [&'static str] = &[
+        "host",
+        "port",
+        "username",
+        "password",
+        "tls",
+        "insecure",
+        "mailbox",
+        "updatedAt",
+    ];
+}
+
+/// [`Data`] 的全部 json 键（供大小写不敏感归一）。
+const DATA_KEYS: &[&str] = &[
+    "windows",
+    "proxies",
+    "groups",
+    "accounts",
+    "extensions",
+    "scripts",
+    "runs",
+    "workspaces",
+    "members",
+    "quotas",
+    "mail",
+    "settings",
+    "sync",
+    "network",
+    "seq",
+    "updatedAt",
+];
+
+/// 模拟 Go `encoding/json` 的"键名不区分大小写"，对整棵 [`Data`] 树逐层归一。
+///
+/// Go 解码时每一层都生效（精确匹配优先，其次大小写不敏感），serde 则完全区分；
+/// 而 [`Data`] 的每个字段都带 `#[serde(default)]` —— 于是 `Windows` / `Name` /
+/// `Seed` / `ApiKey` 这类键会被当成**未知键静默丢弃**，得到一份全零 Data，
+/// 且不报任何错。下一次 `update` 就把零值落盘，原数据被覆盖。
+///
+/// 只在读盘路径用：写盘由 `persist` 走 `to_vec`，键名已经是规范拼写。
+fn canonicalize_data(v: &mut Value) {
+    canonicalize_keys(v, DATA_KEYS);
+    let Some(map) = v.as_object_mut() else {
+        return;
+    };
+
+    // 顶层集合：逐元素按各自类型的键表归一。
+    for (field, keys) in [
+        ("windows", Window::JSON_KEYS),
+        ("proxies", Proxy::JSON_KEYS),
+        ("groups", Group::JSON_KEYS),
+        ("accounts", Account::JSON_KEYS),
+        ("extensions", Extension::JSON_KEYS),
+        ("scripts", Script::JSON_KEYS),
+        ("runs", Run::JSON_KEYS),
+        ("workspaces", Workspace::JSON_KEYS),
+        ("members", Member::JSON_KEYS),
+        ("quotas", Quota::JSON_KEYS),
+    ] {
+        if let Some(Value::Array(items)) = map.get_mut(field) {
+            for item in items.iter_mut() {
+                canonicalize_keys(item, keys);
+            }
+        }
+    }
+
+    // 第二层：Script.steps / Run.logs。
+    if let Some(Value::Array(scripts)) = map.get_mut("scripts") {
+        for s in scripts.iter_mut() {
+            if let Some(Value::Array(steps)) = s.as_object_mut().and_then(|m| m.get_mut("steps")) {
+                for st in steps.iter_mut() {
+                    canonicalize_keys(st, Step::JSON_KEYS);
+                }
+            }
+        }
+    }
+    if let Some(Value::Array(runs)) = map.get_mut("runs") {
+        for r in runs.iter_mut() {
+            if let Some(Value::Array(logs)) = r.as_object_mut().and_then(|m| m.get_mut("logs")) {
+                for lg in logs.iter_mut() {
+                    canonicalize_keys(lg, LogEntry::JSON_KEYS);
+                }
+            }
+        }
+    }
+
+    // 顶层单例对象。
+    if let Some(settings) = map.get_mut("settings") {
+        canonicalize_keys(settings, Settings::JSON_KEYS);
+    }
+    if let Some(sync) = map.get_mut("sync") {
+        canonicalize_keys(sync, SyncState::JSON_KEYS);
+    }
+    if let Some(mail) = map.get_mut("mail") {
+        canonicalize_keys(mail, MailConfig::JSON_KEYS);
+    }
+    if let Some(net) = map.get_mut("network") {
+        canonicalize_keys(net, NetworkState::JSON_KEYS);
+        if let Some(relay) = net.as_object_mut().and_then(|m| m.get_mut("relay")) {
+            canonicalize_keys(relay, Relay::JSON_KEYS);
+        }
+    }
+}
+
+/// 解密后的顶层数据域，字段名与 Go `store.Data` 的 json tag 逐字一致。
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Data {
+    /// 浏览器环境。
+    #[serde(default, deserialize_with = "whorl_model::null_to_empty")]
+    pub windows: Vec<Window>,
+    /// 代理。
+    #[serde(default, deserialize_with = "whorl_model::null_to_empty")]
+    pub proxies: Vec<Proxy>,
+    /// 分组。
+    #[serde(default, deserialize_with = "whorl_model::null_to_empty")]
+    pub groups: Vec<Group>,
+    /// 平台账号池。
+    #[serde(default, deserialize_with = "whorl_model::null_to_empty")]
+    pub accounts: Vec<Account>,
+    /// 扩展元数据。
+    #[serde(default, deserialize_with = "whorl_model::null_to_empty")]
+    pub extensions: Vec<Extension>,
+    /// RPA 脚本。
+    #[serde(default, deserialize_with = "whorl_model::null_to_empty")]
+    pub scripts: Vec<Script>,
+    /// RPA 运行记录。
+    #[serde(default, deserialize_with = "whorl_model::null_to_empty")]
+    pub runs: Vec<Run>,
+    /// 工作空间。
+    #[serde(default, deserialize_with = "whorl_model::null_to_empty")]
+    pub workspaces: Vec<Workspace>,
+    /// 工作空间成员。
+    #[serde(default, deserialize_with = "whorl_model::null_to_empty")]
+    pub members: Vec<whorl_model::Member>,
+    /// 工作空间额度。
+    #[serde(default, deserialize_with = "whorl_model::null_to_empty")]
+    pub quotas: Vec<Quota>,
+    /// 邮件配置。
+    #[serde(default, deserialize_with = "whorl_model::null_as_default")]
+    pub mail: MailConfig,
+    /// 全局设置。
+    #[serde(default, deserialize_with = "whorl_model::null_as_default")]
+    pub settings: Settings,
+    /// 多窗口同步配置。
+    #[serde(default, deserialize_with = "whorl_model::null_as_default")]
+    pub sync: SyncState,
+    /// 网络接入配置。
+    #[serde(default, deserialize_with = "whorl_model::null_as_default")]
+    pub network: NetworkState,
+    /// 窗口序号分配器。
+    #[serde(default, deserialize_with = "whorl_model::null_as_default")]
+    pub seq: i64,
+    /// 最后落盘时间（unix 毫秒）。
+    #[serde(
+        default,
+        rename = "updatedAt",
+        deserialize_with = "whorl_model::null_as_default"
+    )]
+    pub updated_at: i64,
+}
+
+/// store 层错误。变体文案逐字对应 Go；`Io` / `Json` 保留底层错误链。
+#[derive(Debug, Error)]
+pub enum StoreError {
+    /// Go `errors.New("store: 数据目录为空")`。
+    #[error("store: 数据目录为空")]
+    EmptyDir,
+    /// Go `fmt.Errorf("store: 建目录失败: %w", err)`。
+    #[error("store: 建目录失败: {0}")]
+    CreateDir(#[source] std::io::Error),
+    /// Go `fmt.Errorf("store: 生成密钥失败: %w", err)`。
+    #[error("store: 生成密钥失败: {0}")]
+    GenerateKey(#[source] getrandom::Error),
+    /// Go `fmt.Errorf("store: 写密钥失败: %w", err)`。
+    #[error("store: 写密钥失败: {0}")]
+    WriteKey(#[source] std::io::Error),
+    /// Windows DPAPI 保护或解保护失败、或解出的密钥长度不是 32 字节。
+    #[cfg(windows)]
+    #[error("store: 密钥保护失败: {0}")]
+    KeyProtect(String),
+    /// 读写文件失败（Go 直接返回 `os` 错误）。
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    /// JSON 编解码失败（Go 直接返回 `encoding/json` 错误）。
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    /// 信封字段 base64 解码失败（Go 返回 `base64.CorruptInputError`）。
+    #[error("{0}")]
+    Base64(String),
+    /// GCM 认证失败或 nonce 长度不对（Go 返回 `cipher: message authentication failed`）。
+    #[error("cipher: message authentication failed")]
+    Decrypt,
+    /// Go `ErrCorrupt`：主文件与备份均不可读。`detail` 是 Go 外层文案。
+    #[error("store 解密失败（主文件与备份均不可读: {0}）")]
+    Corrupt(String),
+    /// 闭包或领域校验返回的错误（Go 里 `Update` 直接透传 `fn` 的 error）。
+    #[error(transparent)]
+    Model(#[from] ModelError),
+    /// Go `ErrQuotaExceeded` 带上下文的包装。
+    #[error("{0}")]
+    QuotaExceeded(String),
+    /// Go `ErrWorkspaceNotFound`。
+    #[error("工作空间不存在")]
+    WorkspaceNotFound,
+    /// 其他业务错误（逐字照抄 Go `fmt.Errorf` 文本）。
+    #[error("{0}")]
+    Other(String),
+}
+
+impl StoreError {
+    /// 是否为额度用尽错误（对应 Go `errors.Is(err, ErrQuotaExceeded)`）。
+    #[must_use]
+    pub fn is_quota_exceeded(&self) -> bool {
+        matches!(self, Self::QuotaExceeded(_))
+    }
+}
+
+/// 加密存储句柄。`Clone` 共享同一把进程内互斥锁，跨句柄 / 跨进程通过
+/// `<home>/main-store.json.lock` 排它文件锁串行。
+pub struct Store {
+    dir: PathBuf,
+    key: [u8; KEY_BYTES],
+    gate: std::sync::Arc<Mutex<()>>,
+    /// 最近一次成功加载的副本（对应 Go 的内存副本 `s.data`）。
+    ///
+    /// 写路径（`update` / `try_update`）**不用**它：加载失败必须报错不落盘。
+    /// 只读路径（`data` / `with_data`）在加载失败时回退到它，避免调用方在
+    /// 主文件暂时不可读（另一进程正处在两次 rename 之间、磁盘抖动、密钥被换）
+    /// 时看到一份空库。
+    last_good: std::sync::Arc<Mutex<Option<Data>>>,
+}
+
+impl std::fmt::Debug for Store {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Store")
+            .field("dir", &self.dir)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Clone for Store {
+    fn clone(&self) -> Self {
+        Self {
+            dir: self.dir.clone(),
+            key: self.key,
+            gate: std::sync::Arc::clone(&self.gate),
+            last_good: std::sync::Arc::clone(&self.last_good),
+        }
+    }
+}
+
+impl Store {
+    /// 打开（必要时创建）数据目录与密钥文件，加载主存储。
+    ///
+    /// 加载顺序：`main-store.json` → `main-store.json.previous` → 空库（带 default 工作空间）。
+    /// 主文件损坏且备份可用时回写一份新的主文件；两者都不可读返回 [`StoreError::Corrupt`]。
+    ///
+    /// # Errors
+    /// 目录/密钥/文件 IO 失败、密文认证失败、JSON 损坏等。
+    pub fn open(home: &Path) -> Result<Store, StoreError> {
+        if home.as_os_str().is_empty() {
+            return Err(StoreError::EmptyDir);
+        }
+        fs::create_dir_all(home).map_err(StoreError::CreateDir)?;
+        let _flock = lock::StoreFileLock::acquire(home)?;
+        let key = load_or_create_key(home)?;
+        let store = Store {
+            dir: home.to_path_buf(),
+            key,
+            gate: std::sync::Arc::new(Mutex::new(())),
+            last_good: std::sync::Arc::new(Mutex::new(None)),
+        };
+        match store.load() {
+            Ok(d) => {
+                store.remember(&d);
+                Ok(store)
+            }
+            Err(main_err) => match store.load_from(&home.join(FILE_PREVIOUS)) {
+                Ok(mut data) => {
+                    ensure_workspace_defaults(&mut data);
+                    store.persist(&mut data)?;
+                    store.remember(&data);
+                    Ok(store)
+                }
+                Err(prev_err) => {
+                    // 只有"主文件与备份都不存在"才是全新目录（空库）。
+                    // 主文件被删但备份还在时，必须走上面的备份分支恢复，
+                    // 不能当空库 —— 那会让第一次 update 把整库清空。
+                    if matches!(main_err, LoadError::Missing)
+                        && matches!(prev_err, LoadError::Missing)
+                    {
+                        Ok(store)
+                    } else {
+                        Err(StoreError::Corrupt(format!("{main_err} / {prev_err}")))
+                    }
+                }
+            },
+        }
+    }
+
+    /// 数据目录。
+    #[must_use]
+    pub fn home(&self) -> &Path {
+        &self.dir
+    }
+
+    /// 返回当前数据的深拷贝快照（对应 Go `Store.Snapshot`）。多进程写入会被重新加载。
+    #[must_use]
+    pub fn data(&self) -> Data {
+        self.with_data(Clone::clone)
+    }
+
+    /// 在锁内访问当前数据（对应 Go `Store.Read`）。传给闭包的是最新加载的数据；
+    /// 闭包不得保存引用。每次调用都会重新读盘，因此总能看到其他进程的最新写入。
+    pub fn with_data<R>(&self, f: impl FnOnce(&Data) -> R) -> R {
+        let _guard = self
+            .gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _flock = lock::StoreFileLock::acquire(&self.dir).ok();
+        let data = self.load_or_last_good();
+        f(&data)
+    }
+
+    /// 在写锁内修改数据并落盘（对应 Go `Store.Update`）。
+    ///
+    /// 闭包拿到的是磁盘上的最新数据（包含其他进程的写入）。若闭包返回 `Err`，
+    /// 磁盘保持原样、不落盘；**但内存副本已被修改**——这里的副本是本次调用独有，
+    /// 下一次调用会从磁盘重新加载，因此失败后的改动不会泄漏到后续读取。
+    /// 成功时走 `tmp → sync → rename`，旧主文件留作 `.previous`。
+    ///
+    /// # Errors
+    /// 闭包返回的错误原样透传；加密/落盘失败返回对应 IO 错误。
+    pub fn update<R>(&self, f: impl FnOnce(&mut Data) -> R) -> Result<R, StoreError> {
+        let _guard = self
+            .gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _flock = lock::StoreFileLock::acquire(&self.dir)?;
+        // 加载失败必须报错、**不落盘**：旧实现把任何失败当成空库，随后 persist
+        // 把坏 main rename 成 .previous、再把空库 rename 成 main —— 主文件与备份
+        // 同时变垃圾，整库数据不可恢复。
+        let mut data = self.load_checked()?;
+        let out = f(&mut data);
+        self.persist(&mut data)?;
+        Ok(out)
+    }
+
+    /// 在写锁内修改数据并落盘；闭包可返回 `Err` 以放弃落盘（对应 Go `Update(fn func(*Data) error)`）。
+    /// 返回 `Err` 时磁盘不变，且同 [`Store::update`] 一样不保留内存改动。
+    ///
+    /// # Errors
+    /// 闭包的错误原样透传（`Result<_, E>` 的 `E: Into<StoreError>`）；落盘失败返回 IO 错误。
+    pub fn try_update<R, E: Into<StoreError>>(
+        &self,
+        f: impl FnOnce(&mut Data) -> Result<R, E>,
+    ) -> Result<R, StoreError> {
+        let _guard = self
+            .gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _flock = lock::StoreFileLock::acquire(&self.dir)?;
+        let mut data = self.load_checked()?;
+        let out = f(&mut data).map_err(Into::into)?;
+        self.persist(&mut data)?;
+        Ok(out)
+    }
+
+    /// 读当前 api-key（不生成）；空串表示没有。对应 Go `Store.Settings().APIKey`。
+    #[must_use]
+    pub fn api_key(&self) -> String {
+        self.with_data(|d| d.settings.api_key.clone())
+    }
+
+    /// 保证有一个 api-key，没有就生成并落盘（对应 Go `EnsureAPIKey`）。
+    ///
+    /// # Errors
+    /// 生成随机数或落盘失败。
+    pub fn ensure_api_key(&self) -> Result<String, StoreError> {
+        let existing = self.api_key();
+        if !existing.is_empty() {
+            return Ok(existing);
+        }
+        self.reset_api_key()
+    }
+
+    /// 重新生成 api-key（`whorl_` + 24 随机字节 hex）并落盘，同时写 `apiKeyCreatedAt`、
+    /// 清零 `apiKeyLastUsedAt`（对应 Go `ResetAPIKey`）。
+    ///
+    /// # Errors
+    /// 随机数或落盘失败。
+    pub fn reset_api_key(&self) -> Result<String, StoreError> {
+        let key = new_api_key()?;
+        let now = whorl_model::now_millis();
+        self.update(|d| {
+            d.settings.api_key = key.clone();
+            d.settings.api_key_created_at = now;
+            d.settings.api_key_last_used_at = 0;
+        })?;
+        Ok(key)
+    }
+
+    /// 记录 api-key 最近一次使用时间（对应 Go `TouchAPIKey`）。
+    ///
+    /// # Errors
+    /// 落盘失败。
+    pub fn touch_api_key(&self, at: i64) -> Result<(), StoreError> {
+        self.update(|d| d.settings.api_key_last_used_at = at)
+    }
+
+    // ---- 领域辅助（Go store.go 的同名方法；均走 update 闭包）----
+
+    /// 按 `seq` 稳定排序返回窗口副本（对应 Go `ListWindows`）。
+    #[must_use]
+    pub fn list_windows(&self) -> Vec<Window> {
+        let mut out = self.with_data(|d| d.windows.clone());
+        whorl_model::sort_windows(&mut out);
+        out
+    }
+
+    /// 按 id 查窗口。
+    #[must_use]
+    pub fn get_window(&self, id: &str) -> Option<Window> {
+        self.with_data(|d| d.windows.iter().find(|w| w.id == id).cloned())
+    }
+
+    /// 分配 `seq` 与（空时）`win_<hex>_0001` 形式的 id 并写入（对应 Go `AddWindow`）。
+    ///
+    /// # Errors
+    /// 随机源或落盘失败。
+    pub fn add_window(&self, mut w: Window) -> Result<Window, StoreError> {
+        self.try_update(|d| -> Result<Window, StoreError> {
+            d.seq += 1;
+            w.seq = d.seq;
+            if w.id.is_empty() {
+                w.id = whorl_model::new_window_id(d.seq)?;
+            }
+            let now = whorl_model::now_millis();
+            if w.created_at == 0 {
+                w.created_at = now;
+            }
+            w.updated_at = now;
+            if w.status.is_empty() {
+                w.status = status::IDLE.to_string();
+            }
+            d.windows.push(w.clone());
+            Ok(w)
+        })
+    }
+
+    /// 覆盖整条窗口记录（不存在则插入并分配 seq）。
+    ///
+    /// # Errors
+    /// 落盘失败。
+    pub fn put_window(&self, mut w: Window) -> Result<(), StoreError> {
+        w.updated_at = whorl_model::now_millis();
+        self.update(|d| {
+            if let Some(slot) = d.windows.iter_mut().find(|x| x.id == w.id) {
+                *slot = w.clone();
+                return;
+            }
+            d.seq += 1;
+            w.seq = d.seq;
+            d.windows.push(w.clone());
+        })
+    }
+
+    /// 局部更新窗口（id 不可改）；返回更新后的副本与是否命中。
+    ///
+    /// # Errors
+    /// 闭包或落盘失败；闭包失败不落盘。
+    pub fn patch_window(
+        &self,
+        id: &str,
+        f: impl FnOnce(&mut Window),
+    ) -> Result<(Option<Window>, bool), StoreError> {
+        self.update(|d| {
+            if let Some(w) = d.windows.iter_mut().find(|x| x.id == id) {
+                f(w);
+                w.id = id.to_string();
+                w.updated_at = whorl_model::now_millis();
+                return (Some(w.clone()), true);
+            }
+            (None, false)
+        })
+    }
+
+    /// 删除窗口；返回是否命中。
+    ///
+    /// # Errors
+    /// 落盘失败。
+    pub fn delete_window(&self, id: &str) -> Result<bool, StoreError> {
+        self.update(|d| {
+            let before = d.windows.len();
+            d.windows.retain(|w| w.id != id);
+            d.windows.len() != before
+        })
+    }
+
+    /// 返回代理副本。
+    #[must_use]
+    pub fn list_proxies(&self) -> Vec<Proxy> {
+        self.with_data(|d| d.proxies.clone())
+    }
+
+    /// 按 id 查代理。
+    #[must_use]
+    pub fn get_proxy(&self, id: &str) -> Option<Proxy> {
+        self.with_data(|d| d.proxies.iter().find(|p| p.id == id).cloned())
+    }
+
+    /// 分配 `px_<hex>` 并写入。
+    ///
+    /// # Errors
+    /// 随机源或落盘失败。
+    pub fn add_proxy(&self, mut p: Proxy) -> Result<Proxy, StoreError> {
+        self.try_update(|d| -> Result<Proxy, StoreError> {
+            if p.id.is_empty() {
+                p.id = whorl_model::new_id("px")?;
+            }
+            let now = whorl_model::now_millis();
+            if p.created_at == 0 {
+                p.created_at = now;
+            }
+            p.updated_at = now;
+            d.proxies.push(p.clone());
+            Ok(p)
+        })
+    }
+
+    /// 覆盖整条代理记录（不存在则追加）。
+    ///
+    /// # Errors
+    /// 落盘失败。
+    pub fn put_proxy(&self, mut p: Proxy) -> Result<(), StoreError> {
+        p.updated_at = whorl_model::now_millis();
+        self.update(|d| {
+            if let Some(slot) = d.proxies.iter_mut().find(|x| x.id == p.id) {
+                *slot = p.clone();
+            } else {
+                d.proxies.push(p.clone());
+            }
+        })
+    }
+
+    /// 删除代理，并把引用它的窗口的 `proxy_id` 置空。
+    ///
+    /// # Errors
+    /// 落盘失败。
+    pub fn delete_proxy(&self, id: &str) -> Result<bool, StoreError> {
+        self.update(|d| {
+            let before = d.proxies.len();
+            d.proxies.retain(|p| p.id != id);
+            let found = d.proxies.len() != before;
+            if found {
+                for w in &mut d.windows {
+                    if w.proxy_id == id {
+                        w.proxy_id.clear();
+                    }
+                }
+            }
+            found
+        })
+    }
+
+    /// 返回分组副本。
+    #[must_use]
+    pub fn list_groups(&self) -> Vec<Group> {
+        self.with_data(|d| d.groups.clone())
+    }
+
+    /// 按 id 查分组。
+    #[must_use]
+    pub fn get_group(&self, id: &str) -> Option<Group> {
+        self.with_data(|d| d.groups.iter().find(|g| g.id == id).cloned())
+    }
+
+    /// 分配 `grp_<hex>` 并写入。
+    ///
+    /// # Errors
+    /// 随机源或落盘失败。
+    pub fn add_group(&self, mut g: Group) -> Result<Group, StoreError> {
+        self.try_update(|d| -> Result<Group, StoreError> {
+            if g.id.is_empty() {
+                g.id = whorl_model::new_id("grp")?;
+            }
+            let now = whorl_model::now_millis();
+            if g.created_at == 0 {
+                g.created_at = now;
+            }
+            g.updated_at = now;
+            d.groups.push(g.clone());
+            Ok(g)
+        })
+    }
+
+    /// 覆盖分组（不存在则追加）。
+    ///
+    /// # Errors
+    /// 落盘失败。
+    pub fn put_group(&self, mut g: Group) -> Result<(), StoreError> {
+        g.updated_at = whorl_model::now_millis();
+        self.update(|d| {
+            if let Some(slot) = d.groups.iter_mut().find(|x| x.id == g.id) {
+                *slot = g.clone();
+            } else {
+                d.groups.push(g.clone());
+            }
+        })
+    }
+
+    /// 删除分组，并把成员的 `group_id` 置空。
+    ///
+    /// # Errors
+    /// 落盘失败。
+    pub fn delete_group(&self, id: &str) -> Result<bool, StoreError> {
+        self.update(|d| {
+            let before = d.groups.len();
+            d.groups.retain(|g| g.id != id);
+            let found = d.groups.len() != before;
+            if found {
+                for w in &mut d.windows {
+                    if w.group_id == id {
+                        w.group_id.clear();
+                    }
+                }
+            }
+            found
+        })
+    }
+
+    /// 返回全局设置副本。
+    #[must_use]
+    pub fn settings(&self) -> Settings {
+        self.with_data(|d| d.settings.clone())
+    }
+
+    /// 覆盖全局设置。
+    ///
+    /// # Errors
+    /// 落盘失败。
+    pub fn put_settings(&self, st: Settings) -> Result<(), StoreError> {
+        self.update(|d| d.settings = st)
+    }
+
+    /// merge 语义修改设置（只改闭包动过的字段）。
+    ///
+    /// # Errors
+    /// 落盘失败。
+    pub fn patch_settings(&self, f: impl FnOnce(&mut Settings)) -> Result<(), StoreError> {
+        self.update(|d| f(&mut d.settings))
+    }
+
+    /// 返回同步配置；零值字段给基线（`slaveIds=[] / columns=3 / gap=8`）。
+    #[must_use]
+    pub fn sync_state(&self) -> SyncState {
+        self.with_data(|d| {
+            let mut st = d.sync.clone();
+            if st.columns == 0 {
+                st.columns = 3;
+            }
+            if st.gap == 0 {
+                st.gap = 8;
+            }
+            st
+        })
+    }
+
+    /// 覆盖同步配置（`columns<=0` 归 3，`gap<0` 归 0）。
+    ///
+    /// # Errors
+    /// 落盘失败。
+    pub fn put_sync(&self, mut st: SyncState) -> Result<(), StoreError> {
+        if st.columns <= 0 {
+            st.columns = 3;
+        }
+        if st.gap < 0 {
+            st.gap = 0;
+        }
+        self.update(|d| d.sync = st)
+    }
+
+    /// 返回网络接入配置；零值 mode 回落到 system，空 relay protocol 标注为 socks5。
+    /// 只改返回值，不回写磁盘。独立分发版不预置节点、不从内置目录补 host/port；
+    /// relay 地址必须由使用者显式配置。
+    #[must_use]
+    pub fn network_state(&self) -> NetworkState {
+        self.with_data(|d| {
+            let mut st = d.network.clone();
+            if st.mode.is_empty() {
+                st = default_network_state();
+            }
+            if st.relay.protocol.is_empty() {
+                st.relay.protocol = "socks5".to_string();
+            }
+            st
+        })
+    }
+
+    /// 覆盖网络接入配置（`mode` 空归 `system`，`relay.protocol` 空归 `socks5`）。
+    ///
+    /// # Errors
+    /// 落盘失败。
+    pub fn put_network(&self, mut st: NetworkState) -> Result<(), StoreError> {
+        if st.mode.is_empty() {
+            st.mode = network::SYSTEM.to_string();
+        }
+        if st.relay.protocol.is_empty() {
+            st.relay.protocol = "socks5".to_string();
+        }
+        self.update(|d| d.network = st)
+    }
+
+    /// 新建默认指纹窗口并写入（`DefaultWindowFingerprint(os)` + [`Store::add_window`]）。
+    ///
+    /// # Errors
+    /// 随机源或落盘失败。
+    pub fn create_default_window(&self, os: &str, name: &str) -> Result<Window, StoreError> {
+        let mut w = default_window_fingerprint(os);
+        w.name = name.to_string();
+        self.add_window(w)
+    }
+
+    // ---- 内部：加载与落盘 ----
+
+    /// 空库 + default 工作空间三件套（Go `Open` 在没有任何文件时的形状）。
+    fn empty_data(&self) -> Data {
+        let mut d = Data::default();
+        ensure_workspace_defaults(&mut d);
+        d
+    }
+
+    fn remember(&self, d: &Data) {
+        *self
+            .last_good
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(d.clone());
+    }
+
+    /// 加载并要求成功（写路径专用）。
+    ///
+    /// 候选顺序：主文件 → （内存副本 / `.previous` 中 `updated_at` 更新的那个）→ 空库。
+    /// **只有主文件与备份都不存在**才返回空库；解密失败 / JSON 损坏 / 权限错误
+    /// 一律上抛，让调用方放弃本次写入 —— 绝不把"读失败"变成"库被重置"。
+    ///
+    /// 主文件不可读时为什么要在内存副本与 `.previous` 之间挑新的：`.previous` 是
+    /// **上一次**落盘的结果，比本进程已经读到过的最新状态落后一个版本。Go 靠
+    /// 进程内副本（`s.data`）保住最新，Rust 每次从磁盘重载，所以用 `last_good`
+    /// 补上这一档，否则"主文件损坏后写一次"会静默回退到最后一次写入之前。
+    fn load_checked(&self) -> Result<Data, StoreError> {
+        match self.load() {
+            Ok(d) => {
+                self.remember(&d);
+                Ok(d)
+            }
+            Err(main_err) => {
+                let prev_res = self.load_from(&self.dir.join(FILE_PREVIOUS));
+                let cached = self
+                    .last_good
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+
+                // 内存副本与 .previous 里挑 updated_at 更新的那个。
+                let (mut best, prev_err) = match prev_res {
+                    Ok(p) => (Some(p), None),
+                    Err(e) => (None, Some(e)),
+                };
+                if let Some(c) = cached
+                    && best.as_ref().is_none_or(|b| c.updated_at >= b.updated_at)
+                {
+                    best = Some(c);
+                }
+                if let Some(d) = best {
+                    self.remember(&d);
+                    return Ok(d);
+                }
+
+                // 没有任何可用副本：只有"主文件与备份都不存在"才是全新目录。
+                if matches!(main_err, LoadError::Missing)
+                    && matches!(prev_err, Some(LoadError::Missing))
+                {
+                    Ok(self.empty_data())
+                } else {
+                    let prev_msg = prev_err.map_or_else(|| "ok".to_string(), |e| e.to_string());
+                    Err(StoreError::Corrupt(format!("{main_err} / {prev_msg}")))
+                }
+            }
+        }
+    }
+
+    /// 只读路径的加载：失败时回退到最近一次成功副本（对应 Go 保持内存副本的行为）。
+    ///
+    /// 只读不落盘，所以不会毁数据；但也不能让调用方看到空库 —— 那会让
+    /// `GET /windows` 之类的接口在主文件暂时不可读时返回"一个环境都没有"。
+    fn load_or_last_good(&self) -> Data {
+        match self.load_checked() {
+            Ok(d) => d,
+            Err(_) => {
+                let cached = self
+                    .last_good
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                cached.unwrap_or_else(|| self.empty_data())
+            }
+        }
+    }
+
+    fn load(&self) -> Result<Data, LoadError> {
+        self.load_from(&self.dir.join(FILE_STORE))
+    }
+
+    fn load_from(&self, path: &Path) -> Result<Data, LoadError> {
+        let raw = fs::read(path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                LoadError::Missing
+            } else {
+                LoadError::Other(e.to_string())
+            }
+        })?;
+        let plain = self
+            .decrypt(&raw)
+            .map_err(|e| LoadError::Other(e.to_string()))?;
+        // 先解成 Value 做键名归一（Go 口径：每层大小写不敏感），再转成 Data。
+        // 直接 `from_slice::<Data>` 会把 `Windows` / `Name` / `Seed` 这类键当未知键
+        // 静默丢掉，配合 `#[serde(default)]` 得到一份全零 Data 且不报错。
+        let mut value: Value =
+            serde_json::from_slice(&plain).map_err(|e| LoadError::Other(e.to_string()))?;
+        canonicalize_data(&mut value);
+        let mut d: Data =
+            serde_json::from_value(value).map_err(|e| LoadError::Other(e.to_string()))?;
+        ensure_workspace_defaults(&mut d);
+        Ok(d)
+    }
+
+    fn persist(&self, data: &mut Data) -> Result<(), StoreError> {
+        data.updated_at = whorl_model::now_millis();
+        let plain = serde_json::to_vec(data)?;
+        let enc = self.encrypt(&plain)?;
+        let tmp = self.dir.join(FILE_TMP);
+        let main = self.dir.join(FILE_STORE);
+        let prev = self.dir.join(FILE_PREVIOUS);
+        {
+            let mut f = OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .open(&tmp)?;
+            f.write_all(&enc)?;
+            f.sync_all()?;
+        }
+        if fs::metadata(&main).is_ok() {
+            let _ = fs::remove_file(&prev);
+            fs::rename(&main, &prev)?;
+        }
+        if let Err(e) = fs::rename(&tmp, &main) {
+            let _ = fs::rename(&prev, &main);
+            return Err(e.into());
+        }
+        // 尽力收紧权限（Windows 上无 POSIX 语义，忽略失败）。
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&main, fs::Permissions::from_mode(0o600));
+        }
+        Ok(())
+    }
+
+    /// 明文 → `{iv, authTag, data, version}`：12 B 随机 nonce，RustCrypto 输出 `ct‖tag`，
+    /// 拆出尾部 16 B 作为 authTag。
+    fn encrypt(&self, plain: &[u8]) -> Result<Vec<u8>, StoreError> {
+        let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(self.key));
+        let mut iv = [0u8; NONCE_BYTES];
+        getrandom::fill(&mut iv).map_err(StoreError::GenerateKey)?;
+        let nonce = Nonce::from(iv);
+        let sealed = cipher
+            .encrypt(
+                &nonce,
+                Payload {
+                    msg: plain,
+                    aad: &[],
+                },
+            )
+            .map_err(|_| StoreError::Decrypt)?;
+        if sealed.len() < TAG_BYTES {
+            return Err(StoreError::Decrypt);
+        }
+        let (body, tag) = sealed.split_at(sealed.len() - TAG_BYTES);
+        let env = Envelope {
+            iv: BASE64.encode(iv),
+            auth_tag: BASE64.encode(tag),
+            data: BASE64.encode(body),
+            version: ENVELOPE_VERSION,
+        };
+        Ok(serde_json::to_vec_pretty(&env)?)
+    }
+
+    /// `{iv, authTag, data}` → 明文：三段 base64 解码后把 tag 拼回密文尾部交给 GCM。
+    fn decrypt(&self, raw: &[u8]) -> Result<Vec<u8>, StoreError> {
+        let env: Envelope = serde_json::from_slice(raw)?;
+        let b64_err = |e: base64::DecodeError| StoreError::Base64(e.to_string());
+        let iv = BASE64.decode(env.iv.as_bytes()).map_err(b64_err)?;
+        let tag = BASE64.decode(env.auth_tag.as_bytes()).map_err(b64_err)?;
+        let body = BASE64.decode(env.data.as_bytes()).map_err(b64_err)?;
+        if iv.len() != NONCE_BYTES || tag.len() != TAG_BYTES {
+            return Err(StoreError::Decrypt);
+        }
+        let mut sealed = Vec::with_capacity(body.len() + TAG_BYTES);
+        sealed.extend_from_slice(&body);
+        sealed.extend_from_slice(&tag);
+        let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(self.key));
+        let nonce_arr: [u8; NONCE_BYTES] =
+            iv.as_slice().try_into().map_err(|_| StoreError::Decrypt)?;
+        let nonce = Nonce::from(nonce_arr);
+        cipher
+            .decrypt(
+                &nonce,
+                Payload {
+                    msg: &sealed,
+                    aad: &[],
+                },
+            )
+            .map_err(|_| StoreError::Decrypt)
+    }
+}
+
+#[derive(Debug)]
+enum LoadError {
+    Missing,
+    Other(String),
+}
+
+impl std::fmt::Display for LoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing => f.write_str("open: no such file or directory"),
+            Self::Other(s) => f.write_str(s),
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn load_or_create_key(dir: &Path) -> Result<[u8; KEY_BYTES], StoreError> {
+    let p = dir.join(FILE_KEY);
+    if let Ok(b) = fs::read(&p)
+        && b.len() >= KEY_BYTES
+    {
+        let mut key = [0u8; KEY_BYTES];
+        key.copy_from_slice(&b[..KEY_BYTES]);
+        return Ok(key);
+    }
+    let mut key = [0u8; KEY_BYTES];
+    getrandom::fill(&mut key).map_err(StoreError::GenerateKey)?;
+    fs::write(&p, key).map_err(StoreError::WriteKey)?;
+    // Go `os.WriteFile(p, key, 0o600)`：密钥文件必须是 0600。`fs::write` 用的是默认权限
+    // （Unix 上受 umask 影响，可能是 0644），写完必须自己收紧；尽力而为，忽略失败。
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o600));
+    }
+    Ok(key)
+}
+
+#[cfg(windows)]
+fn load_or_create_key(dir: &Path) -> Result<[u8; KEY_BYTES], StoreError> {
+    let raw_path = dir.join(FILE_KEY);
+    let dpapi_path = dir.join(FILE_KEY_DPAPI);
+
+    // a) DPAPI 密钥存在时只信任它：任何读取/解密/长度错误都直接失败，绝不回落到旧密钥或生成新密钥。
+    match fs::read(&dpapi_path) {
+        Ok(blob) => {
+            let plain = unprotect_key(&blob)?;
+            let key: [u8; KEY_BYTES] = plain.try_into().map_err(|v: Vec<u8>| {
+                StoreError::KeyProtect(format!(
+                    "解出的密钥长度应为 {KEY_BYTES} 字节，实际 {} 字节",
+                    v.len()
+                ))
+            })?;
+            remove_legacy_key_best_effort(&raw_path);
+            return Ok(key);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(StoreError::Io(e)),
+    }
+
+    // b) 旧版明文密钥存在且至少 32 字节：迁移前 32 字节到 DPAPI；失败时保留旧文件原样。
+    match fs::read(&raw_path) {
+        Ok(b) if b.len() >= KEY_BYTES => {
+            let mut key = [0u8; KEY_BYTES];
+            key.copy_from_slice(&b[..KEY_BYTES]);
+            let blob = protect_key(&key)?;
+            write_dpapi_atomic(dir, &blob)?;
+            remove_legacy_key_best_effort(&raw_path);
+            return Ok(key);
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(StoreError::Io(e)),
+    }
+
+    // c) 全新目录（或旧明文密钥不足 32 字节）：生成新密钥并只写 DPAPI 文件。
+    let mut key = [0u8; KEY_BYTES];
+    getrandom::fill(&mut key).map_err(StoreError::GenerateKey)?;
+    let blob = protect_key(&key)?;
+    write_dpapi_atomic(dir, &blob)?;
+    remove_legacy_key_best_effort(&raw_path);
+    Ok(key)
+}
+
+#[cfg(windows)]
+fn write_dpapi_atomic(dir: &Path, blob: &[u8]) -> Result<(), StoreError> {
+    let mut suffix = [0u8; 8];
+    getrandom::fill(&mut suffix).map_err(StoreError::GenerateKey)?;
+    let mut tmp_name = String::from("main-store.key.dpapi.");
+    for byte in suffix {
+        use std::fmt::Write as _;
+        let _ = write!(tmp_name, "{byte:02x}");
+    }
+    tmp_name.push_str(".tmp");
+    let tmp = dir.join(tmp_name);
+    let dst = dir.join(FILE_KEY_DPAPI);
+    let result = (|| -> std::io::Result<()> {
+        {
+            let mut f = OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .open(&tmp)?;
+            f.write_all(blob)?;
+            f.sync_all()?;
+        }
+        fs::rename(&tmp, &dst)
+    })();
+    if let Err(e) = result {
+        let _ = fs::remove_file(&tmp);
+        return Err(StoreError::WriteKey(e));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn remove_legacy_key_best_effort(path: &Path) {
+    if let Err(e) = fs::remove_file(path)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(error = %e, path = %path.display(), "移除旧版明文密钥失败");
+    }
+}
+
+fn new_api_key() -> Result<String, StoreError> {
+    let mut b = [0u8; 24];
+    getrandom::fill(&mut b).map_err(StoreError::GenerateKey)?;
+    let mut out = String::with_capacity(KEY_PREFIX.len() + b.len() * 2);
+    out.push_str(KEY_PREFIX);
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    for byte in b {
+        out.push(HEX[usize::from(byte >> 4)] as char);
+        out.push(HEX[usize::from(byte & 0x0F)] as char);
+    }
+    Ok(out)
+}
+
+/// Go `Data.ensureWorkspaceDefaults`：空库补 default 工作空间 + 默认额度 + owner 成员。
+fn ensure_workspace_defaults(d: &mut Data) -> bool {
+    let mut changed = false;
+    let now = whorl_model::now_millis();
+    if d.workspaces.is_empty() {
+        d.workspaces.push(Workspace {
+            id: WORKSPACE_DEFAULT_ID.to_string(),
+            name: WORKSPACE_DEFAULT_NAME.to_string(),
+            owner: LOCAL_OWNER.to_string(),
+            created_at: now,
+        });
+        changed = true;
+    }
+    if !d
+        .quotas
+        .iter()
+        .any(|q| q.workspace_id == WORKSPACE_DEFAULT_ID)
+    {
+        d.quotas.push(default_quota(WORKSPACE_DEFAULT_ID));
+        changed = true;
+    }
+    if !d
+        .members
+        .iter()
+        .any(|m| m.workspace_id == WORKSPACE_DEFAULT_ID && m.role == role::OWNER)
+    {
+        d.members.push(whorl_model::Member {
+            id: "mem_local_owner".to_string(),
+            workspace_id: WORKSPACE_DEFAULT_ID.to_string(),
+            name: LOCAL_OWNER.to_string(),
+            role: role::OWNER.to_string(),
+            created_at: now,
+        });
+        changed = true;
+    }
+    changed
+}
+
+#[cfg(test)]
+mod canonicalize_tests {
+    //! 读盘路径的键名归一回归（Go `encoding/json` 每层大小写不敏感）。
+    //!
+    //! 修复前：直接 `from_slice::<Data>` 会把 `Windows` / `Name` / `Seed` 当未知键
+    //! 静默丢弃，配合 `#[serde(default)]` 得到全零 Data 且**不报任何错**，
+    //! 下一次 `update` 就把零值落盘、原数据被覆盖。
+
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn upper_case_keys_read_real_values_instead_of_zero() {
+        let mut v = json!({
+            "Windows": [{"ID": "win_e_0001", "Name": "N5", "OSType": "windows", "Seed": 99}],
+            "Proxies": [],
+            "Settings": {"ApiKey": "whorl_w"},
+            "Seq": 9,
+            "UpdatedAt": 5
+        });
+        canonicalize_data(&mut v);
+        let d: Data = serde_json::from_value(v).expect("归一后应能解析");
+
+        assert_eq!(d.windows.len(), 1, "大写 Windows 必须被识别");
+        assert_eq!(d.windows[0].id, "win_e_0001");
+        assert_eq!(d.windows[0].name, "N5");
+        assert_eq!(d.windows[0].os_type, "windows");
+        assert_eq!(d.windows[0].seed, 99, "大写 Seed 必须读到真值，不是 0");
+        assert_eq!(d.settings.api_key, "whorl_w");
+        assert_eq!(d.seq, 9);
+        assert_eq!(d.updated_at, 5);
+    }
+
+    #[test]
+    fn nested_step_and_log_keys_are_normalized() {
+        let mut v = json!({
+            "Scripts": [{"Name": "s1", "Steps": [{"Action": "navigate", "URL": "http://x/"}]}],
+            "Runs": [{"ID": "run_1", "Logs": [{"Seq": 3, "OK": true}]}]
+        });
+        canonicalize_data(&mut v);
+        let d: Data = serde_json::from_value(v).expect("归一后应能解析");
+
+        assert_eq!(d.scripts.len(), 1);
+        assert_eq!(d.scripts[0].name, "s1");
+        assert_eq!(d.scripts[0].steps.len(), 1);
+        assert_eq!(d.scripts[0].steps[0].action, "navigate");
+        assert_eq!(d.scripts[0].steps[0].url, "http://x/");
+        assert_eq!(d.runs.len(), 1);
+        assert_eq!(d.runs[0].logs.len(), 1);
+        assert_eq!(d.runs[0].logs[0].seq, 3);
+    }
+
+    #[test]
+    fn exact_keys_and_unknown_keys_are_untouched() {
+        let mut v = json!({
+            "windows": [{"id": "win_1", "name": "ok"}],
+            "unknownTop": 1
+        });
+        canonicalize_data(&mut v);
+        let d: Data = serde_json::from_value(v).expect("应能解析");
+        assert_eq!(d.windows.len(), 1);
+        assert_eq!(d.windows[0].name, "ok");
+    }
+}

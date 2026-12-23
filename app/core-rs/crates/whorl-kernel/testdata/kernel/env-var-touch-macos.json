@@ -1,0 +1,11 @@
+{
+  "env": [
+    "TZ=America/Vancouver",
+    "LANG=en-CA",
+    "LANGUAGE=en-CA",
+    "LC_ALL=en-CA",
+    "NO_AT_BRIDGE=1",
+    "FONTCONFIG_PATH=/etc/fonts"
+  ],
+  "name": "var-touch-macos"
+}

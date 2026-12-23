@@ -1,0 +1,32 @@
+[
+  {
+    "coreType": "chrome",
+    "major": 150,
+    "min": 144,
+    "ok": true
+  },
+  {
+    "coreType": "chrome",
+    "major": 140,
+    "min": 144,
+    "ok": false
+  },
+  {
+    "coreType": "forward",
+    "major": 150,
+    "min": 144,
+    "ok": true
+  },
+  {
+    "coreType": "bogus",
+    "major": 200,
+    "min": 144,
+    "ok": false
+  },
+  {
+    "coreType": "",
+    "major": 150,
+    "min": 144,
+    "ok": false
+  }
+]

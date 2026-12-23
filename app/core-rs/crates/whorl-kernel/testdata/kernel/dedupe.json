@@ -1,0 +1,53 @@
+[
+  {
+    "in": [
+      "--a=1",
+      "--b",
+      "--a=2",
+      "--c=3"
+    ],
+    "out": [
+      "--a=2",
+      "--b",
+      "--c=3"
+    ]
+  },
+  {
+    "in": [
+      "--a=1",
+      "https://example.com",
+      "--b",
+      "--a=2",
+      "about:blank"
+    ],
+    "out": [
+      "--a=2",
+      "https://example.com",
+      "--b",
+      "about:blank"
+    ]
+  },
+  {
+    "in": [
+      "--a=1",
+      "--a",
+      "--a=2",
+      ""
+    ],
+    "out": [
+      "--a=2"
+    ]
+  },
+  {
+    "in": [
+      "--load-extension=/x,y",
+      "--window-size=1064,664",
+      "--disable-extensions-except=/x,y"
+    ],
+    "out": [
+      "--load-extension=/x,y",
+      "--window-size=1064,664",
+      "--disable-extensions-except=/x,y"
+    ]
+  }
+]

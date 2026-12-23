@@ -1,0 +1,7 @@
+platform=Win32 ua=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, l…
+screen=1440x900@1 avail=1440x860 colorDepth=24
+hwc=8 mem=8 langs=[es-MX es] tz=America/Mexico_City(offset=360)
+gpu=Google Inc. (NVIDIA) | ANGLE (NVIDIA, NVIDIA GeForce RTX 5060 (0x00002D05) Direct3D11 vs_5_0 …
+seeds canvas=45826898 audio=1588800329 rects=476792437 noise=true webrtc=strip
+fonts=45 speechVoices=9
+storage quota=10240MB usage=716MB

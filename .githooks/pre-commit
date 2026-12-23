@@ -1,0 +1,31 @@
+#!/usr/bin/env sh
+# Whorl pre-commit gate: blocks secrets, forbidden files/binaries, JS syntax errors,
+# and unformatted Rust code BEFORE they enter Git history.
+#
+# Enable once per clone:
+#   git config core.hooksPath .githooks
+
+set -eu
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+echo "[pre-commit] Running sensitive-content & repo hygiene gate (--staged)..."
+node scripts/check-repo-hygiene.mjs --staged
+
+STAGED_RS="$(git diff --cached --name-only --diff-filter=ACM -- 'app/core-rs/*.rs' 'app/core-rs/**/*.rs' || true)"
+if [ -n "$STAGED_RS" ]; then
+  echo "[pre-commit] Checking Rust formatting..."
+  cargo fmt --manifest-path app/core-rs/Cargo.toml --all -- --check
+fi
+
+STAGED_PS1="$(git diff --cached --name-only --diff-filter=ACM -- '*.ps1' || true)"
+if [ -n "$STAGED_PS1" ] && command -v pwsh >/dev/null 2>&1; then
+  echo "[pre-commit] Checking PowerShell AST..."
+  printf '%s\n' "$STAGED_PS1" | while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    pwsh -NoProfile -Command "\$t=\$null;\$e=\$null;[void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath '$f').Path,[ref]\$t,[ref]\$e); if (\$e.Count -gt 0) { \$e | ForEach-Object { Write-Error \$_.Message }; exit 1 }"
+  done
+fi
+
+echo "[pre-commit] All gates passed."

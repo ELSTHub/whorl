@@ -1,0 +1,76 @@
+/* tokens.css — Whorl 环境管理器 · devtool 族
+   全部设计数值的唯一来源。组件层只允许 var()，不写裸值。 */
+
+:root {
+  /* ── §1 色板 6 槽（染色 1：#a3cfff） ── */
+  --ground: #000000;
+  --ink: #f9f8f9;
+  --muted: #d6d6d5;
+  --hair: #1d1d1d;
+  --accent: #a3cfff;
+  --cta: #ededed;
+
+  /* 派生色：只走 color-mix，不算新色 */
+  --surface: color-mix(in oklab, var(--ground) 72%, var(--hair));
+  --surface-2: color-mix(in oklab, var(--ground) 84%, var(--hair));
+  --hover: color-mix(in oklab, var(--accent) 10%, transparent);
+  --ink-dim: color-mix(in oklab, var(--ink) 34%, var(--ground));
+  --line-soft: color-mix(in oklab, var(--hair) 60%, var(--ground));
+  --overlay: color-mix(in oklab, var(--ground) 62%, transparent);
+  --inset: color-mix(in oklab, var(--ground) 92%, var(--ink));
+
+  /* ── §2 字阶 5 级（相邻比 1.300 / 1.308 / 1.647 / 1.571） ── */
+  --font-sans: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, Consolas, monospace;
+
+  --text-display: 44px;
+  --text-h2: 28px;
+  --text-body: 17px;
+  --text-small: 13px;
+  --text-micro: 10px;
+
+  --lh-display: 1.06;
+  --lh-h2: 1.18;
+  --lh-body: 1.6;
+  --lh-small: 1.5;
+  --lh-micro: 1.4;
+
+  /* ── §3 间距：全部 4 的倍数 ── */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s6: 24px;
+  --s8: 32px;
+  --s12: 48px;
+  --s16: 64px;
+  --s24: 96px;
+
+  /* ── §4 圆角 3 档 ── */
+  --radius-sharp: 0px;
+  --radius-sm: 4px;
+  --radius-full: 999px;
+
+  /* ── §5 阴影 2 档：静止态只有 sm（1px 环线） ── */
+  --shadow-sm: 0 0 0 1px var(--hair);
+  --shadow-lg: 0 16px 40px -16px rgba(0, 0, 0, 0.75);
+
+  /* ── §6 动效 2 档 ── */
+  --d1: 120ms;
+  --d2: 240ms;
+  --ease: cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* ── §7 容器与骨架尺寸 ── */
+  --container: 1120px;
+  --nav-w: 216px;
+  --nav-w-collapsed: 56px;
+  --row-h: 44px;
+  --head-h: 36px;
+  --ctl-h: 36px;
+  --topbar-h: 48px;
+  --z-nav: 20;
+  --z-sticky: 30;
+  --z-batch: 40;
+  --z-modal: 60;
+  --z-toast: 70;
+}

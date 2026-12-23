@@ -1,0 +1,20 @@
+{
+  "body": {
+    "error": {
+      "code": "invalid",
+      "message": "顶层 platform 必须是 facebook|twitter|tiktok|custom，实际: weibo"
+    }
+  },
+  "errorCode": "invalid",
+  "headers": {
+    "allow": "",
+    "content-type": "application/json; charset=utf-8",
+    "retry-after": "",
+    "x-whorl-not-implemented": ""
+  },
+  "method": "POST",
+  "path": "/accounts/batch",
+  "scenario": "core",
+  "status": 400,
+  "step": "accounts_batch_invalid_platform"
+}

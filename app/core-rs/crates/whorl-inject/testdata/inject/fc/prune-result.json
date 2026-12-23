@@ -1,0 +1,22 @@
+{
+ "Assigned": [
+  {
+   "Claim": "Times New Roman",
+   "Face": "Cantarell",
+   "File": "/c.otf",
+   "Sig": {
+    "IM": 79.033,
+    "W": 121.921,
+    "TQBF": 178.297,
+    "PUNC": 25.428
+   }
+  }
+ ],
+ "Pruned": null,
+ "Reassigned": [
+  "Times New Roman"
+ ],
+ "Reserved": null,
+ "FloorBackoff": false,
+ "Kept": 1
+}

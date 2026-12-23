@@ -1,0 +1,9 @@
+{
+  "env": [
+    "TZ=Europe/Vienna",
+    "LANG=de-AT",
+    "LANGUAGE=de-AT",
+    "LC_ALL=de-AT"
+  ],
+  "name": "seed-880303-macos-host-windows"
+}

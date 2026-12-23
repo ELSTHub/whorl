@@ -1,0 +1,1466 @@
+//! 运行时四条路由（open / close / args / verify）+ withRuntime 投影的 oneshot 测试。
+//!
+//! - 默认运行时（`LauncherRuntime` → `whorl-launcher`）覆盖 `/args` 与错误路径；
+//! - `NoopRuntime` 覆盖"运行时未接入"的桩行为；
+//! - `FakeRuntime` 精确钉住 open 的 500 injection_unavailable / open_failed 分流、
+//!   close 幂等与 running 标志、verify 的临时内核收尾与端口归属冲突。
+
+mod common;
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use axum::http::Method;
+use common::{Resp, new_live_server, new_test_server, send};
+use serde_json::{Value, json};
+use whorl_launcher::{Actual, RuntimeRecord};
+use whorl_model::Window;
+use whorl_server::runtime::{
+    AdoptOk, BoxFuture, NoopRuntime, OpenRequest, PlanRequest, PlanView, RuntimeError,
+    RuntimeOwnership, SessionView, WindowRuntime,
+};
+use whorl_server::{App, Config, SharedApp, build_router};
+use whorl_store::Store;
+
+fn server_with(runtime: Arc<dyn WindowRuntime>) -> (SharedApp, Router, String, tempfile::TempDir) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = Store::open(dir.path()).expect("store");
+    let key = store.ensure_api_key().expect("api key");
+    let mut cfg = Config::new(store, key.clone());
+    cfg.allow_role_header = true;
+    cfg.kernel_path = String::new();
+    cfg.runtime = Some(runtime);
+    let app = Arc::new(App::new(cfg));
+    let router = build_router(app.clone());
+    (app, router, key, dir)
+}
+
+async fn create_window(router: &Router, key: &str, name: &str) -> String {
+    let r = send(
+        router,
+        Method::POST,
+        "/windows",
+        Some(key),
+        &[],
+        Some(json!({"name": name, "osType": "windows", "count": 1})),
+    )
+    .await;
+    assert_eq!(r.code(), 201, "建窗口: {}", r.raw);
+    r.json["id"].as_str().expect("id").to_string()
+}
+
+fn view(id: &str, pid: u32, port: u16, mode: &str) -> SessionView {
+    SessionView {
+        window_id: id.to_string(),
+        pid,
+        port,
+        version: "150.0.7871.186".to_string(),
+        browser: "Chrome/150".to_string(),
+        user_data_dir: format!("/h/profiles/{id}"),
+        log_path: format!("/h/logs/{id}.log"),
+        args: vec!["--headless=new".to_string()],
+        started_at: whorl_model::now_millis() - 5_000,
+        headless: true,
+        injection_mode: mode.to_string(),
+    }
+}
+
+/// 可编程的运行时替身：记下每次调用，按预设脚本返回。
+#[derive(Default)]
+struct FakeRuntime {
+    inner: Mutex<FakeInner>,
+}
+
+#[derive(Default)]
+struct FakeInner {
+    sessions: Vec<SessionView>,
+    open_result: Option<Result<SessionView, RuntimeError>>,
+    adopt_result: Option<Result<AdoptOk, RuntimeError>>,
+    verify_result: Option<Result<Actual, RuntimeError>>,
+    close_result: Option<Result<(), RuntimeError>>,
+    opens: usize,
+    closes: usize,
+    adopts: usize,
+}
+
+impl FakeRuntime {
+    fn with_open(mut self, r: Result<SessionView, RuntimeError>) -> Self {
+        self.inner.get_mut().expect("lock").open_result = Some(r);
+        self
+    }
+
+    fn opens(&self) -> usize {
+        self.inner.lock().expect("lock").opens
+    }
+    fn closes(&self) -> usize {
+        self.inner.lock().expect("lock").closes
+    }
+    fn adopts(&self) -> usize {
+        self.inner.lock().expect("lock").adopts
+    }
+}
+
+impl WindowRuntime for FakeRuntime {
+    fn name(&self) -> &'static str {
+        "fake"
+    }
+    fn session(&self, id: &str) -> Option<SessionView> {
+        self.inner
+            .lock()
+            .expect("lock")
+            .sessions
+            .iter()
+            .find(|s| s.window_id == id)
+            .cloned()
+    }
+    fn list(&self) -> Vec<SessionView> {
+        self.inner.lock().expect("lock").sessions.clone()
+    }
+    fn open<'a>(&'a self, _req: OpenRequest) -> BoxFuture<'a, Result<SessionView, RuntimeError>> {
+        Box::pin(async move {
+            let mut g = self.inner.lock().expect("lock");
+            g.opens += 1;
+            let out = match g.open_result.clone() {
+                Some(r) => r,
+                None => Err(RuntimeError::Failed(
+                    "FakeRuntime: 未配置 open 结果".to_string(),
+                )),
+            };
+            // 与真 Manager 同形：open 成功即登记进内存会话表（后续 liveSession / 409 才看得到）。
+            if let Ok(s) = &out
+                && !g.sessions.iter().any(|x| x.window_id == s.window_id)
+            {
+                g.sessions.push(s.clone());
+            }
+            out
+        })
+    }
+    fn adopt_or_open<'a>(
+        &'a self,
+        _req: whorl_server::runtime::AdoptRequest,
+    ) -> BoxFuture<'a, Result<AdoptOk, RuntimeError>> {
+        Box::pin(async move {
+            let mut g = self.inner.lock().expect("lock");
+            g.adopts += 1;
+            match g.adopt_result.clone() {
+                Some(r) => r,
+                None => Err(RuntimeError::Failed(
+                    "FakeRuntime: 未配置 adopt 结果".to_string(),
+                )),
+            }
+        })
+    }
+    fn close<'a>(&'a self, _id: &'a str) -> BoxFuture<'a, Result<(), RuntimeError>> {
+        Box::pin(async move {
+            let mut g = self.inner.lock().expect("lock");
+            g.closes += 1;
+            match g.close_result.clone() {
+                Some(r) => r,
+                None => Err(RuntimeError::WindowNotRunning("窗口未在运行".to_string())),
+            }
+        })
+    }
+    fn close_owned<'a>(
+        &'a self,
+        _id: &'a str,
+        _own: RuntimeOwnership,
+    ) -> BoxFuture<'a, Result<(), RuntimeError>> {
+        self.close(_id)
+    }
+    fn verify_session<'a>(&'a self, _id: &'a str) -> BoxFuture<'a, Result<Actual, RuntimeError>> {
+        Box::pin(async move {
+            let g = self.inner.lock().expect("lock");
+            match g.verify_result.clone() {
+                Some(r) => r,
+                None => Err(RuntimeError::Failed(
+                    "FakeRuntime: 未配置 verify 结果".to_string(),
+                )),
+            }
+        })
+    }
+    fn plan_launch(&self, _req: PlanRequest) -> Result<PlanView, RuntimeError> {
+        Err(RuntimeError::Failed("FakeRuntime: 不规划参数".to_string()))
+    }
+}
+
+// ---- open ----
+
+#[tokio::test]
+async fn open_window_missing_is_404_and_viewer_is_403() {
+    let s = new_test_server();
+    let r = send(
+        &s.router,
+        Method::POST,
+        "/windows/win_nope/open",
+        Some(&s.key),
+        &[],
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(r.code(), 404);
+    assert_eq!(r.err_code(), "not_found");
+    assert_eq!(r.err_msg(), "窗口不存在: win_nope");
+
+    let id = create_window(&s.router, &s.key, "viewer-open").await;
+    let r = send(
+        &s.router,
+        Method::POST,
+        &format!("/windows/{id}/open"),
+        Some(&s.key),
+        &[("X-Role", "viewer")],
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(r.code(), 403);
+    assert_eq!(r.err_code(), "forbidden");
+}
+
+#[tokio::test]
+async fn open_window_bad_body_is_400() {
+    let s = new_test_server();
+    let id = create_window(&s.router, &s.key, "bad-body").await;
+    let r = common::send_raw(
+        &s.router,
+        Method::POST,
+        &format!("/windows/{id}/open"),
+        Some(&s.key),
+        &[],
+        Some(("application/json", axum::body::Body::from("{not json"))),
+    )
+    .await;
+    assert_eq!(r.code(), 400, "{}", r.raw);
+    assert_eq!(r.err_code(), "bad_request");
+    assert!(r.err_msg().starts_with("JSON 解析失败: "));
+    // 未知字段拒绝（Go DisallowUnknownFields）
+    let r = send(
+        &s.router,
+        Method::POST,
+        &format!("/windows/{id}/open"),
+        Some(&s.key),
+        &[],
+        Some(json!({"bogus": 1})),
+    )
+    .await;
+    assert_eq!(r.code(), 400, "{}", r.raw);
+    assert_eq!(r.err_code(), "bad_request");
+}
+
+#[tokio::test]
+async fn open_window_noop_runtime_is_500_open_failed_and_marks_error() {
+    let (app, router, key, _dir) = server_with(Arc::new(NoopRuntime));
+    let id = create_window(&router, &key, "noop-open").await;
+    let r = send(
+        &router,
+        Method::POST,
+        &format!("/windows/{id}/open"),
+        Some(&key),
+        &[],
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(r.code(), 500, "{}", r.raw);
+    assert_eq!(r.err_code(), "open_failed");
+    assert!(r.err_msg().contains("NoopRuntime"), "{}", r.err_msg());
+    assert_eq!(
+        app.store.get_window(&id).expect("win").status,
+        whorl_model::status::ERROR,
+        "非注入类失败 → status=error"
+    );
+    // 不留 runtime 记录
+    assert!(whorl_launcher::record_of(&app.home().to_string_lossy(), &id).is_none());
+}
+
+#[tokio::test]
+async fn open_window_injection_unavailable_is_500_and_resets_idle() {
+    let fake = Arc::new(
+        FakeRuntime::default().with_open(Err(RuntimeError::InjectionUnavailable(
+            "注入不可用，拒绝启动裸指纹浏览器: 预热失败".to_string(),
+        ))),
+    );
+    let (app, router, key, _dir) = server_with(fake.clone());
+    let id = create_window(&router, &key, "inj-unavail").await;
+    let _ = app
+        .store
+        .patch_window(&id, |w| w.status = "running".to_string());
+    let r = send(
+        &router,
+        Method::POST,
+        &format!("/windows/{id}/open"),
+        Some(&key),
+        &[],
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(r.code(), 500, "{}", r.raw);
+    assert_eq!(r.err_code(), "injection_unavailable");
+    assert_eq!(r.err_msg(), "注入不可用，拒绝启动裸指纹浏览器: 预热失败");
+    assert_eq!(
+        app.store.get_window(&id).expect("win").status,
+        whorl_model::status::IDLE,
+        "注入不可用 → status 打回 idle（不是 error）"
+    );
+    assert_eq!(fake.opens(), 1);
+    assert!(whorl_launcher::record_of(&app.home().to_string_lossy(), &id).is_none());
+}
+
+#[tokio::test]
+async fn open_window_refuses_none_injection_mode_and_closes() {
+    let fake = Arc::new(FakeRuntime::default().with_open(Ok(view(
+        "__ID__",
+        std::process::id(),
+        1,
+        "none",
+    ))));
+    let (app, router, key, _dir) = server_with(fake.clone());
+    let id = create_window(&router, &key, "none-mode").await;
+    // 让 Fake 返回的 session 的 window_id 与真实 id 一致
+    {
+        let mut g = fake.inner.lock().unwrap();
+        if let Some(Ok(s)) = g.open_result.as_mut() {
+            s.window_id = id.clone();
+        }
+    }
+    let r = send(
+        &router,
+        Method::POST,
+        &format!("/windows/{id}/open"),
+        Some(&key),
+        &[],
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(r.code(), 500, "{}", r.raw);
+    assert_eq!(r.err_code(), "injection_unavailable");
+    assert!(
+        r.err_msg().contains("injectionMode=\"none\""),
+        "{}",
+        r.err_msg()
+    );
+    assert_eq!(fake.closes(), 1, "兜底闸门必须关掉裸会话");
+    assert_eq!(
+        app.store.get_window(&id).expect("win").status,
+        whorl_model::status::IDLE
+    );
+}
+
+#[tokio::test]
+async fn open_window_headless_setting_skips_css_leak_and_runtime_json_does_not_block_open() {
+    let (app, router, key, _dir) = server_with(Arc::new(NoopRuntime));
+    let id = create_window(&router, &key, "already").await;
+    // store 置 headless=true → 无头档，不判 cssLeak
+    app.store
+        .patch_settings(|st| st.headless = true)
+        .expect("patch_settings");
+    // runtime.json 里有指向存活 pid 的记录，但内存无 Session（Noop / CLI --detach 场景）：
+    // Go liveSession 只看内存 → open 不撞 409，照常往下走（这里 Noop → 500 open_failed）。
+    let rec = RuntimeRecord {
+        window_id: id.clone(),
+        pid: i64::from(std::process::id()),
+        port: 9499,
+        injection_mode: "extension".to_string(),
+        ..RuntimeRecord::default()
+    };
+    whorl_launcher::runtime::put_runtime(&app.home().to_string_lossy(), &rec).unwrap();
+    let r = send(
+        &router,
+        Method::POST,
+        &format!("/windows/{id}/open"),
+        Some(&key),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(r.code(), 500, "{}", r.raw);
+    assert_eq!(r.err_code(), "open_failed");
+    assert_ne!(r.err_code(), "already_running");
+    // 反向证明：headless=true 档下成功路径不判 cssLeak、headless 字段为 true
+    let fake = Arc::new(FakeRuntime::default());
+    let (app2, router2, key2, _dir2) = server_with(fake.clone());
+    let id2 = create_window(&router2, &key2, "headless-ok").await;
+    app2.store
+        .patch_settings(|st| st.headless = true)
+        .expect("patch_settings");
+    {
+        let mut g = fake.inner.lock().unwrap();
+        g.open_result = Some(Ok(view(&id2, std::process::id(), 9422, "fallback")));
+    }
+    let r = send(
+        &router2,
+        Method::POST,
+        &format!("/windows/{id2}/open"),
+        Some(&key2),
+        &[],
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["headless"], true, "{}", r.raw);
+    assert!(
+        r.json.get("cssLeak").is_none(),
+        "headless 档不判 cssLeak: {}",
+        r.raw
+    );
+    assert!(r.json.get("screenConsistency").is_none());
+}
+
+#[tokio::test]
+async fn open_window_success_returns_runtime_fields() {
+    let fake = Arc::new(FakeRuntime::default());
+    let (app, router, key, _dir) = server_with(fake.clone());
+    let id = create_window(&router, &key, "open-ok").await;
+    {
+        let mut g = fake.inner.lock().unwrap();
+        g.open_result = Some(Ok(view(&id, std::process::id(), 9411, "extension")));
+    }
+    let r = send(
+        &router,
+        Method::POST,
+        &format!("/windows/{id}/open"),
+        Some(&key),
+        &[],
+        Some(json!({"display": ""})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["windowId"], id);
+    assert_eq!(r.json["pid"], std::process::id());
+    assert_eq!(r.json["port"], 9411);
+    assert_eq!(r.json["version"], "150.0.7871.186");
+    // store 的零值 settings.headless=false → Windows 宿主不需要 display、不回落 → 有头档
+    // （Go resolveOpenMode 同口径：Windows 上 display 字段无语义，headful 直接放行）。
+    assert_eq!(r.json["headless"], false, "{}", r.raw);
+    // 有头档：Windows 优先通过 EnumDisplaySettingsW 读取主屏物理像素；
+    // 读得到且几何一致时 known=true / leaks=false 且不报 cssLeak；
+    // 读得到但不一致时 cssLeak=true；读不到才退回 "unknown"。
+    if r.json["screenConsistency"]["known"] == true {
+        if r.json["screenConsistency"]["leaks"] == true {
+            assert_eq!(r.json["cssLeak"], true, "{}", r.raw);
+            assert_eq!(
+                r.json["cssLeakWarning"],
+                "有头模式屏幕几何与伪装值不一致：CSS @media 可读出真实分辨率",
+                "几何不一致必须给出显式告警字段: {}",
+                r.raw
+            );
+        } else {
+            assert!(
+                r.json.get("cssLeak").is_none(),
+                "几何匹配（known=true, leaks=false）不应报 cssLeak: {}",
+                r.raw
+            );
+        }
+    } else {
+        assert_eq!(r.json["cssLeak"], "unknown", "{}", r.raw);
+        assert_eq!(
+            r.json["cssLeakWarning"],
+            "有头模式 display 几何未知，无法确认 CSS @media 是否泄漏真实分辨率",
+            "有头 + 几何未知必须给出显式告警字段: {}",
+            r.raw
+        );
+        assert_eq!(r.json["screenConsistency"]["leaks"], false);
+    }
+    assert!(r.json["elapsedMs"].is_i64());
+    assert_eq!(r.json["userDataDir"], format!("/h/profiles/{id}"));
+    assert_eq!(r.json["logPath"], format!("/h/logs/{id}.log"));
+    assert!(
+        r.json["network"]["mode"].is_string(),
+        "{}",
+        r.json["network"]
+    );
+    assert!(r.json["consistency"]["timezoneAligned"].is_boolean());
+    assert!(
+        r.json.get("fallbackReason").is_none(),
+        "Windows 宿主不回落：{}",
+        r.raw
+    );
+    let w = app.store.get_window(&id).expect("win");
+    assert_eq!(w.status, whorl_model::status::RUNNING);
+    assert!(w.last_open_at > 0, "lastOpenAt 必须写入");
+    // 第二个 open：内存里已有存活会话 → 409 already_running
+    let r = send(
+        &router,
+        Method::POST,
+        &format!("/windows/{id}/open"),
+        Some(&key),
+        &[],
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(r.code(), 409, "{}", r.raw);
+    assert_eq!(r.err_code(), "already_running");
+}
+
+// ---- close ----
+
+#[tokio::test]
+async fn close_window_missing_404_viewer_403() {
+    let s = new_test_server();
+    let r = do_none(&s.router, &s.key, "/windows/win_nope/close").await;
+    assert_eq!(r.code(), 404);
+    assert_eq!(r.err_code(), "not_found");
+    let id = create_window(&s.router, &s.key, "viewer-close").await;
+    let r = send(
+        &s.router,
+        Method::POST,
+        &format!("/windows/{id}/close"),
+        Some(&s.key),
+        &[("X-Role", "viewer")],
+        None,
+    )
+    .await;
+    assert_eq!(r.code(), 403);
+    assert_eq!(r.err_code(), "forbidden");
+}
+
+async fn do_none(router: &Router, key: &str, path: &str) -> Resp {
+    send(router, Method::POST, path, Some(key), &[], None).await
+}
+
+#[tokio::test]
+async fn close_window_not_running_is_idempotent_200_with_note() {
+    let (app, router, key, _dir) = server_with(Arc::new(NoopRuntime));
+    let id = create_window(&router, &key, "close-idem").await;
+    let _ = app
+        .store
+        .patch_window(&id, |w| w.status = "error".to_string());
+    let r = do_none(&router, &key, &format!("/windows/{id}/close")).await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["closed"], id);
+    assert_eq!(r.json["status"], "idle");
+    assert_eq!(r.json["running"], false);
+    assert!(r.json["elapsedMs"].is_i64());
+    let note = r.json["note"].as_str().expect("note");
+    assert!(note.contains("未在运行"), "{note}");
+    // store 的 status 被强制打回 idle（哪怕是 error / running）
+    assert_eq!(
+        app.store.get_window(&id).expect("win").status,
+        whorl_model::status::IDLE
+    );
+}
+
+#[tokio::test]
+async fn close_window_running_reports_true_and_calls_close_once() {
+    // 用一个"存活 pid"的会话：live_session 通过 → running=true。用本进程 pid 只是让它判活。
+    let fake = Arc::new(FakeRuntime::default());
+    let (app, router, key, _dir) = server_with(fake.clone());
+    let id = create_window(&router, &key, "close-run").await;
+    fake.inner
+        .lock()
+        .unwrap()
+        .sessions
+        .push(view(&id, std::process::id(), 9433, "fallback"));
+    let _ = app
+        .store
+        .patch_window(&id, |w| w.status = "running".to_string());
+    {
+        let mut g = fake.inner.lock().unwrap();
+        g.close_result = Some(Ok(()));
+    }
+    let r = do_none(&router, &key, &format!("/windows/{id}/close")).await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["running"], true);
+    assert!(r.json.get("note").is_none(), "Close 成功不应带 note");
+    assert!(fake.closes() >= 1);
+    assert_eq!(app.store.get_window(&id).expect("win").status, "idle");
+}
+
+// ---- args ----
+
+#[tokio::test]
+async fn args_window_default_runtime_plans_core_compat_noproxy() {
+    let s = new_test_server();
+    let id = create_window(&s.router, &s.key, "args-static").await;
+    let r = send(
+        &s.router,
+        Method::GET,
+        &format!("/windows/{id}/args?port=9333"),
+        Some(&s.key),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    let core = r.json["core"].as_array().expect("core").clone();
+    assert!(!core.is_empty());
+    let core_s: Vec<String> = core
+        .iter()
+        .map(|v| v.as_str().expect("arg str").to_string())
+        .collect();
+    // 生产默认零 CDP：即使传了 port 查询参数也不输出调试端口；也不含自动化/无沙箱自曝 flag。
+    assert!(
+        !core_s
+            .iter()
+            .any(|a| a.starts_with("--remote-debugging-port")),
+        "生产默认不应输出调试端口: {core_s:?}"
+    );
+    for bad in [
+        "--enable-automation",
+        "--no-sandbox",
+        "--enable-unsafe-swiftshader",
+    ] {
+        assert!(
+            !core_s.iter().any(|a| a == bad),
+            "生产默认不应输出 {bad}: {core_s:?}"
+        );
+    }
+    // 查询参数 ?debug=1 不再能打开调试端口：只有服务配置 debug_cdp 才控制。
+    let rd = send(
+        &s.router,
+        Method::GET,
+        &format!("/windows/{id}/args?port=9333&debug=1"),
+        Some(&s.key),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(rd.code(), 200, "{}", rd.raw);
+    let dbg_s: Vec<String> = rd.json["core"]
+        .as_array()
+        .expect("debug core")
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    for bad in [
+        "--remote-debugging-port=9333",
+        "--remote-allow-origins=http://127.0.0.1:9333",
+    ] {
+        assert!(
+            !dbg_s.iter().any(|a| a == bad),
+            "?debug=1 不得打开调试端口（{bad}）: {dbg_s:?}"
+        );
+    }
+    assert!(
+        !dbg_s
+            .iter()
+            .any(|a| a.starts_with("--remote-debugging-port")),
+        "?debug=1 不得输出任何调试端口参数: {dbg_s:?}"
+    );
+    assert!(core_s.iter().any(|a| a == "--headless=new"));
+    assert!(core_s.iter().any(|a| a.starts_with("--window-size=")));
+    assert!(core_s.iter().any(|a| a.starts_with("--timezone=")));
+    assert!(core_s.iter().any(|a| a.starts_with("--user-data-dir=")));
+    assert_eq!(r.json["windowId"], id);
+    // explain 与 core 一一对应（name/note/live 字段）
+    let explain = r.json["explain"].as_array().expect("explain");
+    assert_eq!(explain.len(), core_s.len());
+    assert!(explain[0]["name"].is_string());
+    assert!(explain[0]["note"].is_string());
+    assert!(explain[0]["live"].is_boolean());
+    // env 非空且含 TZ=
+    let env = r.json["env"].as_array().expect("env");
+    assert!(
+        env.iter()
+            .any(|v| v.as_str().unwrap_or("").starts_with("TZ="))
+    );
+    // compat / coreNoProxy 是 Go LaunchPlan 结构体形状
+    for key in ["compat", "coreNoProxy"] {
+        for f in ["Args", "Env", "Opts", "Profile", "ExtDir", "Script"] {
+            assert!(
+                r.json[key].get(f).is_some(),
+                "{key} 缺 {f}: {}",
+                r.json[key]
+            );
+        }
+    }
+    assert!(r.json["coreNoProxy"]["Opts"]["Route"].is_null());
+    assert_eq!(r.json["coreNoProxy"]["Opts"]["Port"], 9333);
+    assert!(r.json["proxy"].is_null());
+    assert_eq!(r.json["network"]["mode"], "system");
+    // 缺省 port → 0 → 不输出 remote-debugging-port
+    let r = send(
+        &s.router,
+        Method::GET,
+        &format!("/windows/{id}/args"),
+        Some(&s.key),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(r.code(), 200);
+    let core2: Vec<String> = r.json["core"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap_or("").to_string())
+        .collect();
+    assert!(
+        !core2
+            .iter()
+            .any(|a| a.starts_with("--remote-debugging-port"))
+    );
+    // headless=false → 不输出 --headless=new
+    let r = send(
+        &s.router,
+        Method::GET,
+        &format!("/windows/{id}/args?headless=false"),
+        Some(&s.key),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(r.code(), 200);
+    let core3: Vec<String> = r.json["core"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap_or("").to_string())
+        .collect();
+    assert!(
+        !core3.iter().any(|a| a == "--headless=new"),
+        "headless=false 不应带 --headless=new"
+    );
+}
+
+#[tokio::test]
+async fn args_window_debug_cdp_is_controlled_only_by_server_config() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = Store::open(dir.path()).expect("store");
+    let key = store.ensure_api_key().expect("api key");
+    let mut cfg = Config::new(store, key.clone());
+    cfg.allow_role_header = true;
+    cfg.kernel_path = String::new();
+    cfg.debug_cdp = true;
+    let app = Arc::new(App::new(cfg));
+    let router = build_router(app);
+    let id = create_window(&router, &key, "args-debug-on").await;
+    let r = send(
+        &router,
+        Method::GET,
+        &format!("/windows/{id}/args?port=9333"),
+        Some(&key),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    let core: Vec<String> = r.json["core"]
+        .as_array()
+        .expect("core")
+        .iter()
+        .map(|v| v.as_str().expect("arg str").to_string())
+        .collect();
+    assert!(
+        core.iter().any(|a| a == "--remote-debugging-port=9333"),
+        "服务配置 debug_cdp=true 时 /args 应输出调试端口: {core:?}"
+    );
+    assert!(
+        core.iter()
+            .any(|a| a == "--remote-allow-origins=http://127.0.0.1:9333"),
+        "服务配置 debug_cdp=true 时应输出本机限定 origin: {core:?}"
+    );
+}
+
+#[tokio::test]
+async fn args_window_includes_injection_extension_written_to_profile() {
+    let s = new_test_server();
+    let id = create_window(&s.router, &s.key, "args-ext").await;
+    let ext_dir = s
+        .app
+        .home()
+        .join("profiles")
+        .join(&id)
+        .join("whorl-inject-ext");
+    std::fs::create_dir_all(&ext_dir).unwrap();
+    std::fs::write(
+        ext_dir.join("manifest.json"),
+        r#"{"manifest_version":3,"name":"WhorlInject","version":"1.0","content_scripts":[{"matches":["<all_urls>"],"js":["inject.js"],"run_at":"document_start"}]}"#,
+    )
+    .unwrap();
+    std::fs::write(ext_dir.join("inject.js"), "/*x*/").unwrap();
+    let r = send(
+        &s.router,
+        Method::GET,
+        &format!("/windows/{id}/args?port=9301"),
+        Some(&s.key),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    let core: Vec<String> = r.json["core"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap_or("").to_string())
+        .collect();
+    let load = core
+        .iter()
+        .find_map(|a| a.strip_prefix("--load-extension="))
+        .unwrap_or_else(|| {
+            panic!("profile 里已有扩展目录，/args 仍不体现 --load-extension: {core:?}")
+        });
+    assert!(load.contains("whorl-inject-ext"), "{load}");
+    let except = core
+        .iter()
+        .find_map(|a| a.strip_prefix("--disable-extensions-except="))
+        .expect("两个 flag 必须成对");
+    assert_eq!(except, load);
+    // 无代理对照与 core 用同一注入扩展
+    let noproxy: Vec<String> = r.json["coreNoProxy"]["Args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap_or("").to_string())
+        .collect();
+    assert!(
+        noproxy
+            .iter()
+            .any(|a| a == &format!("--load-extension={load}")
+                || a == &format!("--load-extension={load}"))
+    );
+}
+
+#[tokio::test]
+async fn args_window_missing_404_and_noop_500() {
+    let s = new_test_server();
+    let r = send(
+        &s.router,
+        Method::GET,
+        "/windows/win_nope/args",
+        Some(&s.key),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(r.code(), 404);
+    assert_eq!(r.err_code(), "not_found");
+    assert_eq!(r.err_msg(), "窗口不存在: win_nope");
+
+    let (app, router, key, _dir) = server_with(Arc::new(NoopRuntime));
+    let id = create_window(&router, &key, "args-noop").await;
+    let r = send(
+        &router,
+        Method::GET,
+        &format!("/windows/{id}/args"),
+        Some(&key),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(r.code(), 500, "{}", r.raw);
+    assert_eq!(r.err_code(), "open_failed");
+    let _ = app;
+}
+
+// ---- verify ----
+
+#[tokio::test]
+async fn verify_window_missing_404() {
+    let s = new_test_server();
+    let r = send(
+        &s.router,
+        Method::GET,
+        "/windows/win_nope/verify",
+        Some(&s.key),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(r.code(), 404);
+    assert_eq!(r.err_code(), "not_found");
+}
+
+#[tokio::test]
+async fn verify_window_lock_held_is_409_with_retry_after_and_per_window() {
+    let s = new_test_server();
+    let a = create_window(&s.router, &s.key, "cv-a").await;
+    let b = create_window(&s.router, &s.key, "cv-b").await;
+    let guard = s.app.verify_locks().try_lock(&a).expect("首次取锁应成功");
+    let r = send(
+        &s.router,
+        Method::GET,
+        &format!("/windows/{a}/verify"),
+        Some(&s.key),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(r.code(), 409, "{}", r.raw);
+    assert_eq!(r.err_code(), "verify_in_progress");
+    assert_eq!(r.header("retry-after"), "1");
+    assert!(r.err_msg().contains("verify 正在进行"), "{}", r.err_msg());
+    // 另一窗口不被 A 的锁挡住（锁粒度 = windowId）：默认运行时无可起内核 → 500 open_failed，绝不是 409
+    let r = send(
+        &s.router,
+        Method::GET,
+        &format!("/windows/{b}/verify"),
+        Some(&s.key),
+        &[],
+        None,
+    )
+    .await;
+    assert_ne!(r.code(), 409, "B 被 A 的锁挡住了: {}", r.raw);
+    assert_ne!(r.err_code(), "verify_in_progress");
+    // 释放后可再次进入：A 仍被占着 → 409；释放后不再 409
+    drop(guard);
+    let r = send(
+        &s.router,
+        Method::GET,
+        &format!("/windows/{a}/verify"),
+        Some(&s.key),
+        &[],
+        None,
+    )
+    .await;
+    assert_ne!(r.code(), 409, "锁释放后不应再 409: {}", r.raw);
+}
+
+#[tokio::test]
+async fn verify_window_ephemeral_session_runs_compare_and_closes() {
+    let fake = Arc::new(FakeRuntime::default());
+    let (app, router, key, _dir) = server_with(fake.clone());
+    let id = create_window(&router, &key, "verify-ok").await;
+    let mut actual = Actual::default();
+    actual
+        .values
+        .insert("navigator.platform".to_string(), json!("Win32"));
+    {
+        let mut g = fake.inner.lock().unwrap();
+        g.open_result = Some(Ok(view(&id, std::process::id(), 9455, "extension")));
+        g.verify_result = Some(Ok(actual));
+        g.close_result = Some(Ok(()));
+    }
+    let r = send(
+        &router,
+        Method::GET,
+        &format!("/windows/{id}/verify"),
+        Some(&key),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["windowId"], id);
+    assert_eq!(r.json["pid"], std::process::id());
+    assert_eq!(r.json["port"], 9455);
+    assert_eq!(r.json["ephemeral"], true, "临时起的实例必须标记 ephemeral");
+    let rows = r.json["rows"].as_array().expect("rows");
+    assert!(!rows.is_empty());
+    let total = r.json["total"].as_u64().expect("total");
+    let fail = r.json["fail"].as_u64().expect("fail");
+    assert_eq!(r.json["hardFail"].as_u64(), Some(fail));
+    assert!(total >= fail);
+    let sum = &r.json["summary"];
+    for k in ["rowsTotal", "hardTotal", "hardPass", "fail", "info"] {
+        assert!(sum.get(k).is_some(), "summary 缺 {k}: {sum}");
+    }
+    assert_eq!(sum["rowsTotal"].as_u64(), Some(rows.len() as u64));
+    assert!(
+        r.json["warnings"].is_array(),
+        "warnings 必须是数组而非 null"
+    );
+    assert_eq!(r.json["actual"]["values"]["navigator.platform"], "Win32");
+    assert_eq!(r.json["network"]["mode"], "system");
+    assert!(r.json["elapsed"].is_i64());
+    assert_eq!(fake.opens(), 1);
+    assert_eq!(fake.closes(), 1, "临时内核读完必须关掉（不留进程）");
+    // ephemeral 关闭后 store 状态仍保持原样（verify 不改 status）
+    let _ = app;
+}
+
+#[tokio::test]
+async fn verify_window_reuses_running_session_and_does_not_close() {
+    let fake = Arc::new(FakeRuntime::default());
+    let (_app, router, key, _dir) = server_with(fake.clone());
+    let id = create_window(&router, &key, "verify-live").await;
+    {
+        let mut g = fake.inner.lock().unwrap();
+        g.sessions
+            .push(view(&id, std::process::id(), 9456, "fallback"));
+        g.verify_result = Some(Ok(Actual::default()));
+    }
+    let r = send(
+        &router,
+        Method::GET,
+        &format!("/windows/{id}/verify"),
+        Some(&key),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["ephemeral"], false);
+    assert_eq!(fake.opens(), 0, "已在跑就直接读，不新起");
+    assert_eq!(fake.closes(), 0, "复用别人的会话绝不关");
+}
+
+#[tokio::test]
+async fn verify_window_port_owner_mismatch_is_409() {
+    let fake = Arc::new(FakeRuntime::default());
+    let (_app, router, key, _dir) = server_with(fake.clone());
+    let id = create_window(&router, &key, "verify-mismatch").await;
+    {
+        let mut g = fake.inner.lock().unwrap();
+        g.open_result = Some(Ok(view(&id, std::process::id(), 9457, "extension")));
+        g.verify_result = Some(Err(RuntimeError::PortOwnerMismatch {
+            port: 9457,
+            expected: 4242,
+            actual: 7777,
+        }));
+        g.close_result = Some(Ok(()));
+    }
+    let r = send(
+        &router,
+        Method::GET,
+        &format!("/windows/{id}/verify"),
+        Some(&key),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(r.code(), 409, "{}", r.raw);
+    assert_eq!(r.err_code(), "port_owner_mismatch");
+    assert!(r.err_msg().contains("监听者是 pid 7777"), "{}", r.err_msg());
+    assert_eq!(fake.closes(), 1, "即使读回失败也要收尾临时内核");
+}
+
+#[tokio::test]
+async fn verify_window_adopt_path_owned_false_is_not_closed() {
+    let fake = Arc::new(FakeRuntime::default());
+    let (_app, router, key, _dir) = server_with(fake.clone());
+    let id = create_window(&router, &key, "verify-adopt").await;
+    {
+        let mut g = fake.inner.lock().unwrap();
+        g.adopt_result = Some(Ok((
+            view(&id, std::process::id(), 9458, "extension"),
+            RuntimeOwnership {
+                owned: false,
+                pid: std::process::id(),
+            },
+            None,
+        )));
+        g.verify_result = Some(Ok(Actual::default()));
+    }
+    // 有 runtime.json 记录（cli --detach / 重启接管前）→ 走 AdoptOrOpen，而不是直接 Open
+    let rec = RuntimeRecord {
+        window_id: id.clone(),
+        pid: 424242,
+        port: 9458,
+        ..RuntimeRecord::default()
+    };
+    whorl_launcher::runtime::put_runtime(&_app.home().to_string_lossy(), &rec).unwrap();
+    let r = send(
+        &router,
+        Method::GET,
+        &format!("/windows/{id}/verify"),
+        Some(&key),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["ephemeral"], false, "接管来的会话不是临时内核");
+    assert_eq!(fake.adopts(), 1);
+    assert_eq!(fake.opens(), 0, "有记录但内存无 session：先认领，不新起");
+    assert_eq!(fake.closes(), 0, "owned=false 绝不关");
+    // 认领失败：端口归属不符 → 409 port_owner_mismatch（不新建第二个内核）
+    let id2 = create_window(&router, &key, "verify-adopt-fail").await;
+    {
+        let mut g = fake.inner.lock().unwrap();
+        g.adopt_result = Some(Err(RuntimeError::PortOwnerMismatch {
+            port: 9459,
+            expected: 1,
+            actual: 2,
+        }));
+    }
+    let rec2 = RuntimeRecord {
+        window_id: id2.clone(),
+        pid: 515151,
+        port: 9459,
+        ..RuntimeRecord::default()
+    };
+    whorl_launcher::runtime::put_runtime(&_app.home().to_string_lossy(), &rec2).unwrap();
+    let r = send(
+        &router,
+        Method::GET,
+        &format!("/windows/{id2}/verify"),
+        Some(&key),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(r.code(), 409, "{}", r.raw);
+    assert_eq!(r.err_code(), "port_owner_mismatch");
+    assert_eq!(fake.opens(), 0);
+}
+
+#[tokio::test]
+async fn verify_window_noop_runtime_is_500_open_failed() {
+    let (app, router, key, _dir) = server_with(Arc::new(NoopRuntime));
+    let id = create_window(&router, &key, "verify-noop").await;
+    let r = send(
+        &router,
+        Method::GET,
+        &format!("/windows/{id}/verify"),
+        Some(&key),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(r.code(), 500, "{}", r.raw);
+    assert_eq!(r.err_code(), "open_failed");
+    // 锁已释放：再打一次仍是 500 open_failed，不是 409
+    let r = send(
+        &router,
+        Method::GET,
+        &format!("/windows/{id}/verify"),
+        Some(&key),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(r.code(), 500);
+    assert_eq!(r.err_code(), "open_failed");
+    let _ = app;
+}
+
+// ---- withRuntime 投影 / health.running / delete 前先 Close ----
+
+#[tokio::test]
+async fn with_runtime_projects_running_port_injection_mode_from_runtime_json() {
+    let (app, router, key, _dir) = server_with(Arc::new(NoopRuntime));
+    let id = create_window(&router, &key, "proj").await;
+    let home = app.home().to_string_lossy().into_owned();
+    // 未运行：idle + running false + 无 port/injectionMode
+    let r = send(
+        &router,
+        Method::GET,
+        &format!("/windows/{id}"),
+        Some(&key),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(r.json["running"], false);
+    assert_eq!(r.json["status"], "idle");
+    assert!(r.json.get("port").is_none());
+    assert!(r.json.get("injectionMode").is_none());
+    assert!(r.json.get("injectionLost").is_none());
+    // 写入指向存活进程（本进程 pid）的 runtime.json → running + port + injectionMode
+    let rec = RuntimeRecord {
+        window_id: id.clone(),
+        pid: i64::from(std::process::id()),
+        port: 9477,
+        injection_mode: "fallback".to_string(),
+        injection_lost: true,
+        ..RuntimeRecord::default()
+    };
+    whorl_launcher::runtime::put_runtime(&home, &rec).unwrap();
+    let r = send(
+        &router,
+        Method::GET,
+        &format!("/windows/{id}"),
+        Some(&key),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(r.json["running"], true, "{}", r.raw);
+    assert_eq!(r.json["status"], "running");
+    assert_eq!(r.json["port"], 9477);
+    assert_eq!(r.json["injectionMode"], "fallback");
+    assert_eq!(r.json["injectionLost"], true);
+    let _ = app
+        .store
+        .patch_window(&id, |w| w.status = "idle".to_string());
+    let r = send(
+        &router,
+        Method::GET,
+        &format!("/windows/{id}"),
+        Some(&key),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(r.json["running"], true);
+    assert_eq!(
+        r.json["status"], "running",
+        "以 pid 验活为准，不看 store 的脏 idle"
+    );
+    // 列表也带同样运行态
+    let r = send(&router, Method::GET, "/windows", Some(&key), &[], None).await;
+    let item = r.json["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["id"] == id.as_str())
+        .expect("item");
+    assert_eq!(item["running"], true);
+    assert_eq!(item["port"], 9477);
+    // 记录换成死 pid → 回退 idle，不报 port
+    let dead = RuntimeRecord {
+        window_id: id.clone(),
+        pid: 999_999_998,
+        port: 9477,
+        injection_mode: "extension".to_string(),
+        ..RuntimeRecord::default()
+    };
+    whorl_launcher::runtime::put_runtime(&home, &dead).unwrap();
+    let r = send(
+        &router,
+        Method::GET,
+        &format!("/windows/{id}"),
+        Some(&key),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(r.json["running"], false);
+    assert_eq!(r.json["status"], "idle");
+    assert!(r.json.get("port").is_none());
+    assert!(r.json.get("injectionMode").is_none());
+    assert!(r.json.get("injectionLost").is_none());
+    // health.running = 内存实例数（Noop 为空 → 0；与 runtime.json 无关）
+    let h = send(&router, Method::GET, "/health", None, &[], None).await;
+    assert_eq!(h.json["running"], 0);
+}
+
+#[tokio::test]
+async fn health_running_counts_in_memory_sessions_and_delete_closes_first() {
+    let fake = Arc::new(FakeRuntime::default());
+    let (app, router, key, _dir) = server_with(fake.clone());
+    let id = create_window(&router, &key, "h-run").await;
+    fake.inner
+        .lock()
+        .unwrap()
+        .sessions
+        .push(view(&id, std::process::id(), 9488, "extension"));
+    let h = send(&router, Method::GET, "/health", None, &[], None).await;
+    assert_eq!(h.json["running"], 1);
+    {
+        let mut g = fake.inner.lock().unwrap();
+        g.close_result = Some(Ok(()));
+    }
+    let r = send(
+        &router,
+        Method::DELETE,
+        &format!("/windows/{id}"),
+        Some(&key),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["deleted"], id);
+    assert!(fake.closes() >= 1, "DELETE 运行中的窗口必须先 Close");
+    let _ = app;
+}
+
+#[tokio::test]
+async fn update_window_running_flags_needs_restart() {
+    let fake = Arc::new(FakeRuntime::default());
+    let (_app, router, key, _dir) = server_with(fake.clone());
+    let id = create_window(&router, &key, "restart").await;
+    fake.inner
+        .lock()
+        .unwrap()
+        .sessions
+        .push(view(&id, std::process::id(), 9489, "extension"));
+    // 未运行（另一窗口）不报 needsRestart
+    let other = create_window(&router, &key, "restart-idle").await;
+    let r = send(
+        &router,
+        Method::PUT,
+        &format!("/windows/{other}"),
+        Some(&key),
+        &[],
+        Some(json!({"timezone": "Asia/Tokyo", "remark": "x"})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert!(r.json.get("needsRestart").is_none());
+    // 运行中改启动字段 → needsRestart + changedFields（排序）+ restartHint
+    let r = send(
+        &router,
+        Method::PUT,
+        &format!("/windows/{id}"),
+        Some(&key),
+        &[],
+        Some(json!({"remark": "只改备注", "seed": 42})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["needsRestart"], true, "{}", r.raw);
+    let changed: Vec<String> = r.json["changedFields"]
+        .as_array()
+        .expect("changedFields")
+        .iter()
+        .map(|v| v.as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(changed, vec!["seed".to_string()]);
+    assert!(
+        r.json["restartHint"]
+            .as_str()
+            .unwrap_or("")
+            .contains("POST /windows/{id}/close → /open")
+    );
+    // 只改 remark → 不报
+    let r = send(
+        &router,
+        Method::PUT,
+        &format!("/windows/{id}"),
+        Some(&key),
+        &[],
+        Some(json!({"remark": "仅备注"})),
+    )
+    .await;
+    assert_eq!(r.code(), 200);
+    assert!(r.json.get("needsRestart").is_none());
+}
+
+#[tokio::test]
+async fn auto_open_spawns_background_open_per_created_window() {
+    // 用一个记录 open 调用的替身：autoOpen 必须异步触发（不阻塞 201），且每个窗口一次。
+    struct CountingRuntime {
+        opens: AtomicUsize,
+    }
+    impl WindowRuntime for CountingRuntime {
+        fn name(&self) -> &'static str {
+            "counting"
+        }
+        fn session(&self, _id: &str) -> Option<SessionView> {
+            None
+        }
+        fn list(&self) -> Vec<SessionView> {
+            Vec::new()
+        }
+        fn open<'a>(
+            &'a self,
+            _req: OpenRequest,
+        ) -> BoxFuture<'a, Result<SessionView, RuntimeError>> {
+            self.opens.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Err(RuntimeError::Failed("测试替身：不真起".to_string())) })
+        }
+        fn adopt_or_open<'a>(
+            &'a self,
+            _req: whorl_server::runtime::AdoptRequest,
+        ) -> BoxFuture<'a, Result<AdoptOk, RuntimeError>> {
+            Box::pin(async { Err(RuntimeError::Failed("n/a".to_string())) })
+        }
+        fn close<'a>(&'a self, _id: &'a str) -> BoxFuture<'a, Result<(), RuntimeError>> {
+            Box::pin(async { Err(RuntimeError::WindowNotRunning("no".to_string())) })
+        }
+        fn close_owned<'a>(
+            &'a self,
+            id: &'a str,
+            _own: RuntimeOwnership,
+        ) -> BoxFuture<'a, Result<(), RuntimeError>> {
+            self.close(id)
+        }
+        fn verify_session<'a>(
+            &'a self,
+            _id: &'a str,
+        ) -> BoxFuture<'a, Result<Actual, RuntimeError>> {
+            Box::pin(async { Err(RuntimeError::Failed("n/a".to_string())) })
+        }
+        fn plan_launch(&self, _req: PlanRequest) -> Result<PlanView, RuntimeError> {
+            Err(RuntimeError::Failed("n/a".to_string()))
+        }
+    }
+    let rt = Arc::new(CountingRuntime {
+        opens: AtomicUsize::new(0),
+    });
+    let (app, router, key, _dir) = server_with(rt.clone());
+    let r = send(
+        &router,
+        Method::POST,
+        "/windows",
+        Some(&key),
+        &[],
+        Some(json!({"name": "auto", "osType": "windows", "count": 2, "autoOpen": true})),
+    )
+    .await;
+    assert_eq!(r.code(), 201, "{}", r.raw);
+    // 等后台任务跑完（替身立即返回）
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while rt.opens.load(Ordering::SeqCst) < 2 && std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        rt.opens.load(Ordering::SeqCst),
+        2,
+        "autoOpen：每个新建窗口起一个后台 open"
+    );
+    // 失败不把 status 弄成 running
+    for it in r.json["items"].as_array().unwrap() {
+        let id = it["id"].as_str().unwrap();
+        let st = app
+            .store
+            .get_window(id)
+            .map(|w| w.status)
+            .unwrap_or_default();
+        assert_ne!(st, whorl_model::status::RUNNING);
+    }
+    // 不开 autoOpen：不触发
+    let before = rt.opens.load(Ordering::SeqCst);
+    let r = send(
+        &router,
+        Method::POST,
+        "/windows",
+        Some(&key),
+        &[],
+        Some(json!({"name": "manual", "osType": "windows", "count": 1})),
+    )
+    .await;
+    assert_eq!(r.code(), 201);
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    assert_eq!(rt.opens.load(Ordering::SeqCst), before);
+    let _: Option<&Window> = None;
+}
+
+#[tokio::test]
+#[ignore = "需要 vendor/ 下的真实内核（whorl-launcher 真起进程）"]
+async fn open_window_real_kernel_smoke() {
+    let s = new_live_server();
+    let id = create_window(&s.router, &s.key, "real-open").await;
+    let r = send(
+        &s.router,
+        Method::POST,
+        &format!("/windows/{id}/open"),
+        Some(&s.key),
+        &[],
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    let port = r.json["port"].as_u64().expect("port") as u16;
+    assert!(port >= 9300, "port={port}");
+    // 真实 CDP：/json/version 能读到内核版本。
+    let v = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        whorl_cdp::http_json_version(port),
+    )
+    .await
+    .expect("GET /json/version 超时")
+    .expect("GET /json/version");
+    assert!(
+        v.browser.starts_with("Chrome/150."),
+        "browser={}",
+        v.browser
+    );
+    // 注入自检结论在 GET /windows/{id} 的投影里（Go handleOpen 的响应不含 injectionMode）。
+    let g = send(
+        &s.router,
+        Method::GET,
+        &format!("/windows/{id}"),
+        Some(&s.key),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(g.code(), 200, "{}", g.raw);
+    assert_eq!(g.json["running"], true, "{}", g.raw);
+    assert_eq!(g.json["status"], "running", "{}", g.raw);
+    assert_eq!(g.json["port"], json!(port), "{}", g.raw);
+    assert!(
+        g.json["injectionMode"] == "extension" || g.json["injectionMode"] == "fallback",
+        "{}",
+        g.raw
+    );
+    let c = do_none(&s.router, &s.key, &format!("/windows/{id}/close")).await;
+    assert_eq!(c.code(), 200);
+    assert_eq!(c.json["running"], true);
+}
+
+#[allow(dead_code)]
+fn _unused(_: Value) {}

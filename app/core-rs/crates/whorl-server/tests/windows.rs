@@ -1,0 +1,1194 @@
+//! 翻译 Go server_test.go / q1q2_test.go / shipfinal_test.go 的 windows CRUD 用例。
+
+mod common;
+
+use common::{call, do_req, empty, new_test_server};
+use serde_json::{Value, json};
+
+fn items(v: &Value) -> &Vec<Value> {
+    v["items"].as_array().expect("items 应为数组")
+}
+
+#[tokio::test]
+async fn test_create_validation() {
+    // Go TestCreateValidation：非法 os / count > 200 / 空名字都 400。
+    let s = new_test_server();
+    let r = do_req(
+        &s,
+        "POST",
+        "/windows",
+        &s.key,
+        Some(json!({"name": "x", "os": "beos"})),
+    )
+    .await;
+    assert_eq!(r.code(), 400, "{}", r.raw);
+    assert_eq!(r.err_code(), "invalid");
+    assert_eq!(r.err_msg(), "os/osType 必须是 windows|macos|linux");
+    let r = do_req(
+        &s,
+        "POST",
+        "/windows",
+        &s.key,
+        Some(json!({"name": "x", "count": 500})),
+    )
+    .await;
+    assert_eq!(r.code(), 400);
+    assert_eq!(r.err_code(), "bad_request");
+    assert_eq!(r.err_msg(), "单次最多创建 200 个");
+    let r = do_req(&s, "POST", "/windows", &s.key, Some(json!({"name": ""}))).await;
+    assert_eq!(r.code(), 400);
+    assert_eq!(r.err_code(), "invalid");
+    // count < 1 归 1
+    let r = do_req(
+        &s,
+        "POST",
+        "/windows",
+        &s.key,
+        Some(json!({"name": "neg", "count": -3})),
+    )
+    .await;
+    assert_eq!(r.code(), 201);
+    assert_eq!(r.json["total"], 1);
+    // osType 优先级：osType > os > settings.defaultOsType
+    let r = do_req(
+        &s,
+        "POST",
+        "/windows",
+        &s.key,
+        Some(json!({"name": "m", "os": "linux", "osType": "macos"})),
+    )
+    .await;
+    assert_eq!(r.json["osType"], "macos");
+    let _ = call(
+        &s,
+        "PUT",
+        "/settings",
+        Some(json!({"defaultOsType": "linux"})),
+    )
+    .await;
+    let r = do_req(&s, "POST", "/windows", &s.key, Some(json!({"name": "d"}))).await;
+    assert_eq!(r.json["osType"], "linux");
+}
+
+#[tokio::test]
+async fn test_window_crud() {
+    // Go TestWindowCRUD：完整生命周期（不真的起浏览器）。
+    let s = new_test_server();
+    let r = do_req(
+        &s,
+        "POST",
+        "/windows",
+        &s.key,
+        Some(json!({"name": "测试", "os": "macos", "count": 2})),
+    )
+    .await;
+    assert_eq!(r.code(), 201, "{}", r.raw);
+    assert_eq!(r.json["total"], 2, "应创建 2 个");
+    let list = items(&r.json);
+    let first = &list[0];
+    let id = first["id"].as_str().expect("id").to_string();
+    assert!(id.starts_with("win_"), "id 形状不符: {id}");
+    assert_eq!(id.len(), "win_".len() + 6 + 1 + 4, "win_<6hex>_<seq4>");
+    assert_eq!(first["osType"], "macos", "osType 未被尊重");
+    // 默认命名：namePrefix 为空 → "name %d"
+    assert_eq!(first["name"], "测试 1");
+    assert_eq!(list[1]["name"], "测试 2");
+
+    // 列表
+    let r = do_req(&s, "GET", "/windows", &s.key, None).await;
+    assert_eq!(r.code(), 200);
+    assert_eq!(r.json["total"], 2);
+    assert_eq!(r.json["totalAll"], 2);
+    assert_eq!(r.json["workspace"], "default");
+    let names: Vec<&str> = items(&r.json)
+        .iter()
+        .map(|w| w["name"].as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(names, vec!["测试 1", "测试 2"]);
+
+    // 局部更新
+    let r = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"name": "改过", "remark": "备注"})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["name"], "改过");
+    assert_eq!(r.json["remark"], "备注");
+    assert!(
+        r.json["timezoneAlign"].is_object(),
+        "PUT 应带 timezoneAlign"
+    );
+    assert!(
+        !r.json
+            .get("timezoneMismatch")
+            .is_some_and(Value::is_boolean)
+            || r.json["timezoneMismatch"] == true
+    );
+    // id 不允许被 patch 改掉
+    let r = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"id": "hacked"})),
+    )
+    .await;
+    assert_eq!(r.code(), 200);
+    assert_eq!(r.json["id"], id.as_str(), "id 不该被 patch 改写");
+    assert_eq!(r.err_code(), "");
+    // GET 读回
+    let r = do_req(&s, "GET", &format!("/windows/{id}"), &s.key, None).await;
+    assert_eq!(r.code(), 200);
+    assert_eq!(r.json["name"], "改过");
+    assert_eq!(r.json["remark"], "备注");
+    assert!(r.json["timezoneAlign"].is_null(), "GET 不带 timezoneAlign");
+
+    // 删除
+    let r = do_req(&s, "DELETE", &format!("/windows/{id}"), &s.key, None).await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["deleted"], id.as_str());
+    // 创建时就建好了 profiles/<id>/（B1），所以删除时归档出真实 tar.gz 并删掉目录。
+    let archived = r.json["archived"].as_str().expect("archived 路径");
+    assert!(
+        archived.ends_with(".tar.gz") && std::path::Path::new(archived).is_file(),
+        "archived={archived}"
+    );
+    assert_eq!(r.json["profileRemoved"], true);
+    assert_eq!(r.json["profileBytes"], 0);
+    let r = do_req(&s, "GET", &format!("/windows/{id}"), &s.key, None).await;
+    assert_eq!(r.code(), 404, "删除后应 404");
+    // 手工删掉 profile 目录后再删窗口：没有东西可归档 → archived 为空串、profileRemoved=false
+    let r = do_req(
+        &s,
+        "POST",
+        "/windows",
+        &s.key,
+        Some(json!({"name": "noprof"})),
+    )
+    .await;
+    let id2 = r.json["id"].as_str().unwrap().to_string();
+    std::fs::remove_dir_all(s.dir.path().join("profiles").join(&id2)).unwrap();
+    let r = do_req(&s, "DELETE", &format!("/windows/{id2}"), &s.key, None).await;
+    assert_eq!(r.code(), 200);
+    assert_eq!(
+        r.json["archived"], "",
+        "没有 profile 目录时 archived 为空串"
+    );
+    assert_eq!(r.json["profileRemoved"], false);
+    assert_eq!(r.json["profileBytes"], 0);
+}
+
+#[tokio::test]
+async fn create_flat_and_items_shapes() {
+    // 历史行为：默认同时给单对象平铺字段 + items/total；?shape= 选形态。
+    let s = new_test_server();
+    let r = do_req(
+        &s,
+        "POST",
+        "/windows?shape=both",
+        &s.key,
+        Some(json!({"name": "flat", "count": 2})),
+    )
+    .await;
+    assert_eq!(r.code(), 201);
+    assert_eq!(r.json["name"], "flat 1", "顶层是 items[0] 的单对象字段");
+    assert_eq!(r.json["id"], items(&r.json)[0]["id"]);
+    assert_eq!(r.json["total"], 2);
+    assert_eq!(items(&r.json).len(), 2);
+
+    let r = do_req(
+        &s,
+        "POST",
+        "/windows?shape=ITEMS",
+        &s.key,
+        Some(json!({"name": "old", "count": 1})),
+    )
+    .await;
+    assert_eq!(r.code(), 201);
+    let mut keys: Vec<&str> = r
+        .json
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        vec!["items", "total"],
+        "shape=items 只给 {{items,total}}"
+    );
+    assert_eq!(r.json["total"], 1);
+    assert!(r.json.get("id").is_none());
+
+    let r = do_req(
+        &s,
+        "POST",
+        "/windows?shape=single",
+        &s.key,
+        Some(json!({"name": "one", "count": 3})),
+    )
+    .await;
+    assert_eq!(r.code(), 201);
+    assert_eq!(r.json["name"], "one 1");
+    assert!(r.json.get("items").is_none(), "shape=single 只给单对象");
+    assert!(r.json.get("total").is_none());
+    // 未知 shape → 按 both 处理
+    let r = do_req(
+        &s,
+        "POST",
+        "/windows?shape=weird",
+        &s.key,
+        Some(json!({"name": "w"})),
+    )
+    .await;
+    assert_eq!(r.code(), 201);
+    assert_eq!(r.json["name"], "w");
+    assert_eq!(r.json["total"], 1);
+}
+
+#[tokio::test]
+async fn batch_create_parity() {
+    // 翻译 Go q1q2_test.go TestBatchCreateMatchesSingleCreate / TestBatchCreateExplicitOverrideWins。
+    let s = new_test_server();
+    let one = do_req(
+        &s,
+        "POST",
+        "/windows",
+        &s.key,
+        Some(json!({"name": "solo", "seed": 424242})),
+    )
+    .await;
+    let many = do_req(
+        &s,
+        "POST",
+        "/windows/batch-create?shape=items",
+        &s.key,
+        Some(json!({"namePrefix": "B", "count": 2, "seed": 424242})),
+    )
+    .await;
+    assert_eq!(many.code(), 201);
+    let m = items(&many.json);
+    assert_eq!(m.len(), 2);
+    assert_eq!(m[0]["name"], "B-01");
+    assert_eq!(m[1]["name"], "B-02");
+    // 同 seed 同 OS → 派生指纹一致
+    for k in [
+        "userAgent",
+        "platformVersion",
+        "brand",
+        "deviceCpu",
+        "deviceMemory",
+        "canvasSeed",
+        "cookieSeed",
+    ] {
+        assert_eq!(m[0][k], one.json[k], "{k} 应与单建一致");
+    }
+    assert_ne!(m[0]["id"], m[1]["id"], "id 各自独立");
+    // 显式字段覆盖派生值
+    let r = do_req(
+        &s,
+        "POST",
+        "/windows",
+        &s.key,
+        Some(json!({"name": "ov", "brand": "Edge", "deviceCpu": 4, "userAgent": "CustomUA/1.0"})),
+    )
+    .await;
+    assert_eq!(r.json["deviceCpu"], 4);
+    assert_eq!(r.json["userAgent"], "CustomUA/1.0");
+    assert_eq!(r.json["userAgentManual"], true);
+    // names 逐条指定名字（不带 name 键时）：超出长度复用最后一个。
+    let r = do_req(
+        &s,
+        "POST",
+        "/windows?shape=items",
+        &s.key,
+        Some(json!({"names": ["n1", "n2"], "count": 3})),
+    )
+    .await;
+    let ns: Vec<&str> = items(&r.json)
+        .iter()
+        .map(|w| w["name"].as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(ns, vec!["n1", "n2", "n2"]);
+    // 历史行为（Go applyPatch 逐字）：同时给 name 与 names、count>1 时，applyPatch 的
+    // `setStr("name")` 在序号名盖回之后执行，且 `len(names)==0` 才盖回 → 全部叫 name。
+    // 这是 Go 的既有输出，Rust 照抄（记入已知差异）。
+    let r = do_req(
+        &s,
+        "POST",
+        "/windows?shape=items",
+        &s.key,
+        Some(json!({"name": "p", "names": ["n1", "n2"], "count": 3})),
+    )
+    .await;
+    let ns: Vec<&str> = items(&r.json)
+        .iter()
+        .map(|w| w["name"].as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(ns, vec!["p", "p", "p"]);
+    // 不带 names 且 count>1 时序号化名字盖回（applyPatch 里的 name 不把每条写成同一个）
+    let r = do_req(
+        &s,
+        "POST",
+        "/windows?shape=items",
+        &s.key,
+        Some(json!({"name": "pfx", "count": 2})),
+    )
+    .await;
+    let ns: Vec<&str> = items(&r.json)
+        .iter()
+        .map(|w| w["name"].as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(ns, vec!["pfx 1", "pfx 2"]);
+    // 显式 seed 使批量每条形似（Go：所有条都拿 explicitSeed）
+    let r = do_req(
+        &s,
+        "POST",
+        "/windows?shape=items",
+        &s.key,
+        Some(json!({"name": "s", "count": 2, "seed": 7})),
+    )
+    .await;
+    assert_eq!(items(&r.json)[0]["seed"], 7);
+    assert_eq!(items(&r.json)[1]["seed"], 7);
+}
+
+#[tokio::test]
+async fn test_new_window_defaults_all_sync_on_via_api() {
+    // Go TestNewWindowDefaultsAllSyncOnViaAPI（去掉 /export 部分）：8 个同步开关默认 true、3 个清理开关 false。
+    let s = new_test_server();
+    let r = do_req(&s, "POST", "/windows", &s.key, Some(json!({"name": "DEF"}))).await;
+    assert!(r.json.get("error").is_none(), "创建失败: {}", r.raw);
+    let id = r.json["id"].as_str().unwrap().to_string();
+    let w = do_req(&s, "GET", &format!("/windows/{id}"), &s.key, None)
+        .await
+        .json;
+    for k in [
+        "bookSyncSwitch",
+        "historySyncSwitch",
+        "labelSyncSwitch",
+        "cookieSyncSwitch",
+        "passwordSyncSwitch",
+        "dbSyncSwitch",
+        "storageSyncSwitch",
+        "sessionSyncSwitch",
+    ] {
+        assert_eq!(w[k], true, "{k} 默认应为 true");
+    }
+    for k in [
+        "startupCacheCleanSwitch",
+        "startupCookieCleanSwitch",
+        "startupStorageCleanSwitch",
+    ] {
+        assert_eq!(w[k], false, "{k} 默认应为 false");
+    }
+    // TestDefaultFingerprintSwitchesOn：Go DefaultWindowFingerprint + fpgen.Apply 的默认值。
+    for k in [
+        "audioSwitch",
+        "pictureSwitch",
+        "videoSwitch",
+        "webGlSwitch",
+        "deviceGpuAccelerateSwitch",
+        "canvasRandomSwitch",
+        "portableCookies",
+    ] {
+        assert_eq!(w[k], true, "{k} 默认应为 true");
+    }
+    // 这几个是 fpgen 按 seed 派生的开关 / 随机品牌：只断言类型与取值范围。
+    for k in [
+        "webGlRandomSwitch",
+        "fontRandomSwitch",
+        "fingerprintNoise",
+        "deviceTlsErrorIgnoreSwitch",
+    ] {
+        assert!(w[k].is_boolean(), "{k} 应为布尔");
+    }
+    assert!(["Chrome", "Edge", "Opera", "Vivaldi"].contains(&w["brand"].as_str().unwrap_or("")));
+    assert!(
+        w["userAgent"]
+            .as_str()
+            .unwrap()
+            .contains("Chrome/150.0.0.0 Safari/537.36")
+    );
+    assert_eq!(w["status"], "idle");
+    assert_eq!(w["coreType"], "chrome");
+    assert_eq!(w["screenLocation"], "TOP_LEFT");
+    assert_eq!(w["locationAssable"], "ask");
+    assert_eq!(w["webRtc"], "webRtcProxy");
+    assert_eq!(w["linkEngine"], "linkEngineGoogle");
+    assert_eq!(w["storageQuota"], 10240);
+    assert_eq!(w["pluginId"], json!([]));
+    // fpgen.Apply 清掉手工 UA 标记（Go tag 是 `json:"userAgentManual"`，无 omitempty → 恒出现）
+    assert_eq!(
+        w["userAgentManual"], false,
+        "新建后 userAgentManual 应为 false"
+    );
+    assert!(!w["ipLocationPauseSwitch"].as_bool().unwrap());
+    let _ = empty();
+}
+
+#[tokio::test]
+async fn test_update_window_no_dirty_write() {
+    // Go TestUpdateWindowNoDirtyWrite：校验失败时 store 一个字节都不动。
+    let s = new_test_server();
+    let r = do_req(
+        &s,
+        "POST",
+        "/windows",
+        &s.key,
+        Some(json!({"name": "脏写", "os": "windows", "count": 1})),
+    )
+    .await;
+    assert_eq!(r.code(), 201);
+    let id = r.json["id"].as_str().unwrap().to_string();
+    let before = s.app.store.get_window(&id).expect("窗口存在");
+    assert!(
+        matches!(before.device_memory, 1 | 2 | 4 | 8),
+        "基线 deviceMemory: {}",
+        before.device_memory
+    );
+    let cases: [(&str, Value); 6] = [
+        ("deviceMemory 超档", json!({"deviceMemory": 999})),
+        ("deviceCpu 越界", json!({"deviceCpu": 9999})),
+        ("timezone 非法", json!({"timezone": "Mars/Olympus"})),
+        ("osType 非法", json!({"osType": "beos"})),
+        ("screenLocation 非法", json!({"screenLocation": "NOPE"})),
+        ("name 空", json!({"name": ""})),
+    ];
+    for (name, body) in cases {
+        let r = do_req(&s, "PUT", &format!("/windows/{id}"), &s.key, Some(body)).await;
+        assert_eq!(r.code(), 400, "{name}: 应 400");
+        assert_eq!(r.err_code(), "invalid", "{name}");
+        assert!(!r.err_msg().is_empty(), "{name}: 应带具体字段错误");
+        let after = s.app.store.get_window(&id).expect("窗口还在");
+        assert_eq!(
+            after.device_memory, before.device_memory,
+            "{name}: 校验失败却写了 deviceMemory"
+        );
+        assert_eq!(after.device_cpu, before.device_cpu, "{name}: deviceCpu");
+        assert_eq!(after.timezone, before.timezone, "{name}: timezone");
+        assert_eq!(after.os_type, before.os_type, "{name}: osType");
+        assert_eq!(
+            after.screen_location, before.screen_location,
+            "{name}: screenLocation"
+        );
+        assert_eq!(after.name, before.name, "{name}: name");
+    }
+    // 合法请求仍要能写进去
+    let r = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"deviceMemory": 4})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(s.app.store.get_window(&id).unwrap().device_memory, 4);
+    // 再叠一个非法值：不能把它冲掉
+    let r = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"deviceMemory": 999})),
+    )
+    .await;
+    assert_eq!(r.code(), 400);
+    assert_eq!(s.app.store.get_window(&id).unwrap().device_memory, 4);
+}
+
+#[tokio::test]
+async fn put_semantics_manual_flags_and_ua() {
+    // applyPatch 的判别位语义（P2-1 / fixtz）：
+    let s = new_test_server();
+    let r = do_req(
+        &s,
+        "POST",
+        "/windows",
+        &s.key,
+        Some(json!({"name": "sem", "os": "windows", "seed": 123456})),
+    )
+    .await;
+    let id = r.json["id"].as_str().unwrap().to_string();
+    let base = do_req(&s, "GET", &format!("/windows/{id}"), &s.key, None)
+        .await
+        .json;
+    assert!(
+        base["userAgent"]
+            .as_str()
+            .unwrap()
+            .contains("Windows NT 10.0")
+    );
+    // 1) 改 brand → UA 自动重算（除非手工）
+    let r = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"brand": "Edge"})),
+    )
+    .await;
+    assert_eq!(r.code(), 200);
+    assert!(
+        r.json["userAgent"].as_str().unwrap().contains(" Edg/"),
+        "改 brand 后 UA 应重算: {}",
+        r.json["userAgent"]
+    );
+    assert_ne!(r.json["userAgent"], base["userAgent"]);
+    // 2) 非空 userAgent → 手工值，此后改 brand 不再动它
+    let r = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"userAgent": "Mine/1"})),
+    )
+    .await;
+    assert_eq!(r.json["userAgent"], "Mine/1");
+    let r = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"brand": "Opera"})),
+    )
+    .await;
+    assert_eq!(
+        r.json["userAgent"], "Mine/1",
+        "手工 UA 不该被无关的 brand 修改推翻"
+    );
+    assert!(s.app.store.get_window(&id).unwrap().user_agent_manual);
+    // 3) 空串 userAgent → 取消手工值并按当前 brand 重算
+    let r = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"userAgent": ""})),
+    )
+    .await;
+    assert!(
+        r.json["userAgent"].as_str().unwrap().contains(" OPR/"),
+        "空串应重算为当前 brand: {}",
+        r.json["userAgent"]
+    );
+    // 4) timezone 非空 → Manual=true，之后 Align 不覆盖；空串 → 交回自动
+    let r = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"timezone": "Asia/Tokyo"})),
+    )
+    .await;
+    assert_eq!(r.json["timezone"], "Asia/Tokyo");
+    let w = s.app.store.get_window(&id).unwrap();
+    assert!(w.timezone_manual);
+    let r = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"timezone": ""})),
+    )
+    .await;
+    assert_eq!(r.code(), 200);
+    assert!(
+        !s.app.store.get_window(&id).unwrap().timezone_manual,
+        "空串应取消手工值"
+    );
+    // 无代理时 Align 不动 timezone（空串），随后 NormalizeDefaults 补默认 America/New_York（同 Go）。
+    assert_eq!(
+        r.json["timezone"], "America/New_York",
+        "取消手工后应走 NormalizeDefaults 默认值"
+    );
+    // 5) languageView 同理
+    let _ = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"languageView": "ja-JP"})),
+    )
+    .await;
+    assert!(s.app.store.get_window(&id).unwrap().language_manual);
+    let _ = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"languageView": "  "})),
+    )
+    .await;
+    assert!(!s.app.store.get_window(&id).unwrap().language_manual);
+    // 6) autoTimezoneFromProxy：显式 false / true 都要能落库；缺席保持原值
+    let _ = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"autoTimezoneFromProxy": false})),
+    )
+    .await;
+    let w = s.app.store.get_window(&id).unwrap();
+    assert_eq!(w.auto_timezone_from_proxy, Some(false));
+    let r = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"remark": "x"})),
+    )
+    .await;
+    assert_eq!(r.json["autoTimezoneFromProxy"], false, "缺席不改变开关");
+    let _ = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"autoTimezoneFromProxy": true})),
+    )
+    .await;
+    assert_eq!(
+        s.app
+            .store
+            .get_window(&id)
+            .unwrap()
+            .auto_timezone_from_proxy,
+        Some(true)
+    );
+}
+
+#[tokio::test]
+async fn put_status_alias_and_readonly_fields() {
+    let s = new_test_server();
+    let r = do_req(&s, "POST", "/windows", &s.key, Some(json!({"name": "st"}))).await;
+    let id = r.json["id"].as_str().unwrap().to_string();
+    // status 别名：stopped → idle；error → error；running/starting 不接受（防脏数据复活）
+    let r = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"status": "error"})),
+    )
+    .await;
+    assert_eq!(r.json["status"], "error");
+    let r = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"status": "running"})),
+    )
+    .await;
+    assert_eq!(r.json["status"], "error", "running 不接受");
+    let r = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"status": "stopped"})),
+    )
+    .await;
+    assert_eq!(r.json["status"], "idle");
+    // 白名单之外：seq / createdAt / workspaceId / proxyId 等
+    let r = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"seq": 9999, "createdAt": 1, "workspaceId": "other", "teamId": "t1", "ownerUserId": "u1"})),
+    )
+    .await;
+    assert_eq!(r.code(), 200);
+    assert_ne!(r.json["seq"], 9999, "seq 不可 patch");
+    assert_eq!(r.json["createdAt"], r.json["createdAt"].as_i64().unwrap());
+    assert_ne!(r.json["workspaceId"], "other", "workspaceId 不可 patch");
+    assert_eq!(r.json["teamId"], "t1");
+    assert_eq!(r.json["ownerUserId"], "u1");
+    // 字段类型不对当没填（Go raw 语义），不 400
+    let r = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"deviceCpu": "many", "remark": 5})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    // 空 body = 空 map（保持原值）
+    let before = s.app.store.get_window(&id).unwrap();
+    let r = common::do_h(&s, "PUT", &format!("/windows/{id}"), &s.key, &[], None).await;
+    assert_eq!(r.code(), 200);
+    assert_eq!(s.app.store.get_window(&id).unwrap().name, before.name);
+    // 未知顶层键被忽略（map[string]json.RawMessage 收）
+    let r = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"nonsense": 1, "remark": "ok"})),
+    )
+    .await;
+    assert_eq!(r.code(), 200);
+    assert_eq!(r.json["remark"], "ok");
+    // 合法枚举 / 数值字段
+    let r = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"longitude": 121.47, "latitude": 31.23, "pluginId": ["a", "b"], "touchDeviceType": "laptop",
+                    "maxTouchPoints": 5, "windowWidth": 1600, "windowHeight": 900, "seed": 99})),
+    )
+    .await;
+    assert_eq!(r.json["longitude"], 121.47);
+    assert_eq!(r.json["latitude"], 31.23);
+    assert_eq!(r.json["pluginId"], json!(["a", "b"]));
+    assert_eq!(r.json["touchDeviceType"], "laptop");
+    assert_eq!(r.json["maxTouchPoints"], 5);
+    assert_eq!(r.json["windowWidth"], 1600);
+    assert_eq!(r.json["seed"], 99);
+    // pluginId: null → []
+    let r = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"pluginId": null})),
+    )
+    .await;
+    assert_eq!(r.json["pluginId"], json!([]));
+    // 非法 touchDeviceType 由 Validate 拒
+    let r = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"touchDeviceType": "watch"})),
+    )
+    .await;
+    assert_eq!(r.code(), 400);
+    assert_eq!(r.err_code(), "invalid");
+}
+
+#[tokio::test]
+async fn put_unknown_id_and_wrong_verb_405() {
+    let s = new_test_server();
+    let r = do_req(
+        &s,
+        "PUT",
+        "/windows/win_nope_0001",
+        &s.key,
+        Some(json!({"name": "x"})),
+    )
+    .await;
+    assert_eq!(r.code(), 404);
+    assert_eq!(r.err_code(), "not_found");
+    let r = do_req(&s, "DELETE", "/windows/win_nope_0001", &s.key, None).await;
+    assert_eq!(r.code(), 404);
+    // 历史行为：PATCH /windows/{id} → 405（不是 404）
+    let r = do_req(
+        &s,
+        "PATCH",
+        "/windows/win_nope_0001",
+        &s.key,
+        Some(json!({"name": "x"})),
+    )
+    .await;
+    assert_eq!(r.code(), 405, "PATCH /windows/{{id}} 应 405");
+    let allow = r.header("allow");
+    assert!(
+        allow.contains("GET") && allow.contains("PUT") && allow.contains("DELETE"),
+        "Allow: {allow}"
+    );
+    // 未知路径 404（plain text，同 Go ServeMux）
+    let r = do_req(&s, "GET", "/nope", &s.key, None).await;
+    assert_eq!(r.code(), 404);
+}
+
+#[tokio::test]
+async fn dto_json_keys_case_insensitive_raw_map_exact() {
+    // 两类入参的 Go 语义不同，分别锁定：
+    // 1) 结构体 DTO（Proxy / Group / Workspace / Settings …）：Go encoding/json 键名不区分大小写
+    //    → canonicalize_keys 归一后 from_value。
+    let s = new_test_server();
+    let r = do_req(
+        &s,
+        "POST",
+        "/proxies",
+        &s.key,
+        Some(json!({"Host": "1.2.3.4", "PORT": 1080, "Protocol": "socks5h"})),
+    )
+    .await;
+    assert_eq!(r.code(), 201, "{}", r.raw);
+    assert_eq!(r.json["host"], "1.2.3.4");
+    assert_eq!(r.json["port"], 1080);
+    assert_eq!(r.json["protocol"], "socks5");
+    let r = do_req(
+        &s,
+        "POST",
+        "/groups",
+        &s.key,
+        Some(json!({"NAME": "ci-group"})),
+    )
+    .await;
+    assert_eq!(r.code(), 201, "{}", r.raw);
+    assert_eq!(r.json["name"], "ci-group");
+    let r = do_req(
+        &s,
+        "POST",
+        "/workspaces",
+        &s.key,
+        Some(json!({"Name": "CI空间"})),
+    )
+    .await;
+    assert_eq!(r.code(), 201, "{}", r.raw);
+    assert_eq!(r.json["name"], "CI空间");
+    // 未知字段被拒（Go DisallowUnknownFields）。
+    let r = do_req(
+        &s,
+        "POST",
+        "/groups",
+        &s.key,
+        Some(json!({"name": "x", "bogus": 1})),
+    )
+    .await;
+    assert_eq!(r.code(), 400);
+    assert_eq!(r.err_code(), "bad_request");
+    // 2) 窗口补丁是 map[string]json.RawMessage：Go 只认精确键（"Name"/"OSTYPE" 不是白名单键）。
+    let r = do_req(
+        &s,
+        "POST",
+        "/windows",
+        &s.key,
+        Some(json!({"Name": "ci", "OSTYPE": "linux"})),
+    )
+    .await;
+    assert_eq!(r.code(), 400, "{}", r.raw);
+    assert_eq!(r.err_msg(), "name 不能为空");
+    // 大小写变体的键被当成无关键忽略，不报错。
+    let r = do_req(
+        &s,
+        "POST",
+        "/windows",
+        &s.key,
+        Some(json!({"name": "ci", "OSTYPE": "linux"})),
+    )
+    .await;
+    assert_eq!(r.code(), 201, "{}", r.raw);
+    assert_ne!(r.json["osType"], "linux");
+}
+
+#[tokio::test]
+async fn delete_archives_profile_before_removing() {
+    // Go handleDeleteWindow：归档 profile → 删记录 → 删目录；profileRemoved 只在确实删掉目录时 true。
+    let s = new_test_server();
+    let r = do_req(
+        &s,
+        "POST",
+        "/windows",
+        &s.key,
+        Some(json!({"name": "arch"})),
+    )
+    .await;
+    let id = r.json["id"].as_str().unwrap().to_string();
+    // 新建时就建好了 profile 目录（B1）
+    let profile = s.dir.path().join("profiles").join(&id);
+    assert!(profile.is_dir(), "创建时应建 profiles/<id>/");
+    std::fs::write(profile.join("hello.txt"), b"hello world").expect("write profile file");
+    std::fs::create_dir_all(profile.join("Default/Cache")).unwrap();
+    std::fs::write(profile.join("Default/Cache/junk.bin"), vec![0u8; 4096]).unwrap();
+    let r = do_req(&s, "DELETE", &format!("/windows/{id}"), &s.key, None).await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["profileRemoved"], true);
+    assert_eq!(r.json["profileBytes"], 11 + 4096);
+    let archived = r.json["archived"].as_str().expect("archived 路径");
+    assert!(archived.ends_with(".tar.gz"), "archived={archived}");
+    assert!(
+        std::path::Path::new(archived).is_file(),
+        "归档文件应存在: {archived}"
+    );
+    assert!(archived.starts_with(s.dir.path().join("archives").to_str().unwrap()));
+    assert!(!profile.exists(), "profile 目录应被删除");
+    // 解包验证：hello.txt 在 <id>/hello.txt；缓存目录不进归档
+    let f = std::fs::File::open(archived).unwrap();
+    let mut ar = tar::Archive::new(flate2::read::GzDecoder::new(f));
+    let names: Vec<String> = ar
+        .entries()
+        .unwrap()
+        .map(|e| {
+            e.unwrap()
+                .path()
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect();
+    assert!(names.contains(&format!("{id}/hello.txt")), "{names:?}");
+    assert!(
+        !names.iter().any(|n| n.contains("Cache")),
+        "缓存目录应跳过: {names:?}"
+    );
+    assert!(s.app.store.get_window(&id).is_none());
+}
+
+#[tokio::test]
+async fn list_windows_filter_status_and_q() {
+    // Go TestListWindowsFilter（status / q / totalAll）。
+    let s = new_test_server();
+    let _ = do_req(
+        &s,
+        "POST",
+        "/windows?shape=items",
+        &s.key,
+        Some(json!({"names": ["BATCH-01", "alpha", "beta"], "count": 3})),
+    )
+    .await;
+    let r = do_req(&s, "GET", "/windows?q=batch", &s.key, None).await;
+    assert_eq!(r.json["total"], 1);
+    assert_eq!(r.json["totalAll"], 3);
+    assert_eq!(items(&r.json)[0]["name"], "BATCH-01");
+    let r = do_req(&s, "GET", "/windows?status=idle", &s.key, None).await;
+    assert_eq!(r.json["total"], 3);
+    let r = do_req(&s, "GET", "/windows?status=RUNNING", &s.key, None).await;
+    assert_eq!(r.code(), 200);
+    assert_eq!(r.json["total"], 0);
+    assert_eq!(r.json["totalAll"], 3);
+    let r = do_req(&s, "GET", "/windows?status=starting", &s.key, None).await;
+    assert_eq!(r.code(), 400);
+    assert_eq!(r.err_code(), "invalid_status");
+    assert_eq!(
+        r.err_msg(),
+        "status 只支持 running / idle / error（收到 starting）"
+    );
+    // q 匹配 remark
+    let id = r.json.get("id").and_then(Value::as_str);
+    let _ = id;
+    let all = do_req(&s, "GET", "/windows", &s.key, None).await;
+    let aid = items(&all.json)[0]["id"].as_str().unwrap().to_string();
+    let _ = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{aid}"),
+        &s.key,
+        Some(json!({"remark": "UniqueNeedle"})),
+    )
+    .await;
+    let r = do_req(&s, "GET", "/windows?q=uniqueneedle", &s.key, None).await;
+    assert_eq!(r.json["total"], 1);
+    // 叠加：status 先、q 后
+    let r = do_req(
+        &s,
+        "GET",
+        "/windows?status=idle&q=uniqueneedle",
+        &s.key,
+        None,
+    )
+    .await;
+    assert_eq!(r.json["total"], 1);
+    let r = do_req(
+        &s,
+        "GET",
+        "/windows?status=error&q=uniqueneedle",
+        &s.key,
+        None,
+    )
+    .await;
+    assert_eq!(r.json["total"], 0);
+    assert_eq!(r.json["totalAll"], 3);
+}
+
+#[tokio::test]
+async fn test_window_decorated() {
+    // Go TestWindowDecorated：proxy / group 展开、密码不打码明文、group.count 现算、status=idle。
+    let s = new_test_server();
+    let r = do_req(
+        &s,
+        "POST",
+        "/proxies",
+        &s.key,
+        Some(json!({"protocol": "socks5", "host": "1.2.3.4", "port": 1080, "username": "u", "password": "secret-pw-123", "remark": "测试"})),
+    )
+    .await;
+    assert_eq!(r.code(), 201, "{}", r.raw);
+    let pid = r.json["id"].as_str().unwrap().to_string();
+    assert_eq!(r.json["account"], "u", "account 未从 username 投影");
+    assert_eq!(r.json["maskedPassword"], "***", "maskedPassword 应打码");
+    assert!(r.json.get("password").is_none(), "响应不应带 password 字段");
+    assert_eq!(r.json["hasPassword"], true);
+    assert_eq!(r.json["status"], "unknown");
+    assert_eq!(r.json["latency"], 0);
+    assert_eq!(r.json["flag"], "");
+    assert_eq!(r.json["renewable"], false);
+    assert_eq!(r.json["raw"], "socks5://u:***@1.2.3.4:1080 测试");
+    assert!(!r.raw.contains("secret-pw-123"), "响应里出现明文密码");
+
+    let r = do_req(
+        &s,
+        "POST",
+        "/groups",
+        &s.key,
+        Some(json!({"name": "分组A"})),
+    )
+    .await;
+    assert_eq!(r.code(), 201);
+    let gid = r.json["id"].as_str().unwrap().to_string();
+    assert_eq!(r.json["count"], 0);
+
+    let r = do_req(
+        &s,
+        "POST",
+        "/windows",
+        &s.key,
+        Some(json!({"name": "带资源", "proxyId": pid, "groupId": gid, "count": 1})),
+    )
+    .await;
+    assert_eq!(r.code(), 201, "{}", r.raw);
+    let r = do_req(&s, "GET", "/windows", &s.key, None).await;
+    let w = &items(&r.json)[0];
+    assert_eq!(w["proxy"]["host"], "1.2.3.4", "proxy 展开不对");
+    assert_eq!(w["proxy"]["account"], "u");
+    assert!(w["proxy"].get("password").is_none());
+    assert_eq!(w["group"]["name"], "分组A", "group 展开不对");
+    assert_eq!(w["group"]["count"], 1, "group.count 应算出 1");
+    assert_eq!(w["status"], "idle");
+    // 列表项只走 withRuntime：有 effectiveWindowWidth/Height，expectedScreen 保持零值（同 Go）
+    assert!(w["effectiveWindowWidth"].as_i64().unwrap() > 0);
+    assert_eq!(w["expectedScreen"]["width"], 0);
+    // 未绑代理/分组的窗口：proxy / group 为 null
+    let _ = do_req(
+        &s,
+        "POST",
+        "/windows",
+        &s.key,
+        Some(json!({"name": "lonely"})),
+    )
+    .await;
+    let r = do_req(&s, "GET", "/windows?q=lonely", &s.key, None).await;
+    let lw = &items(&r.json)[0];
+    assert!(lw["proxy"].is_null());
+    assert!(lw["group"].is_null());
+    // 单条读取也要展开
+    let id = w["id"].as_str().unwrap().to_string();
+    let r = do_req(&s, "GET", &format!("/windows/{id}"), &s.key, None).await;
+    assert_eq!(r.code(), 200);
+    assert!(r.json["proxy"].is_object(), "单条读取缺 proxy");
+    assert!(r.json["group"].is_object());
+    // 单条读的 expectedScreen 与 effective 尺寸
+    assert!(r.json["expectedScreen"]["width"].as_i64().unwrap() > 0);
+    assert!(r.json["expectedScreen"]["physicalWidth"].as_i64().unwrap() > 0);
+    assert!(r.json["effectiveWindowHeight"].as_i64().unwrap() > 0);
+    // 分组列表里 count 也反映
+    let g = do_req(&s, "GET", "/groups", &s.key, None).await;
+    assert_eq!(items(&g.json)[0]["count"], 1);
+}
+
+#[tokio::test]
+async fn test_no_plaintext_password() {
+    // Go TestNoPlaintextPassword：列表响应里没有明文密码。
+    let s = new_test_server();
+    let secret = "S3cr3t-Marker-PW";
+    let r = do_req(&s, "POST", "/proxies", &s.key, Some(json!({"protocol": "http", "host": "9.9.9.9", "port": 8080, "username": "user1", "password": secret}))).await;
+    let pid = r.json["id"].as_str().unwrap().to_string();
+    assert!(!r.raw.contains(secret), "POST /proxies 回显了明文密码");
+    let r = do_req(&s, "GET", "/proxies", &s.key, None).await;
+    assert!(!r.raw.contains(secret), "GET /proxies 回显了明文密码");
+    let _ = do_req(
+        &s,
+        "POST",
+        "/windows",
+        &s.key,
+        Some(json!({"name": "pw", "proxyId": pid})),
+    )
+    .await;
+    let r = do_req(&s, "GET", "/windows", &s.key, None).await;
+    assert!(!r.raw.contains(secret), "GET /windows 回显了明文密码");
+    let wid = items(&r.json)[0]["id"].as_str().unwrap().to_string();
+    let r = do_req(&s, "GET", &format!("/windows/{wid}"), &s.key, None).await;
+    assert!(
+        !r.raw.contains(secret),
+        "GET /windows/{{id}} 回显了明文密码"
+    );
+    assert_eq!(r.json["proxy"]["hasPassword"], true);
+    // 但存储里（加密载荷）确实保留了密码，供内核使用。
+    assert_eq!(s.app.store.get_proxy(&pid).unwrap().password, secret);
+}
+
+#[tokio::test]
+async fn delete_window_twice_and_running_state_reset() {
+    let s = new_test_server();
+    let r = do_req(
+        &s,
+        "POST",
+        "/windows",
+        &s.key,
+        Some(json!({"name": "twice"})),
+    )
+    .await;
+    let id = r.json["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        do_req(&s, "DELETE", &format!("/windows/{id}"), &s.key, None)
+            .await
+            .code(),
+        200
+    );
+    let r = do_req(&s, "DELETE", &format!("/windows/{id}"), &s.key, None).await;
+    assert_eq!(r.code(), 404);
+    assert_eq!(r.err_msg(), format!("窗口不存在: {id}"));
+    // store 里的 status 是脏的 running（外部 kill 弄脏）→ 读路径修正为 idle
+    let r = do_req(
+        &s,
+        "POST",
+        "/windows",
+        &s.key,
+        Some(json!({"name": "dirty"})),
+    )
+    .await;
+    let id = r.json["id"].as_str().unwrap().to_string();
+    let _ = s
+        .app
+        .store
+        .patch_window(&id, |w| w.status = "running".to_string())
+        .unwrap();
+    let r = do_req(&s, "GET", &format!("/windows/{id}"), &s.key, None).await;
+    assert_eq!(
+        r.json["status"], "idle",
+        "记录说在跑、进程不在 → 读路径回退 idle"
+    );
+    let r = do_req(&s, "GET", "/windows?status=running", &s.key, None).await;
+    assert_eq!(r.json["total"], 0, "过滤作用在运行态修正后的 view 上");
+}
+
+#[tokio::test]
+async fn placeholder_routes_are_501_with_envelope() {
+    // 尚未移植的路由挂 501 not_implemented 占位（列出仍占位的代表）。
+    // 运行时四条（open/close/args/verify）已在第二轮接通，不再是占位。
+    let s = new_test_server();
+    // 动态取一条仍占位的路由来断言 501 信封（不写死题号：第二轮起占位集合逐日缩小）。
+    let Some(entry) = whorl_server::placeholder_routes().into_iter().next() else {
+        return;
+    };
+    let (method, pattern) = entry.split_once(' ').expect("METHOD /path");
+    let path = pattern
+        .replace("{id}", "win_x_0001")
+        .replace("{mid}", "mem_x")
+        .replace("{jobId}", "kjob_x");
+    let body = if matches!(method, "POST" | "PUT") {
+        Some(empty())
+    } else {
+        None
+    };
+    let r = do_req(&s, method, &path, &s.key, body).await;
+    assert_eq!(r.code(), 501, "{entry}: {}", r.raw);
+    assert_eq!(r.err_code(), "not_implemented");
+    assert!(r.err_msg().contains(&entry), "{}", r.err_msg());
+    assert_eq!(r.header("x-whorl-not-implemented"), "1");
+}

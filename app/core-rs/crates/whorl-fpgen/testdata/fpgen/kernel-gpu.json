@@ -1,0 +1,65 @@
+[
+  {
+    "osType": "windows",
+    "seed": 880303,
+    "ok": true,
+    "vendor": "Google Inc. (NVIDIA)",
+    "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+  },
+  {
+    "osType": "macos",
+    "seed": 880303,
+    "ok": true,
+    "vendor": "Google Inc. (Apple)",
+    "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)"
+  },
+  {
+    "osType": "linux",
+    "seed": 880303,
+    "ok": false,
+    "vendor": "",
+    "renderer": ""
+  },
+  {
+    "osType": "windows",
+    "seed": 100001,
+    "ok": true,
+    "vendor": "Google Inc. (NVIDIA)",
+    "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Laptop GPU (0x000028E0) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+  },
+  {
+    "osType": "macos",
+    "seed": 100001,
+    "ok": true,
+    "vendor": "Google Inc. (Apple)",
+    "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Pro, Unspecified Version)"
+  },
+  {
+    "osType": "linux",
+    "seed": 100001,
+    "ok": false,
+    "vendor": "",
+    "renderer": ""
+  },
+  {
+    "osType": "windows",
+    "seed": 1796571029070,
+    "ok": true,
+    "vendor": "Google Inc. (NVIDIA)",
+    "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 5060 (0x00002D05) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+  },
+  {
+    "osType": "macos",
+    "seed": 1796571029070,
+    "ok": true,
+    "vendor": "Google Inc. (Apple)",
+    "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M4, Unspecified Version)"
+  },
+  {
+    "osType": "linux",
+    "seed": 1796571029070,
+    "ok": false,
+    "vendor": "",
+    "renderer": ""
+  }
+]

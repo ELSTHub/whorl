@@ -1,0 +1,191 @@
+[
+ {
+  "zone": "Asia/Shanghai",
+  "winter": -480,
+  "summer": -480,
+  "winterName": "CST",
+  "summerName": "CST"
+ },
+ {
+  "zone": "Asia/Tokyo",
+  "winter": -540,
+  "summer": -540,
+  "winterName": "JST",
+  "summerName": "JST"
+ },
+ {
+  "zone": "America/New_York",
+  "winter": 300,
+  "summer": 240,
+  "winterName": "EST",
+  "summerName": "EDT"
+ },
+ {
+  "zone": "America/Los_Angeles",
+  "winter": 480,
+  "summer": 420,
+  "winterName": "PST",
+  "summerName": "PDT"
+ },
+ {
+  "zone": "Europe/Berlin",
+  "winter": -60,
+  "summer": -120,
+  "winterName": "CET",
+  "summerName": "CEST"
+ },
+ {
+  "zone": "UTC",
+  "winter": 0,
+  "summer": 0,
+  "winterName": "UTC",
+  "summerName": "UTC"
+ },
+ {
+  "zone": "Asia/Bangkok",
+  "winter": -420,
+  "summer": -420,
+  "winterName": "+07",
+  "summerName": "+07"
+ },
+ {
+  "zone": "Asia/Jakarta",
+  "winter": -420,
+  "summer": -420,
+  "winterName": "WIB",
+  "summerName": "WIB"
+ },
+ {
+  "zone": "Asia/Ho_Chi_Minh",
+  "winter": -420,
+  "summer": -420,
+  "winterName": "+07",
+  "summerName": "+07"
+ },
+ {
+  "zone": "Asia/Riyadh",
+  "winter": -180,
+  "summer": -180,
+  "winterName": "+03",
+  "summerName": "+03"
+ },
+ {
+  "zone": "Africa/Cairo",
+  "winter": -120,
+  "summer": -180,
+  "winterName": "EET",
+  "summerName": "EEST"
+ },
+ {
+  "zone": "Asia/Kathmandu",
+  "winter": -345,
+  "summer": -345,
+  "winterName": "+0545",
+  "summerName": "+0545"
+ },
+ {
+  "zone": "Asia/Kolkata",
+  "winter": -330,
+  "summer": -330,
+  "winterName": "IST",
+  "summerName": "IST"
+ },
+ {
+  "zone": "America/St_Johns",
+  "winter": 210,
+  "summer": 150,
+  "winterName": "NST",
+  "summerName": "NDT"
+ },
+ {
+  "zone": "Pacific/Kiritimati",
+  "winter": -840,
+  "summer": -840,
+  "winterName": "+14",
+  "summerName": "+14"
+ },
+ {
+  "zone": "Australia/Sydney",
+  "winter": -660,
+  "summer": -600,
+  "winterName": "AEDT",
+  "summerName": "AEST"
+ },
+ {
+  "zone": "Europe/London",
+  "winter": 0,
+  "summer": -60,
+  "winterName": "GMT",
+  "summerName": "BST"
+ },
+ {
+  "zone": "Europe/Paris",
+  "winter": -60,
+  "summer": -120,
+  "winterName": "CET",
+  "summerName": "CEST"
+ },
+ {
+  "zone": "America/Sao_Paulo",
+  "winter": 180,
+  "summer": 180,
+  "winterName": "-03",
+  "summerName": "-03"
+ },
+ {
+  "zone": "Asia/Dubai",
+  "winter": -240,
+  "summer": -240,
+  "winterName": "+04",
+  "summerName": "+04"
+ },
+ {
+  "zone": "Asia/Tehran",
+  "winter": -210,
+  "summer": -210,
+  "winterName": "+0330",
+  "summerName": "+0330"
+ },
+ {
+  "zone": "Australia/Adelaide",
+  "winter": -630,
+  "summer": -570,
+  "winterName": "ACDT",
+  "summerName": "ACST"
+ },
+ {
+  "zone": "Pacific/Chatham",
+  "winter": -825,
+  "summer": -765,
+  "winterName": "+1345",
+  "summerName": "+1245"
+ },
+ {
+  "zone": "Asia/Kathmandu",
+  "winter": -345,
+  "summer": -345,
+  "winterName": "+0545",
+  "summerName": "+0545"
+ },
+ {
+  "zone": "Etc/GMT+5",
+  "winter": 300,
+  "summer": 300,
+  "winterName": "-05",
+  "summerName": "-05"
+ },
+ {
+  "zone": "EST",
+  "winter": 300,
+  "summer": 300,
+  "winterName": "EST",
+  "summerName": "EST"
+ },
+ {
+  "zone": "Asia/Urumqi",
+  "winter": -360,
+  "summer": -360,
+  "winterName": "+06",
+  "summerName": "+06"
+ }
+]

@@ -1,0 +1,36 @@
+{
+ "Assigned": [
+  {
+   "Claim": "Times New Roman",
+   "Face": "Wordmark",
+   "File": "/w.ttf",
+   "Sig": {
+    "IM": 81.803,
+    "W": 110.801,
+    "TQBF": 185.232,
+    "PUNC": 28.922
+   }
+  }
+ ],
+ "Reserved": [
+  "Cantarell",
+  "GB_SS_GB18030",
+  "GB_SS_GB18030_Extended",
+  "国标宋体"
+ ],
+ "ReservedClusters": [
+  "65.461|104.883|161.918|19.828",
+  "79.033|121.921|178.297|25.428"
+ ],
+ "Reassigned": [
+  "Times New Roman"
+ ],
+ "Pruned": null,
+ "Iterations": 3,
+ "AbsentFamily": "GB_SS_GB18030",
+ "AbsentCluster": 3,
+ "Ok": false,
+ "Converged": false,
+ "Landing": "Cantarell",
+ "LandingFile": "/c.otf"
+}

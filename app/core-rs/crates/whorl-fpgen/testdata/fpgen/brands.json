@@ -1,0 +1,202 @@
+[
+  {
+    "brand": "Chrome",
+    "brandVersion": "",
+    "brands": [
+      {
+        "brand": "Not;A=Brand",
+        "version": "8"
+      },
+      {
+        "brand": "Chromium",
+        "version": "150"
+      },
+      {
+        "brand": "Google Chrome",
+        "version": "150"
+      }
+    ]
+  },
+  {
+    "brand": "Chrome",
+    "brandVersion": "150.0.0.0",
+    "brands": [
+      {
+        "brand": "Not;A=Brand",
+        "version": "8"
+      },
+      {
+        "brand": "Chromium",
+        "version": "150"
+      },
+      {
+        "brand": "Google Chrome",
+        "version": "150"
+      }
+    ]
+  },
+  {
+    "brand": "Edge",
+    "brandVersion": "",
+    "brands": [
+      {
+        "brand": "Not;A=Brand",
+        "version": "8"
+      },
+      {
+        "brand": "Chromium",
+        "version": "150"
+      },
+      {
+        "brand": "Microsoft Edge",
+        "version": "150"
+      }
+    ]
+  },
+  {
+    "brand": "Edge",
+    "brandVersion": "149.2.3.4",
+    "brands": [
+      {
+        "brand": "Not;A=Brand",
+        "version": "8"
+      },
+      {
+        "brand": "Chromium",
+        "version": "149"
+      },
+      {
+        "brand": "Microsoft Edge",
+        "version": "149"
+      }
+    ]
+  },
+  {
+    "brand": "edge",
+    "brandVersion": " 149.0.0.0 ",
+    "brands": [
+      {
+        "brand": "Not;A=Brand",
+        "version": "8"
+      },
+      {
+        "brand": "Chromium",
+        "version": "149"
+      },
+      {
+        "brand": "Microsoft Edge",
+        "version": "149"
+      }
+    ]
+  },
+  {
+    "brand": "Opera",
+    "brandVersion": "",
+    "brands": [
+      {
+        "brand": "Not;A=Brand",
+        "version": "8"
+      },
+      {
+        "brand": "Chromium",
+        "version": "150"
+      }
+    ]
+  },
+  {
+    "brand": "Opera",
+    "brandVersion": "117.1.2.3",
+    "brands": [
+      {
+        "brand": "Not;A=Brand",
+        "version": "8"
+      },
+      {
+        "brand": "Chromium",
+        "version": "150"
+      }
+    ]
+  },
+  {
+    "brand": "Vivaldi",
+    "brandVersion": "",
+    "brands": [
+      {
+        "brand": "Not;A=Brand",
+        "version": "8"
+      },
+      {
+        "brand": "Chromium",
+        "version": "150"
+      }
+    ]
+  },
+  {
+    "brand": "Vivaldi",
+    "brandVersion": "6.9.3447.41",
+    "brands": [
+      {
+        "brand": "Not;A=Brand",
+        "version": "8"
+      },
+      {
+        "brand": "Chromium",
+        "version": "150"
+      }
+    ]
+  },
+  {
+    "brand": "Brave",
+    "brandVersion": "",
+    "brands": [
+      {
+        "brand": "Not;A=Brand",
+        "version": "8"
+      },
+      {
+        "brand": "Chromium",
+        "version": "150"
+      },
+      {
+        "brand": "Google Chrome",
+        "version": "150"
+      }
+    ]
+  },
+  {
+    "brand": "",
+    "brandVersion": "",
+    "brands": [
+      {
+        "brand": "Not;A=Brand",
+        "version": "8"
+      },
+      {
+        "brand": "Chromium",
+        "version": "150"
+      },
+      {
+        "brand": "Google Chrome",
+        "version": "150"
+      }
+    ]
+  },
+  {
+    "brand": "  chrome  ",
+    "brandVersion": "151.0.1.2",
+    "brands": [
+      {
+        "brand": "Not;A=Brand",
+        "version": "8"
+      },
+      {
+        "brand": "Chromium",
+        "version": "151"
+      },
+      {
+        "brand": "Google Chrome",
+        "version": "151"
+      }
+    ]
+  }
+]

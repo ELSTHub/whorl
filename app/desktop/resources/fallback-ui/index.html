@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Whorl Desktop</title>
+<style>
+  :root{
+    color-scheme: dark;
+    --bg:#0e1116; --panel:#12161d; --line:#232833; --ink:#e6e8eb; --ink-2:#9aa4b2; --ink-3:#6c7684;
+    --accent:#4c8dff; --ok:#2ea36b; --warn:#e8b04b; --bad:#f05252;
+    --r:10px; --gap:16px;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0;background:var(--bg);color:var(--ink);
+    font:14px/1.6 -apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,"Noto Sans SC",sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:920px;margin:0 auto;padding:48px 40px 64px}
+  header{display:flex;align-items:baseline;gap:12px;margin-bottom:8px}
+  h1{font-size:19px;font-weight:600;letter-spacing:.01em;margin:0}
+  .tag{font-size:11px;color:var(--ink-3);border:1px solid var(--line);border-radius:999px;padding:1px 8px}
+  .sub{color:var(--ink-2);margin:0 0 32px}
+  .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--gap)}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:18px 20px}
+  .card h2{font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3);margin:0 0 12px}
+  dl{margin:0;display:grid;grid-template-columns:88px 1fr;gap:6px 12px;font-size:13px}
+  dt{color:var(--ink-3)}
+  dd{margin:0;color:var(--ink);word-break:break-all;font-variant-numeric:tabular-nums}
+  .row{display:flex;align-items:center;gap:8px;margin:0 0 8px;font-size:13px}
+  .dot{width:7px;height:7px;border-radius:50%;background:var(--warn);flex:none}
+  .dot.ok{background:var(--ok)} .dot.bad{background:var(--bad)}
+  .muted{color:var(--ink-3);font-size:12px}
+  pre{margin:8px 0 0;padding:10px 12px;background:#0b0e13;border:1px solid var(--line);border-radius:6px;
+      font-size:11.5px;line-height:1.5;color:#c9d1d9;max-height:180px;overflow:auto;white-space:pre-wrap}
+  .actions{display:flex;gap:10px;margin-top:24px;flex-wrap:wrap}
+  button{
+    font:inherit;font-size:13px;color:var(--ink);background:#1a1f28;border:1px solid #2b3240;
+    border-radius:7px;padding:7px 14px;cursor:pointer;transition:background .12s,border-color .12s;
+  }
+  button:hover{background:#20262f;border-color:#3a4353}
+  button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  button:active{background:#161b23}
+  button:disabled{opacity:.45;cursor:default}
+  footer{margin-top:36px;padding-top:16px;border-top:1px solid var(--line);color:var(--ink-3);font-size:12px}
+  code{background:#1b2029;border:1px solid #262c38;border-radius:4px;padding:1px 5px;font-size:11.5px;color:#c9d1d9}
+  @media (max-width:720px){ .grid{grid-template-columns:1fr} .wrap{padding:32px 22px} }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Whorl Desktop</h1>
+    <span class="tag" id="tag">fallback shell</span>
+  </header>
+  <p class="sub">
+    桌面壳已经起来了。真正的界面在 <code>app/ui/index.html</code>，那边就位后重启即自动接管。
+  </p>
+
+  <div class="grid">
+    <section class="card">
+      <h2>运行时</h2>
+      <dl>
+        <dt>应用</dt><dd id="v-app">—</dd>
+        <dt>Electron</dt><dd id="v-electron">—</dd>
+        <dt>Chromium</dt><dd id="v-chrome">—</dd>
+        <dt>Node</dt><dd id="v-node">—</dd>
+      </dl>
+    </section>
+
+    <section class="card">
+      <h2>后端</h2>
+      <div class="row"><span class="dot" id="b-dot"></span><span id="b-state">正在探测…</span></div>
+      <dl>
+        <dt>地址</dt><dd id="b-url">—</dd>
+        <dt>版本</dt><dd id="b-version">—</dd>
+      </dl>
+      <pre id="b-detail">尚未收到 health 响应</pre>
+    </section>
+
+    <section class="card">
+      <h2>内核</h2>
+      <div class="row"><span class="dot" id="k-dot"></span><span id="k-state">自检中…</span></div>
+      <dl>
+        <dt>版本</dt><dd id="k-version">—</dd>
+        <dt>路径</dt><dd id="k-path">—</dd>
+      </dl>
+    </section>
+
+    <section class="card">
+      <h2>窗口</h2>
+      <dl>
+        <dt>总数</dt><dd id="w-count">1</dd>
+        <dt>CDP 端口</dt><dd id="w-cdp">—</dd>
+        <dt>代理凭据</dt><dd id="p-cred">—</dd>
+      </dl>
+    </section>
+  </div>
+
+  <div class="actions">
+    <button id="btn-health">后端健康检查</button>
+    <button id="btn-restart">重启后端</button>
+    <button id="btn-aux">新建辅助窗口</button>
+    <button id="btn-arrange">一键排列</button>
+    <button id="btn-kernel">内核自检</button>
+    <button id="btn-datadir">数据目录</button>
+  </div>
+
+  <footer id="msg">window.whorl 由 preload 注入（contextIsolation 开启）</footer>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const whorl = window.whorl;
+const msg = (t) => { $('msg').textContent = t; };
+
+function setDot(id, kind, text) {
+  const d = $(id); d.className = 'dot' + (kind ? ' ' + kind : '');
+  const t = $(id.replace('-dot', '-state')); if (t) t.textContent = text;
+}
+
+(function initVersions() {
+  const v = (whorl && whorl.version) || {};
+  $('v-app').textContent = v.app || 'unknown';
+  $('v-electron').textContent = v.electron || 'unknown';
+  $('v-chrome').textContent = v.chrome || 'unknown';
+  $('v-node').textContent = v.node || 'unknown';
+  $('tag').textContent = whorl ? 'preload ok' : 'preload MISSING';
+})();
+
+async function refreshConfig() {
+  if (!whorl) return;
+  try {
+    const r = await whorl.ui.config();
+    if (r && r.ok) {
+      $('b-url').textContent = r.data.apiBase;
+      $('w-cdp').textContent = r.data.cdpPort;
+    }
+  } catch (e) { /* ignore */ }
+}
+
+async function refreshHealth() {
+  if (!whorl) return;
+  $('b-state').textContent = '检查中…';
+  try {
+    const r = await whorl.backend.health();
+    const d = (r && r.data) || {};
+    const ok = !!(r && r.ok && d.ok);
+    setDot('b-dot', ok ? 'ok' : 'bad', ok ? '已连接' : '未连接');
+    $('b-url').textContent = d.url || $('b-url').textContent;
+    $('b-version').textContent = d.version || '—';
+    $('b-detail').textContent = JSON.stringify(d, null, 2);
+  } catch (e) {
+    setDot('b-dot', 'bad', '检查失败');
+    $('b-detail').textContent = String(e && e.message || e);
+  }
+}
+
+async function refreshKernel() {
+  if (!whorl) return;
+  try {
+    const r = await whorl.kernel.selfCheck();
+    const d = (r && r.data) || {};
+    setDot('k-dot', d.ok ? 'ok' : 'bad', d.ok ? '正常' : '异常');
+    $('k-version').textContent = (d.info && d.info.version) || '—';
+    $('k-path').textContent = (d.info && d.info.path) || '—';
+  } catch (e) { setDot('k-dot', 'bad', '自检失败'); }
+}
+
+async function refreshProxy() {
+  if (!whorl) return;
+  try {
+    const r = await whorl.proxy.stats();
+    const s = (r && r.data) || {};
+    const hosts = (s.hosts || []);
+    $('p-cred').textContent = hosts.length ? hosts.join(', ') : '无（/proxies 为空）';
+  } catch { $('p-cred').textContent = '不可用'; }
+}
+
+if (whorl) {
+  whorl.on('backend-up', (p) => { setDot('b-dot', 'ok', '已连接'); $('b-version').textContent = (p && p.version) || '—'; });
+  whorl.on('backend-down', (p) => { setDot('b-dot', 'bad', '已断开'); $('b-detail').textContent = JSON.stringify(p, null, 2); });
+  whorl.on('window-count', (p) => { $('w-count').textContent = (p && p.count) || 1; });
+}
+
+$('btn-health').onclick = refreshHealth;
+$('btn-kernel').onclick = refreshKernel;
+$('btn-datadir').onclick = () => whorl && whorl.openDataDir();
+$('btn-restart').onclick = async () => {
+  $('btn-restart').disabled = true;
+  try { await whorl.backend.restart(); await refreshHealth(); } finally { $('btn-restart').disabled = false; }
+};
+$('btn-aux').onclick = async () => {
+  try { const r = await whorl.newAuxWindow({}); msg('辅助窗口已创建：' + JSON.stringify(r && r.data)); }
+  catch (e) { msg('创建失败：' + e.message); }
+};
+$('btn-arrange').onclick = async () => {
+  try {
+    const r = await whorl.arrange({ columns: 3, gap: 8 });
+    const d = (r && r.data) || {};
+    msg(`排列：${d.ok ? '成功' : '降级'} · engine=${d.engine || 'none'} · ${d.count || 0} 窗` + (d.ok ? '' : ` · ${d.reason || ''}`));
+  } catch (e) { msg('排列失败：' + e.message); }
+};
+
+refreshConfig(); refreshHealth(); refreshKernel(); refreshProxy();
+setInterval(refreshHealth, 10000);
+</script>
+</body>
+</html>

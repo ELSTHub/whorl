@@ -1,0 +1,382 @@
+//! `Generate` / `GenerateOnce` / `NextSeed` / `Regenerate`（Go `fpgen.go`）。
+
+use crate::fonts::fonts_for;
+use crate::gputable::kernel_gpu_for;
+use crate::rng::Rng;
+use crate::tables::{
+    BRAND_TIERS, CPU_MEMORY_PAIRS, CPU_MEMORY_WEIGHTS, GpuTier, LINUX_VERSIONS, MACOS_VERSIONS,
+    SCREEN_TIERS, TIMEZONE_EXPECTATIONS, TIMEZONE_WEIGHTS, WEBGL_EXTENSIONS, WINDOWS_VERSIONS,
+    gpu_table_for,
+};
+use crate::taskbar::taskbar_fallback_for;
+use crate::validate::validate;
+use crate::voices::{voice_names, voices_for};
+use crate::webgpu::{web_gpu_adapter_for, web_gpu_available};
+use crate::{BrandVersion, Fingerprint, GPUInfo};
+use whorl_model::Window;
+
+/// 生成后自检的轮数上限（首轮 + 9 次重采样）。
+pub(crate) const MAX_RESAMPLE: i32 = 10;
+
+fn trunc_runes(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+
+fn lighting(gpu: &GPUInfo) -> Vec<String> {
+    let mut out = vec![
+        format!("MAX_TEXTURE_SIZE={}", gpu.max_texture),
+        "MAX_VERTEX_UNIFORM_VECTORS=1024".to_string(),
+        "MAX_FRAGMENT_UNIFORM_VECTORS=1024".to_string(),
+        "MAX_VARYING_VECTORS=30".to_string(),
+        "MAX_RENDERBUFFER_SIZE=16384".to_string(),
+        "SHADING_LANGUAGE_VERSION=WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.0 Chromium)".to_string(),
+    ];
+    out.sort();
+    out
+}
+
+fn build_platform(fp: &mut Fingerprint, rg: &mut Rng) {
+    match fp.os_type.as_str() {
+        "windows" => {
+            fp.platform = "Win32".into();
+            fp.ua_platform = "Windows".into();
+            fp.platform_version = rg.pick(&WINDOWS_VERSIONS).to_string();
+        }
+        "macos" => {
+            fp.platform = "MacIntel".into();
+            fp.ua_platform = "macOS".into();
+            fp.platform_version = rg.pick(&MACOS_VERSIONS).to_string();
+        }
+        _ => {
+            fp.platform = "Linux x86_64".into();
+            fp.ua_platform = "Linux".into();
+            fp.platform_version = rg.pick(&LINUX_VERSIONS).to_string();
+        }
+    }
+}
+
+fn touch_points_for(fp: &Fingerprint, rg: &mut Rng) -> i64 {
+    if fp.os_type != "windows" {
+        return 0;
+    }
+    if fp.screen_width >= 3840 {
+        return 0;
+    }
+    if fp.screen_width > 2560 {
+        return 0;
+    }
+    let denom = if fp.platform_version == "13.0.0" || fp.platform_version == "15.0.0" {
+        3
+    } else {
+        8
+    };
+    if rg.intn(denom) == 0 { 10 } else { 0 }
+}
+
+pub(crate) fn build_ua(fp: &mut Fingerprint, bt: &crate::tables::BrandTier) {
+    let head = match fp.os_type.as_str() {
+        "windows" => "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+        "macos" => "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+        _ => "Mozilla/5.0 (X11; Linux x86_64)",
+    };
+    fp.user_agent = format!(
+        "{head} AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36{}",
+        bt.ua_suffix
+    );
+    fp.full_version_list = vec![
+        BrandVersion {
+            brand: "Chromium".into(),
+            version: "150.0.7871.186".into(),
+        },
+        BrandVersion {
+            brand: "Google Chrome".into(),
+            version: "150.0.7871.186".into(),
+        },
+    ];
+    match bt.brand {
+        "Edge" => fp.full_version_list.push(BrandVersion {
+            brand: "Microsoft Edge".into(),
+            version: "150.0.0.0".into(),
+        }),
+        "Opera" => {
+            fp.full_version_list = vec![
+                BrandVersion {
+                    brand: "Opera".into(),
+                    version: "118.0.0.0".into(),
+                },
+                BrandVersion {
+                    brand: "Chromium".into(),
+                    version: "150.0.7871.186".into(),
+                },
+            ];
+        }
+        "Vivaldi" => {
+            fp.full_version_list = vec![
+                BrandVersion {
+                    brand: "Vivaldi".into(),
+                    version: "6.9.3447.41".into(),
+                },
+                BrandVersion {
+                    brand: "Chromium".into(),
+                    version: "150.0.7871.186".into(),
+                },
+            ];
+        }
+        _ => {}
+    }
+}
+
+fn gpu_info(vendor: &str, renderer: &str, version: &str) -> GPUInfo {
+    GPUInfo {
+        vendor: vendor.to_string(),
+        renderer: renderer.to_string(),
+        version: version.to_string(),
+        mirror: trunc_runes(renderer, 8),
+        max_texture: 16384,
+        extensions: WEBGL_EXTENSIONS.iter().map(|s| (*s).to_string()).collect(),
+    }
+}
+
+pub(crate) fn generate_once(os_type: &str, seed: i64) -> Fingerprint {
+    let os_type = match os_type {
+        "windows" | "macos" | "linux" => os_type,
+        _ => "windows",
+    };
+    let seed = if seed == 0 { 10000 } else { seed };
+    let mut rg = Rng::new(seed, 0xA1);
+    let mut fp = Fingerprint {
+        seed,
+        os_type: os_type.to_string(),
+        ..Fingerprint::default()
+    };
+
+    // 1) CPU / 内存成对
+    let ci = rg.weighted(&CPU_MEMORY_WEIGHTS);
+    fp.cpu_cores = CPU_MEMORY_PAIRS[ci].0;
+    fp.memory_gb = CPU_MEMORY_PAIRS[ci].1;
+    fp.device_memory = fp.memory_gb.min(8);
+
+    // 2) 屏幕档位 + DPR
+    let sw: Vec<i64> = SCREEN_TIERS.iter().map(|s| s.weight).collect();
+    let st = SCREEN_TIERS[rg.weighted(&sw)];
+    fp.screen_width = st.w;
+    fp.screen_height = st.h;
+    fp.device_pixel_ratio = st.dpr;
+    fp.color_depth = 24;
+    fp.pixel_depth = 24;
+
+    // 3) 品牌 + 版本
+    //
+    // 随机生成只出 Chrome：随包内核是 Chromium，并没有 Edge/Opera/Vivaldi 的
+    // 品牌专属表面（例如 Edge 的 PDF 查看器挂载方式不同）。随机发非 Chrome 的
+    // UA 尾会与内核真实行为分叉：pixelscan 对 Edge UA 会追加 mandatory 的
+    // PDF_PLUGIN core test，其 iframe load 回调因拿不到 <embed> 抛错卡死，
+    // 最终被 20s watchdog 判成 "Masking detected"。显式覆盖（PUT brand /
+    // --fingerprint-brand）仍走 BRAND_TIERS 的全档位，不受这里影响。
+    //
+    // 仍按原权重表消费一次 RNG，保证同一 seed 后续字段的随机序列不变。
+    let bw: Vec<i64> = BRAND_TIERS.iter().map(|b| b.weight).collect();
+    let _ = rg.weighted(&bw);
+    let bt = &BRAND_TIERS[0];
+    fp.brand = bt.brand.to_string();
+    fp.brand_version = bt.version.to_string();
+
+    // 4) locale / timezone 成对
+    let ti = rg.weighted(TIMEZONE_WEIGHTS);
+    fp.timezone = TIMEZONE_EXPECTATIONS[ti].timezone.to_string();
+    let cands = TIMEZONE_EXPECTATIONS[ti].locales;
+    let mut lc = 0usize;
+    if cands.len() > 1 && rg.intn(5) == 0 {
+        lc = 1 + rg.intn(cands.len() - 1);
+    }
+    fp.locale = cands[lc].to_string();
+
+    // 5) 平台 / 版本 / UA
+    build_platform(&mut fp, &mut rg);
+    build_ua(&mut fp, bt);
+
+    // 6) 可用区
+    fp.avail_width = fp.screen_width;
+    fp.avail_height = fp.screen_height - taskbar_fallback_for(os_type);
+
+    // 7) 触控点数
+    fp.max_touch_points = touch_points_for(&fp, &mut rg);
+
+    // 8) 语言列表
+    let base = fp.locale.split('-').next().unwrap_or("").to_string();
+    fp.languages = vec![fp.locale.clone(), base.clone()];
+    fp.accept_language = format!("{},{}", fp.locale, base);
+
+    // 9) GPU 成对
+    if let Some((kv, kr)) = kernel_gpu_for(os_type, seed) {
+        fp.gpu = gpu_info(&kv, &kr, "WebGL 1.0 (OpenGL ES 2.0 Chromium)");
+    } else {
+        let gt: &[GpuTier] = gpu_table_for(os_type);
+        let g = &gt[rg.intn(gt.len())];
+        fp.gpu = gpu_info(g.vendor, g.renderer, g.version);
+    }
+
+    // 10) 三组数组型指纹
+    match os_type {
+        "windows" => {
+            fp.fonts = fonts_for("windows", seed, true);
+            fp.voice_list = voices_for("windows", &fp.locale);
+        }
+        "macos" => {
+            fp.fonts = fonts_for("macos", seed, true);
+            fp.voice_list = voices_for("macos", &fp.locale);
+        }
+        _ => {
+            fp.fonts = fonts_for("linux", seed, true);
+            fp.voice_list = voices_for("linux", &fp.locale);
+        }
+    }
+    fp.speech_voices = voice_names(&fp.voice_list);
+    fp.web_gpu = web_gpu_adapter_for(&fp.gpu.vendor, &fp.gpu.renderer);
+    fp.web_gpu_on = web_gpu_available(os_type);
+    fp.lighting = lighting(&fp.gpu);
+
+    // 11) 注入层种子
+    fp.canvas_seed = Rng::new(seed, 0xC1).next() as u32;
+    fp.audio_seed = Rng::new(seed, 0xC2).next() as u32;
+    fp.rects_seed = Rng::new(seed, 0xC3).next() as u32;
+    fp.cookie_seed = format!("{:016x}", Rng::new(seed, 0xC4).next());
+
+    fp
+}
+
+/// 由 `(osType, seed)` 确定性地产出一份自洽指纹；有矛盾就换派生 seed 重采样（最多 10 轮）。
+#[must_use]
+pub fn generate(os_type: &str, seed: i64) -> Fingerprint {
+    let seed = if seed == 0 { 10000 } else { seed };
+    let mut fp = generate_once(os_type, seed);
+    fp.seed = seed;
+    let mut problems = validate(&fp);
+    let mut round = 1;
+    while round < MAX_RESAMPLE && !problems.is_empty() {
+        let retry_seed = next_seed(seed + i64::from(round) * 7919);
+        let mut cand = generate_once(os_type, retry_seed);
+        cand.seed = seed;
+        if let Some((kv, kr)) = kernel_gpu_for(os_type, seed) {
+            cand.gpu.vendor = kv;
+            cand.gpu.mirror = trunc_runes(&kr, 8);
+            cand.gpu.renderer = kr;
+        }
+        let p = validate(&cand);
+        if p.len() < problems.len() {
+            fp = cand;
+            problems = p;
+        }
+        round += 1;
+    }
+    fp
+}
+
+/// 由当前 seed 派生下一个 seed（splitmix64 走一步）。
+#[must_use]
+pub fn next_seed(seed: i64) -> i64 {
+    let mut r = Rng::new(seed, 0x5EED);
+    ((r.next() & 0x7FFF_FFFF) as i64) + 10000
+}
+
+/// 保留 osType，换一个新 seed 重新生成整份指纹。
+#[must_use]
+pub fn regenerate(fp: &Fingerprint) -> Fingerprint {
+    generate(&fp.os_type, next_seed(fp.seed))
+}
+
+/// 窗口声明的触控形态解析成内核使用的那一档（laptop / tablet）。
+#[must_use]
+pub fn touch_device_of(w: &Window, fp: &Fingerprint) -> String {
+    match w.touch_device_type.as_str() {
+        "laptop" | "tablet" => return w.touch_device_type.clone(),
+        _ => {}
+    }
+    let (sw, _, _, _, dpr) = crate::normalize_screen::normalize_screen(
+        fp.screen_width,
+        fp.screen_height,
+        fp.avail_width,
+        fp.avail_height,
+        fp.device_pixel_ratio,
+    );
+    let cores = if w.device_cpu != 0 {
+        w.device_cpu
+    } else {
+        fp.cpu_cores
+    };
+    const TABLET_MAX_LOGICAL_WIDTH: i64 = 1600;
+    const TABLET_MAX_CORES: i64 = 4;
+    if sw <= TABLET_MAX_LOGICAL_WIDTH && dpr <= 1.0 && cores > 0 && cores <= TABLET_MAX_CORES {
+        return "tablet".to_string();
+    }
+    "laptop".to_string()
+}
+
+/// 把生成的指纹写进 Window 的对应字段（保留 ID/Name/布局等用户设定）。
+pub fn apply(w: &mut Window, fp: &Fingerprint) {
+    w.seed = fp.seed;
+    w.os_type = fp.os_type.clone();
+    w.user_agent = fp.user_agent.clone();
+    w.user_agent_manual = false;
+    w.timezone = fp.timezone.clone();
+    w.language_view = fp.locale.clone();
+    w.device_cpu = fp.cpu_cores;
+    w.device_memory = fp.device_memory;
+    w.max_touch_points = fp.max_touch_points;
+    w.web_gl_firm = fp.gpu.vendor.clone();
+    w.web_gl_version = fp.gpu.renderer.clone();
+    w.canvas_seed = fp.canvas_seed.to_string();
+    w.cookie_seed = fp.cookie_seed.clone();
+    w.client_rects_value = (fp.rects_seed % 1000000).to_string();
+    w.platform_version = fp.platform_version.clone();
+    crate::platformversion::pin_platform_version(w);
+    w.brand = fp.brand.clone();
+    w.brand_version = fp.brand_version.clone();
+}
+
+/// 按 seed 重新派生一整套指纹（不是读取当前窗口的期望值）。
+#[must_use]
+pub fn from_window(w: &Window) -> Fingerprint {
+    generate(&w.os_type, w.seed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 随机生成（seed 派生）永远只发 Chrome；显式品牌覆盖仍由 `derive_user_agent` 负责。
+    #[test]
+    fn random_generation_is_always_chrome() {
+        for os in ["windows", "macos", "linux"] {
+            for seed in 1..=400i64 {
+                let fp = generate(os, seed);
+                assert_eq!(fp.brand, "Chrome", "{os}/{seed}");
+                assert!(
+                    !fp.user_agent.contains("Edg/"),
+                    "{os}/{seed}: {}",
+                    fp.user_agent
+                );
+                assert!(
+                    !fp.user_agent.contains("OPR/"),
+                    "{os}/{seed}: {}",
+                    fp.user_agent
+                );
+                assert!(
+                    !fp.user_agent.contains("Vivaldi/"),
+                    "{os}/{seed}: {}",
+                    fp.user_agent
+                );
+                assert!(
+                    fp.full_version_list
+                        .iter()
+                        .all(|b| b.brand != "Microsoft Edge"),
+                    "{os}/{seed}"
+                );
+            }
+        }
+        // 显式品牌覆盖不受随机生成策略影响（PUT brand / --fingerprint-brand）。
+        assert!(
+            crate::derive_user_agent("windows", "Edge", "150.0.0.0").ends_with(" Edg/150.0.0.0")
+        );
+    }
+}

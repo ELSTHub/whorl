@@ -1,0 +1,176 @@
+# Whorl · 发布用 .gitignore
+# 策略：白名单式。先全忽略，再按扩展名放行源码与文档；
+# 体积（内核 477MB / node_modules 数百 MB）与构建产物不进仓库；
+# 发布二进制 dist/whorl.exe 改由 GitHub Releases 分发，不进源码库。
+
+# ── 0. 全局默认 ───────────────────────────────────────────────
+# 注意：仓库根**没有** go.mod / go.sum。项目已整体迁移到 Rust（app/core-rs），
+# Go 参照实现与 Go 辅助工具均已从仓库移除。
+/*
+# GitHub Actions 工作流属于源码自动化，不是本地临时产物；只放行 workflows 下的 YAML。
+!/.github/
+/.github/*
+!/.github/workflows/
+/.github/workflows/*
+!/.github/workflows/*.yml
+!/.github/workflows/*.yaml
+!/.githooks/
+/.githooks/*
+!/.githooks/pre-commit
+!.gitignore
+!LICENSE
+!SETUP.md
+!/*.md
+!start.sh
+!stop.sh
+!/*.ps1
+!/scripts/
+/scripts/*
+!/scripts/*.ps1
+!/scripts/*.mjs
+
+# native patch 调研文档（纯文本设计文档，非构建产物）
+!/docs/
+/docs/*
+!/docs/*.md
+
+# native kernel 补丁源包（纯文本补丁/说明/校验脚本；不含任何编译产物）
+!/native/
+/native/*
+!/native/*.md
+!/native/series
+!/native/*.mjs
+!/native/*.ps1
+!/native/patches/
+/native/patches/*
+!/native/patches/*.patch
+
+# ── 1. 内核与依赖（外部获取，见 SETUP.md） ────────────────────
+/vendor/
+**/node_modules/
+/nodeenv/node_modules/
+
+# ── 2. 二进制品 / 打包产物 ───────────────────────────────────
+*.exe
+*.bin
+*.7z
+*.asar
+*.zip
+*.gz
+*.tar
+*.dll
+*.so
+*.dylib
+*.pak
+*.dat
+*.pdb
+*.o
+*.a
+**/bin/
+
+# dist/ 发布产物改由 GitHub Releases 分发，不随源码仓库跟踪。
+/dist/
+
+# ── 3. 运行时数据与本地环境 ─────────────────────────────────
+/data/
+/data*/
+/profiles/
+**/node_modules
+/.tzctl/
+/app/.tzctl/
+cdpA.txt
+apikey*.txt
+key.txt
+**/key.txt
+main-store.json*
+main-store.key*
+*.dpapi
+runtime.json*
+.env
+.env.*
+*.log
+*.pid
+verify6.log
+
+# ── 4. 逆向证据与调研件（只读证据，不进仓库） ────────────────
+/artifacts/
+/probe/
+# 例外：Electron 运行时**只能**从这里装（app/desktop/package.json 把 electron 指到
+# probe/npm/node_modules/electron）。只放行 manifest + lock（合计 5.5 KB），
+# 不放行 node_modules —— 那 290MB 由 `npm ci` 重建。
+!/probe/
+/probe/*
+!/probe/npm/
+/probe/npm/*
+!/probe/npm/package.json
+!/probe/npm/package-lock.json
+/nodeenv/snippets
+
+# ── 5. app/ 源码放行 ────────────────────────────────────────
+!/app/
+/app/**
+!/app/**/
+# Rust 移植（app/core-rs）：源码 / 清单 / Cargo.lock 必须进仓库；构建目录不进。
+!/app/**/*.rs
+!/app/**/*.toml
+!/app/**/*.lock
+/app/**/target/
+# Rust 测试夹具：whorl-mail 的 TLS 测试用自签 localhost 证书（tests/fixtures/{cert,key}.der/.pem，
+# 只含 SAN localhost/127.0.0.1）。被 tests/tls_insecure.rs 的 include_bytes! 引用，不进库干净 clone 编不过。
+!/app/core-rs/**/tests/fixtures/**
+!/app/**/*.js
+!/app/**/*.mjs
+!/app/**/*.cjs
+!/app/**/*.ts
+!/app/**/*.css
+!/app/**/*.html
+!/app/**/*.md
+!/app/**/*.json
+!/app/**/*.sh
+!/app/**/*.svg
+!/app/**/*.txt
+
+# 行尾契约（Rust 嵌入模板 / 既有 golden 字节比对）必须随仓库走。
+!/.gitattributes
+
+# 测试夹具（golden / cmdline 样本等）：白名单例外，必须随仓库走，
+# 否则干净 clone 里 Rust golden / 解析测试会因缺夹具而红。
+!/app/**/testdata/**
+
+# app 内仍需否掉的：依赖、编译产物、证据截图
+/app/**/node_modules/
+/app/**/bin/
+# Rust 测试 helper 二进制源码（whorl-proc 的 detach_helper）放在 src/bin/ 下；它是 .rs 源码，
+# 被 whorl-proc/tests/proc.rs 的 CARGO_BIN_EXE_detach_helper 引用，必须随仓库走，
+# 否则干净 clone / CI 编不过测试。
+!/app/core-rs/crates/*/src/bin/
+!/app/core-rs/crates/*/src/bin/*.rs
+/app/desktop/stub/bin/
+/app/desktop/screenshots/
+/app/ui/screenshots/
+/app/shots-final/
+/app/shots-real/
+/app/shots-real2/
+*.png
+*.jpg
+*.jpeg
+*.webp
+/app/evidence/
+
+# ── 6. logs/ 运行时与本地验收日志（不进源码仓库） ────────────
+/logs/
+
+# ── 7. nodeenv 原理验证脚本（纯 JS 源码） ───────────────────
+!/nodeenv/
+/nodeenv/**
+!/nodeenv/**/
+!/nodeenv/*.js
+!/nodeenv/*.mjs
+!/nodeenv/*.json
+!/nodeenv/*.md
+
+# ── 8. 常规垃圾 ────────────────────────────────────────────
+.DS_Store
+*~
+*.swp
+.tmp/

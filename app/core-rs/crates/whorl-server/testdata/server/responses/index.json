@@ -1,0 +1,466 @@
+{
+  "scenarios": [
+    {
+      "name": "core",
+      "steps": [
+        {
+          "auth": "none",
+          "method": "GET",
+          "name": "health_public",
+          "op": "",
+          "path": "/health"
+        },
+        {
+          "auth": "none",
+          "method": "GET",
+          "name": "openapi_public",
+          "op": "",
+          "path": "/openapi.json",
+          "project": "openapi"
+        },
+        {
+          "auth": "none",
+          "method": "GET",
+          "name": "unauthorized_no_key",
+          "op": "",
+          "path": "/windows"
+        },
+        {
+          "auth": "wrong",
+          "method": "GET",
+          "name": "unauthorized_wrong_key",
+          "op": "",
+          "path": "/windows"
+        },
+        {
+          "body": {
+            "count": 1,
+            "name": "golden-w1",
+            "osType": "windows",
+            "seed": 123456
+          },
+          "capture": {
+            "win1": [
+              "id"
+            ]
+          },
+          "method": "POST",
+          "name": "create_window_shape_both",
+          "op": "",
+          "path": "/windows"
+        },
+        {
+          "body": {
+            "count": 2,
+            "name": "golden-w2",
+            "osType": "windows",
+            "seed": 222222
+          },
+          "capture": {
+            "win2": [
+              "items",
+              0,
+              "id"
+            ]
+          },
+          "method": "POST",
+          "name": "create_window_shape_items",
+          "op": "",
+          "path": "/windows?shape=items"
+        },
+        {
+          "body": {
+            "count": 1,
+            "name": "golden-w3",
+            "osType": "macos",
+            "seed": 333333
+          },
+          "method": "POST",
+          "name": "create_window_shape_single",
+          "op": "",
+          "path": "/windows?shape=single"
+        },
+        {
+          "body": {
+            "name": "bad",
+            "os": "beos"
+          },
+          "method": "POST",
+          "name": "create_window_invalid_os",
+          "op": "",
+          "path": "/windows"
+        },
+        {
+          "method": "GET",
+          "name": "window_not_found",
+          "op": "",
+          "path": "/windows/win_nope"
+        },
+        {
+          "body": {
+            "host": "1.1.1.1",
+            "password": "pp",
+            "port": 8080,
+            "protocol": "http",
+            "username": "pu"
+          },
+          "capture": {
+            "px1": [
+              "id"
+            ]
+          },
+          "method": "POST",
+          "name": "create_proxy",
+          "op": "",
+          "path": "/proxies"
+        },
+        {
+          "body": {
+            "name": "golden-g1"
+          },
+          "capture": {
+            "grp1": [
+              "id"
+            ]
+          },
+          "method": "POST",
+          "name": "create_group",
+          "op": "",
+          "path": "/groups"
+        },
+        {
+          "body": {
+            "email": "a@x.com",
+            "password": "pw-a",
+            "platform": "facebook",
+            "username": "alice"
+          },
+          "capture": {
+            "acc1": [
+              "id"
+            ]
+          },
+          "method": "POST",
+          "name": "create_account",
+          "op": "",
+          "path": "/accounts"
+        },
+        {
+          "body": {
+            "accounts": [
+              {
+                "password": "p",
+                "username": "b1"
+              },
+              {
+                "password": "p",
+                "platform": "custom",
+                "username": "b2"
+              },
+              {
+                "password": "p"
+              }
+            ],
+            "platform": "twitter"
+          },
+          "method": "POST",
+          "name": "accounts_batch_default_platform",
+          "op": "",
+          "path": "/accounts/batch"
+        },
+        {
+          "body": {
+            "accounts": [
+              {
+                "password": "p",
+                "username": "b3"
+              }
+            ],
+            "platform": "weibo"
+          },
+          "method": "POST",
+          "name": "accounts_batch_invalid_platform",
+          "op": "",
+          "path": "/accounts/batch"
+        },
+        {
+          "body": {
+            "description": "d",
+            "name": "golden-s1",
+            "onError": "continue",
+            "steps": [
+              {
+                "action": "wait",
+                "timeout": 50
+              }
+            ]
+          },
+          "capture": {
+            "scr1": [
+              "id"
+            ]
+          },
+          "method": "POST",
+          "name": "create_script",
+          "op": "",
+          "path": "/scripts"
+        },
+        {
+          "body": {
+            "windowIds": [
+              "win_nope"
+            ]
+          },
+          "method": "POST",
+          "name": "script_run_no_running_window",
+          "op": "",
+          "path": "/scripts/{{scr1}}/run"
+        },
+        {
+          "body": {
+            "name": "golden-ws-b"
+          },
+          "capture": {
+            "wsB": [
+              "id"
+            ]
+          },
+          "method": "POST",
+          "name": "create_workspace",
+          "op": "",
+          "path": "/workspaces"
+        },
+        {
+          "body": {
+            "name": "m1",
+            "role": "viewer"
+          },
+          "method": "POST",
+          "name": "create_member",
+          "op": "",
+          "path": "/workspaces/{{wsB}}/members"
+        },
+        {
+          "headers": {
+            "X-Workspace": "{{wsB}}"
+          },
+          "method": "GET",
+          "name": "cross_workspace_get_is_404",
+          "op": "",
+          "path": "/windows/{{win1}}"
+        },
+        {
+          "headers": {
+            "X-Workspace": "{{wsB}}"
+          },
+          "method": "DELETE",
+          "name": "cross_workspace_delete_is_404",
+          "op": "",
+          "path": "/windows/{{win1}}"
+        },
+        {
+          "body": {
+            "maxProxies": 1,
+            "maxWindows": 1
+          },
+          "method": "PUT",
+          "name": "quota_put",
+          "op": "",
+          "path": "/workspaces/{{wsB}}/quota"
+        },
+        {
+          "body": {
+            "count": 1,
+            "name": "q1",
+            "osType": "windows",
+            "seed": 444444
+          },
+          "headers": {
+            "X-Workspace": "{{wsB}}"
+          },
+          "method": "POST",
+          "name": "quota_first_window_ok",
+          "op": "",
+          "path": "/windows"
+        },
+        {
+          "body": {
+            "count": 1,
+            "name": "q2",
+            "osType": "windows",
+            "seed": 555555
+          },
+          "headers": {
+            "X-Workspace": "{{wsB}}"
+          },
+          "method": "POST",
+          "name": "quota_exceeded",
+          "op": "",
+          "path": "/windows"
+        },
+        {
+          "body": {
+            "windowId": "win_nope"
+          },
+          "method": "POST",
+          "name": "fill_window_not_running",
+          "op": "",
+          "path": "/accounts/{{acc1}}/fill"
+        },
+        {
+          "lockOf": "{{win1}}",
+          "name": "verify_lock_hold",
+          "op": "holdVerifyLock"
+        },
+        {
+          "method": "GET",
+          "name": "verify_in_progress",
+          "op": "",
+          "path": "/windows/{{win1}}/verify"
+        },
+        {
+          "lockOf": "{{win1}}",
+          "name": "verify_lock_release",
+          "op": "releaseVerifyLock"
+        },
+        {
+          "body": {},
+          "method": "PATCH",
+          "name": "method_not_allowed_settings",
+          "op": "",
+          "path": "/settings"
+        },
+        {
+          "auth": "none",
+          "method": "POST",
+          "name": "method_not_allowed_health",
+          "op": "",
+          "path": "/health"
+        },
+        {
+          "method": "GET",
+          "name": "unknown_path",
+          "op": "",
+          "path": "/definitely/not/a/route"
+        },
+        {
+          "body": {
+            "count": 1,
+            "name": "v",
+            "osType": "windows",
+            "seed": 777777
+          },
+          "headers": {
+            "X-Role": "viewer"
+          },
+          "method": "POST",
+          "name": "role_viewer_create_window_forbidden",
+          "op": "",
+          "path": "/windows"
+        },
+        {
+          "body": {
+            "count": 1,
+            "name": "op",
+            "osType": "windows",
+            "seed": 666666
+          },
+          "headers": {
+            "X-Role": "operator"
+          },
+          "method": "POST",
+          "name": "role_operator_create_window_ok",
+          "op": "",
+          "path": "/windows"
+        },
+        {
+          "body": {
+            "theme": "dark"
+          },
+          "headers": {
+            "X-Role": "operator"
+          },
+          "method": "PUT",
+          "name": "role_operator_put_settings_forbidden",
+          "op": "",
+          "path": "/settings"
+        },
+        {
+          "body": {
+            "maxProxies": 50,
+            "maxWindows": 100
+          },
+          "headers": {
+            "X-Role": "admin"
+          },
+          "method": "PUT",
+          "name": "role_admin_put_quota_ok",
+          "op": "",
+          "path": "/workspaces/default/quota"
+        },
+        {
+          "body": {
+            "host": "imap.example.com",
+            "mailbox": "INBOX",
+            "password": "secret-pw",
+            "port": 993,
+            "tls": true,
+            "username": "u@example.com"
+          },
+          "method": "POST",
+          "name": "mail_config_post",
+          "op": "",
+          "path": "/mail/config"
+        },
+        {
+          "method": "GET",
+          "name": "mail_config_get",
+          "op": "",
+          "path": "/mail/config"
+        }
+      ]
+    },
+    {
+      "name": "runtime_record",
+      "steps": [
+        {
+          "body": {
+            "count": 1,
+            "name": "golden-rec",
+            "osType": "windows",
+            "seed": 888888
+          },
+          "capture": {
+            "winR": [
+              "id"
+            ]
+          },
+          "method": "POST",
+          "name": "create_window",
+          "op": "",
+          "path": "/windows"
+        },
+        {
+          "name": "write_dead_record",
+          "op": "writeRuntimeRecord",
+          "record": {
+            "headless": true,
+            "logPath": "",
+            "pid": 1,
+            "port": 9333,
+            "startedAt": 1797000000000,
+            "userDataDir": "",
+            "version": "150.0.7871.186",
+            "windowId": "{{winR}}"
+          }
+        },
+        {
+          "method": "GET",
+          "name": "verify_already_running",
+          "op": "",
+          "path": "/windows/{{winR}}/verify"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "env": [
+    "TZ=America/Vancouver",
+    "LANG=en-CA",
+    "LANGUAGE=en-CA",
+    "LC_ALL=en-CA"
+  ],
+  "name": "seed-100001-windows-host-windows"
+}

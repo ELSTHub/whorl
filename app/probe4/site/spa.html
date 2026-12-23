@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>acc4 SPA</title></head>
+<body>
+<h2>SPA ROUTER</h2>
+<pre id="out">spa</pre>
+<script src="/core.js"></script>
+<script>
+history.replaceState({k:'initial', n:1}, '', '/spa.html?via=spa&route=home');
+window.__spaState = {histLen: history.length, state: history.state, href: location.href};
+history.pushState({k:'second', n:2}, '', '/spa.html?via=spa&route=detail');
+window.__spaState2 = {histLen: history.length, state: history.state, href: location.href};
+</script>
+</body></html>

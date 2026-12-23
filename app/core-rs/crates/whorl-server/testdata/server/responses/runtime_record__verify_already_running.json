@@ -1,0 +1,20 @@
+{
+  "body": {
+    "error": {
+      "code": "already_running",
+      "message": "窗口 <id> 的旧记录 pid 1 已不存在（记录已清理），可重新打开"
+    }
+  },
+  "errorCode": "already_running",
+  "headers": {
+    "allow": "",
+    "content-type": "application/json; charset=utf-8",
+    "retry-after": "",
+    "x-whorl-not-implemented": ""
+  },
+  "method": "GET",
+  "path": "/windows/{{winR}}/verify",
+  "scenario": "runtime_record",
+  "status": 409,
+  "step": "verify_already_running"
+}

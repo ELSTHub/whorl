@@ -1,0 +1,62 @@
+From 02e370e9f668057a0e669fee08698965c3a29b59 Mon Sep 17 00:00:00 2001
+From: whorl <whorl@localhost>
+Date: Tue, 22 Dec 2026 16:01:35 +0800
+Subject: [PATCH] Project offline audio samples before completion delivery
+
+Hook OfflineAudioContext::FireCompletionEvent after the destination buffer
+is available and before both the completion event and promise resolution.
+Enabled by --whorl-patch-enable=offline-audio plus a valid policy-1 32-byte
+key; only normal finite float32 mantissa LSBs are eligible.
+
+Upstream: chromium 150.0.7871.186 (0fcdce5f4fdec8d442d7df760cb541f1ca6e446d).
+---
+ .../modules/webaudio/offline_audio_context.cc | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+index fcac660..bd8bf88 100644
+--- a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
++++ b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+@@ -25,6 +25,7 @@
+ 
+ #include "third_party/blink/renderer/modules/webaudio/offline_audio_context.h"
+ 
++#include "base/containers/span.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/metrics/histogram_macros.h"
+ #include "media/base/audio_glitch_info.h"
+@@ -44,6 +45,7 @@
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
+ #include "third_party/blink/renderer/platform/bindings/script_state.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
++#include "third_party/blink/renderer/platform/whorl/whorl_fingerprint.h"
+ #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
+ #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
+ #include "third_party/blink/renderer/platform/wtf/math_extras.h"
+@@ -432,6 +434,23 @@ void OfflineAudioContext::FireCompletionEvent() {
+       return;
+     }
+ 
++    // whorl: project in place before either observable delivery path.
++    if (const auto* spec = whorl::GetOfflineAudioSpec()) {
++      const unsigned number_of_channels = rendered_buffer->numberOfChannels();
++      const uint32_t frame_count = rendered_buffer->length();
++      const float sample_rate = rendered_buffer->sampleRate();
++      for (unsigned channel = 0; channel < number_of_channels; ++channel) {
++        NotShared<DOMFloat32Array> channel_data =
++            rendered_buffer->getChannelData(channel);
++        DOMFloat32Array* array = channel_data.Get();
++        if (!array || array->length() < frame_count) {
++          continue;
++        }
++        whorl::ApplyOfflineAudio(array->AsSpan().first(frame_count),
++                                 channel, sample_rate, *spec);
++      }
++    }
++
+     // Call the offline rendering completion event listener and resolve the
+     // promise too.
+     DispatchEvent(*OfflineAudioCompletionEvent::Create(rendered_buffer));
+-- 
+2.56.0.windows.4
+

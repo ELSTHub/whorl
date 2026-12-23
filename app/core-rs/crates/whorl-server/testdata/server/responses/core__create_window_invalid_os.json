@@ -1,0 +1,20 @@
+{
+  "body": {
+    "error": {
+      "code": "invalid",
+      "message": "os/osType 必须是 windows|macos|linux"
+    }
+  },
+  "errorCode": "invalid",
+  "headers": {
+    "allow": "",
+    "content-type": "application/json; charset=utf-8",
+    "retry-after": "",
+    "x-whorl-not-implemented": ""
+  },
+  "method": "POST",
+  "path": "/windows",
+  "scenario": "core",
+  "status": 400,
+  "step": "create_window_invalid_os"
+}

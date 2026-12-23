@@ -1,0 +1,34 @@
+{
+  "base": [
+    "PATH=/usr/bin",
+    "HOME=/root",
+    "LANG=zh_CN.UTF-8",
+    "LANGUAGE=zh_CN",
+    "LC_ALL=zh_CN.UTF-8",
+    "LC_TIME=zh_CN.UTF-8",
+    "FONTCONFIG_FILE=/old",
+    "XDG_CACHE_HOME=/x",
+    "BROKEN",
+    "=empty",
+    "NOEQUALS"
+  ],
+  "out": [
+    "PATH=/usr/bin",
+    "HOME=/root",
+    "BROKEN",
+    "=empty",
+    "NOEQUALS",
+    "LANG=de-DE",
+    "LANGUAGE=de-DE",
+    "LC_ALL=de-DE",
+    "DISPLAY=:9",
+    "NOEQUALS2"
+  ],
+  "override": [
+    "LANG=de-DE",
+    "LANGUAGE=de-DE",
+    "LC_ALL=de-DE",
+    "DISPLAY=:9",
+    "NOEQUALS2"
+  ]
+}

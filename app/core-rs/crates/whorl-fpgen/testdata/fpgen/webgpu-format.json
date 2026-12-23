@@ -1,0 +1,22 @@
+[
+  {
+    "osType": "windows",
+    "format": "",
+    "on": true
+  },
+  {
+    "osType": "macos",
+    "format": "",
+    "on": true
+  },
+  {
+    "osType": "linux",
+    "format": "",
+    "on": false
+  },
+  {
+    "osType": "other",
+    "format": "",
+    "on": false
+  }
+]

@@ -1,0 +1,134 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  windows:
+    name: Windows / Rust + Node + PowerShell Gates
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust stable with rustfmt and clippy
+        shell: pwsh
+        working-directory: app/core-rs
+        run: |
+          $ErrorActionPreference = 'Stop'
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update
+          rustup default stable
+          rustup show active-toolchain
+          rustc --version
+          cargo --version
+
+      - name: Cache cargo registry and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/core-rs -> target
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Rust format gate
+        shell: pwsh
+        run: cargo fmt --manifest-path app/core-rs/Cargo.toml --all -- --check
+
+      - name: Rust clippy gate (-D warnings)
+        shell: pwsh
+        run: cargo clippy --manifest-path app/core-rs/Cargo.toml --workspace --all-targets --locked -- -D warnings
+
+      - name: Cargo test workspace
+        shell: pwsh
+        run: cargo test --manifest-path app/core-rs/Cargo.toml --workspace --no-fail-fast --locked
+
+      - name: Node zero-CDP / headless defaults regression
+        shell: pwsh
+        run: node app/desktop/tools/test-cdp-defaults.js
+
+      - name: Native patch verifier selftest
+        shell: pwsh
+        run: node native/verify-patches.mjs --selftest
+
+      - name: Open-source repo hygiene & JS syntax gate
+        shell: pwsh
+        run: node scripts/check-repo-hygiene.mjs
+
+      - name: PowerShell AST parse (all .ps1 scripts)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scripts = @(Get-ChildItem -LiteralPath '.\start.ps1', '.\stop.ps1') + @(Get-ChildItem -Path '.\scripts\*.ps1')
+          foreach ($file in $scripts) {
+            $tokens = $null
+            $parseErrors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$parseErrors)
+            if ($parseErrors.Count -gt 0) {
+              $parseErrors | ForEach-Object { Write-Error "$($file.Name): $($_.Message)" }
+              throw "PowerShell parse failed: $($parseErrors.Count) error(s) in $($file.FullName)"
+            }
+            Write-Host "PowerShell AST parse OK: $($file.Name) ($($tokens.Count) tokens)"
+          }
+
+  linux:
+    name: Linux / Rust Cross-Platform + Hygiene Gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust stable with rustfmt and clippy
+        working-directory: app/core-rs
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Cache cargo registry and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/core-rs -> target
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Rust format gate
+        run: cargo fmt --manifest-path app/core-rs/Cargo.toml --all -- --check
+
+      - name: Rust clippy gate (-D warnings)
+        run: cargo clippy --manifest-path app/core-rs/Cargo.toml --workspace --all-targets --locked -- -D warnings
+
+      - name: Cargo test workspace
+        run: cargo test --manifest-path app/core-rs/Cargo.toml --workspace --no-fail-fast --locked
+
+      - name: Node zero-CDP / headless defaults regression
+        run: node app/desktop/tools/test-cdp-defaults.js
+
+      - name: Native patch verifier selftest
+        run: node native/verify-patches.mjs --selftest
+
+      - name: Open-source repo hygiene & JS syntax gate
+        run: node scripts/check-repo-hygiene.mjs

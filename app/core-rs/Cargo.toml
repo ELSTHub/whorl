@@ -1,0 +1,124 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/whorl-golden",
+    "crates/whorl-model",
+    "crates/whorl-store",
+    "crates/whorl-fpgen",
+    "crates/whorl-kernel",
+    "crates/whorl-inject",
+    "crates/whorl-cdp",
+    "crates/whorl-proc",
+    "crates/whorl-launcher",
+    "crates/whorl-server",
+    "crates/whorl-net",
+    "crates/whorl-mail",
+    "crates/whorl-extmgr",
+    "crates/whorl-rpa",
+    "crates/whorl-consistency",
+    "crates/whorl-detectprobe",
+    "crates/whorl-cli",
+    "crates/whorl-extctl",
+    "crates/whorl-proxybridge",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+# MSRV：edition 2024 的 let-chain（`if let ... && let ...`）在 1.88 才稳定，
+# 工作区内 29 处 let-chain 因此要求 1.88+（1.85 声明是错的，cargo 不会拦、但 MSRV 构建会炸）。
+rust-version = "1.88"
+
+# 所有第三方依赖只在这里声明版本；各 crate 用 `xxx = { workspace = true }` 引用，
+# 不允许在自己的 Cargo.toml 里写版本号（并行开发时避免 lockfile 漂移）。
+[workspace.dependencies]
+whorl-golden = { path = "crates/whorl-golden" }
+whorl-extctl = { path = "crates/whorl-extctl" }
+whorl-proxybridge = { path = "crates/whorl-proxybridge" }
+whorl-model = { path = "crates/whorl-model" }
+whorl-store = { path = "crates/whorl-store" }
+whorl-fpgen = { path = "crates/whorl-fpgen" }
+whorl-kernel = { path = "crates/whorl-kernel" }
+whorl-inject = { path = "crates/whorl-inject" }
+whorl-cdp = { path = "crates/whorl-cdp" }
+whorl-proc = { path = "crates/whorl-proc" }
+whorl-launcher = { path = "crates/whorl-launcher" }
+whorl-server = { path = "crates/whorl-server" }
+whorl-net = { path = "crates/whorl-net" }
+whorl-mail = { path = "crates/whorl-mail" }
+whorl-extmgr = { path = "crates/whorl-extmgr" }
+whorl-rpa = { path = "crates/whorl-rpa" }
+whorl-consistency = { path = "crates/whorl-consistency" }
+whorl-detectprobe = { path = "crates/whorl-detectprobe" }
+
+# 基础
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+tempfile = "3"
+
+# 异步 / 网络 / HTTP
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "io-util", "time", "sync", "fs", "signal"] }
+# 只开 `io`：`tokio_util::io::ReaderStream`（导出真流式用 duplex 读端 → Stream → `Body::from_stream`）。
+# `SyncIoBridge` 要 `io-util`（会额外拉 tokio/rt），同步桥在 whorl-server 里用 `Handle::block_on` 自己实现。
+tokio-util = { version = "0.7", features = ["io"] }
+tokio-tungstenite = "0.30"
+reqwest = { version = "0.12", default-features = false, features = ["json", "socks", "rustls-tls-webpki-roots", "blocking"] }
+regex = "1"
+# TLS：mail.Config.Insecure 用 rustls::client::danger::ServerCertVerifier（0.23 新版已不需要 dangerous_configuration feature）；
+# 根证书用 webpki-roots（Mozilla 包）而非系统库 —— 与 Go 的已知差异，记入 ARCHITECTURE。
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "1"
+axum = { version = "0.8", features = ["multipart", "macros"] }
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+
+# 密码学 / 编码
+aes-gcm = "0.11"
+getrandom = "0.4"
+base64 = "0.22"
+sha2 = "0.10"
+
+# 平台
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_System_ProcessStatus",
+    "Win32_System_IO",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
+    "Wdk_System_Threading",
+] }
+libc = "0.2"
+
+# 时间 / 数据 / 压缩
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+chrono-tz = "0.10"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+flate2 = "1"
+tar = "0.4"
+
+# CLI
+clap = { version = "4", features = ["derive", "env"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

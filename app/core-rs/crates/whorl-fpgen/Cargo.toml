@@ -1,0 +1,22 @@
+[package]
+name = "whorl-fpgen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+whorl-model = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+chrono = { workspace = true }
+chrono-tz = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+whorl-golden = { workspace = true }
+
+[lints]
+workspace = true

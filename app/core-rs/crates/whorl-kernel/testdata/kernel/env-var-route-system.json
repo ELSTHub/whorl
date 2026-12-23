@@ -1,0 +1,11 @@
+{
+  "env": [
+    "TZ=Europe/Vienna",
+    "LANG=de-AT",
+    "LANGUAGE=de-AT",
+    "LC_ALL=de-AT",
+    "NO_AT_BRIDGE=1",
+    "FONTCONFIG_PATH=/etc/fonts"
+  ],
+  "name": "var-route-system"
+}

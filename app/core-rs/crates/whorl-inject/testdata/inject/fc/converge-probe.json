@@ -1,0 +1,72 @@
+[
+ {
+  "Family": "GB_SS_GB18030",
+  "File": "/usr/share/fonts/fonts-gb/GB_ST_GB18030.ttf",
+  "Sig": {
+   "IM": 65.461,
+   "W": 104.883,
+   "TQBF": 161.918,
+   "PUNC": 19.828
+  },
+  "Latin": true,
+  "Mono": false,
+  "Kept": false,
+  "Reserved": false
+ },
+ {
+  "Family": "GB_SS_GB18030_Extended",
+  "File": "/usr/share/fonts/fonts-gb/GB_ST_SUPER_GB18030.ttf",
+  "Sig": {
+   "IM": 65.461,
+   "W": 104.883,
+   "TQBF": 161.918,
+   "PUNC": 19.828
+  },
+  "Latin": true,
+  "Mono": false,
+  "Kept": false,
+  "Reserved": false
+ },
+ {
+  "Family": "国标宋体",
+  "File": "/usr/share/fonts/fonts-gb/GB_ST_GB18030.ttf",
+  "Sig": {
+   "IM": 65.461,
+   "W": 104.883,
+   "TQBF": 161.918,
+   "PUNC": 19.828
+  },
+  "Latin": true,
+  "Mono": false,
+  "Kept": false,
+  "Reserved": false
+ },
+ {
+  "Family": "Cantarell",
+  "File": "/c.otf",
+  "Sig": {
+   "IM": 79.033,
+   "W": 121.921,
+   "TQBF": 178.297,
+   "PUNC": 25.428
+  },
+  "Latin": true,
+  "Mono": false,
+  "Kept": false,
+  "Reserved": false
+ },
+ {
+  "Family": "Wordmark",
+  "File": "/w.ttf",
+  "Sig": {
+   "IM": 81.803,
+   "W": 110.801,
+   "TQBF": 185.232,
+   "PUNC": 28.922
+  },
+  "Latin": true,
+  "Mono": false,
+  "Kept": false,
+  "Reserved": false
+ }
+]

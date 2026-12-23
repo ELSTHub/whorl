@@ -1,0 +1,20 @@
+{
+  "body": {
+    "error": {
+      "code": "unauthorized",
+      "message": "缺少或错误的 Bearer api-key"
+    }
+  },
+  "errorCode": "unauthorized",
+  "headers": {
+    "allow": "",
+    "content-type": "application/json; charset=utf-8",
+    "retry-after": "",
+    "x-whorl-not-implemented": ""
+  },
+  "method": "GET",
+  "path": "/windows",
+  "scenario": "core",
+  "status": 401,
+  "step": "unauthorized_wrong_key"
+}

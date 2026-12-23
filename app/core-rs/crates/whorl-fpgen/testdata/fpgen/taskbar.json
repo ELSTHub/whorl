@@ -1,0 +1,94 @@
+[
+  {
+    "osType": "windows",
+    "seed": 90901,
+    "taskbarHeight": 40,
+    "fallback": 40,
+    "warnings": [],
+    "availHeight": 1040,
+    "screenHeight": 1080
+  },
+  {
+    "osType": "windows",
+    "seed": 90901,
+    "taskbarHeight": 120,
+    "fallback": 40,
+    "warnings": [
+      "windows 的 taskbarHeight=120 超出常见区间 30–60（提醒，不拦截）"
+    ],
+    "availHeight": 960,
+    "screenHeight": 1080
+  },
+  {
+    "osType": "windows",
+    "seed": 90901,
+    "taskbarHeight": 9999,
+    "fallback": 40,
+    "warnings": [
+      "taskbarHeight(9999) \u003e= screenHeight(1080)：可用区会塌成 0，实际按 1079 处理",
+      "windows 的 taskbarHeight=1079 超出常见区间 30–60（提醒，不拦截）"
+    ],
+    "availHeight": 1,
+    "screenHeight": 1080
+  },
+  {
+    "osType": "windows",
+    "seed": 90901,
+    "taskbarHeight": -10,
+    "fallback": 40,
+    "warnings": [
+      "taskbarHeight=-10 为负，按 0 处理（回落到 OS 兜底）"
+    ],
+    "availHeight": 1040,
+    "screenHeight": 1080
+  },
+  {
+    "osType": "macos",
+    "seed": 60602,
+    "taskbarHeight": 0,
+    "fallback": 25,
+    "warnings": [],
+    "availHeight": 875,
+    "screenHeight": 900
+  },
+  {
+    "osType": "macos",
+    "seed": 60602,
+    "taskbarHeight": 60,
+    "fallback": 25,
+    "warnings": [
+      "macos 的 taskbarHeight=60 超出常见区间 20–30（提醒，不拦截）"
+    ],
+    "availHeight": 840,
+    "screenHeight": 900
+  },
+  {
+    "osType": "macos",
+    "seed": 60602,
+    "taskbarHeight": 20,
+    "fallback": 25,
+    "warnings": [],
+    "availHeight": 880,
+    "screenHeight": 900
+  },
+  {
+    "osType": "linux",
+    "seed": 60603,
+    "taskbarHeight": 0,
+    "fallback": 27,
+    "warnings": [],
+    "availHeight": 837,
+    "screenHeight": 864
+  },
+  {
+    "osType": "linux",
+    "seed": 60603,
+    "taskbarHeight": 50,
+    "fallback": 27,
+    "warnings": [
+      "linux 的 taskbarHeight=50 超出常见区间 20–40（提醒，不拦截）"
+    ],
+    "availHeight": 814,
+    "screenHeight": 864
+  }
+]

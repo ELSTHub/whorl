@@ -1,0 +1,25 @@
+{
+  "body": {
+    "groups": 0,
+    "kernel": "/x/chrome",
+    "ok": true,
+    "proxies": 0,
+    "running": 0,
+    "service": "whorl",
+    "time": "<ts>",
+    "version": "0.1.0",
+    "windows": 0
+  },
+  "errorCode": "",
+  "headers": {
+    "allow": "",
+    "content-type": "application/json; charset=utf-8",
+    "retry-after": "",
+    "x-whorl-not-implemented": ""
+  },
+  "method": "GET",
+  "path": "/health",
+  "scenario": "core",
+  "status": 200,
+  "step": "health_public"
+}

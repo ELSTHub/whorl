@@ -1,0 +1,44 @@
+[package]
+name = "whorl-launcher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+whorl-model = { workspace = true }
+whorl-fpgen = { workspace = true }
+whorl-kernel = { workspace = true }
+whorl-inject = { workspace = true }
+whorl-cdp = { workspace = true }
+whorl-proc = { workspace = true }
+whorl-extctl = { workspace = true }
+whorl-proxybridge = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+chrono = { workspace = true }
+chrono-tz = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+whorl-golden = { workspace = true }
+# proxyauth 的假 CDP WebSocket 服务端（tests 用；生产代码不碰）。
+tokio-tungstenite = { workspace = true }
+# 驱动 WebSocketStream 的 SinkExt/StreamExt（tokio-tungstenite 不自带）。
+futures-util = { workspace = true }
+
+# 测试用的假 chrome 进程（examples/fake-chrome.rs）：镜像名含 `chrom`、cmdline 带
+# `--user-data-dir=<profile>`，`pid_is_chrome_for` 两条判据都满足。
+# 用 example 而不是 bin：`cargo test` 一定会编译 examples（产物落在 target/<profile>/examples/
+# 或本工具链的 target/<profile>/build/<pkg>/<hash>/out/，测试里按祖先目录扫，不写死路径），
+# 而 `cargo build` 默认不编译 examples —— 生产产物目录里不会多出一个 exe。
+[[example]]
+name = "fake-chrome"
+path = "examples/fake-chrome.rs"
+
+[lints]
+workspace = true

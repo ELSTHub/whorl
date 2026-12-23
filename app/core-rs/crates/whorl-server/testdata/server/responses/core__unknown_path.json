@@ -1,0 +1,17 @@
+{
+  "body": {
+    "__text__": "404 page not found\n"
+  },
+  "errorCode": "",
+  "headers": {
+    "allow": "",
+    "content-type": "text/plain; charset=utf-8",
+    "retry-after": "",
+    "x-whorl-not-implemented": ""
+  },
+  "method": "GET",
+  "path": "/definitely/not/a/route",
+  "scenario": "core",
+  "status": 404,
+  "step": "unknown_path"
+}

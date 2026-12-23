@@ -1,0 +1,27 @@
+{
+  "body": {
+    "error": {
+      "code": "quota_exceeded",
+      "message": "该团队窗口额度已满，请切换团队或变更套餐"
+    },
+    "quota": {
+      "maxProxies": 1,
+      "maxWindows": 1,
+      "usedProxies": 0,
+      "usedWindows": 1,
+      "workspaceId": "<id>"
+    }
+  },
+  "errorCode": "quota_exceeded",
+  "headers": {
+    "allow": "",
+    "content-type": "application/json; charset=utf-8",
+    "retry-after": "",
+    "x-whorl-not-implemented": ""
+  },
+  "method": "POST",
+  "path": "/windows",
+  "scenario": "core",
+  "status": 403,
+  "step": "quota_exceeded"
+}

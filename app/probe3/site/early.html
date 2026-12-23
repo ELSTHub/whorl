@@ -1,0 +1,16 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>acc3 early</title>
+<script>
+// 在解析期（首文档最早期）就开弹窗，模拟"页面一进门就弹"的攻击面。
+try {
+  window.open('/probe.html?via=early-parse', '_blank');
+} catch (e) {}
+</script>
+</head>
+<body><h1>EARLY OPEN</h1>
+<script>
+setTimeout(function () {
+  try { window.open('/probe.html?via=early-timeout0', '_blank'); } catch (e) {}
+}, 0);
+</script>
+</body></html>

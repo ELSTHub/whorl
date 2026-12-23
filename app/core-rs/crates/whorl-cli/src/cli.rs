@@ -1,0 +1,769 @@
+//! 命令行语法：14 个顶层名字、Go 别名与 stdlib flag 兼容的预处理。
+
+use std::str::FromStr;
+use std::time::Duration;
+
+use clap::builder::BoolishValueParser;
+use clap::{ArgAction, Args, Parser, Subcommand};
+
+/// Go `cmd/whorl/main.go` 的 `const version`。
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Go `usage()` 的原文。
+pub fn usage() -> String {
+    let version = VERSION;
+    format!(
+        r#"whorl {version} —— 指纹浏览器环境管理器
+
+用法: whorl <命令> [参数]
+
+  serve                起本机 HTTP API（--port / --home / --ui）
+  apikey               打印当前 api-key（没有就生成）
+  list                 列出所有环境
+  create               创建环境（--name --os --count）
+  open <id>            启动实例（前台阻塞，持有注入连接）
+  open <id> --detach   后台运行（立即返回；注入由扩展维持，进程退出后仍有效）
+                       flag 可写在 id 前或后：open --detach <id> 同样有效
+  close <id>           关闭实例
+  fingerprint <id>     打印指纹与两套参数
+  check                自检（内核/目录/CDP/依赖）
+  inject <id>          打印注入脚本
+  verify <id>          启动→读回→比对→关闭
+                       [--json] 输出纯 JSON（stdout），进度/提示走 stderr
+                       flag 可写在 id 前或后：verify --json <id> 同样有效
+                       退出码只看**硬指标**：硬指标有红 → 1，全过 → 0
+                       软判据（fonts.check / measureText 等宿主相关项）红了
+                       不改退出码，只在 stderr 打一行提示
+                       JSON 里两个 fail 同名字不同义：顶层 fail（别名 hardFail）
+                       = 硬指标失败数（历史契约）；summary.fail = 含软项的失败数
+  explain              打印全部 flag 的中文说明表
+  kernel list|install  内核清单 / 下载安装（install 装到 <home>/kernel/<版本>/）
+  mailmock             起本地 mock IMAP（手验邮件链路；--port --user --pass --count）
+  fpcanvas -port       打印某个已运行环境页面的「文字 canvas」指纹哈希
+  version              版本
+
+环境变量:
+  WHORL_HOME      数据目录，默认 <项目根>/data（项目根 = 含 start.sh 与 app/core-rs/Cargo.toml 的目录）
+  WHORL_KERNEL    内核可执行文件路径（文件），优先级最高
+  WHORL_KERNEL_DIR 内核目录（含 chrome 或 <版本>/chrome），次高
+                   都不设时依次找：<home>/kernel/*/chrome → vendor/*/chrome
+                   （从二进制/工作目录向上查找，取最高版本）→ Playwright 兜底
+"#
+    )
+}
+
+/// Go `kernel.go` 的 `kernel help` 原文（stdout，退出 0）。
+pub const KERNEL_HELP: &str = r#"whorl kernel —— 内核定位与安装
+
+  kernel path                打印当前解析到的内核路径（找不到则 exit 1 并给出提示）
+  kernel list                列出清单里可安装的版本
+  kernel install [版本]      下载 + 校验 sha256 + 解压到 <home>/kernel/<DirName>
+                             --root DIR  改安装根目录（默认 <home>/kernel）
+                             --force     已存在则覆盖（正在用的内核别这么做）
+"#;
+
+const KNOWN_FLAGS: &[&str] = &[
+    "addr",
+    "port",
+    "home",
+    "ui",
+    "print-key",
+    "reset",
+    "json",
+    "name",
+    "os",
+    "count",
+    "lang",
+    "timezone",
+    "seed",
+    "proxy",
+    "remark",
+    "headful",
+    "compat",
+    "display",
+    "timeout",
+    "detach",
+    "all",
+    "preview",
+    "keep",
+    "live",
+    "root",
+    "force",
+    "user",
+    "pass",
+];
+
+/// Go `time.Duration` 的适配（有符号 i64 纳秒）；Go flag 接受负时长。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GoDuration(pub i64);
+
+impl GoDuration {
+    /// 转成 std Duration 供 tokio 等使用；负值时返回 None（Go context.WithTimeout 会立即到期）。
+    #[must_use]
+    pub fn as_std(self) -> Option<Duration> {
+        u64::try_from(self.0).ok().map(Duration::from_nanos)
+    }
+
+    /// 转为纳秒值。
+    #[must_use]
+    pub fn nanos(self) -> i64 {
+        self.0
+    }
+}
+
+impl FromStr for GoDuration {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        parse_go_duration(raw).map(Self)
+    }
+}
+
+/// 解析 Go `time.ParseDuration` 语法（ns/us/µs/μs/ms/s/m/h、小数、正负号），返回纳秒。
+/// 与 Go 保持一致：溢出、空串、未知单位、中间段小数报错。
+pub fn parse_go_duration(raw: &str) -> Result<i64, String> {
+    let invalid = || format!("time: invalid duration {raw:?}");
+    if raw.is_empty() {
+        return Err(invalid());
+    }
+    let (negative, mut rest) = match raw.strip_prefix('-') {
+        Some(tail) => (true, tail),
+        None => (false, raw.strip_prefix('+').unwrap_or(raw)),
+    };
+    if rest.is_empty() {
+        return Err(invalid());
+    }
+    if rest == "0" {
+        return Ok(0);
+    }
+    let mut total: u128 = 0;
+    let mut pieces = 0usize;
+    while !rest.is_empty() {
+        let bytes = rest.as_bytes();
+        let mut idx = 0usize;
+        let mut saw_digit = false;
+        while idx < bytes.len() && bytes[idx].is_ascii_digit() {
+            idx += 1;
+            saw_digit = true;
+        }
+        if idx < bytes.len() && bytes[idx] == b'.' {
+            idx += 1;
+            while idx < bytes.len() && bytes[idx].is_ascii_digit() {
+                idx += 1;
+                saw_digit = true;
+            }
+        }
+        if !saw_digit {
+            return Err(invalid());
+        }
+        let number = &rest[..idx];
+        let (int_part, frac_part) = match number.find('.') {
+            Some(dot) => (&number[..dot], Some(&number[dot + 1..])),
+            None => (number, None),
+        };
+        let integer = if int_part.is_empty() {
+            0u128
+        } else {
+            int_part.parse::<u128>().map_err(|_| invalid())?
+        };
+        let tail = &rest[idx..];
+        let units: [(&str, u128); 8] = [
+            ("ns", 1),
+            ("us", 1_000),
+            ("µs", 1_000),
+            ("μs", 1_000),
+            ("ms", 1_000_000),
+            ("s", 1_000_000_000),
+            ("m", 60_000_000_000),
+            ("h", 3_600_000_000_000),
+        ];
+        let Some((unit, scale)) = units.iter().find(|(u, _)| tail.starts_with(u)) else {
+            return Err(format!("time: unknown unit in duration {raw:?}"));
+        };
+        let rest_tail = &tail[unit.len()..];
+        let whole = integer.checked_mul(*scale).ok_or_else(invalid)?;
+        total = total.checked_add(whole).ok_or_else(invalid)?;
+        if let Some(frac) = frac_part {
+            if !rest_tail.is_empty() {
+                return Err(invalid());
+            }
+            let mut frac_ns: u128 = 0;
+            let mut place = *scale;
+            for b in frac.bytes() {
+                place /= 10;
+                if place == 0 {
+                    break;
+                }
+                frac_ns += u128::from(b - b'0') * place;
+            }
+            total = total.checked_add(frac_ns).ok_or_else(invalid)?;
+        }
+        rest = rest_tail;
+        pieces += 1;
+    }
+    if pieces == 0 || total > i64::MAX as u128 {
+        return Err(invalid());
+    }
+    let value = total as i64;
+    Ok(if negative { -value } else { value })
+}
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "whorl",
+    version = VERSION,
+    disable_version_flag = true,
+    disable_help_subcommand = true,
+    args_override_self = true,
+    subcommand_required = true
+)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    #[command(name = "serve")]
+    Serve(ServeArgs),
+    #[command(name = "apikey")]
+    Apikey(ApikeyArgs),
+    #[command(name = "list")]
+    List(ListArgs),
+    #[command(name = "create")]
+    Create(CreateArgs),
+    #[command(name = "open")]
+    Open(OpenArgs),
+    #[command(name = "close")]
+    Close(CloseArgs),
+    #[command(name = "verify")]
+    Verify(VerifyArgs),
+    #[command(name = "fingerprint")]
+    Fingerprint(FingerprintArgs),
+    #[command(name = "inject")]
+    Inject(InjectArgs),
+    #[command(name = "check")]
+    Check(CheckArgs),
+    #[command(name = "explain")]
+    Explain(ExplainArgs),
+    #[command(name = "kernel")]
+    Kernel(KernelArgs),
+    #[command(name = "version")]
+    Version(VersionArgs),
+    #[command(
+        name = "detectprobe",
+        trailing_var_arg = true,
+        allow_hyphen_values = true
+    )]
+    Detectprobe(DetectprobeArgs),
+    #[command(name = "mailmock")]
+    Mailmock(MailmockArgs),
+    #[command(name = "fpcanvas")]
+    Fpcanvas(FpcanvasArgs),
+}
+
+/// `mailmock`（Go `cmd/mailmock/main.go`）：起一个本地 mock IMAP 服务器。
+#[derive(Args, Debug)]
+pub struct MailmockArgs {
+    /// 监听端口
+    #[arg(long, default_value_t = 1143, allow_hyphen_values = true)]
+    pub port: i64,
+    /// 用户名
+    #[arg(long, default_value = "inbox@test.local")]
+    pub user: String,
+    /// 密码
+    #[arg(long, default_value = "pw-123")]
+    pub pass: String,
+    /// 预置几封邮件
+    #[arg(long, default_value_t = 3, allow_hyphen_values = true)]
+    pub count: i64,
+}
+
+/// `fpcanvas`（Go `cmd/fpcanvas/main.go`）：文字 canvas 指纹哈希。
+#[derive(Args, Debug)]
+pub struct FpcanvasArgs {
+    /// 环境 CDP 端口
+    #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
+    pub port: i64,
+}
+
+/// 转发给 `whorl_detectprobe::cli::main_with_args` 的透传参数。
+#[derive(Args, Debug)]
+pub struct DetectprobeArgs {
+    #[arg(
+        value_name = "ARGS",
+        trailing_var_arg = true,
+        allow_hyphen_values = true
+    )]
+    pub args: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct ServeArgs {
+    /// 监听地址
+    #[arg(long, default_value = "127.0.0.1:52800")]
+    pub addr: String,
+    /// 只给端口（等价 --addr 127.0.0.1:PORT，与 --addr 同时给时以 --addr 为准）
+    #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
+    pub port: i64,
+    /// 数据目录（等价 WHORL_HOME；e2e 用独立目录避免污染 data/）
+    #[arg(long, default_value = "")]
+    pub home: String,
+    /// 同时托管静态站点目录（如 ../ui/dist）
+    #[arg(long, default_value = "")]
+    pub ui: String,
+    /// 把 api-key 打到 stdout
+    #[arg(
+        long,
+        action = ArgAction::Set,
+        num_args = 0..=1,
+        default_missing_value = "true",
+        default_value = "false",
+        require_equals = true,
+        value_parser = BoolishValueParser::new()
+    )]
+    pub print_key: bool,
+    /// 显式打开 CDP 调试端口（验收/排障/RPA）；生产默认零 CDP
+    #[arg(
+        long,
+        action = ArgAction::Set,
+        num_args = 0..=1,
+        default_missing_value = "true",
+        default_value = "false",
+        require_equals = true,
+        value_parser = BoolishValueParser::new()
+    )]
+    pub debug_cdp: bool,
+    #[arg(value_name = "ARGS")]
+    pub rest: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct ApikeyArgs {
+    /// 数据目录（等价 WHORL_HOME）
+    #[arg(long, default_value = "")]
+    pub home: String,
+    /// 重新生成（旧 key 立即失效）
+    #[arg(
+        long,
+        action = ArgAction::Set,
+        num_args = 0..=1,
+        default_missing_value = "true",
+        default_value = "false",
+        require_equals = true,
+        value_parser = BoolishValueParser::new()
+    )]
+    pub reset: bool,
+    /// 输出 JSON
+    #[arg(
+        long,
+        action = ArgAction::Set,
+        num_args = 0..=1,
+        default_missing_value = "true",
+        default_value = "false",
+        require_equals = true,
+        value_parser = BoolishValueParser::new()
+    )]
+    pub json: bool,
+    #[arg(value_name = "ARGS")]
+    pub rest: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct ListArgs {
+    /// 输出 JSON
+    #[arg(
+        long,
+        action = ArgAction::Set,
+        num_args = 0..=1,
+        default_missing_value = "true",
+        default_value = "false",
+        require_equals = true,
+        value_parser = BoolishValueParser::new()
+    )]
+    pub json: bool,
+    #[arg(value_name = "ARGS")]
+    pub rest: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct CreateArgs {
+    /// 环境名称前缀
+    #[arg(long, default_value = "未命名")]
+    pub name: String,
+    /// 操作系统: windows|macos|linux
+    #[arg(long = "os", default_value = "windows")]
+    pub os_type: String,
+    /// 创建个数
+    #[arg(long, default_value_t = 1, allow_hyphen_values = true)]
+    pub count: i64,
+    /// 语言，如 zh-CN（留空按指纹自洽随机）
+    #[arg(long = "lang", default_value = "")]
+    pub locale: String,
+    /// 时区，如 Asia/Shanghai（留空按指纹自洽随机）
+    #[arg(long, default_value = "")]
+    pub timezone: String,
+    /// 指定种子（留空自动）
+    #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
+    pub seed: i64,
+    /// 绑定代理 id
+    #[arg(long, default_value = "")]
+    pub proxy: String,
+    /// 备注
+    #[arg(long, default_value = "")]
+    pub remark: String,
+    /// 输出 JSON
+    #[arg(
+        long,
+        action = ArgAction::Set,
+        num_args = 0..=1,
+        default_missing_value = "true",
+        default_value = "false",
+        require_equals = true,
+        value_parser = BoolishValueParser::new()
+    )]
+    pub json: bool,
+    #[arg(value_name = "ARGS")]
+    pub rest: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct OpenArgs {
+    /// 有头运行（Windows 直接开窗；Linux 需要 DISPLAY，可用 xvfb-run）
+    #[arg(
+        long,
+        action = ArgAction::Set,
+        num_args = 0..=1,
+        default_missing_value = "true",
+        default_value = "false",
+        require_equals = true,
+        value_parser = BoolishValueParser::new()
+    )]
+    pub headful: bool,
+    /// 用 compat 参数模式（复刻原产品输出）
+    #[arg(
+        long,
+        action = ArgAction::Set,
+        num_args = 0..=1,
+        default_missing_value = "true",
+        default_value = "false",
+        require_equals = true,
+        value_parser = BoolishValueParser::new()
+    )]
+    pub compat: bool,
+    /// X11 的 DISPLAY，如 :99（仅 Linux 有效；Windows 忽略）
+    #[arg(long, default_value = "")]
+    pub display: String,
+    /// 等待 CDP 就绪的超时
+    #[arg(long, default_value = "60s", allow_hyphen_values = true)]
+    pub timeout: GoDuration,
+    /// 后台运行：起进程后立即返回（扩展注入仍然有效）
+    #[arg(
+        long,
+        action = ArgAction::Set,
+        num_args = 0..=1,
+        default_missing_value = "true",
+        default_value = "false",
+        require_equals = true,
+        value_parser = BoolishValueParser::new()
+    )]
+    pub detach: bool,
+    /// 显式打开 CDP 调试端口（验收/排障/RPA）；生产默认零 CDP
+    #[arg(
+        long,
+        action = ArgAction::Set,
+        num_args = 0..=1,
+        default_missing_value = "true",
+        default_value = "false",
+        require_equals = true,
+        value_parser = BoolishValueParser::new()
+    )]
+    pub debug_cdp: bool,
+    #[arg(value_name = "ID")]
+    pub query: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct CloseArgs {
+    /// 关闭所有运行中的实例
+    #[arg(
+        long,
+        action = ArgAction::Set,
+        num_args = 0..=1,
+        default_missing_value = "true",
+        default_value = "false",
+        require_equals = true,
+        value_parser = BoolishValueParser::new()
+    )]
+    pub all: bool,
+    #[arg(value_name = "ID")]
+    pub query: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct VerifyArgs {
+    /// 输出 JSON
+    #[arg(
+        long,
+        action = ArgAction::Set,
+        num_args = 0..=1,
+        default_missing_value = "true",
+        default_value = "false",
+        require_equals = true,
+        value_parser = BoolishValueParser::new()
+    )]
+    pub json: bool,
+    /// 验证完不关闭实例（便于手工连 CDP 排查）
+    #[arg(
+        long,
+        action = ArgAction::Set,
+        num_args = 0..=1,
+        default_missing_value = "true",
+        default_value = "false",
+        require_equals = true,
+        value_parser = BoolishValueParser::new()
+    )]
+    pub keep: bool,
+    /// 整体超时
+    #[arg(long, default_value = "90s", allow_hyphen_values = true)]
+    pub timeout: GoDuration,
+    #[arg(value_name = "ID")]
+    pub query: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct FingerprintArgs {
+    /// 只输出 JSON
+    #[arg(
+        long,
+        action = ArgAction::Set,
+        num_args = 0..=1,
+        default_missing_value = "true",
+        default_value = "false",
+        require_equals = true,
+        value_parser = BoolishValueParser::new()
+    )]
+    pub json: bool,
+    #[arg(value_name = "ID")]
+    pub query: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct InjectArgs {
+    /// 只打印摘要，不输出脚本
+    #[arg(
+        long,
+        action = ArgAction::Set,
+        num_args = 0..=1,
+        default_missing_value = "true",
+        default_value = "false",
+        require_equals = true,
+        value_parser = BoolishValueParser::new()
+    )]
+    pub preview: bool,
+    #[arg(value_name = "ID")]
+    pub query: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct CheckArgs {
+    #[arg(value_name = "ARGS")]
+    pub rest: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct ExplainArgs {
+    /// 只看实测生效的
+    #[arg(
+        long,
+        action = ArgAction::Set,
+        num_args = 0..=1,
+        default_missing_value = "true",
+        default_value = "false",
+        require_equals = true,
+        value_parser = BoolishValueParser::new()
+    )]
+    pub live: bool,
+    #[arg(value_name = "ARGS")]
+    pub rest: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct KernelArgs {
+    #[command(subcommand)]
+    pub command: Option<KernelCommand>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum KernelCommand {
+    #[command(name = "path")]
+    Path(KernelPathArgs),
+    #[command(name = "list")]
+    List(KernelListArgs),
+    #[command(name = "install")]
+    Install(KernelInstallArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct KernelPathArgs {
+    #[arg(value_name = "ARGS")]
+    pub rest: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct KernelListArgs {
+    #[arg(value_name = "ARGS")]
+    pub rest: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct KernelInstallArgs {
+    /// 安装根目录，默认 <home>/kernel
+    #[arg(long, default_value = "")]
+    pub root: String,
+    /// 已存在则覆盖
+    #[arg(
+        long,
+        action = ArgAction::Set,
+        num_args = 0..=1,
+        default_missing_value = "true",
+        default_value = "false",
+        require_equals = true,
+        value_parser = BoolishValueParser::new()
+    )]
+    pub force: bool,
+    #[arg(value_name = "VERSION")]
+    pub version: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct VersionArgs {
+    #[arg(value_name = "ARGS")]
+    pub rest: Vec<String>,
+}
+
+/// `parse_cli` 的结果。`Exit` 表示 Go main / stdlib flag 在任何业务逻辑前直接终止。
+#[derive(Debug)]
+pub enum Parsed {
+    Command(Cli),
+    Exit {
+        code: i32,
+        stdout: Option<String>,
+        stderr: Option<String>,
+    },
+}
+
+fn exit_stdout(text: String) -> Parsed {
+    Parsed::Exit {
+        code: 0,
+        stdout: Some(text),
+        stderr: None,
+    }
+}
+
+fn exit_stderr(code: i32, text: String) -> Parsed {
+    Parsed::Exit {
+        code,
+        stdout: None,
+        stderr: Some(text),
+    }
+}
+
+/// 等价 Go `reorderFlags` 之后能交给 clap 的形态：把单横线长 flag 规整成 `--name`。
+/// 对 `--` 之后的内容不触碰；未知单横线 token 原样保留，交给 clap 报错。
+pub fn normalize_flag_tokens(args: &mut [String]) {
+    let mut literal = false;
+    for token in args.iter_mut().skip(2) {
+        if literal {
+            continue;
+        }
+        if token == "--" {
+            literal = true;
+            continue;
+        }
+        if !token.starts_with("--") && token.starts_with('-') && token.len() > 1 {
+            let body = &token[1..];
+            let name = body.split('=').next().unwrap_or(body);
+            if KNOWN_FLAGS.contains(&name) {
+                *token = format!("--{body}");
+            }
+        }
+    }
+}
+
+/// 解析 argv（含 argv[0]）。所有单测走这里，业务单测之外无需真起内核。
+pub fn parse_cli(args: &[String]) -> Parsed {
+    let Some(first) = args.get(1).map(String::as_str) else {
+        return exit_stderr(2, usage());
+    };
+    match first {
+        "version" | "-v" | "--version" => {
+            return exit_stdout(format!("whorl {VERSION}\n"));
+        }
+        "help" | "-h" | "--help" => {
+            return exit_stderr(0, usage());
+        }
+        _ => {}
+    }
+    if first == "detectprobe" {
+        return Parsed::Command(Cli {
+            command: Command::Detectprobe(DetectprobeArgs {
+                args: args.iter().skip(2).cloned().collect(),
+            }),
+        });
+    }
+    let mut normalized = args.to_vec();
+    let top = normalized.get(1).map(String::as_str).unwrap_or_default();
+    let known_top = [
+        "serve",
+        "apikey",
+        "list",
+        "create",
+        "open",
+        "close",
+        "verify",
+        "fingerprint",
+        "inject",
+        "check",
+        "explain",
+        "kernel",
+        "version",
+        "detectprobe",
+        "mailmock",
+        "fpcanvas",
+    ];
+    if !known_top.contains(&top) {
+        return exit_stderr(2, format!("未知子命令: {top}\n\n{}", usage()));
+    }
+    if top == "kernel" {
+        match normalized.get(2).map(String::as_str) {
+            Some("help" | "-h" | "--help") => return exit_stdout(KERNEL_HELP.to_string()),
+            Some("path" | "list" | "install") => {}
+            Some(other) => {
+                return exit_stderr(
+                    1,
+                    format!("错误: 未知的 kernel 子命令: {other}（可用 path/list/install）\n"),
+                );
+            }
+            None => {
+                return exit_stderr(
+                    1,
+                    "错误: 用法: whorl kernel <path|list|install> [...]\n".to_string(),
+                );
+            }
+        }
+    }
+    normalize_flag_tokens(&mut normalized);
+    match Cli::try_parse_from(&normalized) {
+        Ok(cli) => Parsed::Command(cli),
+        Err(err) => {
+            let code = err.exit_code();
+            let text = err.to_string();
+            if err.use_stderr() {
+                exit_stderr(code, text)
+            } else {
+                exit_stdout(text)
+            }
+        }
+    }
+}

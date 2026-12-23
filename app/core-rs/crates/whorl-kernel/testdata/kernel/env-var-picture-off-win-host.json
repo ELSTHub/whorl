@@ -1,0 +1,9 @@
+{
+  "env": [
+    "TZ=Europe/Amsterdam",
+    "LANG=nl-NL",
+    "LANGUAGE=nl-NL",
+    "LC_ALL=nl-NL"
+  ],
+  "name": "var-picture-off-win-host"
+}

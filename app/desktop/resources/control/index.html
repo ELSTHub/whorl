@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:;">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>接管控制 · Whorl</title>
+<link rel="stylesheet" href="control.css">
+</head>
+<body>
+<div class="app" id="app" data-state="empty">
+
+  <header class="bar">
+    <div class="bar__id">
+      <span class="dot" id="dot" aria-hidden="true"></span>
+      <span class="bar__name" id="envName">未选择环境</span>
+      <span class="bar__meta" id="envMeta">—</span>
+    </div>
+    <div class="bar__side">
+      <span class="badge" id="modeBadge">idle</span>
+      <button class="btn btn--ghost" id="btnList" type="button">环境列表</button>
+      <button class="btn btn--ghost" id="btnClose" type="button" disabled>关闭环境</button>
+    </div>
+  </header>
+
+  <!-- 环境列表（同时开多个时切目标；也是缩略图的落点） -->
+  <section class="grid" id="grid" aria-label="已打开的环境"></section>
+
+  <section class="stage">
+    <div class="stage__frame">
+      <img id="shot" alt="环境实时截图" width="100%">
+      <div class="stage__empty" id="shotEmpty">
+        <p id="shotEmptyText">先打开一个环境</p>
+        <p class="hint">Ctrl+Shift+O 从菜单打开 · 或点「环境列表」</p>
+      </div>
+      <div class="stage__hud" id="hud">
+        <span id="hudFps">0.0 fps</span>
+        <span id="hudSize">—</span>
+        <span id="hudAt">—</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="controls">
+    <div class="row">
+      <label class="row__label" for="url">地址</label>
+      <input id="url" class="input" type="text" spellcheck="false" placeholder="https://example.com">
+      <button class="btn btn--primary" id="btnGo" type="button">导航</button>
+    </div>
+    <div class="row row--top">
+      <label class="row__label" for="code">JS</label>
+      <textarea id="code" class="input input--code" spellcheck="false" rows="3" placeholder="document.title">document.title</textarea>
+      <div class="row__stack">
+        <button class="btn btn--primary" id="btnEval" type="button">运行</button>
+        <button class="btn" id="btnVerify" type="button">查看指纹</button>
+      </div>
+    </div>
+    <pre class="out" id="out" aria-live="polite">就绪。</pre>
+  </section>
+</div>
+<script src="control.js"></script>
+</body>
+</html>

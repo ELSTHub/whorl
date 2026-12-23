@@ -1,0 +1,20 @@
+{
+  "body": {
+    "error": {
+      "code": "not_found",
+      "message": "窗口不存在: <id>"
+    }
+  },
+  "errorCode": "not_found",
+  "headers": {
+    "allow": "",
+    "content-type": "application/json; charset=utf-8",
+    "retry-after": "",
+    "x-whorl-not-implemented": ""
+  },
+  "method": "GET",
+  "path": "/windows/{{win1}}",
+  "scenario": "core",
+  "status": 404,
+  "step": "cross_workspace_get_is_404"
+}

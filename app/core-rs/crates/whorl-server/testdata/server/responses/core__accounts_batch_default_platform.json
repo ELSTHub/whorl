@@ -1,0 +1,57 @@
+{
+  "body": {
+    "imported": 2,
+    "items": [
+      {
+        "boundWindowIds": [],
+        "createdAt": "<ts>",
+        "email": "",
+        "groupId": "",
+        "hasPassword": true,
+        "id": "<id>",
+        "lastUsedAt": 0,
+        "note": "",
+        "phone": "",
+        "platform": "twitter",
+        "status": "active",
+        "updatedAt": "<ts>",
+        "username": "b1"
+      },
+      {
+        "boundWindowIds": [],
+        "createdAt": "<ts>",
+        "email": "",
+        "groupId": "",
+        "hasPassword": true,
+        "id": "<id>",
+        "lastUsedAt": 0,
+        "note": "",
+        "phone": "",
+        "platform": "custom",
+        "status": "active",
+        "updatedAt": "<ts>",
+        "username": "b2"
+      }
+    ],
+    "ok": true,
+    "skipped": 1,
+    "skippedDetail": [
+      {
+        "index": 2,
+        "reason": "username 为空"
+      }
+    ]
+  },
+  "errorCode": "",
+  "headers": {
+    "allow": "",
+    "content-type": "application/json; charset=utf-8",
+    "retry-after": "",
+    "x-whorl-not-implemented": ""
+  },
+  "method": "POST",
+  "path": "/accounts/batch",
+  "scenario": "core",
+  "status": 200,
+  "step": "accounts_batch_default_platform"
+}

@@ -1,0 +1,29 @@
+[package]
+name = "whorl-kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+whorl-model = { workspace = true }
+whorl-fpgen = { workspace = true }
+chrono-tz = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+chrono = { workspace = true }
+reqwest = { workspace = true }
+sha2 = { workspace = true }
+zip = { workspace = true }
+getrandom = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+whorl-golden = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,272 @@
+[
+  {
+    "name": "reports-all-three-lines",
+    "tz": "Asia/Seoul",
+    "locale": "ko-KR",
+    "manual": false,
+    "auto": null,
+    "proxyTz": "America/Phoenix",
+    "noProxy": false,
+    "summary": {
+      "exitIp": "104.251.122.125",
+      "proxyCountry": "United States",
+      "proxyTimezone": "America/Phoenix",
+      "windowTimezone": "Asia/Seoul",
+      "windowLocale": "ko-KR",
+      "timezoneAligned": false,
+      "localeAllowed": true,
+      "issues": [
+        "窗口时区 Asia/Seoul ≠ 出口时区 America/Phoenix"
+      ]
+    }
+  },
+  {
+    "name": "no-proxy",
+    "tz": "Asia/Seoul",
+    "locale": "ko-KR",
+    "manual": false,
+    "auto": null,
+    "proxyTz": "",
+    "noProxy": true,
+    "summary": {
+      "exitIp": "",
+      "proxyCountry": "",
+      "proxyTimezone": "",
+      "windowTimezone": "Asia/Seoul",
+      "windowLocale": "ko-KR",
+      "timezoneAligned": true,
+      "localeAllowed": true,
+      "issues": [
+        "窗口未绑定代理：出口线不参与自洽判定"
+      ]
+    }
+  },
+  {
+    "name": "no-proxy-bad-locale",
+    "tz": "Asia/Seoul",
+    "locale": "en-US",
+    "manual": false,
+    "auto": null,
+    "proxyTz": "",
+    "noProxy": true,
+    "summary": {
+      "exitIp": "",
+      "proxyCountry": "",
+      "proxyTimezone": "",
+      "windowTimezone": "Asia/Seoul",
+      "windowLocale": "en-US",
+      "timezoneAligned": true,
+      "localeAllowed": false,
+      "issues": [
+        "窗口未绑定代理：出口线不参与自洽判定",
+        "语言 en-US 不在时区 Asia/Seoul 的常见语言内"
+      ]
+    }
+  },
+  {
+    "name": "no-proxy-empty-locale",
+    "tz": "Asia/Seoul",
+    "locale": "",
+    "manual": false,
+    "auto": null,
+    "proxyTz": "",
+    "noProxy": true,
+    "summary": {
+      "exitIp": "",
+      "proxyCountry": "",
+      "proxyTimezone": "",
+      "windowTimezone": "Asia/Seoul",
+      "windowLocale": "",
+      "timezoneAligned": true,
+      "localeAllowed": true,
+      "issues": [
+        "窗口未绑定代理：出口线不参与自洽判定"
+      ]
+    }
+  },
+  {
+    "name": "unchecked-proxy",
+    "tz": "Asia/Seoul",
+    "locale": "ko-KR",
+    "manual": false,
+    "auto": null,
+    "proxyTz": "",
+    "noProxy": false,
+    "summary": {
+      "exitIp": "104.251.122.125",
+      "proxyCountry": "United States",
+      "proxyTimezone": "",
+      "windowTimezone": "Asia/Seoul",
+      "windowLocale": "ko-KR",
+      "timezoneAligned": false,
+      "localeAllowed": true,
+      "issues": [
+        "代理尚未检测（exitIp/timezone 为空）"
+      ]
+    }
+  },
+  {
+    "name": "aligned",
+    "tz": "America/Phoenix",
+    "locale": "en-US",
+    "manual": false,
+    "auto": null,
+    "proxyTz": "America/Phoenix",
+    "noProxy": false,
+    "summary": {
+      "exitIp": "104.251.122.125",
+      "proxyCountry": "United States",
+      "proxyTimezone": "America/Phoenix",
+      "windowTimezone": "America/Phoenix",
+      "windowLocale": "en-US",
+      "timezoneAligned": true,
+      "localeAllowed": true,
+      "issues": []
+    }
+  },
+  {
+    "name": "aligned-bad-locale",
+    "tz": "America/Phoenix",
+    "locale": "ko-KR",
+    "manual": false,
+    "auto": null,
+    "proxyTz": "America/Phoenix",
+    "noProxy": false,
+    "summary": {
+      "exitIp": "104.251.122.125",
+      "proxyCountry": "United States",
+      "proxyTimezone": "America/Phoenix",
+      "windowTimezone": "America/Phoenix",
+      "windowLocale": "ko-KR",
+      "timezoneAligned": true,
+      "localeAllowed": false,
+      "issues": [
+        "语言 ko-KR 不在时区 America/Phoenix 的常见语言内（应为 en-US/es-US）"
+      ]
+    }
+  },
+  {
+    "name": "uncovered-tz",
+    "tz": "Africa/Accra",
+    "locale": "en-US",
+    "manual": false,
+    "auto": null,
+    "proxyTz": "Africa/Accra",
+    "noProxy": false,
+    "summary": {
+      "exitIp": "104.251.122.125",
+      "proxyCountry": "United States",
+      "proxyTimezone": "Africa/Accra",
+      "windowTimezone": "Africa/Accra",
+      "windowLocale": "en-US",
+      "timezoneAligned": true,
+      "localeAllowed": false,
+      "issues": [
+        "时区 Africa/Accra 不在语言真值表覆盖范围内（known-gaps：表未收录），语言无法判定"
+      ]
+    }
+  },
+  {
+    "name": "empty-locale",
+    "tz": "Asia/Seoul",
+    "locale": "",
+    "manual": false,
+    "auto": null,
+    "proxyTz": "Asia/Seoul",
+    "noProxy": false,
+    "summary": {
+      "exitIp": "104.251.122.125",
+      "proxyCountry": "United States",
+      "proxyTimezone": "Asia/Seoul",
+      "windowTimezone": "Asia/Seoul",
+      "windowLocale": "",
+      "timezoneAligned": true,
+      "localeAllowed": false,
+      "issues": [
+        "窗口语言为空"
+      ]
+    }
+  },
+  {
+    "name": "switch-off-mismatch",
+    "tz": "Asia/Seoul",
+    "locale": "ko-KR",
+    "manual": false,
+    "auto": false,
+    "proxyTz": "America/Phoenix",
+    "noProxy": false,
+    "summary": {
+      "exitIp": "104.251.122.125",
+      "proxyCountry": "United States",
+      "proxyTimezone": "America/Phoenix",
+      "windowTimezone": "Asia/Seoul",
+      "windowLocale": "ko-KR",
+      "timezoneAligned": false,
+      "localeAllowed": true,
+      "issues": [
+        "窗口时区 Asia/Seoul ≠ 出口时区 America/Phoenix",
+        "autoTimezoneFromProxy=false：用户已显式关闭自动对齐"
+      ]
+    }
+  },
+  {
+    "name": "manual-mismatch",
+    "tz": "Asia/Seoul",
+    "locale": "ko-KR",
+    "manual": true,
+    "auto": null,
+    "proxyTz": "America/Phoenix",
+    "noProxy": false,
+    "summary": {
+      "exitIp": "104.251.122.125",
+      "proxyCountry": "United States",
+      "proxyTimezone": "America/Phoenix",
+      "windowTimezone": "Asia/Seoul",
+      "windowLocale": "ko-KR",
+      "timezoneAligned": false,
+      "localeAllowed": true,
+      "issues": [
+        "窗口时区 Asia/Seoul ≠ 出口时区 America/Phoenix",
+        "timezoneManual=true：时区是用户显式值，自动对齐按设计不覆盖"
+      ]
+    }
+  },
+  {
+    "name": "manual-match",
+    "tz": "America/Phoenix",
+    "locale": "en-US",
+    "manual": true,
+    "auto": null,
+    "proxyTz": "America/Phoenix",
+    "noProxy": false,
+    "summary": {
+      "exitIp": "104.251.122.125",
+      "proxyCountry": "United States",
+      "proxyTimezone": "America/Phoenix",
+      "windowTimezone": "America/Phoenix",
+      "windowLocale": "en-US",
+      "timezoneAligned": true,
+      "localeAllowed": true,
+      "issues": []
+    }
+  },
+  {
+    "name": "proxy-tz-padded",
+    "tz": "America/Phoenix",
+    "locale": "en-US",
+    "manual": false,
+    "auto": null,
+    "proxyTz": " America/Phoenix ",
+    "noProxy": false,
+    "summary": {
+      "exitIp": "104.251.122.125",
+      "proxyCountry": "United States",
+      "proxyTimezone": "America/Phoenix",
+      "windowTimezone": "America/Phoenix",
+      "windowLocale": "en-US",
+      "timezoneAligned": true,
+      "localeAllowed": true,
+      "issues": []
+    }
+  }
+]

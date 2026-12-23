@@ -1,0 +1,38 @@
+[
+ {
+  "zone": "Mars/Olympus",
+  "error": "未知时区 \"Mars/Olympus\": unknown time zone Mars/Olympus"
+ },
+ {
+  "zone": "",
+  "error": "时区为空"
+ },
+ {
+  "zone": "Not/AZone",
+  "error": "未知时区 \"Not/AZone\": unknown time zone Not/AZone"
+ },
+ {
+  "zone": "GMT+99",
+  "error": "未知时区 \"GMT+99\": unknown time zone GMT+99"
+ },
+ {
+  "zone": "../etc/passwd",
+  "error": "未知时区 \"../etc/passwd\": time: invalid location name"
+ },
+ {
+  "zone": "/abs/Path",
+  "error": "未知时区 \"/abs/Path\": time: invalid location name"
+ },
+ {
+  "zone": "Local",
+  "error": ""
+ },
+ {
+  "zone": "local",
+  "error": "未知时区 \"local\": unknown time zone local"
+ },
+ {
+  "zone": "asia/shanghai",
+  "error": "未知时区 \"asia/shanghai\": unknown time zone asia/shanghai"
+ }
+]

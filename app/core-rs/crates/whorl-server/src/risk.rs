@@ -1,0 +1,702 @@
+//! IP 归属地保护（Go `risk.go`）：出口国家基线 / 变化事件落盘 `<home>/risk-events.json`。
+//!
+//! 状态落盘是因为归属地变化跨会话；`WHORL_IPCHECK_URL` 是测试钩子（默认 ip-api）。
+//! 本模块由 server-runtime 的 open 路径与 `with_runtime` 直接调用，签名见各 `pub fn`。
+
+use std::collections::HashMap;
+use std::fs;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use whorl_model::{Proxy, Window};
+
+use crate::app::{App, SharedApp};
+use crate::wire::country_code;
+
+/// 默认出口探测地址（与 Go `defaultIPCheckURL` 逐字一致）。
+pub const DEFAULT_IP_CHECK_URL: &str =
+    "http://ip-api.com/json/?fields=status,country,query,timezone,city,isp";
+/// 单窗口保留的事件条数上限。
+pub const MAX_RISK_EVENTS: usize = 200;
+const RISK_FILE_VERSION: i64 = 1;
+
+/// 一次出口归属地变化记录（Go `RiskEvent`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RiskEvent {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub from: String,
+    pub to: String,
+    pub at: i64,
+    #[serde(default, rename = "exitIp", skip_serializing_if = "String::is_empty")]
+    pub exit_ip: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub message: String,
+}
+
+impl RiskEvent {
+    fn to_value(&self) -> Value {
+        serde_json::to_value(self).unwrap_or(Value::Null)
+    }
+}
+
+/// `riskWarning`：open 响应 `warning` 与 risk-check `warning` 的形状（Go `riskWarning`）。
+///
+/// 8 个参数逐个对应 Go `riskWarning(...)` 的形参，拆成结构体会偏离参照实现，
+/// 并要改所有调用点与 golden 的字段顺序，所以只 allow 不改签名。
+#[allow(clippy::too_many_arguments)]
+fn warning_value(
+    kind: &str,
+    from: &str,
+    to: &str,
+    at: i64,
+    exit_ip: &str,
+    message: &str,
+    notice: bool,
+    baseline: bool,
+) -> Value {
+    let mut m = serde_json::Map::new();
+    m.insert("type".into(), json!(kind));
+    m.insert("from".into(), json!(from));
+    m.insert("to".into(), json!(to));
+    m.insert("at".into(), json!(at));
+    if !exit_ip.is_empty() {
+        m.insert("exitIp".into(), json!(exit_ip));
+    }
+    m.insert("message".into(), json!(message));
+    m.insert("notice".into(), json!(notice));
+    if baseline {
+        m.insert("baseline".into(), json!(true));
+    }
+    Value::Object(m)
+}
+
+/// Go `detectExitRisk`：纯逻辑。首次（last 空）→ changed=false 且 to 为出口国；
+/// 相等（忽略大小写）→ 无事件；否则 changed=true。
+#[must_use]
+pub fn detect_exit_risk(
+    last_country: &str,
+    exit_country: &str,
+    _exit_ip: &str,
+) -> (bool, String, String) {
+    let to = exit_country.trim().to_string();
+    if to.is_empty() {
+        return (false, String::new(), String::new());
+    }
+    let from = last_country.trim().to_string();
+    if from.is_empty() {
+        return (false, String::new(), to);
+    }
+    if from.eq_ignore_ascii_case(&to) {
+        return (false, from, to);
+    }
+    (true, from, to)
+}
+
+/// Go `normalizeCountry`：折成两位码；折不出来保留原样（中文国名等）。
+#[must_use]
+pub fn normalize_country(raw: &str) -> String {
+    let c = raw.trim();
+    if c.is_empty() {
+        return String::new();
+    }
+    let code = country_code(c);
+    if !code.is_empty() {
+        return code;
+    }
+    c.to_string()
+}
+
+/// Go `ipCheckEndpoint`：`WHORL_IPCHECK_URL` 非空优先，否则默认地址。
+#[must_use]
+pub fn ip_check_endpoint() -> String {
+    match std::env::var("WHORL_IPCHECK_URL") {
+        Ok(v) if !v.trim().is_empty() => v.trim().to_string(),
+        _ => DEFAULT_IP_CHECK_URL.to_string(),
+    }
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct ExitInfo {
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    country: String,
+    #[serde(default)]
+    query: String,
+}
+
+/// 一次出口探测的完整结果。
+///
+/// 失败时**也可能带着出口 IP**：Go `risk.go:190-199` 在「HTTP 200 + JSON 解析成功」之后的两条
+/// 错误分支仍然返回 `r.Country` / `r.Query`，而 `riskDetect` 是先 `res.ExitIP = exitIP` 再判 err。
+/// 请求压根没成功（配置无效 / 超时 / 非 200 / 解析失败）时一律是空 IP —— 不凭空造值。
+#[derive(Debug, Clone, Default)]
+pub struct ExitProbe {
+    /// 探测响应里的国家名（未归一）。
+    pub country: String,
+    /// 探测响应里的 `query`（出口 IP）。
+    pub exit_ip: String,
+    /// `None` = 成功；`Some(文案)` = 失败。
+    pub error: Option<String>,
+}
+
+/// Go `CheckExit`：经代理 `p` 请求 `endpoint` 取出口信息；8s 硬超时、不重试。
+///
+/// 与 Go 逐字对齐的失败语义：只有 status 非 success / country 缺失这两条分支才带 `country` / `exit_ip`。
+pub async fn probe_exit(p: &Proxy, endpoint: &str) -> ExitProbe {
+    let fail = |msg: String| ExitProbe {
+        error: Some(msg),
+        ..ExitProbe::default()
+    };
+    let endpoint = if endpoint.is_empty() {
+        DEFAULT_IP_CHECK_URL
+    } else {
+        endpoint
+    };
+    if p.host.is_empty() || p.port <= 0 {
+        return fail("代理配置无效: 缺少 host/port".to_string());
+    }
+    let proxy_url = p.url();
+    let mut proxy = match reqwest::Proxy::all(&proxy_url) {
+        Ok(px) => px,
+        Err(e) => return fail(format!("代理配置无效: {e}")),
+    };
+    if !p.username.is_empty() {
+        proxy = proxy.basic_auth(&p.username, &p.password);
+    }
+    // **不要**加 `.no_proxy()`：reqwest 0.12 的 `ClientBuilder::no_proxy()` 是
+    // `self.config.proxies.clear()`，会把上面 `.proxy(proxy)` 刚设的代理一起清掉，
+    // 出口探测就变成直连出网 —— 实测绑了代理的窗口 risk-check 返回的是本机真实出口。
+    // Go 侧是 `http.Transport{Proxy: http.ProxyURL(proxyURL)}`，必然走代理。
+    let client = match reqwest::Client::builder()
+        .proxy(proxy)
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(8))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => return fail(format!("代理配置无效: {e}")),
+    };
+    let req = match client
+        .get(endpoint)
+        .header("User-Agent", "curl/8.5.0")
+        .build()
+    {
+        Ok(r) => r,
+        Err(e) => return fail(format!("构造请求失败: {e}")),
+    };
+    let mut resp = match tokio::time::timeout(Duration::from_secs(8), client.execute(req)).await {
+        Ok(Ok(r)) => r,
+        Ok(Err(e)) => return fail(format!("请求失败: {e}")),
+        Err(_) => return fail("请求失败: 操作超时".to_string()),
+    };
+    let status = resp.status().as_u16();
+    let mut body: Vec<u8> = Vec::new();
+    loop {
+        match tokio::time::timeout(Duration::from_secs(8), resp.chunk()).await {
+            Ok(Ok(Some(chunk))) => {
+                let room = 64 * 1024 - body.len();
+                if room == 0 {
+                    break;
+                }
+                body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+            }
+            Ok(Ok(None)) => break,
+            Ok(Err(e)) => return fail(format!("读响应失败: {e}")),
+            Err(_) => return fail("读响应失败: 操作超时".to_string()),
+        }
+    }
+    if status != 200 {
+        return fail(format!("出口探测 HTTP {status}"));
+    }
+    let r: ExitInfo = match serde_json::from_slice(&body) {
+        Ok(r) => r,
+        Err(e) => return fail(format!("解析响应失败: {e}")),
+    };
+    if !r.status.is_empty() && r.status != "success" {
+        let msg = if r.message.is_empty() {
+            "探测服务返回失败".to_string()
+        } else {
+            r.message
+        };
+        // Go `return r.Country, r.Query, fmt.Errorf("%s", msg)`：失败也带国家与出口 IP。
+        return ExitProbe {
+            country: r.country,
+            exit_ip: r.query,
+            error: Some(msg),
+        };
+    }
+    if r.country.trim().is_empty() {
+        // Go `return "", r.Query, fmt.Errorf(...)`：国家空，但出口 IP 照样带。
+        return ExitProbe {
+            country: String::new(),
+            exit_ip: r.query,
+            error: Some("探测响应没有 country 字段".to_string()),
+        };
+    }
+    ExitProbe {
+        country: r.country,
+        exit_ip: r.query,
+        error: None,
+    }
+}
+
+/// Go `CheckExit` 的 `Result` 形态（只需要成功/失败两态的调用方用这个）。
+///
+/// # Errors
+/// 返回与 Go 逐字一致的中文错误文案（或底层 reqwest 错误串）。
+pub async fn check_exit(p: &Proxy, endpoint: &str) -> Result<(String, String), String> {
+    let r = probe_exit(p, endpoint).await;
+    match r.error {
+        Some(e) => Err(e),
+        None => Ok((r.country, r.exit_ip)),
+    }
+}
+
+// ---- 持久化 ----
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+struct WindowRisk {
+    #[serde(
+        default,
+        rename = "lastCountry",
+        skip_serializing_if = "String::is_empty"
+    )]
+    last_country: String,
+    #[serde(
+        default,
+        rename = "lastExitIp",
+        skip_serializing_if = "String::is_empty"
+    )]
+    last_exit_ip: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    events: Vec<RiskEvent>,
+}
+
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+struct RiskFile {
+    #[serde(default)]
+    version: i64,
+    #[serde(default)]
+    windows: HashMap<String, WindowRisk>,
+}
+
+/// 持久化的 risk 状态（每窗口 lastCountry/lastExitIP + events），落盘 `<home>/risk-events.json`。
+#[derive(Debug)]
+pub struct RiskStore {
+    path: String,
+    windows: Mutex<HashMap<String, WindowRisk>>,
+}
+
+impl RiskStore {
+    /// Go `OpenRiskStore`：home 为空 → 纯内存；读盘失败按空状态继续；损坏文件改名 `.corrupt`。
+    #[must_use]
+    pub fn open(home: &str) -> Self {
+        let mut store = Self {
+            path: String::new(),
+            windows: Mutex::new(HashMap::new()),
+        };
+        if home.is_empty() {
+            return store;
+        }
+        let path = std::path::Path::new(home).join("risk-events.json");
+        store.path = path.to_string_lossy().into_owned();
+        let raw = match fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    tracing::warn!("[whorl] 读 risk-events.json 失败（按空状态继续）: {e}");
+                }
+                return store;
+            }
+        };
+        match serde_json::from_slice::<RiskFile>(&raw) {
+            Ok(f) => {
+                let mut g = store
+                    .windows
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                for (id, wr) in f.windows {
+                    g.insert(id, wr);
+                }
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "[whorl] risk-events.json 解析失败（按空状态继续，原文件改名留档）: {e}"
+                );
+                let _ = fs::rename(&path, format!("{}.corrupt", path.display()));
+            }
+        }
+        store
+    }
+
+    /// 取窗口的 `(lastCountry, lastExitIp, events)` 副本。
+    #[must_use]
+    pub fn snapshot(&self, window_id: &str) -> (String, String, Vec<RiskEvent>) {
+        let g = self
+            .windows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match g.get(window_id) {
+            Some(wr) => (
+                wr.last_country.clone(),
+                wr.last_exit_ip.clone(),
+                wr.events.clone(),
+            ),
+            None => (String::new(), String::new(), Vec::new()),
+        }
+    }
+
+    fn record(
+        &self,
+        window_id: &str,
+        country: &str,
+        exit_ip: &str,
+        ev: Option<&RiskEvent>,
+    ) -> Result<(), String> {
+        {
+            let mut g = self
+                .windows
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let wr = g.entry(window_id.to_string()).or_default();
+            wr.last_country = country.to_string();
+            if !exit_ip.is_empty() {
+                wr.last_exit_ip = exit_ip.to_string();
+            }
+            if let Some(ev) = ev {
+                wr.events.push(ev.clone());
+                if wr.events.len() > MAX_RISK_EVENTS {
+                    let drop_n = wr.events.len() - MAX_RISK_EVENTS;
+                    wr.events.drain(0..drop_n);
+                }
+            }
+        }
+        self.save()
+    }
+
+    fn save(&self) -> Result<(), String> {
+        if self.path.is_empty() {
+            return Ok(());
+        }
+        let path = std::path::Path::new(&self.path);
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let f = {
+            let g = self
+                .windows
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            RiskFile {
+                version: RISK_FILE_VERSION,
+                windows: g.clone(),
+            }
+        };
+        let body = serde_json::to_string_pretty(&f).map_err(|e| e.to_string())?;
+        let dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+        let tmp = dir.join(format!(
+            ".risk-events-{}-{}.tmp",
+            std::process::id(),
+            whorl_model::now_millis()
+        ));
+        fs::write(&tmp, body.as_bytes()).map_err(|e| e.to_string())?;
+        fs::rename(&tmp, path).map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            e.to_string()
+        })
+    }
+
+    fn list(&self, window_id: &str) -> Vec<RiskEvent> {
+        self.snapshot(window_id).2
+    }
+}
+
+/// 按 home 缓存 `RiskStore`（同一数据目录的多个 App 共享内存态）。
+pub fn open_risk_store(home: &str) -> &'static RiskStore {
+    static STORES: OnceLock<Mutex<HashMap<String, &'static RiskStore>>> = OnceLock::new();
+    let reg = STORES.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut g = reg
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(st) = g.get(home) {
+        return st;
+    }
+    let leaked: &'static RiskStore = Box::leak(Box::new(RiskStore::open(home)));
+    g.insert(home.to_string(), leaked);
+    leaked
+}
+
+/// Go `s.riskStore()`：home = `app.home()`。
+#[must_use]
+pub fn risk_store(app: &App) -> &'static RiskStore {
+    open_risk_store(app.home().to_string_lossy().as_ref())
+}
+
+/// Go `riskSummary`：`{"count":n,"last":event}`；无事件返回 None（omitempty 缺省）。
+#[must_use]
+pub fn risk_summary(app: &App, window_id: &str) -> Option<Value> {
+    let events = risk_store(app).list(window_id);
+    if events.is_empty() {
+        return None;
+    }
+    let last = events
+        .last()
+        .map(RiskEvent::to_value)
+        .unwrap_or(Value::Null);
+    Some(json!({"count": events.len(), "last": last}))
+}
+
+/// 一次归属地检测的完整结果（Go `riskCheckResult`）。
+#[derive(Debug, Clone, Default)]
+pub struct RiskCheckResult {
+    /// 这次是否真的检测了（开关没开 / 无代理 / 直连 → false）。
+    pub checked: bool,
+    /// 风险提示（`riskWarning` 形状）；无风险/基线以外为 None。
+    pub warning: Option<Value>,
+    /// 首次采样（只打基线）。
+    pub baseline: bool,
+    /// 检测失败的错误文案。
+    pub error: String,
+    /// 上次记录的国家码。
+    pub from: String,
+    /// 本次出口国家码。
+    pub to: String,
+    /// 出口 IP。
+    pub exit_ip: String,
+}
+
+/// Go `riskDetect`：open 前 / 手动重检的核心。
+pub async fn risk_detect(app: &App, win: &Window, px: Option<&Proxy>) -> RiskCheckResult {
+    let mut res = RiskCheckResult::default();
+    if !win.ip_location_pause_switch {
+        return res;
+    }
+    let Some(px) = px.filter(|p| !p.host.is_empty()) else {
+        return res;
+    };
+    if app.store.network_state().mode == whorl_model::network::DIRECT {
+        return res;
+    }
+    res.checked = true;
+    // Go `risk.go:428-433`：`res.ExitIP = exitIP` 先赋值、再判 err —— 探测失败（status 非
+    // success / country 缺失）时响应里照样带 exitIp，UI 的「出口变化」事件表才拿得到出口 IP。
+    let ExitProbe {
+        country: raw,
+        exit_ip,
+        error,
+    } = probe_exit(px, &ip_check_endpoint()).await;
+    res.exit_ip = exit_ip;
+    if let Some(e) = error {
+        res.error = e;
+        return res;
+    }
+    let to = normalize_country(&raw);
+    res.to = to.clone();
+    let store = risk_store(app);
+    let (last, _, _) = store.snapshot(&win.id);
+    res.from = last.clone();
+    if to.is_empty() {
+        res.error = format!("出口归属地无法识别: {raw}");
+        return res;
+    }
+    let (changed, from, to_code) = detect_exit_risk(&last, &to, &res.exit_ip);
+    if last.is_empty() {
+        if let Err(e) = store.record(&win.id, &to_code, &res.exit_ip, None) {
+            tracing::warn!(window = %win.id, "[whorl] risk 基线落盘失败: {e}");
+        }
+        res.baseline = true;
+        res.warning = Some(warning_value(
+            "ip_location_baseline",
+            "",
+            &to_code,
+            whorl_model::now_millis(),
+            &res.exit_ip,
+            &format!("首次记录出口归属地：{to_code}"),
+            win.ip_change_notice_switch,
+            true,
+        ));
+        return res;
+    }
+    if !changed {
+        if let Err(e) = store.record(&win.id, &to_code, &res.exit_ip, None) {
+            tracing::warn!(window = %win.id, "[whorl] risk 状态落盘失败: {e}");
+        }
+        res.to = to_code;
+        return res;
+    }
+    let now = whorl_model::now_millis();
+    let ev = RiskEvent {
+        kind: "ip_country_changed".to_string(),
+        from: from.clone(),
+        to: to_code.clone(),
+        at: now,
+        exit_ip: res.exit_ip.clone(),
+        message: format!("出口国家变化：{from} → {to_code}"),
+    };
+    if let Err(e) = store.record(&win.id, &to_code, &res.exit_ip, Some(&ev)) {
+        tracing::warn!(window = %win.id, "[whorl] risk 事件落盘失败: {e}");
+    }
+    res.from = from.clone();
+    res.to = to_code.clone();
+    res.warning = Some(warning_value(
+        &ev.kind,
+        &from,
+        &to_code,
+        ev.at,
+        &res.exit_ip,
+        &ev.message,
+        win.ip_change_notice_switch,
+        false,
+    ));
+    res
+}
+
+/// `startRiskScan` 的等待句柄：`wait().await` 最多等 10s，检测出错或超时 → None。
+pub struct RiskWait {
+    rx: Option<tokio::sync::oneshot::Receiver<Option<Value>>>,
+}
+
+impl RiskWait {
+    /// 取回 `riskWarning`（open 路径在启动内核后顺手取）。
+    pub async fn wait(self) -> Option<Value> {
+        let rx = self.rx?;
+        match tokio::time::timeout(Duration::from_secs(10), rx).await {
+            Ok(Ok(v)) => v,
+            _ => None,
+        }
+    }
+}
+
+/// Go `startRiskScan`：与内核启动并行跑一次 `risk_detect`（独立 8s+500ms 超时生命周期）。
+#[must_use]
+pub fn start_risk_scan(app: &SharedApp, win: &Window, px: Option<&Proxy>) -> RiskWait {
+    spawn_risk_scan(app, win, px)
+}
+
+/// `risk_detect` 带独立超时的版本（Go 的 goroutine 里 `context.WithTimeout(8.5s)`）。
+pub async fn risk_detect_with_timeout(
+    app: &App,
+    win: &Window,
+    px: Option<&Proxy>,
+) -> RiskCheckResult {
+    match tokio::time::timeout(Duration::from_millis(8500), risk_detect(app, win, px)).await {
+        Ok(r) => r,
+        Err(_) => RiskCheckResult {
+            checked: true,
+            error: "操作超时".to_string(),
+            ..RiskCheckResult::default()
+        },
+    }
+}
+
+/// 供 open 路径使用的异步扫描（spawn + 10s 等待，语义同 [`start_risk_scan`]）。
+#[must_use]
+pub fn spawn_risk_scan(app: &SharedApp, win: &Window, px: Option<&Proxy>) -> RiskWait {
+    if !win.ip_location_pause_switch || px.is_none_or(|p| p.host.is_empty()) {
+        return RiskWait { rx: None };
+    }
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return RiskWait { rx: None };
+    };
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let app = Arc::clone(app);
+    let win = win.clone();
+    let px = px.cloned();
+    handle.spawn(async move {
+        let res = risk_detect_with_timeout(&app, &win, px.as_ref()).await;
+        if res.error.is_empty() {
+            let _ = tx.send(res.warning);
+        } else {
+            tracing::warn!(
+                "[whorl] 窗口 {}: 出口归属地探测失败（不影响本次打开）: {}",
+                win.id,
+                res.error
+            );
+            let _ = tx.send(None);
+        };
+    });
+    let _ = Instant::now();
+    RiskWait { rx: Some(rx) }
+}
+
+/// 供 server-runtime 调用的默认入口：带独立超时、spawn 执行、10s 等待。
+#[must_use]
+pub fn risk_scan(app: &SharedApp, win: &Window, px: Option<&Proxy>) -> RiskWait {
+    spawn_risk_scan(app, win, px)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detect_exit_risk_pure() {
+        assert_eq!(
+            detect_exit_risk("", "US", "1.2.3.4"),
+            (false, String::new(), "US".into())
+        );
+        assert_eq!(
+            detect_exit_risk("US", "us", "1.2.3.4"),
+            (false, "US".into(), "us".into())
+        );
+        assert_eq!(
+            detect_exit_risk("US", "DE", "1.2.3.4"),
+            (true, "US".into(), "DE".into())
+        );
+        assert_eq!(
+            detect_exit_risk("US", "  ", "1.2.3.4"),
+            (false, String::new(), String::new())
+        );
+    }
+
+    #[test]
+    fn normalize_country_maps_names() {
+        assert_eq!(normalize_country("United States"), "US");
+        assert_eq!(normalize_country("德国"), "DE");
+        assert_eq!(normalize_country("US"), "US");
+        assert_eq!(normalize_country("Atlantis"), "Atlantis");
+        assert_eq!(normalize_country("  "), "");
+    }
+
+    #[test]
+    fn store_persists_and_caps_events() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().to_string_lossy().into_owned();
+        let st = RiskStore::open(&home);
+        assert!(st.record("w1", "US", "1.1.1.1", None).is_ok());
+        for i in 0..(MAX_RISK_EVENTS + 5) {
+            let ev = RiskEvent {
+                kind: "ip_country_changed".into(),
+                from: "US".into(),
+                to: "DE".into(),
+                at: i as i64,
+                exit_ip: String::new(),
+                message: String::new(),
+            };
+            st.record("w1", "DE", "", Some(&ev)).expect("record");
+        }
+        let again = RiskStore::open(&home);
+        let (last, ip, events) = again.snapshot("w1");
+        assert_eq!(last, "DE");
+        assert_eq!(ip, "1.1.1.1");
+        assert_eq!(events.len(), MAX_RISK_EVENTS);
+        assert_eq!(
+            events.last().map(|e| e.at),
+            Some((MAX_RISK_EVENTS + 4) as i64)
+        );
+    }
+
+    #[test]
+    fn corrupt_file_is_quarantined() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("risk-events.json"), b"{bad").expect("write");
+        let st = RiskStore::open(dir.path().to_string_lossy().as_ref());
+        assert!(st.snapshot("x").2.is_empty());
+        assert!(dir.path().join("risk-events.json.corrupt").exists());
+    }
+}

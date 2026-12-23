@@ -1,0 +1,20 @@
+{
+  "body": {
+    "error": {
+      "code": "not_found",
+      "message": "窗口不存在: win_nope"
+    }
+  },
+  "errorCode": "not_found",
+  "headers": {
+    "allow": "",
+    "content-type": "application/json; charset=utf-8",
+    "retry-after": "",
+    "x-whorl-not-implemented": ""
+  },
+  "method": "GET",
+  "path": "/windows/win_nope",
+  "scenario": "core",
+  "status": 404,
+  "step": "window_not_found"
+}

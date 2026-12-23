@@ -1,0 +1,11 @@
+[toolchain]
+# 跟随 stable，不钉死具体版本号。
+# 理由：
+#   1. 本机 rustup 只装了 `stable`（实测 rustc 1.100.1 / cargo 1.100.1）；
+#      钉成 `channel = "1.100.1"` 会让 rustup 在下一次 cargo 调用时现下载一套新工具链，
+#      并行编译的其它代理会一起卡住/失败。
+#   2. 真正需要守的下限已经由 workspace 的 `rust-version = "1.88"`（MSRV，let-chain）声明，
+#      低于 1.88 的工具链会被 cargo 直接拒绝。
+# 升级工具链时：先 `rustup update stable`，再跑 `cargo test --workspace` 全绿后更新本注释里的版本号。
+channel = "stable"
+profile = "minimal"

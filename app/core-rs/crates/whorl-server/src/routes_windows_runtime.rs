@@ -1,0 +1,978 @@
+//! 运行时类路由：`POST /windows/{id}/open|close`、`GET /windows/{id}/args|verify`。
+//!
+//! 逐条对应 Go `server.go` 的 `handleOpen` / `handleClose` / `handleArgs` / `handleVerify`，
+//! 以及 `openmode.go`（档位解析与回落）、`portguard.go`（端口归属闸门）。
+//! 运行时能力走 [`crate::runtime::WindowRuntime`]（默认实现 `LauncherRuntime` → `whorl-launcher`）。
+
+use std::time::{Duration, Instant};
+
+use axum::extract::{Request, State};
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use whorl_model::workspace::permission;
+use whorl_model::{Proxy, Window};
+
+use crate::app::{App, SharedApp, scope_of};
+use crate::error::{AppError, codes};
+use crate::runtime::{
+    self, AdoptRequest, OpenRequest, PlanRequest, RuntimeError, RuntimeOwnership, SessionView,
+};
+use crate::util::{decode_struct, ok, path_segment, query_get, read_body};
+use crate::workspaces::proxy_of_window;
+
+/// open 请求体：只认 `display`（per-window 覆盖）；未知字段拒绝（Go `DisallowUnknownFields`）。
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct OpenInput {
+    display: Option<String>,
+}
+
+impl OpenInput {
+    const JSON_KEYS: &'static [&'static str] = &["display"];
+}
+
+// ---- 宿主 display 探测（Go displaygeom_windows.go / displaygeom_other.go） ----
+
+/// Go `displayAvailable`：这个 display 现在还能不能连上。
+///
+/// Windows 宿主用原生窗口，不读 DISPLAY —— 与 Go 一样直接 `true`（不做预判）。
+#[cfg(windows)]
+fn display_available(_display: &str) -> bool {
+    true
+}
+
+/// 非 Windows：`xdpyinfo -display <d>` 3s 超时，退出码 0 即可用。
+#[cfg(not(windows))]
+fn display_available(display: &str) -> bool {
+    if display.is_empty() {
+        return false;
+    }
+    run_with_timeout("xdpyinfo", &["-display", display], Duration::from_secs(3))
+        .is_some_and(|(success, _)| success)
+}
+
+/// Go `displayGeometry`：主显示器 / X display 的物理像素几何；读不到 `known=false`。
+#[cfg(windows)]
+fn display_geometry(_display: &str) -> (i64, i64, bool) {
+    match whorl_proc::primary_display_geometry() {
+        Some((w, h)) if w > 0 && h > 0 => (w, h, true),
+        _ => (0, 0, false),
+    }
+}
+
+/// 非 Windows：`xdpyinfo -display <d>` 4s 超时，解析 `dimensions: WxH pixels`。
+#[cfg(not(windows))]
+fn display_geometry(display: &str) -> (i64, i64, bool) {
+    if display.is_empty() {
+        return (0, 0, false);
+    }
+    let Some((true, stdout)) =
+        run_with_timeout("xdpyinfo", &["-display", display], Duration::from_secs(4))
+    else {
+        return (0, 0, false);
+    };
+    match whorl_kernel::parse_xdpyinfo_dimensions(&stdout) {
+        Some((w, h)) => (w, h, true),
+        None => (0, 0, false),
+    }
+}
+
+/// 带超时跑一个子进程：`Some((success, stdout))`；起不来或超时 `None`（超时即杀）。
+#[cfg(not(windows))]
+fn run_with_timeout(program: &str, args: &[&str], timeout: Duration) -> Option<(bool, String)> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(_) => return None,
+        }
+    };
+    let mut out = String::new();
+    if let Some(mut so) = child.stdout.take() {
+        let _ = so.read_to_string(&mut out);
+    }
+    Some((status.success(), out))
+}
+
+/// 毫秒耗时（Go `.Milliseconds()`）。
+fn elapsed_ms(start: Instant) -> i64 {
+    i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX)
+}
+
+/// Go `resolveOpenMode(s.cfg.Store.Settings(), reqDisplay, os.Getenv, displayAvailable)`。
+fn resolve_mode(settings: &whorl_model::Settings, req_display: &str) -> whorl_launcher::OpenMode {
+    let getenv = |k: &str| std::env::var(k).unwrap_or_default();
+    let probe = |d: &str| display_available(d);
+    whorl_launcher::resolve_open_mode(settings, req_display, &getenv, Some(&probe))
+}
+
+/// 网络链路生效视图（`res.Effective()`，失败时追加 `error`）。
+fn net_view(res: &whorl_net::Resolution, net_err: Option<&str>) -> Map<String, Value> {
+    let mut v = res.effective();
+    if let Some(e) = net_err {
+        v.insert("error".into(), json!(e));
+    }
+    v
+}
+
+/// 有头模式的 CSS 真实分辨率风险文案：泄漏 / 几何未知都必须是显式告警。
+fn headful_css_warning(leaks: bool, known: bool) -> Option<&'static str> {
+    if leaks {
+        Some("有头模式屏幕几何与伪装值不一致：CSS @media 可读出真实分辨率")
+    } else if !known {
+        Some("有头模式 display 几何未知，无法确认 CSS @media 是否泄漏真实分辨率")
+    } else {
+        None
+    }
+}
+
+// ---- POST /windows/{id}/open ----
+
+/// Go `handleOpen`：启动内核实例并完成注入自检。
+pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response {
+    let sc = scope_of(&req);
+    if let Err(e) = app.gate(&sc, permission::WINDOW_WRITE) {
+        return e.into_response();
+    }
+    let id = path_segment(req.uri().path(), 1);
+    let Some(win) = app.store.get_window(&id) else {
+        return AppError::not_found(format!("窗口不存在: {id}")).into_response();
+    };
+    if runtime::live_session(&app, &id).await.is_some() {
+        return AppError::new(StatusCode::CONFLICT, codes::ALREADY_RUNNING, "窗口已在运行")
+            .into_response();
+    }
+    let px = proxy_of_window(&app, &win);
+
+    let body = match read_body(req).await {
+        Ok(b) => b,
+        Err(e) => return AppError::bad_request(format!("JSON 解析失败: {e}")).into_response(),
+    };
+    let input: OpenInput = match decode_struct(&body, OpenInput::JSON_KEYS) {
+        Ok(v) => v,
+        Err(e) => return AppError::bad_request(format!("JSON 解析失败: {e}")).into_response(),
+    };
+    let req_display = input.display.unwrap_or_default();
+
+    // 档位解析：请求体 display > 会话级环境变量 > 持久设置；X11 宿主上 display 不可达自动回落 headless。
+    // （同步小函数：非 Send 的 `&dyn Fn` 探针不进 async 状态机。）
+    let mode = resolve_mode(&app.store.settings(), &req_display);
+    let headless = mode.headless;
+    let display = if headless {
+        String::new()
+    } else {
+        mode.display.clone()
+    };
+
+    // 网络链路：必须在 Open 之前 Ensure（relay 的本地 listener 要先就绪）。
+    let (res, net_err) = runtime::ensure_network(app.store.network_state(), px.clone()).await;
+
+    // IP 归属地保护：与内核启动并行探测出口国家（开关没开 / 没绑代理 / 直连 → 零成本）。
+    let wait_risk = crate::risk::start_risk_scan(&app, &win, px.as_ref());
+
+    let start = Instant::now();
+    let oreq = OpenRequest {
+        window: win.clone(),
+        proxy: px.clone(),
+        headless,
+        display: display.clone(),
+        start_port: app.store.settings().start_port,
+        route: Some(res.kernel_route()),
+        script: String::new(),
+        proxy_context: true,
+        debug_cdp: app.debug_cdp,
+    };
+    let open_fut = app.runtime().open(oreq);
+    let sess: SessionView = match tokio::time::timeout(Duration::from_secs(45), open_fut).await {
+        Ok(Ok(s)) => s,
+        Ok(Err(e)) => {
+            let _ = &e;
+            return open_failure(&app, &id, &e).await;
+        }
+        Err(_) => {
+            // 45s 请求级超时（Go `context.WithTimeout(r.Context(), 45*time.Second)`）：
+            // 尽力收掉可能已起的实例，再按 open_failed 报（超时不等于注入不可用）。
+            if let Err(e) = app.runtime().close(&id).await {
+                tracing::warn!("[whorl] open 超时后回收窗口 {id} 失败: {e}");
+            }
+            let e = RuntimeError::Failed("context deadline exceeded".to_string());
+            return open_failure(&app, &id, &e).await;
+        }
+    };
+
+    // 兜底闸门：绝不允许 injectionMode=none/空的会话被报成 running。
+    if sess.injection_mode.is_empty() || sess.injection_mode == "none" {
+        if let Err(e) = app.runtime().close(&id).await {
+            tracing::warn!("[whorl] 窗口 {id}: 兜底关闭失败: {e}");
+        }
+        let _ = app
+            .store
+            .patch_window(&id, |w| w.status = whorl_model::status::IDLE.to_string());
+        let msg = format!(
+            "注入不可用，拒绝启动裸指纹浏览器（injectionMode=\"{}\"）",
+            sess.injection_mode
+        );
+        return AppError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            codes::INJECTION_UNAVAILABLE,
+            msg,
+        )
+        .into_response();
+    }
+
+    let _ = app.store.patch_window(&id, |w| {
+        w.status = whorl_model::status::RUNNING.to_string();
+        w.last_open_at = whorl_model::now_millis();
+    });
+
+    let mut resp = Map::new();
+    resp.insert("windowId".into(), json!(sess.window_id));
+    resp.insert("pid".into(), json!(sess.pid));
+    resp.insert("port".into(), json!(sess.port));
+    resp.insert("version".into(), json!(sess.version));
+    resp.insert("elapsedMs".into(), json!(elapsed_ms(start)));
+    resp.insert("userDataDir".into(), json!(sess.user_data_dir));
+    resp.insert("logPath".into(), json!(sess.log_path));
+    resp.insert("headless".into(), json!(headless));
+    resp.insert(
+        "network".into(),
+        Value::Object(net_view(&res, net_err.as_deref())),
+    );
+    resp.insert(
+        "consistency".into(),
+        json!(whorl_consistency::summarize(&win, px.as_ref())),
+    );
+    // 出口归属地变化：只有启动干净时才报风险提示（warning 让位给启动错误的情况走 Err 分支）。
+    if let Some(w) = wait_risk.wait().await {
+        resp.insert("warning".into(), w);
+    }
+    // 回落是显式降级：机器可读短码 + 原请求侧配置。
+    if !mode.fallback_reason.is_empty() {
+        resp.insert("fallbackReason".into(), json!(mode.fallback_reason));
+        resp.insert("requestedHeadless".into(), json!(mode.requested_headless));
+        resp.insert("requestedDisplay".into(), json!(mode.requested_display));
+        tracing::info!(
+            "[whorl] 窗口 {id}: 回落 headless（{}，原 display={:?}）",
+            mode.fallback_reason,
+            mode.requested_display
+        );
+    }
+    // 有头模式：把"CSS 会不会漏真实分辨率"当成可判定事实返回。
+    if !headless {
+        let (aw, ah, known) = display_geometry(&display);
+        let leak = whorl_kernel::evaluate_headful_screen(
+            &win,
+            &whorl_fpgen::from_window(&win),
+            aw,
+            ah,
+            known,
+        );
+        if leak.leaks {
+            resp.insert("cssLeak".into(), json!(true));
+            tracing::warn!("[WARN] 窗口 {id}: {leak}");
+        } else if !leak.known {
+            resp.insert("cssLeak".into(), json!("unknown"));
+            tracing::warn!("[WARN] 窗口 {id}: {leak}");
+        }
+        if let Some(warn) = headful_css_warning(leak.leaks, leak.known) {
+            resp.insert("cssLeakWarning".into(), json!(warn));
+        }
+        let mut leak_v = serde_json::to_value(&leak).unwrap_or(Value::Null);
+        // `devicePixelRatio` 是 f64：按 Go 口径归一（整值不带 `.0`）。
+        crate::wire::go_numbers(&mut leak_v);
+        resp.insert("screenConsistency".into(), leak_v);
+    }
+    ok(&Value::Object(resp))
+}
+
+/// open 失败的统一映射：注入不可用 → 500 `injection_unavailable` + status=idle；
+/// 其余（含 45s 超时）→ 500 `open_failed` + status=error。
+async fn open_failure(app: &SharedApp, id: &str, e: &RuntimeError) -> Response {
+    if e.is_injection_unavailable() {
+        let _ = app
+            .store
+            .patch_window(id, |w| w.status = whorl_model::status::IDLE.to_string());
+        AppError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            codes::INJECTION_UNAVAILABLE,
+            e.message(),
+        )
+        .into_response()
+    } else {
+        let _ = app
+            .store
+            .patch_window(id, |w| w.status = whorl_model::status::ERROR.to_string());
+        AppError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            codes::OPEN_FAILED,
+            e.message(),
+        )
+        .into_response()
+    }
+}
+
+// ---- POST /windows/{id}/close ----
+
+/// Go `handleClose`：幂等关闭。进程早就没了也回 200（不回 404 not_running）。
+pub async fn close_window(State(app): State<SharedApp>, req: Request) -> Response {
+    let sc = scope_of(&req);
+    if let Err(e) = app.gate(&sc, permission::WINDOW_WRITE) {
+        return e.into_response();
+    }
+    let id = path_segment(req.uri().path(), 1);
+    let start = Instant::now();
+    if app.store.get_window(&id).is_none() {
+        return AppError::not_found(format!("窗口不存在: {id}")).into_response();
+    }
+    // liveSession 先把"内存挂着但 pid 已死"的记录回收掉；返回值即 wasRunning。
+    let was_running = runtime::live_session(&app, &id).await.is_some();
+    // 即便内存里没有，也按 runtime.json 清一次（CLI 分进程场景只有磁盘记录）。
+    let close_err = app.runtime().close(&id).await.err();
+    let _ = app
+        .store
+        .patch_window(&id, |w| w.status = whorl_model::status::IDLE.to_string());
+
+    let mut resp = Map::new();
+    resp.insert("closed".into(), json!(id));
+    resp.insert("status".into(), json!(whorl_model::status::IDLE));
+    resp.insert("elapsedMs".into(), json!(elapsed_ms(start)));
+    resp.insert("running".into(), json!(was_running));
+    if let Some(e) = close_err {
+        // "未在运行"是正常路径（重复关闭 / 进程已死），不是错误。
+        resp.insert("note".into(), json!(e.message()));
+    }
+    ok(&Value::Object(resp))
+}
+
+// ---- GET /windows/{id}/args ----
+
+/// Go `handleArgs`：打印 core / compat 两套参数 + 无代理对照 + 中文说明。
+///
+/// 与真启动共用 `plan_launch`（`LaunchOpts`），不另拼 `kernel::Opts`。
+pub async fn args_window(State(app): State<SharedApp>, req: Request) -> Response {
+    let id = path_segment(req.uri().path(), 1);
+    let Some(win) = app.store.get_window(&id) else {
+        return AppError::not_found(format!("窗口不存在: {id}")).into_response();
+    };
+    let px = proxy_of_window(&app, &win);
+    let query = req.uri().query().unwrap_or("").to_string();
+    // Go `strconv.Atoi(q.Get("port"))`：缺省 / 非数字 → 0（不输出 --remote-debugging-port）。
+    let port: i64 = query_get(&query, "port").trim().parse().unwrap_or(0);
+    let headless = query_get(&query, "headless") != "false";
+
+    let (res, net_err) = runtime::ensure_network(app.store.network_state(), px.clone()).await;
+
+    let route = res.kernel_route();
+
+    let core_req = PlanRequest {
+        window: win.clone(),
+        proxy: px.clone(),
+        port,
+        headless,
+        display: String::new(),
+        mode: whorl_kernel::Mode::Core,
+        route: Some(route.clone()),
+        debug_cdp: app.debug_cdp,
+    };
+    let plan = match app.runtime().plan_launch(core_req.clone()) {
+        Ok(p) => p,
+        Err(e) => {
+            return AppError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                codes::OPEN_FAILED,
+                e.message(),
+            )
+            .into_response();
+        }
+    };
+    let compat = app.runtime().plan_launch(PlanRequest {
+        mode: whorl_kernel::Mode::Compat,
+        ..core_req.clone()
+    });
+    // 无代理对照：Proxy 与 Route 一起清掉，走的才是纯旧无代理路径。
+    let no_proxy = app.runtime().plan_launch(PlanRequest {
+        proxy: None,
+        route: None,
+        mode: whorl_kernel::Mode::Core,
+        ..core_req
+    });
+    let (compat_v, no_proxy_v) = match (compat, no_proxy) {
+        (Ok(c), Ok(n)) => (c.to_go_json(), n.to_go_json()),
+        (Err(e), _) | (_, Err(e)) => {
+            return AppError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                codes::OPEN_FAILED,
+                e.message(),
+            )
+            .into_response();
+        }
+    };
+    let core = plan.args;
+    let explain = whorl_kernel::explain(&core);
+    let proxy_v = match &px {
+        Some(p) => json!(p),
+        None => Value::Null,
+    };
+    ok(&json!({
+        "windowId": id,
+        "core": core,
+        "compat": compat_v,
+        "coreNoProxy": no_proxy_v,
+        "explain": explain,
+        "env": plan.env,
+        "proxy": proxy_v,
+        "network": Value::Object(net_view(&res, net_err.as_deref())),
+    }))
+}
+
+// ---- GET /windows/{id}/verify ----
+
+/// verify 的总预算（Go `context.WithTimeout(r.Context(), 90*time.Second)`）。
+const VERIFY_BUDGET: Duration = Duration::from_secs(90);
+
+/// Go `handleVerify`：读回运行中实例的指纹；没在跑就临时起一个，读完关掉（不留进程）。
+pub async fn verify_window(State(app): State<SharedApp>, req: Request) -> Response {
+    let id = path_segment(req.uri().path(), 1);
+    let Some(win) = app.store.get_window(&id) else {
+        return AppError::not_found(format!("窗口不存在: {id}")).into_response();
+    };
+    // 同一环境的 verify 按 windowId 串行化：拿不到锁 → 409 + Retry-After: 1，不排队。
+    let Some(_guard) = app.verify_locks().try_lock(&id) else {
+        let mut r = AppError::new(
+            StatusCode::CONFLICT,
+            codes::VERIFY_IN_PROGRESS,
+            "这个环境的 verify 正在进行，请等前一个返回后再试（并发 verify 会争抢同一台临时内核）",
+        )
+        .into_response();
+        r.headers_mut()
+            .insert(header::RETRY_AFTER, header::HeaderValue::from_static("1"));
+        return r;
+    };
+    verify_with_budget(&app, &id, &win, VERIFY_BUDGET).await
+}
+
+/// 预算罩住**整个** verify（Go `context.WithTimeout(r.Context(), 90*time.Second)`）：
+/// adopt / open、verify_session、收尾全部在内。原来只把 90s 罩在 verify_session 上，
+/// `Manager::open` 之后的 connect_port / probe / inject / self-check / warm-up 串起来
+/// 没有总上限 —— 一旦挂住，`_guard` 持有的 verify 锁就永远不释放，该窗口后续所有
+/// verify 一直回 409 verify_in_progress，直到进程重启。
+///
+/// 超时分支要收两类临时内核，两类都不收就会留下占死 profile 的孤儿：
+/// 1. 所有权**已经返回**的（`ephemeral_slot`）；
+/// 2. 起核**进行中**就被超时打断、所有权没返回的（`WindowRuntime::pending_ownership`）。
+async fn verify_with_budget(app: &SharedApp, id: &str, win: &Window, budget: Duration) -> Response {
+    let ephemeral_slot: std::sync::Mutex<Option<RuntimeOwnership>> = std::sync::Mutex::new(None);
+    let fut = verify_inner(app, id, win, &ephemeral_slot);
+    match tokio::time::timeout(budget, fut).await {
+        Ok(resp) => resp,
+        Err(_) => {
+            // (1) 所有权已返回的：只关自己写的记录。
+            let own = {
+                let mut g = ephemeral_slot
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                g.take()
+            };
+            if let Some(o) = own
+                && o.owned
+                && let Err(e) = app.runtime().close_owned(id, o).await
+            {
+                tracing::warn!("[whorl] verify {id}: 超时后回收临时内核返回: {e}");
+            }
+            // (2) 起核进行中就被超时打断的：所有权没返回，靠运行时的登记反查"这台是我这次起的"。
+            if let Some(o) = app.runtime().pending_ownership(id)
+                && o.owned
+                && let Err(e) = app.runtime().close_owned(id, o).await
+            {
+                tracing::warn!("[whorl] verify {id}: 超时后回收起核中断的内核返回: {e}");
+            }
+            AppError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                codes::VERIFY_FAILED,
+                "context deadline exceeded",
+            )
+            .into_response()
+        }
+    }
+}
+
+/// 记下"本轮我起的临时内核"的所有权，供外层 90s 超时分支收尾。
+fn record_ephemeral(slot: &std::sync::Mutex<Option<RuntimeOwnership>>, own: RuntimeOwnership) {
+    let mut g = slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *g = Some(own);
+}
+
+async fn verify_inner(
+    app: &SharedApp,
+    id: &str,
+    win: &Window,
+    ephemeral_slot: &std::sync::Mutex<Option<RuntimeOwnership>>,
+) -> Response {
+    let px = proxy_of_window(app, win);
+    let live = runtime::live_session(app, id).await;
+    // 运行中的生产零 CDP 会话没有调试端口：直接 409，不读回、不拨端口、不关别人的会话。
+    if let Some(s) = &live
+        && s.port == 0
+    {
+        return verify_cdp_unavailable();
+    }
+    // verify 同样是"核对实际出口"：走和真 open 同一条网络链路。
+    let (res, net_err) = runtime::ensure_network(app.store.network_state(), px.clone()).await;
+
+    let route = res.kernel_route();
+
+    let mut ephemeral: Option<RuntimeOwnership> = None;
+    let sess: SessionView = if let Some(s) = live {
+        s
+    } else if runtime::record_of(app, id).is_some() {
+        // 先认领、再新建：有记录但接管不了 → 409，不新建第二个内核去撞 SingletonLock。
+        let exit_ip = px.as_ref().map(|p| p.exit_ip.clone()).unwrap_or_default();
+        let script = whorl_inject::script_for_for(win, &whorl_fpgen::from_window(win), &exit_ip);
+        let areq = AdoptRequest {
+            window: win.clone(),
+            proxy: px.clone(),
+            headless: true,
+            start_port: app.store.settings().start_port,
+            route: Some(route.clone()),
+            script,
+            debug_cdp: app.debug_cdp,
+        };
+        match app.runtime().adopt_or_open(areq).await {
+            Ok((s, own, _warn)) => {
+                if own.owned {
+                    record_ephemeral(ephemeral_slot, own);
+                    ephemeral = Some(own);
+                }
+                s
+            }
+            Err(e) => {
+                let code = if e.is_port_owner_mismatch() {
+                    codes::PORT_OWNER_MISMATCH
+                } else {
+                    codes::ALREADY_RUNNING
+                };
+                return AppError::new(StatusCode::CONFLICT, code, e.message()).into_response();
+            }
+        }
+    } else {
+        let oreq = OpenRequest {
+            window: win.clone(),
+            proxy: px.clone(),
+            headless: true,
+            display: String::new(),
+            start_port: app.store.settings().start_port,
+            route: Some(route.clone()),
+            script: String::new(),
+            proxy_context: false,
+            debug_cdp: app.debug_cdp,
+        };
+        match app.runtime().open(oreq).await {
+            Ok(s) => {
+                let own = RuntimeOwnership {
+                    owned: true,
+                    pid: s.pid,
+                };
+                record_ephemeral(ephemeral_slot, own);
+                ephemeral = Some(own);
+                s
+            }
+            Err(e) => {
+                return AppError::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    codes::OPEN_FAILED,
+                    e.message(),
+                )
+                .into_response();
+            }
+        }
+    };
+
+    // 认领/新建出来的会话同样是零 CDP（端口 0）：只回收本轮拥有的临时内核，再 409。
+    if sess.port == 0 {
+        let ephemeral_flag = ephemeral.is_some_and(|o| o.owned);
+        if ephemeral_flag && let Err(e) = app.runtime().close(id).await {
+            tracing::warn!("[whorl] verify {id}: 关闭零 CDP 临时内核返回: {e}");
+        }
+        if ephemeral_flag {
+            let mut g = ephemeral_slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *g = None;
+        }
+        return verify_cdp_unavailable();
+    }
+
+    // 90s 上限（Go `context.WithTimeout(r.Context(), 90*time.Second)`）：只罩读回，收尾必走到。
+    let actual_res =
+        match tokio::time::timeout(Duration::from_secs(90), app.runtime().verify_session(id)).await
+        {
+            Ok(r) => r,
+            Err(_) => Err(RuntimeError::Failed(
+                "context deadline exceeded".to_string(),
+            )),
+        };
+
+    // 只有"我新建的临时内核"才收尾关闭；复用别人的会话 / 已在本进程运行的实例绝不关。
+    let ephemeral_flag = ephemeral.is_some_and(|o| o.owned);
+    if ephemeral_flag && let Err(e) = app.runtime().close(id).await {
+        tracing::warn!("[whorl] verify {id}: 关闭临时内核返回: {e}");
+    }
+    if ephemeral_flag {
+        // 正常收尾已关掉临时内核：清空槽位，外层超时分支不会再重复关一次。
+        let mut g = ephemeral_slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *g = None;
+    }
+
+    let actual = match actual_res {
+        Ok(a) => a,
+        Err(e) => {
+            let code = if e.is_port_owner_mismatch() {
+                codes::PORT_OWNER_MISMATCH
+            } else {
+                codes::VERIFY_FAILED
+            };
+            let status = if e.is_port_owner_mismatch() {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            return AppError::new(status, code, e.message()).into_response();
+        }
+    };
+
+    // Compare 内部走 fpgen.ExpectedOf(win, fp, …)：fp 只提供派生回落值。
+    let fp = whorl_fpgen::from_window(win);
+    // 出口时区取自当前代理记录（不是 open 时的快照）：verify 的意义是"现在这个环境对不对"。
+    let cur_px = proxy_of_window(app, win);
+    let proxy_tz = cur_px.as_ref().map(|p| p.timezone.as_str()).unwrap_or("");
+    let rows = whorl_launcher::compare_with_proxy(win, &fp, &actual, proxy_tz);
+    let (pass, total) = whorl_launcher::count_hard(&rows);
+    let fail = total.saturating_sub(pass);
+    let sum = whorl_launcher::summarize(&rows);
+    // 屏幕声明自洽性提醒：只提示、不进 fail、不改状态码；空数组而非 null。
+    let warnings = whorl_fpgen::screen_warnings(win, &fp);
+    let elapsed = whorl_model::now_millis().saturating_sub(sess.started_at);
+    let _ = &px;
+    ok(&json!({
+        "windowId": id,
+        "port": sess.port,
+        "pid": sess.pid,
+        "elapsed": elapsed,
+        "rows": rows,
+        "fail": fail,
+        "hardFail": fail,
+        "total": total,
+        "summary": Value::Object(sum.map()),
+        "warnings": warnings,
+        "actual": actual,
+        "ephemeral": ephemeral_flag,
+        "network": Value::Object(net_view(&res, net_err.as_deref())),
+    }))
+}
+
+fn verify_cdp_unavailable() -> Response {
+    AppError::new(
+        StatusCode::CONFLICT,
+        codes::CDP_UNAVAILABLE,
+        format!(
+            "{}HTTP verify 需要 CDP 读回指纹，需以调试模式（--debug-cdp）重新启动后再试，或改用 CLI `whorl verify`（自动以调试 CDP 起临时内核）",
+            runtime::CDP_UNAVAILABLE_PREFIX
+        ),
+    )
+    .into_response()
+}
+
+/// 让 `App` 在本模块内可见（仅类型引用；避免未使用导入告警）。
+#[allow(dead_code)]
+fn _app_marker(_: &App) {}
+
+/// 让 `Proxy` 类型链接到文档（`PlanRequest::proxy`）。
+#[allow(dead_code)]
+fn _proxy_marker(_: Option<&Proxy>) {}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use whorl_store::Store;
+
+    use super::*;
+    use crate::app::Config;
+    use crate::runtime::{AdoptOk, BoxFuture, NoopRuntime, PlanView, WindowRuntime};
+
+    const WINDOW_ID: &str = "w-verify";
+
+    fn session_view(id: &str, pid: u32) -> SessionView {
+        SessionView {
+            window_id: id.to_string(),
+            pid,
+            port: 9399,
+            version: "Chrome/1".to_string(),
+            browser: "UA".to_string(),
+            user_data_dir: String::new(),
+            log_path: String::new(),
+            args: Vec::new(),
+            started_at: whorl_model::now_millis(),
+            headless: true,
+            injection_mode: "extension".to_string(),
+        }
+    }
+
+    fn app_with(rt: Arc<dyn WindowRuntime>) -> (tempfile::TempDir, SharedApp) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Store::open(dir.path()).expect("store open");
+        let key = store.ensure_api_key().expect("api key");
+        let mut cfg = Config::new(store, key);
+        cfg.kernel_path = "/x/chrome".to_string();
+        cfg.runtime = Some(rt);
+        (dir, Arc::new(App::new(cfg)))
+    }
+
+    fn window_of(app: &App, id: &str) -> Window {
+        let w = Window {
+            id: id.to_string(),
+            name: "verify".to_string(),
+            ..Window::default()
+        };
+        app.store.add_window(w).expect("add_window")
+    }
+
+    /// 替身 A：内核**已经起了**、但所有权还没返回（等价于 90s 正好打在 `Manager::open` 里）。
+    /// 起核登记在 `pending_ownership` 里，等超时分支来收。
+    #[derive(Default)]
+    struct StartCutOff {
+        pending: Mutex<Option<RuntimeOwnership>>,
+        closed: Mutex<Vec<(String, u32)>>,
+        starts: AtomicUsize,
+    }
+
+    impl StartCutOff {
+        fn note_start(&self) {
+            self.starts.fetch_add(1, Ordering::SeqCst);
+            let mut g = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+            *g = Some(RuntimeOwnership {
+                owned: true,
+                pid: 4242,
+            });
+        }
+    }
+
+    impl WindowRuntime for StartCutOff {
+        fn name(&self) -> &'static str {
+            "start-cut-off"
+        }
+        fn session(&self, _window_id: &str) -> Option<SessionView> {
+            None
+        }
+        fn list(&self) -> Vec<SessionView> {
+            Vec::new()
+        }
+        fn open<'a>(
+            &'a self,
+            _req: OpenRequest,
+        ) -> BoxFuture<'a, Result<SessionView, RuntimeError>> {
+            self.note_start();
+            Box::pin(std::future::pending::<Result<SessionView, RuntimeError>>())
+        }
+        fn adopt_or_open<'a>(
+            &'a self,
+            _req: AdoptRequest,
+        ) -> BoxFuture<'a, Result<AdoptOk, RuntimeError>> {
+            self.note_start();
+            Box::pin(std::future::pending::<Result<AdoptOk, RuntimeError>>())
+        }
+        fn close<'a>(&'a self, window_id: &'a str) -> BoxFuture<'a, Result<(), RuntimeError>> {
+            Box::pin(async move { Err(RuntimeError::WindowNotRunning(window_id.to_string())) })
+        }
+        fn close_owned<'a>(
+            &'a self,
+            window_id: &'a str,
+            own: RuntimeOwnership,
+        ) -> BoxFuture<'a, Result<(), RuntimeError>> {
+            let mut g = self.closed.lock().unwrap_or_else(PoisonError::into_inner);
+            g.push((window_id.to_string(), own.pid));
+            Box::pin(async { Ok(()) })
+        }
+        fn verify_session<'a>(
+            &'a self,
+            _window_id: &'a str,
+        ) -> BoxFuture<'a, Result<whorl_launcher::Actual, RuntimeError>> {
+            Box::pin(std::future::pending::<
+                Result<whorl_launcher::Actual, RuntimeError>,
+            >())
+        }
+        fn plan_launch(&self, _req: PlanRequest) -> Result<PlanView, RuntimeError> {
+            Err(RuntimeError::Failed("测试替身不规划".to_string()))
+        }
+        fn pending_ownership(&self, window_id: &str) -> Option<RuntimeOwnership> {
+            if window_id != WINDOW_ID {
+                return None;
+            }
+            let mut g = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+            g.take()
+        }
+    }
+
+    /// 替身 B：起核**已完成**、所有权已返回，但读回（`verify_session`）挂住。
+    #[derive(Default)]
+    struct OwnedThenHang {
+        closed: Mutex<Vec<(String, u32)>>,
+    }
+
+    impl WindowRuntime for OwnedThenHang {
+        fn name(&self) -> &'static str {
+            "owned-then-hang"
+        }
+        fn session(&self, _window_id: &str) -> Option<SessionView> {
+            None
+        }
+        fn list(&self) -> Vec<SessionView> {
+            Vec::new()
+        }
+        fn open<'a>(
+            &'a self,
+            req: OpenRequest,
+        ) -> BoxFuture<'a, Result<SessionView, RuntimeError>> {
+            Box::pin(async move { Ok(session_view(&req.window.id, 5150)) })
+        }
+        fn adopt_or_open<'a>(
+            &'a self,
+            req: AdoptRequest,
+        ) -> BoxFuture<'a, Result<AdoptOk, RuntimeError>> {
+            Box::pin(async move {
+                let s = session_view(&req.window.id, 5150);
+                Ok((
+                    s,
+                    RuntimeOwnership {
+                        owned: true,
+                        pid: 5150,
+                    },
+                    None,
+                ))
+            })
+        }
+        fn close<'a>(&'a self, window_id: &'a str) -> BoxFuture<'a, Result<(), RuntimeError>> {
+            Box::pin(async move { Err(RuntimeError::WindowNotRunning(window_id.to_string())) })
+        }
+        fn close_owned<'a>(
+            &'a self,
+            window_id: &'a str,
+            own: RuntimeOwnership,
+        ) -> BoxFuture<'a, Result<(), RuntimeError>> {
+            let mut g = self.closed.lock().unwrap_or_else(PoisonError::into_inner);
+            g.push((window_id.to_string(), own.pid));
+            Box::pin(async { Ok(()) })
+        }
+        fn verify_session<'a>(
+            &'a self,
+            _window_id: &'a str,
+        ) -> BoxFuture<'a, Result<whorl_launcher::Actual, RuntimeError>> {
+            Box::pin(std::future::pending::<
+                Result<whorl_launcher::Actual, RuntimeError>,
+            >())
+        }
+        fn plan_launch(&self, _req: PlanRequest) -> Result<PlanView, RuntimeError> {
+            Err(RuntimeError::Failed("测试替身不规划".to_string()))
+        }
+    }
+
+    async fn body_json(resp: Response) -> Value {
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        serde_json::from_slice(&bytes).expect("json")
+    }
+
+    /// verify 超时打在起核**进行中**：所有权没返回，但登记查得到 →
+    /// 超时分支必须把这一台 `close_owned` 掉，不留孤儿。
+    #[tokio::test]
+    async fn verify_timeout_reclaims_kernel_whose_start_was_cut_off() {
+        let rt = Arc::new(StartCutOff::default());
+        let (_dir, app) = app_with(rt.clone());
+        let win = window_of(&app, WINDOW_ID);
+
+        let resp = verify_with_budget(&app, WINDOW_ID, &win, Duration::from_millis(200)).await;
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let v = body_json(resp).await;
+        assert_eq!(v["error"]["code"], codes::VERIFY_FAILED);
+        assert_eq!(v["error"]["message"], "context deadline exceeded");
+
+        assert_eq!(rt.starts.load(Ordering::SeqCst), 1, "起核确实被调用过");
+        let closed = rt.closed.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(
+            *closed,
+            vec![(WINDOW_ID.to_string(), 4242)],
+            "起核中断的那台必须被 close_owned 收掉"
+        );
+        assert!(
+            rt.pending
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_none(),
+            "登记取走即摘表：不会重复回收"
+        );
+    }
+
+    /// verify 超时打在读回阶段：所有权已返回 → 槽位那条路径照旧收掉临时内核。
+    #[tokio::test]
+    async fn verify_timeout_reclaims_kernel_whose_ownership_was_returned() {
+        let rt = Arc::new(OwnedThenHang::default());
+        let (_dir, app) = app_with(rt.clone());
+        let win = window_of(&app, WINDOW_ID);
+
+        let resp = verify_with_budget(&app, WINDOW_ID, &win, Duration::from_millis(200)).await;
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let v = body_json(resp).await;
+        assert_eq!(v["error"]["code"], codes::VERIFY_FAILED);
+
+        let closed = rt.closed.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(
+            *closed,
+            vec![(WINDOW_ID.to_string(), 5150)],
+            "所有权已返回的那台由槽位路径收掉，且只收一次"
+        );
+    }
+
+    /// 没接运行时就没有可回收的登记（超时分支的第二条路径是空转）。
+    #[test]
+    fn noop_runtime_reports_no_pending_ownership() {
+        assert!(NoopRuntime.pending_ownership(WINDOW_ID).is_none());
+    }
+
+    #[test]
+    fn headful_css_warning_is_explicit_for_leak_and_unknown() {
+        assert_eq!(
+            headful_css_warning(true, true),
+            Some("有头模式屏幕几何与伪装值不一致：CSS @media 可读出真实分辨率")
+        );
+        assert_eq!(
+            headful_css_warning(false, false),
+            Some("有头模式 display 几何未知，无法确认 CSS @media 是否泄漏真实分辨率")
+        );
+        assert_eq!(headful_css_warning(false, true), None);
+    }
+}

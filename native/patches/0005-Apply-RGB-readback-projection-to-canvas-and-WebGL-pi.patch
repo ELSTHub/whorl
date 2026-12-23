@@ -1,0 +1,185 @@
+From c7f9c151d40e0f09bdf4b0076672421c42e3aa47 Mon Sep 17 00:00:00 2001
+From: whorl <whorl@localhost>
+Date: Tue, 22 Dec 2026 16:01:35 +0800
+Subject: [PATCH] Apply RGB readback projection to canvas and WebGL pixels
+
+Hook Canvas2D getImageDataInternal after the copy into ImageData, the
+ImageDataBuffer::ToDataURL encoder used by HTMLCanvasElement::toDataURL,
+the CanvasAsyncBlobCreator constructor that feeds both toBlob and
+OffscreenCanvas::convertToBlob, and WebGL's shared ReadPixelsHelper.
+All hooks use the existing --whorl-patch-enable=pixel plus
+--whorl-patch-pixel policy-1 seed; canvas snapshots and backing stores
+are left untouched. Canvas bitmap encoding uses a private raster copy with
+projection at origin (0, 0). WebGL projects only canonical RGBA/UNSIGNED_BYTE
+readbacks with default PACK_ROW_LENGTH, PACK_SKIP_PIXELS and PACK_SKIP_ROWS.
+
+Upstream: chromium 150.0.7871.186 (0fcdce5f4fdec8d442d7df760cb541f1ca6e446d).
+---
+ .../html/canvas/canvas_async_blob_creator.cc  | 17 ++++++++++
+ .../canvas2d/base_rendering_context_2d.cc     |  8 +++++
+ .../webgl/webgl_rendering_context_base.cc     | 34 +++++++++++++++++++
+ .../platform/graphics/image_data_buffer.cc    | 15 +++++++-
+ 4 files changed, 73 insertions(+), 1 deletion(-)
+
+diff --git a/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc b/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc
+index adb616d..6b183df 100644
+--- a/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc
++++ b/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc
+@@ -25,6 +25,7 @@
+ #include "third_party/blink/renderer/platform/scheduler/public/thread.h"
+ #include "third_party/blink/renderer/platform/scheduler/public/thread_scheduler.h"
+ #include "third_party/blink/renderer/platform/scheduler/public/worker_pool.h"
++#include "third_party/blink/renderer/platform/whorl/whorl_fingerprint.h"
+ #include "third_party/blink/renderer/platform/wtf/cross_thread_copier_base.h"
+ #include "third_party/blink/renderer/platform/wtf/cross_thread_copier_skia.h"
+ #include "third_party/blink/renderer/platform/wtf/cross_thread_copier_std.h"
+@@ -198,6 +199,22 @@ CanvasAsyncBlobCreator::CanvasAsyncBlobCreator(
+     if (skia_image_->peekPixels(&src_data_)) {
+       static_bitmap_image_loaded_ = true;
+ 
++      // whorl: encode from a private projected raster copy. This one point
++      // covers HTMLCanvasElement::toBlob, toDataURL and
++      // OffscreenCanvas::convertToBlob, on main, idle and worker paths.
++      // src_data_ deliberately still describes the untouched original.
++      if (const auto* spec = whorl::GetPixelSpec()) {
++        if (sk_sp<SkImage> projected =
++                whorl::MakeProjectedPixelCopy(src_data_, *spec)) {
++          SkPixmap projected_pixmap;
++          if (projected->peekPixels(&projected_pixmap)) {
++            skia_image_ = std::move(projected);
++            src_data_.reset(projected_pixmap.info(), projected_pixmap.addr(),
++                            projected_pixmap.rowBytes());
++          }
++        }
++      }
++
+       // Ensure that the size of the to-be-encoded-image does not pass the
+       // maximum size supported by the encoders.
+       int max_dimension = ImageEncoder::MaxDimension(mime_type_);
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+index f939e8d..a9bce1a 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+@@ -95,6 +95,7 @@
+ #include "third_party/blink/renderer/platform/text/text_run.h"
+ #include "third_party/blink/renderer/platform/text/unicode_bidi.h"
+ #include "third_party/blink/renderer/platform/timer.h"
++#include "third_party/blink/renderer/platform/whorl/whorl_fingerprint.h"
+ #include "third_party/blink/renderer/platform/wtf/casting.h"
+ #include "third_party/blink/renderer/platform/wtf/forward.h"
+ #include "third_party/blink/renderer/platform/wtf/math_extras.h"
+@@ -511,6 +512,13 @@ ImageData* BaseRenderingContext2D::getImageDataInternal(
+           snapshot->PaintImageForCurrentFrame().GetSkImageInfo().bounds();
+       DCHECK(!bounds.intersect(SkIRect::MakeXYWH(sx, sy, sw, sh)));
+     }
++    // whorl: project only the returned ImageData, after Blink has clamped the
++    // readback rectangle. The snapshot and its backing store stay untouched.
++    if (read_pixels_successful) {
++      if (const auto* spec = whorl::GetPixelSpec()) {
++        whorl::ApplyPixelProjection(image_data_pixmap, sx, sy, *spec);
++      }
++    }
+   }
+ 
+   return image_data;
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+index ceb4c3f..f3600e0 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -27,11 +27,13 @@
+ 
+ #include <inttypes.h>
+ 
++#include <limits>
+ #include <memory>
+ #include <utility>
+ 
+ #include "base/bit_cast.h"
+ #include "base/byte_size.h"
++#include "base/containers/span.h"
+ #include "base/compiler_specific.h"
+ #include "base/feature_list.h"
+ #include "base/memory/scoped_refptr.h"
+@@ -157,6 +159,7 @@
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ #include "third_party/blink/renderer/platform/heap/member.h"
+ #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
++#include "third_party/blink/renderer/platform/whorl/whorl_fingerprint.h"
+ #include "third_party/blink/renderer/platform/scheduler/public/post_cross_thread_task.h"
+ #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
+ #include "third_party/blink/renderer/platform/wtf/functional.h"
+@@ -5340,6 +5343,37 @@ void WebGLRenderingContextBase::ReadPixelsHelper(GLint x,
+       return;
+     }
+     ContextGL()->ReadPixels(x, y, width, height, format, type, data);
++
++    // whorl: project only the client destination after ANGLE has filled it.
++    // The canonical RGBA8 readback with default PACK_SKIP_*/PACK_ROW_LENGTH
++    // layout is projected; every other format, type, or packing stays stock.
++    if (const auto* spec = whorl::GetPixelSpec()) {
++      if (data && format == GL_RGBA && type == GL_UNSIGNED_BYTE && width > 0 &&
++          height > 0) {
++        const auto params = GetPackPixelStoreParams();
++        const GLint alignment = params.alignment;
++        if (params.row_length == 0 && params.skip_pixels == 0 &&
++            params.skip_rows == 0 &&
++            (alignment == 1 || alignment == 2 || alignment == 4 ||
++             alignment == 8)) {
++          const size_t w = static_cast<size_t>(width);
++          const size_t h = static_cast<size_t>(height);
++          if (w <= whorl::kMaxPixelCount / h) {
++            const size_t row_bits = w * 4;
++            const size_t a = static_cast<size_t>(alignment);
++            const size_t row_bytes = (row_bits + a - 1) & ~(a - 1);
++            if (row_bytes >= row_bits &&
++                row_bytes <= std::numeric_limits<size_t>::max() / h) {
++              const size_t required = (h - 1) * row_bytes + row_bits;
++              whorl::ApplyPixelProjection(base::span<uint8_t>(data, required),
++                                          static_cast<int>(w),
++                                          static_cast<int>(h), row_bytes, x, y,
++                                          *spec);
++            }
++          }
++        }
++      }
++    }
+   }
+ }
+ 
+diff --git a/third_party/blink/renderer/platform/graphics/image_data_buffer.cc b/third_party/blink/renderer/platform/graphics/image_data_buffer.cc
+index c76f655..5275d77 100644
+--- a/third_party/blink/renderer/platform/graphics/image_data_buffer.cc
++++ b/third_party/blink/renderer/platform/graphics/image_data_buffer.cc
+@@ -35,6 +35,7 @@
+ #include "base/compiler_specific.h"
+ #include "base/memory/ptr_util.h"
+ #include "third_party/blink/renderer/platform/image-encoders/image_encoder_utils.h"
++#include "third_party/blink/renderer/platform/whorl/whorl_fingerprint.h"
+ #include "third_party/blink/renderer/platform/wtf/text/base64.h"
+ #include "third_party/blink/renderer/platform/wtf/text/strcat.h"
+ #include "third_party/skia/include/core/SkImage.h"
+@@ -136,8 +137,20 @@ bool ImageDataBuffer::EncodeImage(const ImageEncodingMimeType mime_type,
+ String ImageDataBuffer::ToDataURL(const ImageEncodingMimeType mime_type,
+                                   const double& quality) const {
+   DCHECK(is_valid_);
++  // whorl: HTMLCanvasElement::toDataURL encodes synchronously through this
++  // method. Encode from a private projected raster copy when enabled; the
++  // ImageDataBuffer's pixmap and the canvas backing store remain untouched.
++  sk_sp<SkImage> projected_image;
++  SkPixmap projected_pixmap;
++  const SkPixmap* pixmap_to_encode = &pixmap_;
++  if (const auto* spec = whorl::GetPixelSpec()) {
++    projected_image = whorl::MakeProjectedPixelCopy(pixmap_, *spec);
++    if (projected_image && projected_image->peekPixels(&projected_pixmap)) {
++      pixmap_to_encode = &projected_pixmap;
++    }
++  }
+   Vector<unsigned char> result;
+-  if (!ImageEncoder::Encode(&result, pixmap_, mime_type, quality)) {
++  if (!ImageEncoder::Encode(&result, *pixmap_to_encode, mime_type, quality)) {
+     return "data:,";
+   }
+   return StrCat({"data:", ImageEncoderUtils::MimeTypeName(mime_type),
+-- 
+2.56.0.windows.4
+

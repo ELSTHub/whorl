@@ -1,0 +1,100 @@
+From 00e2c864023eefae7362c11c0bd3bd24bed79770 Mon Sep 17 00:00:00 2001
+From: whorl <whorl@localhost>
+Date: Tue, 22 Dec 2026 16:01:35 +0800
+Subject: [PATCH] Project Screen getters from a native command-line profile
+
+Extend the whorl fingerprint helper with --whorl-patch-screen and a strict
+policy-1 profile parser, enabled only by --whorl-patch-enable=screen.
+Override Screen::width, height, availWidth, availHeight, availLeft, availTop,
+colorDepth (and therefore pixelDepth), and isExtended for live windows.
+Geometry is returned directly without device-scale quirk scaling;
+isExtended still requires the windowManagement permissions policy.
+
+Upstream: chromium 150.0.7871.186 (0fcdce5f4fdec8d442d7df760cb541f1ca6e446d).
+---
+ third_party/blink/renderer/core/frame/screen.cc | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/third_party/blink/renderer/core/frame/screen.cc b/third_party/blink/renderer/core/frame/screen.cc
+index 69ffc2b..c65a758 100644
+--- a/third_party/blink/renderer/core/frame/screen.cc
++++ b/third_party/blink/renderer/core/frame/screen.cc
+@@ -35,6 +35,7 @@
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+ #include "third_party/blink/renderer/core/frame/settings.h"
+ #include "third_party/blink/renderer/core/page/chrome_client.h"
++#include "third_party/blink/renderer/platform/whorl/whorl_fingerprint.h"
+ #include "ui/display/screen_info.h"
+ #include "ui/display/screen_infos.h"
+ 
+@@ -81,12 +82,16 @@ bool Screen::AreWebExposedScreenPropertiesEqual(
+ int Screen::height() const {
+   if (!DomWindow())
+     return 0;
++  if (const auto* spec = whorl::GetScreenSpec())
++    return spec->height;
+   return GetRect(/*available=*/false).height();
+ }
+ 
+ int Screen::width() const {
+   if (!DomWindow())
+     return 0;
++  if (const auto* spec = whorl::GetScreenSpec())
++    return spec->width;
+   return GetRect(/*available=*/false).width();
+ }
+ 
+@@ -100,6 +105,8 @@ unsigned Screen::colorDepth() const {
+   if (!DomWindow()) {
+     return unknown_color_depth;
+   }
++  if (const auto* spec = whorl::GetScreenSpec())
++    return spec->color_depth;
+   return GetScreenInfo().depth == 0
+              ? unknown_color_depth
+              : base::saturated_cast<unsigned>(GetScreenInfo().depth);
+@@ -112,24 +119,32 @@ unsigned Screen::pixelDepth() const {
+ int Screen::availLeft() const {
+   if (!DomWindow())
+     return 0;
++  if (const auto* spec = whorl::GetScreenSpec())
++    return spec->avail_left;
+   return GetRect(/*available=*/true).x();
+ }
+ 
+ int Screen::availTop() const {
+   if (!DomWindow())
+     return 0;
++  if (const auto* spec = whorl::GetScreenSpec())
++    return spec->avail_top;
+   return GetRect(/*available=*/true).y();
+ }
+ 
+ int Screen::availHeight() const {
+   if (!DomWindow())
+     return 0;
++  if (const auto* spec = whorl::GetScreenSpec())
++    return spec->avail_height;
+   return GetRect(/*available=*/true).height();
+ }
+ 
+ int Screen::availWidth() const {
+   if (!DomWindow())
+     return 0;
++  if (const auto* spec = whorl::GetScreenSpec())
++    return spec->avail_width;
+   return GetRect(/*available=*/true).width();
+ }
+ 
+@@ -157,6 +172,8 @@ bool Screen::isExtended() const {
+     return false;
+   }
+ 
++  if (const auto* spec = whorl::GetScreenSpec())
++    return spec->is_extended;
+   return GetScreenInfo().is_extended;
+ }
+ 
+-- 
+2.56.0.windows.4
+

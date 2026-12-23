@@ -37,6 +37,8 @@ GitHub Actions 工作流（[`.github/workflows/ci.yml`](.github/workflows/ci.yml
 | PowerShell 语法检查 | PowerShell AST 解析 `start.ps1` / `stop.ps1` / `scripts/*.ps1` | Windows job 专属 |
 
 > **边界说明**：CI 不下载外部 Chromium 内核、不连接真实代理或第三方检测站；CI 全绿代表代码契约、加密存储、安全默认值与脚本语法通过，**不代表第三方检测站全绿**。
+>
+> **指纹效果分层验证（L0–L3）**：离线真内核 E2E 回归（[`scripts/verify-fingerprint-e2e.ps1`](scripts/verify-fingerprint-e2e.ps1)）、第三方 5 站基线 Diff（[`scripts/detectprobe-baseline.ps1`](scripts/detectprobe-baseline.ps1)）与生产零 CDP 人工复核（[`scripts/open-manual-check.ps1`](scripts/open-manual-check.ps1)）详见 [`docs/VERIFICATION.md`](docs/VERIFICATION.md)；独立 CI 入口见 [`.github/workflows/fingerprint-verify.yml`](.github/workflows/fingerprint-verify.yml)（PR 仅在改动核心指纹/启动器 crate 时自动跑 L1，L2 仅定时/手动触发）。
 
 ---
 

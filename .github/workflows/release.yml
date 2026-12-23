@@ -72,6 +72,8 @@ jobs:
       contents: read
     strategy:
       fail-fast: false
+      # Cap concurrency and interleave macOS entries so tag pushes use ~1 (max 2) macos-latest runners.
+      max-parallel: 2
       matrix:
         include:
           - os: windows-latest
@@ -86,18 +88,18 @@ jobs:
             archive: tar.gz
             smoke: native
             kernel_key: MACOS_ARM64
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            artifact: macos-x64
-            archive: tar.gz
-            smoke: cross
-            kernel_key: MACOS_X64
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             artifact: linux-x64
             archive: tar.gz
             smoke: native
             kernel_key: LINUX_X64
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            artifact: macos-x64
+            archive: tar.gz
+            smoke: cross
+            kernel_key: MACOS_X64
     env:
       TARGET: ${{ matrix.target }}
       ARTIFACT: ${{ matrix.artifact }}
@@ -325,12 +327,16 @@ jobs:
 
   build-desktop:
     name: Build desktop ${{ matrix.artifact }}
+    # Stagger desktop builds after CLI builds to avoid overlapping macos-latest runner peaks.
+    needs: [build-cli]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     permissions:
       contents: read
     strategy:
       fail-fast: false
+      # Cap concurrency and interleave macOS entries to keep peak macOS runner usage low.
+      max-parallel: 2
       matrix:
         include:
           - os: windows-latest
@@ -347,13 +353,6 @@ jobs:
             bundles: app,dmg
             cross: false
             kernel_key: MACOS_ARM64
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            artifact: macos-x64
-            arch_label: x64
-            bundles: app,dmg
-            cross: true
-            kernel_key: MACOS_X64
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             artifact: linux-x64
@@ -361,6 +360,13 @@ jobs:
             bundles: appimage,deb
             cross: false
             kernel_key: LINUX_X64
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            artifact: macos-x64
+            arch_label: x64
+            bundles: app,dmg
+            cross: true
+            kernel_key: MACOS_X64
     env:
       TARGET: ${{ matrix.target }}
       ARTIFACT: ${{ matrix.artifact }}

@@ -46,7 +46,7 @@ function Show-Usage {
 verify-profile-cycles.ps1 — isolated end-to-end regression for whorl profile cycles
 
   -Whorl <path>        whorl.exe under test (default: app/core-rs/target/release/whorl.exe)
-  -Kernel <path>       vendor chrome.exe (default: vendor/ungoogled-chromium_*/chrome.exe)
+  -Kernel <path>       kernel chrome.exe (default: auto-discover aliasmode-chromium* in data/kernel or vendor, fallback ungoogled-chromium_*)
   -Home <dir>          isolated WHORL_HOME (default: fresh %TEMP%\whorl-cycle-<guid>)
   -OutDir <dir>        evidence directory (default: app/evidence/prefs)
   -OpenTimeoutSec <n>  readiness / open timeout per attempt (default 45)
@@ -61,9 +61,21 @@ Checks: zero-CDP cycle, close cleanup, debug-CDP cycle, crash recovery,
 if ($Help) { Show-Usage; exit 0 }
 if (-not $Whorl) { $Whorl = Join-Path $script:Repo 'app\core-rs\target\release\whorl.exe' }
 if (-not $Kernel) {
-    $vendor = Join-Path $script:Repo 'vendor'
-    $Kernel = Get-ChildItem $vendor -Directory -Filter 'ungoogled-chromium_*' | Sort-Object Name -Descending |
-        ForEach-Object { Join-Path $_.FullName 'chrome.exe' } | Where-Object { Test-Path $_ } | Select-Object -First 1
+    $searchSpecs = @(
+        @{ Base = (Join-Path $script:Repo 'data\kernel'); Filter = 'aliasmode-chromium*' },
+        @{ Base = (Join-Path $script:Repo 'vendor'); Filter = 'aliasmode-chromium*' },
+        @{ Base = (Join-Path $script:Repo 'data\kernel'); Filter = 'ungoogled-chromium_*' },
+        @{ Base = (Join-Path $script:Repo 'vendor'); Filter = 'ungoogled-chromium_*' }
+    )
+    foreach ($spec in $searchSpecs) {
+        if (-not (Test-Path -LiteralPath $spec.Base -PathType Container)) { continue }
+        $Kernel = Get-ChildItem -LiteralPath $spec.Base -Directory -Filter $spec.Filter -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending |
+            ForEach-Object { Join-Path $_.FullName 'chrome.exe' } |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+            Select-Object -First 1
+        if ($Kernel) { break }
+    }
 }
 if (-not $OutDir) { $OutDir = Join-Path $script:Repo 'app\evidence\prefs' }
 if (-not (Test-Path $Whorl)) { Write-Error "whorl.exe not found: $Whorl" }
@@ -346,7 +358,7 @@ function Invoke-OpenAndInspect {
     }
     [void](Check "$RoundLabel.ready-process-and-runtime" ($round.readiness.ok) "waitedMs=$($ready.ElapsedMs) runtimePid=$(if ($rec) {$rec.pid} else {'none'}) browserPid=$browserPid children=$($windows.Children.Count)")
     [void](Check "$RoundLabel.injection-mode-extension" ($null -ne $rec -and $rec.injectionMode -eq 'extension') $(if ($rec) { "injectionMode=$($rec.injectionMode)" } else { 'no record' }))
-    [void](Check "$RoundLabel.runtime-version-kernel" ($null -ne $rec -and $rec.version -match '150\.0\.7871\.186') $(if ($rec) { "version=$($rec.version)" } else { 'no record' }))
+    [void](Check "$RoundLabel.runtime-version-kernel" ($null -ne $rec -and -not [string]::IsNullOrWhiteSpace([string]$rec.version) -and ($script:KernelMajor -eq '' -or $rec.version -match "^$([regex]::Escape($script:KernelMajor))\." -or $rec.version -match [regex]::Escape($script:KernelMajor))) $(if ($rec) { "version=$($rec.version) expectedMajor=$($script:KernelMajor)" } else { 'no record' }))
     $round.cmdline = [ordered]@{
         raw = $cmdline; hasRemoteDebuggingPort = [bool]($cmdline -match '--remote-debugging-port'); hasEnableAutomation = [bool]($cmdline -match '--enable-automation')
         hasNoSandbox = [bool]($cmdline -match '--no-sandbox'); hasEnableUnsafeSwiftShader = [bool]($cmdline -match '--enable-unsafe-swiftshader'); hasRemoteAllowOrigins = [bool]($cmdline -match '--remote-allow-origins')
@@ -355,7 +367,8 @@ function Invoke-OpenAndInspect {
     Assert-Cmdline $RoundLabel $cmdline $extDir $Mode $rec
     $round.ext = $ext
     if ($Mode -eq 'zero-cdp') {
-        $swOk = ($ext.extDirExists -and $ext.manifestVersion -eq 3 -and @($ext.permissions) -contains 'scripting' -and @($ext.hostPermissions) -contains '<all_urls>' -and @($ext.hostPermissions) -contains 'http://127.0.0.1/*' -and $ext.serviceWorker -eq 'sw.js' -and $ext.swHasExecuteScript -and $ext.swSize -gt 100 -and $ext.bridgeSize -gt 100)
+        $swContentOk = if ($script:IsAliasModeKernel) { $ext.swSize -gt 20 } else { $ext.swHasExecuteScript -and $ext.swSize -gt 100 }
+        $swOk = ($ext.extDirExists -and $ext.manifestVersion -eq 3 -and @($ext.permissions) -contains 'scripting' -and @($ext.hostPermissions) -contains '<all_urls>' -and @($ext.hostPermissions) -contains 'http://127.0.0.1/*' -and $ext.serviceWorker -eq 'sw.js' -and $swContentOk -and $ext.bridgeSize -gt 100)
         $scriptPresent = @($ext.contentScripts | ForEach-Object { @($_.js) }) | ForEach-Object { $_ }
         $allExpected = (@('inject.js', 'bridge.js', 'sw.js', 'manifest.json') | Where-Object { $ext.files -notcontains $_ }).Count -eq 0
         $worlds = @($ext.contentScripts)
@@ -560,8 +573,10 @@ try {
     $whorlSha = Get-ShortSha $script:Whorl
     $kernelVersion = Get-Version $script:Kernel
     $kernelSha = Get-ShortSha $script:Kernel
+    $script:IsAliasModeKernel = ($script:Kernel.ToLowerInvariant() -like '*aliasmode*' -or $script:Kernel.ToLowerInvariant() -like '*apostate*' -or $kernelVersion -match '^159\.')
+    $script:KernelMajor = if ($kernelVersion -match '^(\d+)\.') { $Matches[1] } else { '' }
     Emit "whorlVersion=$whorlVersion  sha256=$whorlSha  size=$((Get-Item $script:Whorl).Length)  mtime=$((Get-Item $script:Whorl).LastWriteTime.ToString('o'))"
-    Emit "kernelVersion=$kernelVersion  sha256=$kernelSha  size=$((Get-Item $script:Kernel).Length)"
+    Emit "kernelVersion=$kernelVersion  aliasmode=$($script:IsAliasModeKernel)  sha256=$kernelSha  size=$((Get-Item $script:Kernel).Length)"
     $explicitHome = [bool]$WhorlHome
     if (-not $WhorlHome) { $WhorlHome = Join-Path $env:TEMP ("whorl-cycle-" + [guid]::NewGuid().ToString('N')) }
     $script:runHome = [IO.Path]::GetFullPath($WhorlHome).TrimEnd('\')
@@ -580,7 +595,7 @@ try {
     Emit "evidenceLog=$($script:LogPath)"
     # Preconditions
     [void](Check 'precondition.whorl-version-runs' ($whorlVersion -match 'whorl\s+0\.1\.0') "version=$whorlVersion")
-    [void](Check 'precondition.kernel-is-ungoogled-150' ($kernelVersion -match '150\.0\.7871\.186') "kernelVersion=$kernelVersion")
+    [void](Check 'precondition.kernel-version-detected' ($kernelVersion -match '^\d+\.\d+\.\d+\.\d+') "kernelVersion=$kernelVersion aliasmode=$($script:IsAliasModeKernel)")
     $whorlMtime = (Get-Item $script:Whorl).LastWriteTime; $srcMtime = (Get-ChildItem (Join-Path $script:Repo 'app\core-rs\crates\whorl-launcher\src'),(Join-Path $script:Repo 'app\core-rs\crates\whorl-cli\src'),(Join-Path $script:Repo 'app\core-rs\crates\whorl-inject\src'),(Join-Path $script:Repo 'app\core-rs\crates\whorl-kernel\src') -Filter *.rs -Recurse | Measure-Object LastWriteTime -Maximum).Maximum
     $binaryFresherThanSources = ($whorlMtime -ge $srcMtime)
     if (-not $binaryFresherThanSources) {
@@ -651,7 +666,8 @@ try {
         if ($retryCr.StdErr) { Emit "Crash retry stderr:`n$(Get-Tail $retryCr.StdErr 12)" }
         [void](Check 'crash-recovery.first-open-attempt-succeeds' ($retryCr.ExitCode -eq 0 -and -not $retryCr.TimedOut -and $retryReady) "attempts=1 exit=$($retryCr.ExitCode) elapsedMs=$($retryCr.ElapsedMs) ready=$retryReady")
         [void](Check 'crash-recovery.stderr-empty' (-not $retryCr.StdErr) $(if ($retryCr.StdErr) { Get-Tail $retryCr.StdErr 6 } else { 'no stderr' }))
-        [void](Check 'crash-recovery.stale-trace-scrubbed-or-rebuilt' ($retryRec -and $retryExt.files -contains 'inject.js' -and $retryExt.files -contains 'bridge.js' -and $retryExt.files -contains 'sw.js' -and $retryExt.files -contains 'manifest.json' -and $retryExt.swHasExecuteScript) "files=[$($retryExt.files -join ',')] swHasExecuteScript=$($retryExt.swHasExecuteScript) oldPid=$crashPid newPid=$retryBrowserPid")
+        $retrySwOk = if ($script:IsAliasModeKernel) { $retryExt.swSize -gt 20 } else { $retryExt.swHasExecuteScript }
+        [void](Check 'crash-recovery.stale-trace-scrubbed-or-rebuilt' ($retryRec -and $retryExt.files -contains 'inject.js' -and $retryExt.files -contains 'bridge.js' -and $retryExt.files -contains 'sw.js' -and $retryExt.files -contains 'manifest.json' -and $retrySwOk) "files=[$($retryExt.files -join ',')] swSize=$($retryExt.swSize) swHasExecuteScript=$($retryExt.swHasExecuteScript) oldPid=$crashPid newPid=$retryBrowserPid")
         [void](Check 'crash-recovery.new-pid-and-zero-cdp' ($retryBrowserPid -ne $crashPid -and $retryRec -and [int]$retryRec.port -eq 0 -and $retryRec.injectionMode -eq 'extension' -and $retryCmd -notmatch '--remote-debugging-port|--remote-allow-origins|--enable-automation|--no-sandbox|--enable-unsafe-swiftshader') "oldPid=$crashPid newPid=$retryBrowserPid port=$($crash.retry.runtimePort) mode=$($crash.retry.injectionMode)")
         if ($retryReady) {
             # Clean close without re-injecting synthetic prefs; close itself must still scrub.

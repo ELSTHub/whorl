@@ -2,6 +2,8 @@ name: CI
 
 on:
   push:
+    # Release tags are built by release.yml; skip CI to avoid competing for macos-latest runners.
+    tags-ignore: ['v*.*.*']
   pull_request:
   workflow_dispatch:
 
@@ -169,7 +171,8 @@ jobs:
 
   macos:
     name: macOS / Rust Cross-Platform + Hygiene Gates
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/')
+    # Run macOS CI only on manual dispatch and PRs to reduce peak macOS runner demand on tag pushes.
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request'
     runs-on: macos-latest
     continue-on-error: true
     timeout-minutes: 45

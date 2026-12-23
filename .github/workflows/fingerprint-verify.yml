@@ -1,0 +1,241 @@
+# Fingerprint Verification Workflow (L1 offline kernel E2E + L2 third-party sites baseline)
+#
+# Deliberately separated from `.github/workflows/ci.yml` so routine pushes stay fast and
+# deterministic without downloading the ~205 MB Chromium kernel or touching external sites.
+#
+# Jobs:
+#   l1-kernel-e2e     Offline real-kernel fingerprint E2E (runs on PRs touching core
+#                     fingerprint/launcher/kernel crates or verification scripts, plus manual dispatch).
+#   l2-sites-baseline External 5-site detectprobe baseline (weekly schedule or manual dispatch ONLY;
+#                     never blocks routine PRs/pushes).
+
+name: Fingerprint Verify
+
+on:
+  pull_request:
+    paths:
+      - 'app/core-rs/crates/whorl-launcher/**'
+      - 'app/core-rs/crates/whorl-fpgen/**'
+      - 'app/core-rs/crates/whorl-kernel/**'
+      - 'app/core-rs/crates/whorl-inject/**'
+      - 'app/core-rs/crates/whorl-consistency/**'
+      - 'app/core-rs/crates/whorl-detectprobe/**'
+      - 'app/core-rs/crates/whorl-proxybridge/**'
+      - 'scripts/verify-fingerprint-e2e*'
+      - 'scripts/verify-profile-cycles.ps1'
+      - '.github/workflows/fingerprint-verify.yml'
+  schedule:
+    - cron: '0 3 * * 1' # Weekly Monday 03:00 UTC
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Verification tier to run'
+        required: true
+        default: 'l1'
+        type: choice
+        options:
+          - l1
+          - l2
+          - all
+      sites:
+        description: 'Optional comma-separated site ids for L2 (empty = all 5 built-in sites)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fp-verify-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  WHORL_KERNEL_VERSION: '159.0.8154.34'
+  WHORL_KERNEL_DIRNAME: 'aliasmode-chromium-159.0.8154.34-windows-x64'
+
+jobs:
+  l1-kernel-e2e:
+    name: L1 / Offline Real-Kernel Fingerprint E2E (Windows)
+    if: >-
+      github.event_name == 'pull_request' ||
+      (github.event_name == 'workflow_dispatch' &&
+        (inputs.mode == 'l1' || inputs.mode == 'all'))
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust stable
+        shell: pwsh
+        working-directory: app/core-rs
+        run: |
+          $ErrorActionPreference = 'Stop'
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Cache cargo registry and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            app/core-rs -> target
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Build whorl and whorl-detectprobe (release)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --manifest-path app/core-rs/Cargo.toml --release --locked -p whorl-cli -p whorl-detectprobe
+
+      - name: Cache aliasmode-chromium kernel
+        id: kernel-cache
+        uses: actions/cache@v4
+        with:
+          path: vendor/aliasmode-chromium-159.0.8154.34-windows-x64
+          key: whorl-kernel-win-x64-${{ env.WHORL_KERNEL_VERSION }}
+
+      - name: Install aliasmode-chromium kernel on cache miss
+        if: steps.kernel-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tmpHome = Join-Path $env:RUNNER_TEMP ('whorl-kernel-dl-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Force -Path $tmpHome | Out-Null
+          try {
+            $env:WHORL_HOME = $tmpHome
+            & .\app\core-rs\target\release\whorl.exe kernel install $env:WHORL_KERNEL_VERSION
+            if ($LASTEXITCODE -ne 0) { throw "whorl kernel install failed with exit $LASTEXITCODE" }
+            $src = Join-Path (Join-Path $tmpHome 'kernel') $env:WHORL_KERNEL_DIRNAME
+            if (-not (Test-Path -LiteralPath (Join-Path $src 'chrome.exe'))) {
+              $found = Get-ChildItem -Path (Join-Path $tmpHome 'kernel') -Recurse -Filter 'chrome.exe' | Select-Object -First 1
+              if (-not $found) { throw "Installed chrome.exe not found under $tmpHome\kernel" }
+              $src = $found.DirectoryName
+            }
+            $dst = Join-Path 'vendor' $env:WHORL_KERNEL_DIRNAME
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dst) | Out-Null
+            if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Recurse -Force }
+            Copy-Item -LiteralPath $src -Destination $dst -Recurse -Force
+          } finally {
+            Remove-Item Env:WHORL_HOME -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $tmpHome -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Run L1 offline fingerprint E2E suite
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $kernelExe = Join-Path (Join-Path 'vendor' $env:WHORL_KERNEL_DIRNAME) 'chrome.exe'
+          pwsh -NoProfile -File .\scripts\verify-fingerprint-e2e.ps1 -Kernel $kernelExe -Mode full
+
+      - name: Upload L1 evidence artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: l1-fingerprint-e2e-evidence
+          path: app/evidence/fingerprint-e2e
+          if-no-files-found: warn
+          retention-days: 14
+
+  l2-sites-baseline:
+    name: L2 / External 5-Site Detectprobe Baseline (Windows)
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' &&
+        (inputs.mode == 'l2' || inputs.mode == 'all'))
+    runs-on: windows-latest
+    timeout-minutes: 45
+    continue-on-error: ${{ github.event_name == 'schedule' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust stable
+        shell: pwsh
+        working-directory: app/core-rs
+        run: |
+          $ErrorActionPreference = 'Stop'
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+
+      - name: Cache cargo registry and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            app/core-rs -> target
+
+      - name: Build whorl and whorl-detectprobe (release)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --manifest-path app/core-rs/Cargo.toml --release --locked -p whorl-cli -p whorl-detectprobe
+
+      - name: Cache aliasmode-chromium kernel
+        id: kernel-cache
+        uses: actions/cache@v4
+        with:
+          path: vendor/aliasmode-chromium-159.0.8154.34-windows-x64
+          key: whorl-kernel-win-x64-${{ env.WHORL_KERNEL_VERSION }}
+
+      - name: Install aliasmode-chromium kernel on cache miss
+        if: steps.kernel-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tmpHome = Join-Path $env:RUNNER_TEMP ('whorl-kernel-dl-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Force -Path $tmpHome | Out-Null
+          try {
+            $env:WHORL_HOME = $tmpHome
+            & .\app\core-rs\target\release\whorl.exe kernel install $env:WHORL_KERNEL_VERSION
+            if ($LASTEXITCODE -ne 0) { throw "whorl kernel install failed with exit $LASTEXITCODE" }
+            $src = Join-Path (Join-Path $tmpHome 'kernel') $env:WHORL_KERNEL_DIRNAME
+            if (-not (Test-Path -LiteralPath (Join-Path $src 'chrome.exe'))) {
+              $found = Get-ChildItem -Path (Join-Path $tmpHome 'kernel') -Recurse -Filter 'chrome.exe' | Select-Object -First 1
+              if (-not $found) { throw "Installed chrome.exe not found under $tmpHome\kernel" }
+              $src = $found.DirectoryName
+            }
+            $dst = Join-Path 'vendor' $env:WHORL_KERNEL_DIRNAME
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dst) | Out-Null
+            if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Recurse -Force }
+            Copy-Item -LiteralPath $src -Destination $dst -Recurse -Force
+          } finally {
+            Remove-Item Env:WHORL_HOME -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $tmpHome -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Run L2 detectprobe sites baseline (-Auto)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $kernelExe = Join-Path (Join-Path 'vendor' $env:WHORL_KERNEL_DIRNAME) 'chrome.exe'
+          $argsList = @(
+            '-NoProfile', '-File', '.\scripts\detectprobe-baseline.ps1',
+            '-Auto',
+            '-KernelVersion', $env:WHORL_KERNEL_VERSION,
+            '-Kernel', $kernelExe
+          )
+          $sitesInput = '${{ inputs.sites }}'
+          if (-not [string]::IsNullOrWhiteSpace($sitesInput)) {
+            $argsList += @('-Sites', $sitesInput.Trim())
+          }
+          & pwsh @argsList
+
+      - name: Upload L2 baseline artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: l2-detectprobe-sites-baseline
+          path: app/evidence/detectprobe
+          if-no-files-found: warn
+          retention-days: 30

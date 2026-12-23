@@ -1,0 +1,259 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '发布版本 tag（如 v0.1.0；留空则使用当前 ref）'
+        required: false
+        default: ''
+        type: string
+      dry_run:
+        description: '仅构建并上传 workflow artifact，不创建 GitHub Release'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build ${{ matrix.artifact }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact: windows-x64
+            archive: zip
+            smoke: native
+          - os: macos-14
+            target: aarch64-apple-darwin
+            artifact: macos-arm64
+            archive: tar.gz
+            smoke: native
+          - os: macos-14
+            target: x86_64-apple-darwin
+            artifact: macos-x64
+            archive: tar.gz
+            smoke: cross
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            artifact: linux-x64
+            archive: tar.gz
+            smoke: native
+    env:
+      TARGET: ${{ matrix.target }}
+      ARTIFACT: ${{ matrix.artifact }}
+      ARCHIVE: ${{ matrix.archive }}
+      SMOKE: ${{ matrix.smoke }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust stable
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Add cross target
+        if: matrix.smoke == 'cross'
+        shell: bash
+        run: rustup target add "$TARGET"
+
+      - name: Cache cargo registry and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/core-rs -> target
+          key: ${{ matrix.target }}
+
+      - name: Resolve release version
+        shell: bash
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          EVENT_NAME: ${{ github.event_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          SHA_SHORT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-}"
+          if [ -z "$tag" ]; then
+            if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "${DRY_RUN:-true}" = "true" ]; then
+              tag="0.0.0-dryrun.${SHA_SHORT:0:7}"
+            else
+              tag="$REF_NAME"
+            fi
+          fi
+          tag="${tag#v}"
+          if ! printf '%s' "$tag" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+            echo "非法版本号: $tag" >&2
+            exit 1
+          fi
+          echo "VERSION=$tag" >> "$GITHUB_ENV"
+          echo "PKG_NAME=whorl-${tag}-${ARTIFACT}" >> "$GITHUB_ENV"
+
+      - name: Build whorl CLI (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --manifest-path app/core-rs/Cargo.toml --release --locked --bin whorl --target $env:TARGET
+          if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
+
+      - name: Build whorl CLI (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --manifest-path app/core-rs/Cargo.toml --release --locked --bin whorl --target "$TARGET"
+
+      - name: Smoke test binary (native)
+        if: matrix.smoke == 'native'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            bin="app/core-rs/target/${TARGET}/release/whorl.exe"
+          else
+            bin="app/core-rs/target/${TARGET}/release/whorl"
+          fi
+          "$bin" --version
+          "$bin" --help > /dev/null
+
+      - name: Smoke test binary (cross-arch validation)
+        if: matrix.smoke == 'cross'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="app/core-rs/target/${TARGET}/release/whorl"
+          file "$bin"
+          lipo -info "$bin"
+          if "$bin" --version 2>/dev/null; then
+            echo "native execution via Rosetta succeeded"
+          else
+            file "$bin" | grep -q 'x86_64'
+            echo "cross-arch smoke validated via file(1)"
+          fi
+
+      - name: Stage package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path 'stage' $env:PKG_NAME
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item -LiteralPath "app/core-rs/target/$($env:TARGET)/release/whorl.exe" -Destination (Join-Path $stage 'whorl.exe') -Force
+          New-Item -ItemType Directory -Force -Path (Join-Path $stage 'app') | Out-Null
+          Copy-Item -LiteralPath 'app/ui' -Destination (Join-Path $stage 'app') -Recurse -Force
+          Copy-Item -LiteralPath 'LICENSE' -Destination (Join-Path $stage 'LICENSE') -Force
+          Copy-Item -LiteralPath 'README.md' -Destination (Join-Path $stage 'README.md') -Force
+          New-Item -ItemType Directory -Force -Path 'dist' | Out-Null
+          Compress-Archive -Path $stage -DestinationPath (Join-Path 'dist' "$($env:PKG_NAME).zip") -Force
+
+      - name: Stage package (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="stage/${PKG_NAME}"
+          mkdir -p "$stage/app"
+          cp "app/core-rs/target/${TARGET}/release/whorl" "$stage/whorl"
+          chmod +x "$stage/whorl"
+          cp -R app/ui "$stage/app/ui"
+          cp LICENSE "$stage/LICENSE"
+          cp README.md "$stage/README.md"
+          mkdir -p dist
+          tar -czf "dist/${PKG_NAME}.${ARCHIVE}" -C stage "$PKG_NAME"
+          ls -l "dist/${PKG_NAME}.${ARCHIVE}"
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.artifact }}
+          path: dist/whorl-*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Checksums and GitHub Release
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download all packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          ls -1
+          sha256sum -- whorl-* | LC_ALL=C sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload checksums artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-checksums
+          path: dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          tag="$INPUT_TAG"
+          if [ "$EVENT_NAME" = "push" ] || [ -z "$tag" ]; then
+            tag="$REF_NAME"
+          fi
+          case "$tag" in
+            v*) ;;
+            *) tag="v${tag}" ;;
+          esac
+          if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+            echo "非法 release tag: $tag" >&2
+            exit 1
+          fi
+          assets=(dist/whorl-* dist/SHA256SUMS.txt)
+          if gh release view "$tag" > /dev/null 2>&1; then
+            gh release upload "$tag" "${assets[@]}" --clobber
+          else
+            gh release create "$tag" "${assets[@]}" --title "Whorl ${tag}" --generate-notes --target "$GITHUB_SHA"
+          fi

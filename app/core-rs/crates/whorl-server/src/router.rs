@@ -1,4 +1,4 @@
-//! 路由表（97 条：Go 历史的 94 条 + Whorl 原生 3 条 `/sync/*` 控制面）与分发。
+//! 路由表（99 条：Go 历史的 94 条 + Whorl 原生 5 条：`/sync/*` 控制面、`/windows/{id}/position`、`/windows/stop-all`）与分发。
 //!
 //! axum 0.8 的 `matchit` 对 `{id}` 与 `{*rest}` 在同一层级混用有限制，这里用**单条兜底路由**
 //! `Router::fallback(dispatch)`，按 [`ROUTES`] 的"方法 + 路径形状"匹配后分发到处理器或
@@ -18,9 +18,9 @@ use crate::{
     routes_scripts, routes_windows_runtime, server, sync_ctrl, workspaces,
 };
 
-/// 全部 97 条路由（`METHOD`, 路径形状）。前 94 条顺序 = Go goldens `routes.txt` 排序后的顺序，
-/// 末尾 3 条是 Whorl 原生的多窗口同步控制面路由。
-pub const ROUTES: [(&str, &str); 97] = [
+/// 全部 99 条路由（`METHOD`, 路径形状）。Go 历史的 94 条留在表内，
+/// Whorl 原生新增的 5 条（`/sync/*` 控制面、`/windows/{id}/position`、`/windows/stop-all`）按字母序并入。
+pub const ROUTES: [(&str, &str); 99] = [
     ("DELETE", "/accounts/{id}"),
     ("DELETE", "/extensions/{id}"),
     ("DELETE", "/groups/{id}"),
@@ -99,9 +99,11 @@ pub const ROUTES: [(&str, &str); 97] = [
     ("POST", "/windows"),
     ("POST", "/windows/arrange"),
     ("POST", "/windows/batch-create"),
+    ("POST", "/windows/stop-all"),
     ("POST", "/windows/{id}/close"),
     ("POST", "/windows/{id}/import"),
     ("POST", "/windows/{id}/open"),
+    ("POST", "/windows/{id}/position"),
     ("POST", "/windows/{id}/regenerate"),
     ("POST", "/windows/{id}/risk-check"),
     ("POST", "/workspaces"),
@@ -120,8 +122,8 @@ pub const ROUTES: [(&str, &str); 97] = [
     ("PUT", "/workspaces/{id}/quota"),
 ];
 
-/// 本轮完整实现的 97 条路由（"METHOD /path"）。
-pub const IMPLEMENTED_ROUTES: [&str; 97] = [
+/// 本轮完整实现的 99 条路由（"METHOD /path"）。
+pub const IMPLEMENTED_ROUTES: [&str; 99] = [
     "GET /health",
     "GET /openapi.json",
     "GET /workspaces",
@@ -219,6 +221,8 @@ pub const IMPLEMENTED_ROUTES: [&str; 97] = [
     "GET /windows/{id}/risk-events",
     "POST /windows/{id}/risk-check",
     "POST /windows/{id}/regenerate",
+    "POST /windows/{id}/position",
+    "POST /windows/stop-all",
 ];
 
 /// 排序后的 "METHOD /path" 清单（供 golden 比对）。
@@ -430,6 +434,10 @@ pub async fn dispatch(State(app): State<SharedApp>, req: Request) -> Response {
         "POST /agent/execute" => routes_mail_agent::agent_execute(State(app), req).await,
         "POST /windows/{id}/open" => routes_windows_runtime::open_window(State(app), req).await,
         "POST /windows/{id}/close" => routes_windows_runtime::close_window(State(app), req).await,
+        "POST /windows/{id}/position" => {
+            routes_windows_runtime::position_window(State(app), req).await
+        }
+        "POST /windows/stop-all" => routes_windows_runtime::stop_all_windows(State(app), req).await,
         "GET /windows/{id}/args" => routes_windows_runtime::args_window(State(app), req).await,
         "GET /windows/{id}/verify" => routes_windows_runtime::verify_window(State(app), req).await,
         "GET /network" => routes_misc::get_network(State(app), req).await,

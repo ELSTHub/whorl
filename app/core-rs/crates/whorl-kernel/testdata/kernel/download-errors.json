@@ -13,7 +13,7 @@
   },
   {
     "name": "extract-args-empty",
-    "msg": "不认识的归档格式（只支持 .zip / .tar.xz）: ."
+    "msg": "不认识的归档格式（只支持 .zip / .tar.xz / .tar.gz）: ."
   },
   {
     "name": "extract-archive-is-dir",
@@ -21,7 +21,7 @@
   },
   {
     "name": "extract-unknown-suffix",
-    "msg": "不认识的归档格式（只支持 .zip / .tar.xz）: bad.rar"
+    "msg": "不认识的归档格式（只支持 .zip / .tar.xz / .tar.gz）: bad.rar"
   },
   {
     "name": "zip-traversal",

@@ -33,6 +33,7 @@
 !/docs/
 /docs/*
 !/docs/*.md
+!/docs/*.json
 
 # native kernel 补丁源包（纯文本补丁/说明/校验脚本；不含任何编译产物）
 !/native/

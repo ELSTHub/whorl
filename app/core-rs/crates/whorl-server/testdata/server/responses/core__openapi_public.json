@@ -6,7 +6,7 @@
       "version": "0.1.0"
     },
     "openapi": "3.1.0",
-    "pathCount": 70,
+    "pathCount": 72,
     "pathKeys": [
       "/accounts",
       "/accounts/batch",
@@ -61,6 +61,7 @@
       "/windows",
       "/windows/arrange",
       "/windows/batch-create",
+      "/windows/stop-all",
       "/windows/{id}",
       "/windows/{id}/accounts",
       "/windows/{id}/args",
@@ -68,6 +69,7 @@
       "/windows/{id}/export",
       "/windows/{id}/import",
       "/windows/{id}/open",
+      "/windows/{id}/position",
       "/windows/{id}/regenerate",
       "/windows/{id}/risk-check",
       "/windows/{id}/risk-events",

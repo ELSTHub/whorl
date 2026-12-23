@@ -31,9 +31,11 @@ pub struct OpenMode {
 }
 
 /// 当前构建宿主是否需要 X11 DISPLAY 才开有头窗口（Go `hostNeedsDisplay`）。
+///
+/// 只有 Linux 需要；Windows 与 macOS 走原生窗口（macOS 依赖 WindowServer，不需要 X11）。
 #[must_use]
 pub fn host_needs_display() -> bool {
-    !cfg!(windows)
+    cfg!(target_os = "linux")
 }
 
 /// [`resolve_open_mode`] 的可注入宿主版本（测试用；也便于上层显式传宿主语义）。
@@ -260,7 +262,7 @@ mod tests {
 
     #[test]
     fn host_needs_display_matches_target() {
-        assert_eq!(host_needs_display(), !cfg!(windows));
+        assert_eq!(host_needs_display(), cfg!(target_os = "linux"));
         // 默认入口与注入宿主版本一致
         let a = resolve_open_mode(&headful_st(), "", &no_env, Some(&always_down));
         let b = resolve_open_mode_for(

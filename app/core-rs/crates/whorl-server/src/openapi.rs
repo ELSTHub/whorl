@@ -491,6 +491,30 @@ fn body_spec(key: &str) -> Option<(Value, &'static str)> {
             "也接受 application/gzip 原始 body。",
         ),
         "post /windows/arrange" => (r("Arrange"), ""),
+        "post /windows/stop-all" => (
+            obj_schema(
+                vec![(
+                    "windowIds",
+                    arr_d(str_d(""), "只停这些；空 = 当前工作空间全部运行中的"),
+                )],
+                &[],
+            ),
+            "",
+        ),
+        "post /windows/{id}/position" => (
+            obj_schema(
+                vec![
+                    ("left", int_d("屏幕左边界像素（x 为别名）")),
+                    ("top", int_d("屏幕上边界像素（y 为别名）")),
+                    ("width", int_d("窗口宽度像素")),
+                    ("height", int_d("窗口高度像素")),
+                    ("x", int_d("left 的别名")),
+                    ("y", int_d("top 的别名")),
+                ],
+                &[],
+            ),
+            "",
+        ),
         "post /windows/{id}/risk-check" => (obj_schema(vec![], &[]), ""),
         // ---- 代理 / 分组 ----
         "post /proxies" => (r("Proxy"), ""),

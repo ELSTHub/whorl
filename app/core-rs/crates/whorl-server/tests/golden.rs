@@ -53,10 +53,10 @@ fn openapi_counts() {
             }
         }
     }
-    assert_eq!(paths, 70, "paths");
+    assert_eq!(paths, 72, "paths");
     assert_eq!(schemas, 23, "schemas");
-    assert_eq!(writes, 50, "写操作");
-    assert_eq!(with_body, 50, "带 requestBody 的写操作");
+    assert_eq!(writes, 52, "写操作");
+    assert_eq!(with_body, 52, "带 requestBody 的写操作");
 }
 
 #[test]
@@ -74,15 +74,15 @@ fn route_table_matches_go_golden() {
     for r in &golden {
         assert!(actual.contains(r), "历史路由缺失: {r}");
     }
-    // 已实现集合必须覆盖全部 97 条路由（与 tests/routes.rs 的 `== 97` 同口径）。
-    assert_eq!(whorl_server::IMPLEMENTED_ROUTES.len(), 97);
+    // 已实现集合必须覆盖全部 99 条路由（与 tests/routes.rs 的 `== 99` 同口径）。
+    assert_eq!(whorl_server::IMPLEMENTED_ROUTES.len(), 99);
 }
 
 #[test]
 fn route_table_is_wellformed_and_consistent() {
     // Rust 已成为唯一实现：对路由表做自洽断言（不再读取已删除的 Go 源文件）。
     let routes = whorl_server::route_table();
-    assert_eq!(routes.len(), 97, "路由数");
+    assert_eq!(routes.len(), 99, "路由数");
     let mut sorted = routes.clone();
     sorted.sort();
     sorted.dedup();
@@ -149,8 +149,8 @@ async fn openapi_has_request_bodies_on_every_write() {
         }
     }
     assert!(missing.is_empty(), "缺 requestBody: {missing:?}");
-    assert_eq!(writes, 50);
-    assert_eq!(with_body, 50);
+    assert_eq!(writes, 52);
+    assert_eq!(with_body, 52);
     assert!(fallback > 0 && fallback < with_body);
     let schemas = r.json["components"]["schemas"]
         .as_object()

@@ -179,7 +179,7 @@ class EnvControl {
    *
    * 调用方契约：拿到 `display === null` 时必须跳过一切依赖 display 的操作
    * （几何设置、xdpyinfo、xdotool）。已逐一加上防护，见 open() / readGeometry()
-   * / windowForPid() / position()。
+   * / windowForPid()。
    */
   async ensureDisplay(preferred) {
     if (IS_WIN) {
@@ -925,7 +925,7 @@ class EnvControl {
         });
       }
     }
-    // 等窗口真的消失（Linux 走 xdotool，Windows 走 win32-window）
+    // 等窗口真的消失（windowForPid 按平台走 xdotool / win32-window）
     let gone = true;
     if (pid) {
       const deadline = Date.now() + CLOSE_WAIT_MS;
@@ -1136,70 +1136,59 @@ class EnvControl {
   }
 
   /**
-   * 把环境窗口摆到指定矩形（xdotool windowmove/windowsize）。
+   * 把环境窗口摆到指定矩形。
    *
-   * 这是"摆位置"，不是 reparent —— 窗口仍然是独立顶层窗口，用户随时能自己拖走。
-   * 为什么要它：3 个环境 + 管理器同屏时，默认全叠在 0,0，除了最上面那个什么都看不见；
-   * 产品上叫「平铺环境窗口」，验收上也才有"同时存在"的可读证据。
+   * 定位/缩放由 whorl-server 的 `POST /windows/{id}/position` 完成：调试 CDP 会话先走
+   * Browser.setWindowBounds 并读回，零 CDP 会话回退 OS 顶层窗口。壳里不再自己找窗口、
+   * 不再调 PowerShell P/Invoke 或 xdotool；只把后端结果映射回本地会话记录。
    */
   async position(id, rect = {}) {
     const rec = this.sessions.get(id);
-    if (!rec || !rec.pid) throw new Error(`环境 ${id} 未在壳里打开`);
-    if (IS_WIN) {
-      // Windows：走 Win32 SetWindowPos（与 windowForPid 同一套能力），
-      // 失败给出明确原因，不再直接抛"不支持"。
-      const win = await this.windowForPid(rec.pid);
-      if (!win) throw new Error(`环境 ${id} 没有可见的 Win32 窗口（进程 pid=${rec.pid}）`);
-      const move = { hwnd: win.hwnd };
-      if (rect.width && rect.height) { move.width = Number(rect.width); move.height = Number(rect.height); }
-      if (rect.x != null && rect.y != null) { move.x = Number(rect.x); move.y = Number(rect.y); }
-      if (rect.activate) move.activate = true;
-      const r = await win32.moveOne(move, { timeout: 10000 });
-      if (!r.ok) throw new Error(`环境 ${id} 窗口定位失败（win32）: ${r.reason}`);
-      const after = await this.windowForPid(rec.pid);
-      if (after) rec.window = after;
-      return { id, window: after, engine: 'win32', moved: r.move };
+    const body = {};
+    const left = rect.left != null ? rect.left : rect.x;
+    const top = rect.top != null ? rect.top : rect.y;
+    if (left != null) body.left = Number(left);
+    if (top != null) body.top = Number(top);
+    if (rect.width != null) body.width = Number(rect.width);
+    if (rect.height != null) body.height = Number(rect.height);
+    const r = await this.request('POST', `/windows/${encodeURIComponent(id)}/position`, body, 30000);
+    if (rec && Number.isFinite(r.left) && Number.isFinite(r.top)) {
+      rec.window = Object.assign({}, rec.window || {}, {
+        x: r.left, y: r.top, width: r.width, height: r.height,
+      });
     }
-    const win = await this.windowForPid(rec.pid);
-    if (!win) throw new Error(`环境 ${id} 没有可见 X 窗口`);
-    const args = [];
-    if (rect.width && rect.height) {
-      args.push('windowsize', String(win.id), String(rect.width), String(rect.height));
-      await exec('xdotool', args, 8000, this.childEnv());
-    }
-    if (rect.x != null && rect.y != null) {
-      await exec('xdotool', ['windowmove', String(win.id), String(rect.x), String(rect.y)], 8000, this.childEnv());
-    }
-    if (rect.activate) {
-      await exec('xdotool', ['windowactivate', String(win.id)], 5000, this.childEnv());
-    }
-    const after = await this.windowForPid(rec.pid);
-    if (after) rec.window = after;
-    return { id, window: after };
+    return Object.assign({ id }, r);
   }
 
-  /** 平铺 N 个环境窗口到给定的列/行网格（默认贴屏幕右半边）。 */
+  /** 平铺 N 个环境窗口：网格计算与落位全部交给 `POST /windows/arrange`。 */
   async tile(ids, opts = {}) {
-    const columns = opts.columns || 1;
-    const gap = opts.gap == null ? 8 : opts.gap;
     const area = opts.area || { x: 0, y: 0, width: 1920, height: 1080 };
-    const n = Math.max(1, ids.length);
-    const rows = Math.ceil(n / columns);
-    const cellW = Math.floor((area.width - gap * (columns + 1)) / columns);
-    const cellH = Math.floor((area.height - gap * (rows + 1)) / rows);
-    const out = [];
-    for (let i = 0; i < ids.length; i++) {
-      const r = Math.floor(i / columns);
-      const c = i % columns;
-      // eslint-disable-next-line no-await-in-loop
-      out.push(await this.position(ids[i], {
-        x: area.x + gap + c * (cellW + gap),
-        y: area.y + gap + r * (cellH + gap),
-        width: cellW,
-        height: cellH,
-      }).catch((e) => ({ id: ids[i], error: e.message })));
+    const payload = {
+      columns: opts.columns || 1,
+      gap: opts.gap == null ? 8 : opts.gap,
+      display: { width: area.width || 1920, height: area.height || 1080 },
+      windowIds: Array.isArray(ids) ? ids : [],
+    };
+    const r = await this.request('POST', '/windows/arrange', payload, 30000);
+    const applied = Array.isArray(r.applied) ? r.applied : [];
+    for (const a of applied) {
+      const rec = this.sessions.get(a.windowId);
+      if (rec && Number.isFinite(a.left) && Number.isFinite(a.top)) {
+        rec.window = Object.assign({}, rec.window || {}, {
+          x: a.left, y: a.top, width: a.width, height: a.height,
+        });
+      }
     }
-    return out;
+    const skipped = Array.isArray(r.skipped) ? r.skipped : [];
+    return applied.map((a) => {
+      const skip = skipped.find((s) => s.id === a.windowId);
+      return {
+        id: a.windowId,
+        engine: a.engine || 'cdp',
+        left: a.left, top: a.top, width: a.width, height: a.height,
+        error: a.error || (skip && skip.reason) || undefined,
+      };
+    });
   }
 
   /** 面板/报告用：每个环境的运行态摘要（含窗口几何，不含截图数据）。 */
@@ -1231,20 +1220,41 @@ class EnvControl {
     return out;
   }
 
-  /** 关闭全部并清 Xvfb（退出路径用）。 */
+  /**
+   * 关闭全部运行中的环境并清本地 Xvfb（退出路径用）。
+   *
+   * 批量关闭交给 `POST /windows/stop-all`；后端不可达时只做最小本地收尾（对内存里的
+   * 会话逐个发 close）。无论哪种路径，最后都关掉本地 facade 与壳自己起的 Xvfb。
+   */
   async stopAll() {
     this._closed = true;
-    const ids = [...this.sessions.keys()];
-    const results = [];
-    for (const id of ids) {
-      try { results.push(await this.close(id)); } catch (e) { results.push({ id, error: e.message }); }
+    let backend = null;
+    try {
+      backend = await this.request('POST', '/windows/stop-all', {}, 30000);
+    } catch (e) {
+      this.log(`env: stop-all 走后端失败，本地收尾: ${e.message}`);
+    }
+    const closed = [];
+    const failed = [];
+    if (backend && Array.isArray(backend.closed)) {
+      for (const id of backend.closed) {
+        this.sessions.delete(id);
+        closed.push({ id, closed: true, via: 'backend' });
+      }
+      for (const f of backend.failed || []) {
+        failed.push({ id: f.id, error: f.error || 'close failed' });
+      }
+    } else {
+      for (const id of [...this.sessions.keys()]) {
+        try { closed.push(await this.close(id)); } catch (e) { failed.push({ id, error: e.message }); }
+      }
     }
     for (const [port, f] of this.facades) {
       try { f.close(); } catch { /* noop */ }
       this.facades.delete(port);
     }
     const disp = this.stopDisplay();
-    return { closed: results, display: disp };
+    return { closed, failed, display: disp };
   }
 }
 

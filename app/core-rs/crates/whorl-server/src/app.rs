@@ -379,7 +379,7 @@ pub fn is_read_only_path(p: &str) -> bool {
 }
 
 /// Go `nonIDWindowSegments`：`/windows/<seg>` 里不是窗口 id 的那一段。
-const NON_ID_WINDOW_SEGMENTS: [&str; 1] = ["batch-create"];
+const NON_ID_WINDOW_SEGMENTS: [&str; 2] = ["batch-create", "stop-all"];
 
 /// Go `guardScopedPath`：路径上的资源必须属于当前工作空间，否则按不存在处理（404）。
 fn guard_scoped_path(app: &App, path: &str, ws: &str) -> Result<(), AppError> {

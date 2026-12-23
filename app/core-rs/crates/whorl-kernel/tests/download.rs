@@ -376,13 +376,13 @@ fn extract_unknown_suffix_and_missing_archive() {
     let err = extract_archive(&bad, &tmp.path().join("out")).expect_err("未知后缀");
     assert_eq!(
         err.to_string(),
-        "不认识的归档格式（只支持 .zip / .tar.xz）: bad.rar"
+        "不认识的归档格式（只支持 .zip / .tar.xz / .tar.gz）: bad.rar"
     );
 
     let err = extract_archive(Path::new(""), Path::new("")).expect_err("空参数");
     assert_eq!(
         err.to_string(),
-        "不认识的归档格式（只支持 .zip / .tar.xz）: ."
+        "不认识的归档格式（只支持 .zip / .tar.xz / .tar.gz）: ."
     );
 
     let dir_zip = tmp.path().join("dir.zip");

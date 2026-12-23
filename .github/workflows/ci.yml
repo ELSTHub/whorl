@@ -132,3 +132,45 @@ jobs:
 
       - name: Open-source repo hygiene & JS syntax gate
         run: node scripts/check-repo-hygiene.mjs
+
+  macos:
+    name: macOS / Rust Cross-Platform + Hygiene Gates
+    runs-on: macos-14
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust stable with rustfmt and clippy
+        working-directory: app/core-rs
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Cache cargo registry and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/core-rs -> target
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Rust format gate
+        run: cargo fmt --manifest-path app/core-rs/Cargo.toml --all -- --check
+
+      - name: Rust clippy gate (-D warnings)
+        run: cargo clippy --manifest-path app/core-rs/Cargo.toml --workspace --all-targets --locked -- -D warnings
+
+      - name: Cargo test workspace
+        run: cargo test --manifest-path app/core-rs/Cargo.toml --workspace --no-fail-fast --locked
+
+      - name: Open-source repo hygiene & JS syntax gate
+        run: node scripts/check-repo-hygiene.mjs

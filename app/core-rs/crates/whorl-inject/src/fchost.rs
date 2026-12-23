@@ -36,6 +36,23 @@ pub fn default_fc_scan_dirs() -> Vec<String> {
         }
         return dirs;
     }
+    if cfg!(target_os = "macos") {
+        let mut dirs = vec![
+            "/System/Library/Fonts".to_string(),
+            "/Library/Fonts".to_string(),
+        ];
+        if let Ok(home) = std::env::var("HOME")
+            && !home.is_empty()
+        {
+            dirs.push(
+                PathBuf::from(home)
+                    .join("Library/Fonts")
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
+        return dirs;
+    }
     vec![
         "/usr/share/fonts".to_string(),
         "/usr/local/share/fonts".to_string(),

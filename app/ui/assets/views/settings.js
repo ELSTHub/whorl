@@ -16,6 +16,7 @@
  */
 
 import { api, state, setBaseUrl, setApiKey, setMockMode } from '../api.js';
+import { getUiConfig, isDesktopShell } from '../host.js';
 import { icon } from '../icons.js';
 import { esc, toast } from '../ui.js';
 
@@ -38,13 +39,13 @@ function writeMinimizePref(on) {
   try { localStorage.setItem(LS_MINIMIZE, on ? '1' : '0'); } catch (e) { /* 存储不可用：仅本次会话 */ }
 }
 
-/* 桌面壳当前的真实取值（有壳才有）：window.whorl.ui.config() → { minimizeToTray }。
- * 读不到就返回 null，调用方据此决定文案，不去猜。 */
+/* 桌面壳当前的真实取值（有壳才有）：经 host.js 的 getUiConfig() 读 { minimizeToTray }。
+ * 纯 Web 模式没有桌面壳，返回 null，调用方据此决定文案，不去猜。 */
 async function desktopConfig() {
+  if (!isDesktopShell()) return null;
   try {
-    const whorl = typeof window !== 'undefined' ? window.whorl : null;
-    if (!whorl || !whorl.ui || typeof whorl.ui.config !== 'function') return null;
-    return await whorl.ui.config();
+    const cfg = await getUiConfig();
+    return cfg && cfg.shell !== 'web' ? cfg : null;
   } catch (e) {
     return null;
   }

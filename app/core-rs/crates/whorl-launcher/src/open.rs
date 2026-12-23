@@ -780,7 +780,7 @@ impl Manager {
         if cfg.headless && display.is_empty() {
             display = std::env::var("DISPLAY").unwrap_or_default();
         }
-        if !cfg!(windows) && !cfg.headless && display.is_empty() {
+        if crate::openmode::host_needs_display() && !cfg.headless && display.is_empty() {
             return Err(LauncherError::Other(
                 "headful 模式需要 DISPLAY（可用 xvfb-run，或改用 headless）".to_string(),
             ));

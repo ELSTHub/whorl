@@ -23,7 +23,7 @@ use thiserror::Error;
 use zip::read::ZipFile;
 
 use crate::{
-    PLATFORM_WINDOWS, alt_exec_name, exec_name, lookup, lookup_dir, parse_version, platform,
+    Entry, PLATFORM_WINDOWS, alt_exec_name, exec_name, lookup, lookup_dir, parse_version, platform,
 };
 
 /// 进度回调（Go `Progress func(done, total int64)`）；`Arc` 便于在 job / 安装流程里共享。
@@ -442,9 +442,11 @@ pub fn extract_archive_with(
         extract_zip_with(archive, dest_parent, cancel)
     } else if lower.ends_with(".tar.xz") || lower.ends_with(".txz") || lower.ends_with(".tar") {
         extract_tar_xz_with(archive, dest_parent, cancel)
+    } else if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
+        extract_tar_gz_with(archive, dest_parent, cancel)
     } else {
         Err(KernelError::Other(format!(
-            "不认识的归档格式（只支持 .zip / .tar.xz）: {}",
+            "不认识的归档格式（只支持 .zip / .tar.xz / .tar.gz）: {}",
             go_base(archive)
         )))
     }
@@ -561,6 +563,34 @@ pub fn extract_tar_xz_with(
     dest_parent: &Path,
     cancel: Option<&Cancel>,
 ) -> Result<PathBuf, KernelError> {
+    extract_tar_with(archive, dest_parent, cancel, "J", ".tar.xz")
+}
+
+/// 用系统 tar 把 `.tar.gz` / `.tgz` 解到 `dest_parent` 下的临时目录。
+pub fn extract_tar_gz(archive: &Path, dest_parent: &Path) -> Result<PathBuf, KernelError> {
+    extract_tar_gz_with(archive, dest_parent, None)
+}
+
+/// 同 [`extract_tar_gz`]，带取消标志。
+pub fn extract_tar_gz_with(
+    archive: &Path,
+    dest_parent: &Path,
+    cancel: Option<&Cancel>,
+) -> Result<PathBuf, KernelError> {
+    extract_tar_with(archive, dest_parent, cancel, "z", ".tar.gz")
+}
+
+/// 系统 tar 解包的共用实现：`compress_flag` 是 `-x` 后的压缩后缀字母（`J` = xz，`z` = gzip）。
+///
+/// 安全口径：`tar --no-same-owner` 默认拒绝成员名以 `/` 开头或含 `..` 的归档（zip slip），
+/// 解包后 [`finish_extract`] 再要求顶层目录唯一且 realpath 未逃逸。
+fn extract_tar_with(
+    archive: &Path,
+    dest_parent: &Path,
+    cancel: Option<&Cancel>,
+    compress_flag: &str,
+    label: &str,
+) -> Result<PathBuf, KernelError> {
     let (tmp_dir, parent_abs) = prepare_extract_dirs(archive, dest_parent)?;
     let result = (|| -> Result<PathBuf, KernelError> {
         if let Some(c) = cancel {
@@ -568,12 +598,12 @@ pub fn extract_tar_xz_with(
         }
         if let Err(look) = look_path("tar") {
             return Err(KernelError::Other(format!(
-                "解压 .tar.xz 需要系统 tar，但 PATH 里找不到它（{look}）：请安装 tar/liblzma 后重试，或改用 .zip 归档"
+                "解压 {label} 需要系统 tar，但 PATH 里找不到它（{look}）：请安装 tar/liblzma 后重试，或改用 .zip 归档"
             )));
         }
         let mut cmd = Command::new("tar");
         cmd.arg("--no-same-owner")
-            .arg("-xJf")
+            .arg(format!("-x{compress_flag}f"))
             .arg(archive)
             .arg("-C")
             .arg(&tmp_dir)
@@ -972,6 +1002,12 @@ pub struct InstallOptions {
     /// 归档缓存目录，空则用 `<kernel_root>/.downloads`。
     pub download_dir: PathBuf,
     pub cancel: Option<Arc<Cancel>>,
+    /// 外部清单条目（由 `select_entry_for_target` 选出）；Some 时优先于内置清单。
+    pub entry: Option<Entry>,
+    /// 目标标识（如 `macos-arm64`）；空 = 当前构建目标。
+    pub target: String,
+    /// 解压目录里主程序的相对路径；空则用条目 `execRelPath` 或按目标探测。
+    pub exec_rel_path: String,
 }
 
 impl InstallOptions {
@@ -1025,7 +1061,28 @@ pub struct KernelMeta {
 
 /// 执行完整安装。
 pub fn install(opt: &InstallOptions) -> Result<InstallResult, KernelError> {
-    let looked = lookup(&opt.version);
+    let target_id = if opt.target.trim().is_empty() {
+        crate::current_target()
+    } else {
+        opt.target.trim()
+    }
+    .to_string();
+    let mut looked = opt.entry.clone();
+    if looked.is_none()
+        && let Ok(src) = std::env::var(crate::ENV_KERNEL_MANIFEST)
+        && !src.trim().is_empty()
+    {
+        let m = crate::load_manifest_source(&src).map_err(KernelError::Other)?;
+        let version = if opt.version.trim().is_empty() {
+            None
+        } else {
+            Some(opt.version.trim())
+        };
+        looked = crate::select_entry_for_target(&m.entries, version, &target_id).cloned();
+    }
+    if looked.is_none() {
+        looked = lookup(&opt.version);
+    }
     if looked.is_none() && (opt.url.is_empty() || opt.sha256.is_empty()) {
         return Err(KernelError::Other(format!(
             "清单里没有版本 {:?}，且未显式提供 URL/SHA256",
@@ -1054,6 +1111,15 @@ pub fn install(opt: &InstallOptions) -> Result<InstallResult, KernelError> {
     } else {
         entry.dir_name.clone()
     };
+    crate::validate_dir_name(&dir_name).map_err(KernelError::Other)?;
+    let dir_name = dir_name.trim().to_string();
+    let raw_exec_rel = if !opt.exec_rel_path.is_empty() {
+        opt.exec_rel_path.as_str()
+    } else {
+        entry.exec_rel_path.as_str()
+    };
+    crate::validate_exec_rel_path(raw_exec_rel).map_err(KernelError::Other)?;
+    let exec_rel = raw_exec_rel.trim().to_string();
     if opt.kernel_root.as_os_str().is_empty() {
         return Err(KernelError::Other("安装根目录为空".into()));
     }
@@ -1199,7 +1265,22 @@ pub fn install(opt: &InstallOptions) -> Result<InstallResult, KernelError> {
         Ok(InstallResult {
             version: version.clone(),
             dir: target.to_string_lossy().into_owned(),
-            chrome_path: target.join(exec_name()).to_string_lossy().into_owned(),
+            chrome_path: {
+                let exe = if !exec_rel.is_empty() {
+                    exec_rel
+                        .split(['/', '\\'])
+                        .filter(|s| !s.is_empty())
+                        .fold(target.clone(), |p, seg| p.join(seg))
+                } else {
+                    let cands = crate::exec_candidates_for_target(&target_id);
+                    cands
+                        .iter()
+                        .map(|n| target.join(n))
+                        .find(|p| p.is_file())
+                        .unwrap_or_else(|| target.join(cands[0]))
+                };
+                exe.to_string_lossy().into_owned()
+            },
             sha256: got_sha.clone(),
             size_bytes,
             dir_name: dir_name.clone(),
@@ -1388,6 +1469,7 @@ pub fn integrity_of(dir: &Path) -> Result<Integrity, KernelError> {
     let exec_rel = exec_name();
     let alt_rel = alt_exec_name();
     let mut alt_sha = String::new();
+    let mut app_sha = String::new();
     for r in &recs {
         total.update(format!("{}  {}\n", r.sum, r.rel).as_bytes());
         res.size_bytes += r.size;
@@ -1397,16 +1479,23 @@ pub fn integrity_of(dir: &Path) -> Result<Integrity, KernelError> {
         if r.rel == alt_rel {
             alt_sha = r.sum.clone();
         }
+        if crate::MACOS_EXEC_CANDIDATES.contains(&r.rel.as_str()) {
+            app_sha = r.sum.clone();
+        }
     }
     // 本平台主程序不在时退回另一平台的同名产物，让 ChromeSHA256 与 OK 的判据一致。
     if res.chrome_sha256.is_empty() {
         res.chrome_sha256 = alt_sha;
     }
+    if res.chrome_sha256.is_empty() {
+        res.chrome_sha256 = app_sha;
+    }
     res.files = recs.len() as i64;
     res.digest = hex_lower(&total.finalize());
     res.elapsed = i64::try_from(start.elapsed().as_nanos()).unwrap_or(i64::MAX);
 
-    // ok 的语义：目录里有一个非空的平台主程序（linux chrome / windows chrome.exe），且至少解出一个文件。
+    // ok 的语义：目录里有一个非空的平台主程序（linux chrome / windows chrome.exe /
+    // macOS .app 内可执行文件），且至少解出一个文件。
     let mut has_exec = false;
     for name in [exec_rel, alt_rel] {
         if let Ok(md) = fs::metadata(abs_dir.join(name))
@@ -1415,6 +1504,17 @@ pub fn integrity_of(dir: &Path) -> Result<Integrity, KernelError> {
         {
             has_exec = true;
             break;
+        }
+    }
+    if !has_exec {
+        for name in crate::MACOS_EXEC_CANDIDATES {
+            if let Ok(md) = fs::metadata(abs_dir.join(name))
+                && md.is_file()
+                && md.len() > 0
+            {
+                has_exec = true;
+                break;
+            }
         }
     }
     if has_exec {

@@ -215,6 +215,35 @@ const mock = {
     w.status = 'stopped';
     return { ok: true };
   },
+  /* 单窗口定位（演示态）：不真的移动系统窗口，原样回显目标矩形。 */
+  async positionWindow(id, rect) {
+    await wait(80);
+    const w = db.windows.find((x) => x.id === id);
+    if (!w) throw new Error('environment not found: ' + id);
+    const r = rect || {};
+    const left = r.left != null ? r.left : (r.x != null ? r.x : 0);
+    const top = r.top != null ? r.top : (r.y != null ? r.y : 0);
+    return {
+      ok: true, windowId: id, engine: 'mock',
+      left, top, width: r.width || 0, height: r.height || 0,
+      readBack: { left, top, width: r.width || 0, height: r.height || 0, windowState: 'normal' }
+    };
+  },
+  /* 批量停止（演示态）：把运行中的窗口状态置为 stopped，返回真实接口同形结构。 */
+  async stopAllWindows(windowIds) {
+    await wait(180);
+    const ids = Array.isArray(windowIds) && windowIds.length
+      ? windowIds
+      : db.windows.filter((w) => w.status === 'running').map((w) => w.id);
+    const closed = [];
+    const failed = [];
+    for (const id of ids) {
+      const w = db.windows.find((x) => x.id === id);
+      if (!w) { failed.push({ id, error: '窗口不存在: ' + id }); continue; }
+      if (w.status === 'running') { w.status = 'stopped'; closed.push(id); }
+    }
+    return { ok: true, closed, failed, total: closed.length + failed.length };
+  },
   async regenerate(id) {
     await wait(520);
     const w = db.windows.find((x) => x.id === id);
@@ -1139,6 +1168,16 @@ export const api = {
   deleteWindow: (id) => call('/windows/' + id, { method: 'DELETE' }, () => mock.deleteWindow(id)),
   openWindow: (id) => call('/windows/' + id + '/open', { method: 'POST' }, () => mock.openWindow(id)),
   closeWindow: (id) => call('/windows/' + id + '/close', { method: 'POST' }, () => mock.closeWindow(id)),
+  /* 单窗口定位/缩放：后端优先 CDP（Browser.setWindowBounds）并读回，零 CDP 回退 OS 顶层窗口。
+     rect 支持 { left, top, width, height }，x/y 为 left/top 别名。
+     后端明确拒绝（404 not_found / 409 window_not_running / 409 cdp_unavailable）原样上抛。 */
+  positionWindow: (id, rect) => mutateJson('/windows/' + encodeURIComponent(id) + '/position',
+    jsonOpts('POST', rect || {}),
+    () => mock.positionWindow(id, rect)),
+  /* 批量停止运行中的环境窗口：windowIds 省略或空 = 当前工作空间全部运行中的。 */
+  stopAllWindows: (windowIds) => mutateJson('/windows/stop-all',
+    jsonOpts('POST', Array.isArray(windowIds) && windowIds.length ? { windowIds } : {}),
+    () => mock.stopAllWindows(windowIds)),
   regenerate: (id) => call('/windows/' + id + '/regenerate', { method: 'POST', body: {} },
     () => mock.regenerate(id), 'window'),
   /* 批量创建的请求体必须与「新建窗口」表单**同源**（FINAL-SIGNOFF Q1）。

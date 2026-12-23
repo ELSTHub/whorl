@@ -147,16 +147,16 @@ Tauri v2 在三端分别使用 **WebView2 (Windows)**、**WKWebView (macOS)**、
 - [x] 核查并准备下线 `proxy-auth.js`（外部环境代理认证已由 `whorl-proxybridge` 承担，仅确认 Electron 壳无其余强依赖）。
 - [x] 将 `win32-window.js` + `windows.js` OS 原生窗口枚举/排布能力下沉至 `whorl-proc`，并在 `whorl-server` 的 `POST /windows/arrange` 中补齐零 CDP 时的 OS 原生排布回退。
 - [x] 将 `sync.js` 下沉至 `whorl-server`，提供 `/sync/start`、`/sync/stop`、`/sync/status` API，`app/ui/assets/views/sync.js` 改为直调 HTTP API（零 CDP 窗口返回 409 `cdp_unavailable`）。
-- [ ] 拆分 `env-control.js` 中的状态与批量控制逻辑回 `whorl-server`，梳理极简宿主桥接契约以替代零散的 `window.whorl.*` 调用。
+- [x] 拆分 `env-control.js` 中的状态与批量控制逻辑回 `whorl-server`，梳理极简宿主桥接契约以替代零散的 `window.whorl.*` 调用。
 - [x] 将 `userdata-migrate.js` 与三端标准数据目录 / `whorl.portable` 便携模式探测下沉为 `whorl-store` / `whorl` 启动逻辑。
 - **验收门禁**：现有 Electron 壳与 Web 模式全量功能通过回归；`app/desktop/src/` 不再包含业务路由与 CDP 协议逻辑。
 
 ### 阶段 2：三端核心 CI + 内核解耦 + CLI 瘦包先发
 
-- [ ] 在 `.github/workflows/ci.yml` 增加 `macos-latest` job，补齐 `whorl-proc` / `whorl-store` / `whorl-kernel` 的 macOS 编译与单测。
-- [ ] 统一三端默认数据目录与便携模式探测规则。
-- [ ] 完善 `kernel-manifest.json` 跨平台条目与 SHA256 校验，验证三端 `whorl kernel install` 端到端可用。
-- [ ] 新增 `.github/workflows/release.yml`（先产出三端独立 `whorl` CLI + `app/ui` 瘦包）。
+- [x] 在 `.github/workflows/ci.yml` 增加 `macos-14` job，补齐 `whorl-proc` / `whorl-store` / `whorl-kernel` 的 macOS 编译与单测。
+- [x] 统一三端默认数据目录与便携模式探测规则。
+- [x] 完善 `kernel-manifest.json` 跨平台条目与 SHA256 校验，验证三端 `whorl kernel install` 端到端可用。
+- [x] 新增 `.github/workflows/release.yml`（先产出三端独立 `whorl` CLI + `app/ui` 瘦包）。
 - **验收门禁**：打测试 tag 能自动产出 Windows / macOS / Linux 三端 CLI 瘦包；在三端无 Node 环境下可独立拉起内核并运行 Web 控制台。
 
 ### 阶段 3：并行落地 Tauri v2 轻壳（`app/desktop-tauri`）

@@ -1630,6 +1630,7 @@ fn entry_for_kernel_path(kernel_path: &str, current_version: &str) -> whorl_kern
         published_at: String::new(),
         min_major: 0,
         kind_type: String::new(),
+        ..whorl_kernel::Entry::default()
     })
 }
 

@@ -363,6 +363,393 @@ pub async fn close_window(State(app): State<SharedApp>, req: Request) -> Respons
     ok(&Value::Object(resp))
 }
 
+// ---- POST /windows/{id}/position ----
+
+/// position 请求体：`left`/`top` 可与 `x`/`y` 互为别名；未知字段拒绝。
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct PositionInput {
+    left: Option<i64>,
+    top: Option<i64>,
+    width: Option<i64>,
+    height: Option<i64>,
+    x: Option<i64>,
+    y: Option<i64>,
+}
+
+impl PositionInput {
+    const JSON_KEYS: &'static [&'static str] = &["left", "top", "width", "height", "x", "y"];
+}
+
+/// 归一后的目标矩形：缺的字段沿用窗口当前值。
+#[derive(Debug, Clone, Copy)]
+struct PositionTarget {
+    left: Option<i64>,
+    top: Option<i64>,
+    width: Option<i64>,
+    height: Option<i64>,
+}
+
+impl PositionTarget {
+    fn from_input(input: &PositionInput) -> Result<Self, String> {
+        let left = input.left.or(input.x);
+        let top = input.top.or(input.y);
+        let width = input.width;
+        let height = input.height;
+        if left.is_none() && top.is_none() && width.is_none() && height.is_none() {
+            return Err("至少给出 left/top/width/height 之一（x/y 为 left/top 别名）".to_string());
+        }
+        if let Some(w) = width
+            && w <= 0
+        {
+            return Err(format!("width 必须 > 0，实际 {w}"));
+        }
+        if let Some(h) = height
+            && h <= 0
+        {
+            return Err(format!("height 必须 > 0，实际 {h}"));
+        }
+        for (name, v) in [
+            ("left", left),
+            ("top", top),
+            ("width", width),
+            ("height", height),
+        ] {
+            if let Some(n) = v
+                && i32::try_from(n).is_err()
+            {
+                return Err(format!("{name} 超出 i32 范围: {n}"));
+            }
+        }
+        Ok(Self {
+            left,
+            top,
+            width,
+            height,
+        })
+    }
+
+    fn cdp_bounds(&self) -> Value {
+        let mut m = Map::new();
+        if let Some(v) = self.left {
+            m.insert("left".into(), json!(v));
+        }
+        if let Some(v) = self.top {
+            m.insert("top".into(), json!(v));
+        }
+        if let Some(v) = self.width {
+            m.insert("width".into(), json!(v));
+        }
+        if let Some(v) = self.height {
+            m.insert("height".into(), json!(v));
+        }
+        m.insert("windowState".into(), json!("normal"));
+        Value::Object(m)
+    }
+
+    fn resolve_against(
+        self,
+        cur: whorl_proc::window::WindowRect,
+    ) -> whorl_proc::window::WindowRect {
+        let pick = |v: Option<i64>, fallback: i32| {
+            v.and_then(|n| i32::try_from(n).ok()).unwrap_or(fallback)
+        };
+        whorl_proc::window::WindowRect {
+            left: pick(self.left, cur.left),
+            top: pick(self.top, cur.top),
+            width: pick(self.width, cur.width),
+            height: pick(self.height, cur.height),
+        }
+    }
+}
+
+/// CDP 读回的窗口信息：`(windowId, left, top, width, height, windowState)`。
+fn cdp_bounds_of(v: &Value) -> (i64, i64, i64, i64, i64, String) {
+    let wid = v.get("windowId").and_then(Value::as_i64).unwrap_or(0);
+    let b = v.get("bounds").cloned().unwrap_or(Value::Null);
+    let g = |k: &str| b.get(k).and_then(Value::as_i64).unwrap_or(0);
+    let state = b
+        .get("windowState")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    (wid, g("left"), g("top"), g("width"), g("height"), state)
+}
+
+/// 调试 CDP 会话：Browser.getWindowForTarget → setWindowBounds → 读回。
+async fn position_via_cdp(id: &str, port: u16, target: &PositionTarget) -> Result<Value, String> {
+    let vi = whorl_cdp::http_json_version(port)
+        .await
+        .map_err(|e| format!("读 :{port} 的 /json/version 失败: {e}"))?;
+    if vi.web_socket_debugger_url.is_empty() {
+        return Err(format!(
+            ":{port} 的 /json/version 没给 webSocketDebuggerUrl"
+        ));
+    }
+    let client = whorl_cdp::Client::connect(&vi.web_socket_debugger_url)
+        .await
+        .map_err(|e| e.to_string())?;
+    let out = position_on_cdp(id, &client, target).await;
+    client.close();
+    out
+}
+
+async fn position_on_cdp(
+    id: &str,
+    client: &whorl_cdp::Client,
+    target: &PositionTarget,
+) -> Result<Value, String> {
+    let _guard = whorl_launcher::targetlock::target_lock(id).await;
+    let page = tokio::time::timeout(Duration::from_secs(8), client.first_page())
+        .await
+        .map_err(|_| "没有 page target: 操作超时".to_string())?
+        .map_err(|e| format!("没有 page target: {e}"))?;
+    let info = client
+        .send_with_timeout(
+            None,
+            "Browser.getWindowForTarget",
+            json!({"targetId": page.target_id}),
+            Duration::from_secs(8),
+        )
+        .await
+        .map_err(|e| format!("get_window_failed: {e}"))?;
+    let (cdp_window_id, _, _, _, _, state) = cdp_bounds_of(&info);
+    if state == "minimized" || state == "maximized" {
+        let _ = client
+            .send_with_timeout(
+                None,
+                "Browser.setWindowBounds",
+                json!({"windowId": cdp_window_id, "bounds": {"windowState": "normal"}}),
+                Duration::from_secs(8),
+            )
+            .await;
+    }
+    client
+        .send_with_timeout(
+            None,
+            "Browser.setWindowBounds",
+            json!({"windowId": cdp_window_id, "bounds": target.cdp_bounds()}),
+            Duration::from_secs(8),
+        )
+        .await
+        .map_err(|e| format!("set_window_failed: {e}"))?;
+    let rb = client
+        .send_with_timeout(
+            None,
+            "Browser.getWindowForTarget",
+            json!({"targetId": page.target_id}),
+            Duration::from_secs(8),
+        )
+        .await
+        .map_err(|e| format!("readback_failed: {e}"))?;
+    let (_, left, top, width, height, window_state) = cdp_bounds_of(&rb);
+    Ok(json!({
+        "ok": true,
+        "windowId": id,
+        "engine": "cdp",
+        "cdpWindowId": cdp_window_id,
+        "left": left,
+        "top": top,
+        "width": width,
+        "height": height,
+        "windowState": window_state,
+        "readBack": {
+            "left": left, "top": top, "width": width, "height": height,
+            "windowState": window_state,
+        },
+    }))
+}
+
+enum OsPositionError {
+    /// 找不到该 pid 的可见顶层窗口（无头 / 无 DISPLAY / 假 pid）。
+    NoWindow,
+    /// 枚举或 SetWindowPos 失败。
+    Failed(String),
+}
+
+/// 零 CDP 或 CDP 失败回退：按内核 pid 找真实可见顶层窗口，再 set_window_bounds。
+async fn position_via_os(
+    id: &str,
+    pid: u32,
+    target: &PositionTarget,
+) -> Result<Value, OsPositionError> {
+    if pid <= 2 {
+        return Err(OsPositionError::NoWindow);
+    }
+    let listed = tokio::task::spawn_blocking(move || {
+        whorl_proc::window::find_top_level_windows_for_pid(pid)
+    })
+    .await
+    .map_err(|e| OsPositionError::Failed(format!("枚举窗口任务失败: {e}")))?
+    .map_err(OsPositionError::Failed)?;
+    let Some(info) = listed.into_iter().next() else {
+        return Err(OsPositionError::NoWindow);
+    };
+    let rect = target.resolve_against(info.rect);
+    let handle = info.handle;
+    let rb =
+        tokio::task::spawn_blocking(move || whorl_proc::window::set_window_bounds(handle, rect))
+            .await
+            .map_err(|e| OsPositionError::Failed(format!("设置窗口位置任务失败: {e}")))?
+            .map_err(OsPositionError::Failed)?;
+    Ok(json!({
+        "ok": true,
+        "windowId": id,
+        "engine": "os",
+        "osWindowHandle": info.handle,
+        "left": rb.left,
+        "top": rb.top,
+        "width": rb.width,
+        "height": rb.height,
+        "windowState": "normal",
+        "readBack": {
+            "left": rb.left, "top": rb.top, "width": rb.width, "height": rb.height,
+            "windowState": "normal",
+        },
+    }))
+}
+
+/// `POST /windows/{id}/position`：定位 / 缩放单个运行中的环境窗口。
+///
+/// 调试 CDP 会话优先走 `Browser.getWindowForTarget` + `setWindowBounds` 并读回；
+/// CDP 失败或零 CDP 生产会话回退 OS 顶层窗口（[`whorl_proc::window`]）。
+/// 零 CDP 且找不到真实可见顶层窗口 → 409 `cdp_unavailable`。
+pub async fn position_window(State(app): State<SharedApp>, req: Request) -> Response {
+    let sc = scope_of(&req);
+    if let Err(e) = app.gate(&sc, permission::WINDOW_WRITE) {
+        return e.into_response();
+    }
+    let id = path_segment(req.uri().path(), 1);
+    if app.store.get_window(&id).is_none() {
+        return AppError::not_found(format!("窗口不存在: {id}")).into_response();
+    }
+    let body = match read_body(req).await {
+        Ok(b) => b,
+        Err(e) => return AppError::bad_request(format!("JSON 解析失败: {e}")).into_response(),
+    };
+    let input: PositionInput = match decode_struct(&body, PositionInput::JSON_KEYS) {
+        Ok(v) => v,
+        Err(e) => return AppError::bad_request(format!("JSON 解析失败: {e}")).into_response(),
+    };
+    let target = match PositionTarget::from_input(&input) {
+        Ok(t) => t,
+        Err(e) => return AppError::invalid(e).into_response(),
+    };
+    let Some(sess) = runtime::live_session(&app, &id).await else {
+        return AppError::new(
+            StatusCode::CONFLICT,
+            codes::WINDOW_NOT_RUNNING,
+            format!("环境未在运行: {id}"),
+        )
+        .into_response();
+    };
+    if sess.port > 0 {
+        match position_via_cdp(&id, sess.port, &target).await {
+            Ok(v) => return ok(&v),
+            Err(e) => tracing::warn!("[whorl] position {id}: CDP 定位失败，回退 OS 窗口: {e}"),
+        }
+    }
+    match position_via_os(&id, sess.pid, &target).await {
+        Ok(v) => ok(&v),
+        Err(OsPositionError::NoWindow) => AppError::new(
+            StatusCode::CONFLICT,
+            codes::CDP_UNAVAILABLE,
+            runtime::cdp_unavailable_message("窗口定位"),
+        )
+        .into_response(),
+        Err(OsPositionError::Failed(m)) => {
+            AppError::new(StatusCode::BAD_GATEWAY, codes::PAGE_ERROR, m).into_response()
+        }
+    }
+}
+
+// ---- POST /windows/stop-all ----
+
+/// stop-all 请求体：`windowIds` 省略或空 = 停当前工作空间全部运行中的窗口。
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct StopAllInput {
+    #[serde(rename = "windowIds")]
+    window_ids: Option<Vec<String>>,
+}
+
+impl StopAllInput {
+    const JSON_KEYS: &'static [&'static str] = &["windowIds"];
+}
+
+async fn stop_one(app: &SharedApp, id: &str, closed: &mut Vec<Value>, failed: &mut Vec<Value>) {
+    match app.runtime().close(id).await {
+        // WindowNotRunning：live_session 刚判活但进程已退，按已关闭收尾。
+        Ok(()) | Err(RuntimeError::WindowNotRunning(_)) => {
+            let _ = app
+                .store
+                .patch_window(id, |w| w.status = whorl_model::status::IDLE.to_string());
+            closed.push(json!(id));
+        }
+        Err(e) => failed.push(json!({"id": id, "error": e.message()})),
+    }
+}
+
+/// `POST /windows/stop-all`：批量停止运行中的环境窗口。
+///
+/// 返回 `{ ok: true, closed: [id...], failed: [{id, error}], total }`；
+/// `total = closed.len() + failed.len()`。
+pub async fn stop_all_windows(State(app): State<SharedApp>, req: Request) -> Response {
+    let sc = scope_of(&req);
+    if let Err(e) = app.gate(&sc, permission::WINDOW_WRITE) {
+        return e.into_response();
+    }
+    let body = match read_body(req).await {
+        Ok(b) => b,
+        Err(e) => return AppError::bad_request(format!("JSON 解析失败: {e}")).into_response(),
+    };
+    let input: StopAllInput = match decode_struct(&body, StopAllInput::JSON_KEYS) {
+        Ok(v) => v,
+        Err(e) => return AppError::bad_request(format!("JSON 解析失败: {e}")).into_response(),
+    };
+    let requested: Vec<String> = input
+        .window_ids
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|s| !s.trim().is_empty())
+        .collect();
+    let mut closed: Vec<Value> = Vec::new();
+    let mut failed: Vec<Value> = Vec::new();
+    if requested.is_empty() {
+        for w in whorl_store::filter_windows(app.store.list_windows(), &sc.workspace) {
+            if runtime::live_session(&app, &w.id).await.is_some() {
+                stop_one(&app, &w.id, &mut closed, &mut failed).await;
+            }
+        }
+    } else {
+        let mut seen = std::collections::HashSet::new();
+        for id in requested {
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let Some(w) = app.store.get_window(&id) else {
+                failed.push(json!({"id": id, "error": format!("窗口不存在: {id}")}));
+                continue;
+            };
+            if !whorl_model::in_workspace(&w.workspace_id, &sc.workspace) {
+                failed.push(json!({"id": id, "error": format!("窗口不存在: {id}")}));
+                continue;
+            }
+            if runtime::live_session(&app, &id).await.is_none() {
+                continue;
+            }
+            stop_one(&app, &id, &mut closed, &mut failed).await;
+        }
+    }
+    let total = closed.len() + failed.len();
+    ok(&json!({
+        "ok": true,
+        "closed": closed,
+        "failed": failed,
+        "total": total,
+    }))
+}
+
 // ---- GET /windows/{id}/args ----
 
 /// Go `handleArgs`：打印 core / compat 两套参数 + 无代理对照 + 中文说明。

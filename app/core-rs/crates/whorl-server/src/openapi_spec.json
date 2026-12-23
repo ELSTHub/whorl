@@ -2880,6 +2880,47 @@
     "summary": "批量创建"
    }
   },
+  "/windows/stop-all": {
+   "post": {
+    "description": "逐个关闭存活会话并清理，返回 closed / failed / total。",
+    "responses": {
+     "200": {
+      "description": "OK"
+     },
+     "400": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "参数错误"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "鉴权失败"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "无 window.write 权限"
+     }
+    },
+    "summary": "批量停止运行中的环境窗口 {windowIds?}（空 = 当前工作空间全部运行中的）"
+   }
+  },
   "/windows/{id}": {
    "delete": {
     "responses": {
@@ -3220,6 +3261,67 @@
      }
     },
     "summary": "启动内核实例"
+   }
+  },
+  "/windows/{id}/position": {
+   "post": {
+    "description": "调试 CDP 会话优先走 Browser.getWindowForTarget + Browser.setWindowBounds 并读回；CDP 失败或零 CDP 生产会话回退 OS 顶层窗口（whorl_proc::window）。零 CDP 且无真实可见顶层窗口 → 409 cdp_unavailable。",
+    "responses": {
+     "200": {
+      "description": "OK"
+     },
+     "400": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "参数错误"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "鉴权失败"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "无 window.write 权限"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "不存在"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "window_not_running / cdp_unavailable"
+     }
+    },
+    "summary": "定位/缩放单个运行中的环境窗口 {left,top,width,height,x,y}"
    }
   },
   "/windows/{id}/regenerate": {

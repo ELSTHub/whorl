@@ -233,6 +233,12 @@ fn file_lock_cross_process_is_exclusive() {
     #[cfg(unix)]
     {
         use std::process::Command;
+        // macOS runner 自带 python3（Xcode CLT）；缺解释器时跳过，避免把环境缺失算成锁失效。
+        let probe = Command::new("python3").arg("--version").output();
+        if probe.is_err() {
+            eprintln!("skip: 本机没有 python3，跳过跨进程 flock 验证");
+            return;
+        }
         let mut c = Command::new("sh").arg("-c").arg(format!(
             "python3 -c 'import fcntl,sys;f=open({:?});fcntl.flock(f,fcntl.LOCK_EX);print(\"got\");f.flush()'",
             path.display().to_string()
@@ -286,9 +292,14 @@ async fn child_guard_kills_sleep_process_tree() {
         );
         ChildSpec::new("powershell", ["-NoProfile", "-Command", &ps])
     } else {
+        let pid_file = std::env::temp_dir().join(format!("whorl-child-{}.pid", std::process::id()));
+        let _ = std::fs::remove_file(&pid_file);
         ChildSpec::new(
             "sh",
-            ["-c", "sleep 30 & echo $! > /tmp/whorl-child.pid; sleep 30"],
+            [
+                "-c",
+                &format!("sleep 30 & echo $! > '{}'; sleep 30", pid_file.display()),
+            ],
         )
     };
     let mut g = ChildGuard::spawn(spec, Duration::from_millis(300))

@@ -660,7 +660,7 @@ pub async fn cmd_check(_args: &CheckArgs) -> Result<()> {
         "有头模式",
         "可直接使用（Windows 原生窗口，无需 DISPLAY / xvfb-run）",
     );
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     {
         if let Some(p) = crate::app::look_path("xvfb-run") {
             ok("xvfb-run", &p.to_string_lossy());
@@ -675,6 +675,11 @@ pub async fn cmd_check(_args: &CheckArgs) -> Result<()> {
             ok("DISPLAY", "未设置 → 默认走 headless");
         }
     }
+    #[cfg(target_os = "macos")]
+    ok(
+        "有头模式",
+        "可直接使用（macOS 原生窗口，无需 DISPLAY / xvfb-run）",
+    );
     let n = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(0);

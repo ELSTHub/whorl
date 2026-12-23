@@ -1,0 +1,66 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-23T00:00:00Z",
+  "entries": [
+    {
+      "version": "150.0.7871.186",
+      "platform": "windows",
+      "arch": "x64",
+      "target": "windows-x64",
+      "url": "https://releases.example.com/kernel/150.0.7871.186/chromium-windows-x64.zip",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+      "sizeBytes": 193743241,
+      "dirName": "chromium-150.0.7871.186-windows-x64",
+      "archiveName": "chromium-150.0.7871.186-windows-x64.zip",
+      "publishedAt": "2026-08-19",
+      "minMajor": 150,
+      "type": "chrome",
+      "execRelPath": "chrome.exe"
+    },
+    {
+      "version": "150.0.7871.186",
+      "platform": "macos",
+      "arch": "arm64",
+      "target": "macos-arm64",
+      "url": "https://releases.example.com/kernel/150.0.7871.186/chromium-macos-arm64.tar.gz",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000002",
+      "sizeBytes": 174512640,
+      "dirName": "chromium-150.0.7871.186-macos-arm64",
+      "archiveName": "chromium-150.0.7871.186-macos-arm64.tar.gz",
+      "publishedAt": "2026-08-19",
+      "minMajor": 150,
+      "type": "chrome",
+      "execRelPath": "Chromium.app/Contents/MacOS/Chromium"
+    },
+    {
+      "version": "150.0.7871.186",
+      "platform": "macos",
+      "arch": "x64",
+      "target": "macos-x64",
+      "url": "https://releases.example.com/kernel/150.0.7871.186/chromium-macos-x64.tar.gz",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000003",
+      "sizeBytes": 186331136,
+      "dirName": "chromium-150.0.7871.186-macos-x64",
+      "archiveName": "chromium-150.0.7871.186-macos-x64.tar.gz",
+      "publishedAt": "2026-08-19",
+      "minMajor": 150,
+      "type": "chrome",
+      "execRelPath": "Chromium.app/Contents/MacOS/Chromium"
+    },
+    {
+      "version": "150.0.7871.186",
+      "platform": "linux",
+      "arch": "x64",
+      "target": "linux-x64",
+      "url": "https://releases.example.com/kernel/150.0.7871.186/chromium-linux-x64.tar.xz",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000004",
+      "sizeBytes": 145806232,
+      "dirName": "chromium-150.0.7871.186-linux-x64",
+      "archiveName": "chromium-150.0.7871.186-linux-x64.tar.xz",
+      "publishedAt": "2026-08-19",
+      "minMajor": 150,
+      "type": "chrome",
+      "execRelPath": "chrome"
+    }
+  ]
+}

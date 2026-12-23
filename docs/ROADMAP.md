@@ -3,6 +3,7 @@
 > 本文档是 Whorl 开源后的统一演进路线图，汇总：**产品定位、内核选型、已修复的基线缺陷、未实现能力清单与分阶段里程碑**。
 > 当前代码基线：Rust 19-crate 工作区（`app/core-rs`，99 路由）+ 原生 ESM 前端（`app/ui`）+ Tauri v2 极薄原生壳（`app/desktop-tauri`，与旧 Electron 壳 `app/desktop` 过渡并存）+ Native 补丁源包（`native/patches/0001..0006`），协议 `AGPL-3.0-only`。
 > 桌面壳轻量化（Electron → Tauri v2）与 Windows / macOS / Linux 三端自动化发包的专项设计与实时进度见 [`docs/desktop-shell-and-release-plan.md`](desktop-shell-and-release-plan.md)（阶段 1、阶段 2 与阶段 3 主体已落地，待阶段 3 三端实机验收与阶段 4 全平台桌面安装器切流及下线 Electron）。
+> 同类开源架构调研与后续开发参考要点见 [`docs/fury-design-notes.md`](fury-design-notes.md)（基于 `furyteamtop/fury-antidetect-browser` 的安全边界、指纹克制原则、8 上下文验证门禁与 MCP 设计取舍）。
 
 ---
 
@@ -75,11 +76,13 @@ Whorl 的目标不是单一场景的脚本工具，而是通过**同一套单机
   - Profile 定期自动快照备份、Chrome 书签/扩展导入、设为系统默认浏览器（桌面壳）。
 - [ ] **跨平台与检测基线闭环**：
   - 在 Linux（含编解码/Canvas/无头 Xvfb）与 macOS（`arm64`、WKWebView、ad-hoc 签名与 Widevine 边界）验证 `aliasmode-chromium 159` 与 `camoucat 159`；
+  - 升级 `whorl verify` / `detectprobe` 门禁：覆盖 **8 执行上下文零分歧校验**（主页面、Dedicated/Shared/Service Worker、AudioWorklet 及 3 类 iframe）并补充“未配置/关闭态”反向对照，避免验证脚本假绿（参考 [`docs/fury-design-notes.md`](fury-design-notes.md)）；
+  - 规划真机 Chrome Persona 采集导出工具与“只缩不扩”一致性约束（减少纯随机拼接的非常见硬件组合），继续退场与 `aliasmode-chromium 159` 原生能力重叠或会引入二阶特征的 JS 包装；
   - 按 `app/evidence/detectprobe/README.md` 采集新内核五站基线并让 `detectprobe-baseline.ps1` 自动生成 `.meta.json`；
   - 清理或接线 `webGlRandomSwitch` / `fingerprintNoise` 等未消费字段。
 
 ### 阶段 2：AI Agent 与爬虫能力增强（2~3 周）
-- [ ] **原生 MCP Server（`whorl mcp`）**：支持 `stdio` 与 `Streamable HTTP`，补齐 AI 高频原语（A11y Tree / 精简 Markdown 快照、元素 ref 点击/输入、标签页管理、等待条件、Cookie/下载管理）。
+- [ ] **原生 MCP Server（`whorl mcp`）**：支持 `stdio` 与 `Streamable HTTP`，补齐 AI 高频原语（A11y Tree / 精简 Markdown 快照、元素 ref 点击/输入、标签页管理、等待条件、Cookie/下载管理）；遵循**凭据隔离**（代理密码、API Key 不暴露给 MCP 客户端）、随包提供内置 Skill，并支持后台无焦点启动窗口避免自动化抢占桌面焦点。
 - [ ] **零 CDP 扩展控制面（升级 `whorl-extctl`）**：将 `extctl` + `sw.js` 从启动握手升级为双向轻量控制通道，让填表、导航、DOM 提取、截图在**零 CDP 模式**下直接可执行。
 - [ ] **双引擎爬虫池化与代理调度**：
   - 支持 `ephemeral` 临时会话、预热池、并发上限与 OOM/崩溃自愈；
@@ -89,10 +92,11 @@ Whorl 的目标不是单一场景的脚本工具，而是通过**同一套单机
 - [ ] **人机协同接管（Human-in-the-Loop）**：无头 Agent/爬虫遇复杂登录或验证时支持一键拉起有头窗口人工接管，完成后无损交回会话。
 
 ### 阶段 3：可选自编译 Native Chromium 补丁（已冻结 / 按需启用）
-- [ ] *（非当前主线阻塞项）* 仅在 `aliasmode-chromium` / `camoucat` 停更或出现无法绕开的定制需求时重启：跑通 [scripts/build-whorl-kernel.ps1](../scripts/build-whorl-kernel.ps1) 验证 `native/patches/0001..0006`，并按需补齐隐蔽 CDP（反 `Runtime.enable`）等私有补丁。
+- [ ] *（非当前主线阻塞项）* 仅在 `aliasmode-chromium` / `camoucat` 停更或出现无法绕开的定制需求时重启：跑通 [scripts/build-whorl-kernel.ps1](../scripts/build-whorl-kernel.ps1) 验证 `native/patches/0001..0006`，并按 [`docs/fury-design-notes.md`](fury-design-notes.md) 遵循“一补丁一向量、匿名 fd + 只读共享内存传参（不污染 `argv`）、`os_crypt` 密钥独立 fd 隔离、只缩不扩、物理边缘抗锯齿加噪”等原则补齐所需补丁。
 
 ### 阶段 4：代码模块化与分发成熟化（持续）
 - [ ] 拆分 `whorl-launcher/src/{open.rs,verify.rs}` 与 `whorl-server/src/routes_misc.rs` 等超大单文件。
+- [ ] 评估桌面壳 ↔ 本地 Rust 后端改用 **Unix Socket / Windows Named Pipe**（减少默认本地 TCP 端口暴露面；Web/Local API 显式开启），以及纯客户端加密的可迁移 Profile Bundle 备份方案。
 - [ ] 真实公网 IMAP（Gmail/QQ 及 GBK/Shift_JIS 字符集）验证。
 - [ ] 跨环境指纹相似度/防碰撞策略与模板继承。
 - [ ] 完成 Tauri v2 桌面壳三端验收、自动化安装器与可选代码签名/公证（并正式下线旧 Electron 壳）。

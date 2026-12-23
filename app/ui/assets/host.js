@@ -121,3 +121,100 @@ export async function getHostVersions() {
   }
   return { app: 'web', shell: 'web' };
 }
+
+/** 读 Sidecar 后端连接信息。
+ *  Tauri：invoke('backend_info') → { baseUrl, apiKey, port, running, error }
+ *  Electron / Web：null（Electron 的地址与 key 由壳经 query 注入，见 api.js 顶部）
+ */
+export async function getBackendInfo() {
+  const invoke = readTauriInvoke();
+  if (!invoke) return null;
+  try {
+    const info = await invoke('backend_info');
+    if (!info || typeof info !== 'object') return null;
+    return {
+      baseUrl: info.baseUrl || '',
+      apiKey: info.apiKey || '',
+      port: info.port || 0,
+      running: Boolean(info.running),
+      error: info.error || ''
+    };
+  } catch (e) {
+    return { baseUrl: '', apiKey: '', port: 0, running: false, error: String(e && e.message ? e.message : e) };
+  }
+}
+
+/** 写宿主 UI 配置（Tauri：invoke('set_ui_config', { patch })）。其他壳返回 { ok: false }。 */
+export async function setUiConfig(patch) {
+  const invoke = readTauriInvoke();
+  if (!invoke) return { ok: false };
+  try {
+    const r = await invoke('set_ui_config', { patch: patch || {} });
+    return r && typeof r === 'object' ? r : { ok: true };
+  } catch (e) {
+    return { ok: false, error: String(e && e.message ? e.message : e) };
+  }
+}
+
+/** 重启 Sidecar 后端。
+ *  Tauri：invoke('backend_restart')；Electron：window.whorl.backend.restart()；Web：{ ok: false }。
+ */
+export async function restartBackend() {
+  const whorl = readWhorl();
+  if (whorl && whorl.backend && typeof whorl.backend.restart === 'function') {
+    try {
+      const r = await whorl.backend.restart();
+      return r && typeof r === 'object' ? r : { ok: Boolean(r) };
+    } catch (e) {
+      return { ok: false, error: String(e && e.message ? e.message : e) };
+    }
+  }
+  const invoke = readTauriInvoke();
+  if (invoke) {
+    try {
+      const r = await invoke('backend_restart');
+      return r && typeof r === 'object' ? r : { ok: Boolean(r) };
+    } catch (e) {
+      return { ok: false, error: String(e && e.message ? e.message : e) };
+    }
+  }
+  return { ok: false };
+}
+
+/** 打开次级控制窗。
+ *  Tauri：invoke('open_aux_window', { route })；Electron：window.whorl.newAuxWindow({ route })；Web：false。
+ */
+export async function openAuxWindow(route) {
+  const whorl = readWhorl();
+  if (whorl && typeof whorl.newAuxWindow === 'function') {
+    try {
+      await whorl.newAuxWindow({ route: route || '' });
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+  const invoke = readTauriInvoke();
+  if (invoke) {
+    try {
+      await invoke('open_aux_window', { route: route || '' });
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+  return false;
+}
+
+/** 检查更新（仅 Tauri 壳接入 Updater）。其他壳返回 { available: false }。 */
+export async function checkUpdate() {
+  const invoke = readTauriInvoke();
+  if (!invoke) return { available: false };
+  try {
+    const r = await invoke('check_update');
+    if (!r || typeof r !== 'object') return { available: false };
+    return r;
+  } catch (e) {
+    return { available: false, error: String(e && e.message ? e.message : e) };
+  }
+}

@@ -158,6 +158,13 @@ verify6.log
 *.jpeg
 *.webp
 /app/evidence/
+# ── 5b. Tauri v2 极薄桌面壳（app/desktop-tauri） ────────────
+# 源码 / 配置 / 文档走上方白名单；这里只补图标，并继续忽略构建产物与下载的 sidecar。
+!/app/desktop-tauri/src-tauri/icons/*.png
+!/app/desktop-tauri/src-tauri/icons/*.ico
+!/app/desktop-tauri/src-tauri/icons/*.icns
+/app/desktop-tauri/src-tauri/binaries/
+/app/desktop-tauri/src-tauri/gen/
 
 # ── 6. logs/ 运行时与本地验收日志（不进源码仓库） ────────────
 /logs/

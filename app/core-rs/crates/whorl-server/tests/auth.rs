@@ -187,6 +187,55 @@ async fn cors_allowlist_echoes_exact_origin_only() {
     assert_eq!(star.header("access-control-allow-origin"), "");
 }
 
+#[tokio::test]
+async fn cors_tauri_origins_hit_exactly() {
+    let mut cfg = whorl_server::Config::new(
+        whorl_store::Store::open(tempfile::tempdir().unwrap().path()).unwrap(),
+        "k",
+    );
+    cfg.allowed_origins = vec![
+        "tauri://localhost".into(),
+        "http://tauri.localhost".into(),
+        "https://tauri.localhost".into(),
+    ];
+    let app = std::sync::Arc::new(whorl_server::App::new(cfg));
+    let router = whorl_server::build_router(app);
+    for origin in [
+        "tauri://localhost",
+        "http://tauri.localhost",
+        "https://tauri.localhost",
+    ] {
+        let r = send(
+            &router,
+            Method::OPTIONS,
+            "/windows",
+            None,
+            &[("origin", origin)],
+            None,
+        )
+        .await;
+        assert_eq!(r.code(), 204);
+        assert_eq!(r.header("access-control-allow-origin"), origin);
+        assert_eq!(r.header("access-control-allow-credentials"), "true");
+    }
+    for origin in ["http://tauri.localhost:1420", "https://evil.example", "*"] {
+        let r = send(
+            &router,
+            Method::GET,
+            "/health",
+            None,
+            &[("origin", origin)],
+            None,
+        )
+        .await;
+        assert_eq!(
+            r.header("access-control-allow-origin"),
+            "",
+            "{origin} must not be echoed"
+        );
+    }
+}
+
 fn auth_case(s: &TestServer, cur: &str, tok: Option<&str>) -> u16 {
     s.app.set_key(cur);
     let headers: Vec<(&str, &str)> = Vec::new();

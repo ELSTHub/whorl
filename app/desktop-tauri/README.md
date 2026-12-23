@@ -1,0 +1,83 @@
+# Whorl desktop shell (Tauri v2)
+
+`app/desktop-tauri` is the thin native desktop shell for Whorl. It is an
+independent Cargo project and is not a member of the `app/core-rs` workspace,
+so the headless CLI never depends on WebView or GTK.
+
+The shell carries zero business logic. It owns only five host capabilities:
+
+| Module | Capability |
+|---|---|
+| `src/sidecar.rs` | Resolves the `whorl` binary, spawns `whorl serve --port <port>`, polls `/health`, reads the API key through `whorl apikey --json`, restarts or stops it. |
+| `src/tray.rs` | Native tray icon and menu: show main window, new control window, minimize to tray, restart core service, quit. Left click restores the main window. |
+| `src/config.rs` | Persists shell UI preferences in `<app_config_dir>/shell-config.json`. |
+| `src/commands.rs` | Thin IPC commands aligned with `app/ui/assets/host.js`: `ui_config`, `set_ui_config`, `backend_info`, `backend_restart`, `open_data_dir`, `host_versions`, `open_aux_window`, `check_update`. |
+| `src/lib.rs` | Main window, single instance lock, close-to-tray policy, exit policy, updater plugin. |
+
+## Layout
+
+```text
+app/desktop-tauri/
+  README.md
+  scripts/gen-icons.mjs            # regenerates src-tauri/icons (pure Node)
+  src-tauri/
+    Cargo.toml                     # independent crate, AGPL-3.0-only, MSRV 1.88
+    build.rs                       # exports WHORL_TARGET_TRIPLE
+    tauri.conf.json                # default config (no externalBin)
+    tauri.bundle.conf.json         # packaging overlay with externalBin
+    capabilities/default.json      # core IPC permissions for main and aux-* windows
+    icons/                         # 32x32, 128x128, 128x128@2x, icon.png/ico/icns
+    src/
+```
+
+## Local development
+
+1. Build the backend CLI once: `cargo build --manifest-path app/core-rs/Cargo.toml --bin whorl`.
+2. Run the shell: `cargo run --manifest-path app/desktop-tauri/src-tauri/Cargo.toml`.
+3. Point at a custom binary with `WHORL_BIN=/path/to/whorl`.
+
+Binary resolution order, first existing file wins:
+
+1. `WHORL_BIN`
+2. `<exe_dir>/whorl(.exe)`
+3. `<exe_dir>/whorl-<target-triple>(.exe)`
+4. `<exe_dir>/binaries/whorl-<target-triple>(.exe)`
+5. `<repo>/app/core-rs/target/release/whorl(.exe)`
+6. `<repo>/app/core-rs/target/debug/whorl(.exe)`
+
+The sidecar receives `WHORL_ALLOW_ORIGINS=tauri://localhost,http://tauri.localhost,https://tauri.localhost`,
+which matches the webview origins Tauri uses on Windows, macOS, and Linux.
+
+The shell never attaches the sidecar to a kill-on-close Job Object and kills
+only the PID it spawned. Browser windows started by the backend survive a shell
+exit. `shell-config.json` field `stopBackendOnExit` decides whether a real quit
+stops the tracked sidecar.
+
+## Gates
+
+```sh
+cd app/desktop-tauri/src-tauri
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+node ../../../scripts/check-repo-hygiene.mjs
+```
+
+## Sidecar packaging
+
+`tauri.conf.json` intentionally omits `bundle.externalBin`. A clean clone
+compiles and tests without any prebuilt `binaries/whorl-<target-triple>` file.
+
+For a release build, place the triple-named binary next to the config and use
+the overlay:
+
+```sh
+mkdir -p app/desktop-tauri/src-tauri/binaries
+cp target/release/whorl app/desktop-tauri/src-tauri/binaries/whorl-<target-triple>
+cargo tauri build --config app/desktop-tauri/src-tauri/tauri.bundle.conf.json
+```
+
+`binaries/` is git-ignored. The updater plugin is registered, but
+`check_update` returns `{ "available": false, "reason": "updater_not_configured" }`
+until `plugins.updater.pubkey` and `plugins.updater.endpoints` are filled in the
+bundle config.

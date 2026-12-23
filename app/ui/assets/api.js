@@ -4,6 +4,7 @@
 import * as seed from './mock.js';
 import { normalize, denormalizeWindow, denormalizeProxy, denormalizeNetwork, index } from './normalize.js';
 import { batchCreateBody } from './window-defaults.js';
+import { shellKind, getBackendInfo } from './host.js';
 
 const LS_BASE = 'whorl.baseUrl';
 const LS_KEY = 'whorl.apiKey';
@@ -51,6 +52,34 @@ export function setMockMode(mode) {
   if (mode === 'off') localStorage.setItem(LS_MOCK, '0');
   else localStorage.removeItem(LS_MOCK);
   state.degraded = false;
+}
+
+/* Tauri 壳自动握手：Sidecar 刚拉起时 backend_info 可能还没 ready，短重试最多 ~6 秒。
+   Electron 靠 query 注入 base/key，Web 指向本机默认地址，都原样返回 false 不打扰。 */
+const HOST_HANDSHAKE_ATTEMPTS = 20;
+const HOST_HANDSHAKE_DELAY_MS = 300;
+
+export async function initHostConnection() {
+  if (shellKind() !== 'tauri') return false;
+  for (let i = 0; i < HOST_HANDSHAKE_ATTEMPTS; i += 1) {
+    let info = null;
+    try {
+      info = await getBackendInfo();
+    } catch (e) {
+      info = null;
+    }
+    if (info && info.running && info.baseUrl) {
+      setBaseUrl(info.baseUrl);
+      if (info.apiKey) setApiKey(info.apiKey);
+      state.degraded = false;
+      state.lastError = null;
+      return true;
+    }
+    if (i < HOST_HANDSHAKE_ATTEMPTS - 1) {
+      await new Promise((r) => setTimeout(r, HOST_HANDSHAKE_DELAY_MS));
+    }
+  }
+  return false;
 }
 
 export function isMock() {
@@ -1269,6 +1298,8 @@ export const api = {
   /* 内核：真下载 + 真校验。mock 下直接报错，不演进度。 */
   kernelDownload: (version, force) => kernelOps.download(version, force),
   kernelDownloadStatus: (jobId) => kernelOps.status(jobId),
+  startKernelDownload: (version, force) => kernelOps.download(version, force),
+  getKernelDownload: (jobId) => kernelOps.status(jobId),
   kernelIntegrity: () => kernelOps.integrity(),
   /* importAll：core 要 {version, data}。UI 的导入弹窗没有文件读取（静态页拿不到路径），
      所以真实路径是"取一次 /export，再原样回灌" —— 语义等价于把当前库重放一遍，

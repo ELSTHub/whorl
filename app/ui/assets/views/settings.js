@@ -16,7 +16,7 @@
  */
 
 import { api, state, setBaseUrl, setApiKey, setMockMode } from '../api.js';
-import { getUiConfig, isDesktopShell } from '../host.js';
+import { getUiConfig, isDesktopShell, shellKind, setUiConfig } from '../host.js';
 import { icon } from '../icons.js';
 import { esc, toast } from '../ui.js';
 
@@ -235,12 +235,14 @@ export async function renderSettings(root) {
 
   root.querySelector('#s-ipcheck').value = st.ipCheckService || 'https://ip-api.com/json';
 
-  /* 「最小化到托盘」的现状写实：桌面壳有实现（src/main.js 的 close 拦截），
-     但它读的是自己的常量，没有读这个键、也没有 IPC setter。 */
+  /* 「最小化到托盘」的现状写实：Electron 壳读自己的常量，没有 IPC setter；
+   Tauri 壳经 invoke('set_ui_config', { minimizeToTray }) 实时生效。 */
   const minNote = root.querySelector('#s-minimize-d');
   const baseNote = '保持环境进程运行，同步不中断。仅桌面版生效。';
   minNote.textContent = desk
-    ? `${baseNote}桌面壳当前实际值：${desk.minimizeToTray ? '开' : '关'}；本开关只保存本地偏好，壳尚未读取该键（无对应 IPC），切换要等桌面版接入。`
+    ? (shellKind() === 'tauri'
+      ? `${baseNote}桌面壳当前实际值：${desk.minimizeToTray ? '开' : '关'}；保存设置时会同步到 Tauri 壳。`
+      : `${baseNote}桌面壳当前实际值：${desk.minimizeToTray ? '开' : '关'}；本开关只保存本地偏好，壳尚未读取该键（无对应 IPC），切换要等桌面版接入。`)
     : `${baseNote}当前是静态页面，没有桌面壳，本开关只做本地保存。`;
 
   root.querySelector('#s-mode').addEventListener('click', (e) => {
@@ -318,9 +320,13 @@ export async function renderSettings(root) {
     if (key) setApiKey(key);
 
     /* 「最小化到托盘」不进 PUT /settings：后端 model.Settings 没有这个字段，
-       发过去会被 settingsPatch 忽略（它只解 9 个指针字段）。存本地。 */
+       发过去会被 settingsPatch 忽略（它只解 9 个指针字段）。存本地。
+       Tauri 壳额外调用 invoke('set_ui_config') 让配置实时生效。 */
     const minimize = root.querySelector('#s-minimize').checked;
     writeMinimizePref(minimize);
+    if (shellKind() === 'tauri') {
+      try { await setUiConfig({ minimizeToTray: minimize }); } catch (e) { /* 壳未就绪：本地偏好仍在 */ }
+    }
 
     let saved = null;
     let failed = null;

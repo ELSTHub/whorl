@@ -102,6 +102,17 @@ try {
 }
 
 try {
+  const cargoTauri = readUtf8('app/desktop-tauri/src-tauri/Cargo.toml');
+  if (/license\s*=\s*"AGPL-3\.0-only"/.test(cargoTauri) && !/UNLICENSED/.test(cargoTauri)) {
+    pass('app/desktop-tauri/src-tauri/Cargo.toml license is AGPL-3.0-only');
+  } else {
+    fail('app/desktop-tauri/src-tauri/Cargo.toml license', 'expected license = "AGPL-3.0-only"');
+  }
+} catch (e) {
+  fail('app/desktop-tauri/src-tauri/Cargo.toml', e.message);
+}
+
+try {
   const pkg = JSON.parse(readUtf8('app/desktop/package.json'));
   if (pkg.license === 'AGPL-3.0-only') {
     pass('app/desktop/package.json license is AGPL-3.0-only');
@@ -228,6 +239,7 @@ const USER_HOME_RE = /(?:C:\\Users\\|\/Users\/|\/home\/)([A-Za-z0-9._-]+)(?:\\|\
 const ACTIVE_SCAN_PREFIXES = [
   'app/ui/assets/',
   'app/desktop/src/',
+  'app/desktop-tauri/src-tauri/src/',
   'app/core-rs/crates/',
   'docs/',
   'native/',
@@ -241,6 +253,7 @@ const ACTIVE_SCAN_FILES = new Set([
   'native/README.md',
   'app/ui/README.md',
   'app/desktop/README.md',
+  'app/desktop-tauri/README.md',
 ]);
 
 const ACTIVE_LEAK_PATTERNS = [
@@ -259,7 +272,7 @@ const activeLeakHits = [];
 
 for (const rel of targets) {
   if (rel === SELF_REL || ALLOWED_FIXTURE_FILES.has(rel)) continue;
-  if (/\.(?:der|bin|png|jpg|jpeg|webp|ico|svg|woff2?)$/i.test(rel)) continue;
+  if (/\.(?:der|bin|png|jpg|jpeg|webp|ico|icns|svg|woff2?)$/i.test(rel)) continue;
   if (rel.includes('/testdata/')) continue;
 
   let buf;
@@ -328,6 +341,7 @@ const jsTargets = targets.filter((f) => {
   return (
     f.startsWith('app/ui/assets/') ||
     f.startsWith('app/desktop/src/') ||
+    f.startsWith('app/desktop-tauri/') ||
     f.startsWith('native/') ||
     f.startsWith('scripts/')
   );

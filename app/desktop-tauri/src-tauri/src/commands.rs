@@ -1,0 +1,418 @@
+//! Thin Tauri IPC commands aligned with `app/ui/assets/host.js`.
+//!
+//! Business logic belongs to `whorl serve`; these commands only expose host
+//! capabilities: preferences, sidecar status, data directory, versions,
+//! auxiliary windows, and the updater check.
+
+use std::path::Path;
+use std::process::Command as StdCommand;
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_updater::UpdaterExt;
+
+use crate::config::ShellConfig;
+use crate::sidecar::ShutdownPolicy;
+use crate::state::AppState;
+use crate::tray;
+
+/// Payload returned by `ui_config`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UiConfig {
+    pub minimize_to_tray: bool,
+    pub shell: &'static str,
+    pub port: u16,
+}
+
+/// Payload accepted by `set_ui_config`, under the IPC key `patch`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SetUiConfig {
+    pub minimize_to_tray: Option<bool>,
+}
+
+/// Payload returned by `host_versions`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HostVersions {
+    pub app: String,
+    pub tauri: String,
+    pub shell: &'static str,
+    pub platform: String,
+    pub arch: String,
+}
+
+/// Payload returned by `check_update`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateStatus {
+    pub available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Normalizes an optional route argument into a hash route such as `#/sync`.
+///
+/// Accepts `sync`, `/sync`, `#sync`, `#/sync`, and `#/sync?x=1`. Empty input
+/// yields an empty string. Unknown characters are kept as given.
+#[must_use]
+pub fn normalize_route(raw: Option<&str>) -> String {
+    let Some(text) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return String::new();
+    };
+    let stripped = text.trim_start_matches('#').trim_start_matches('/');
+    if stripped.is_empty() {
+        return String::new();
+    }
+    format!("#/{stripped}")
+}
+
+/// Builds the `app/ui` entry path with base URL, API key, and optional route hash.
+#[must_use]
+pub fn build_ui_entry_path(base_url: &str, api_key: &str, route: Option<&str>) -> String {
+    let mut path = format!(
+        "index.html?mock=0&base={}&key={}",
+        percent_encode(base_url.trim_end_matches('/')),
+        percent_encode(api_key)
+    );
+    let hash = normalize_route(route);
+    if !hash.is_empty() {
+        path.push_str(&hash);
+    }
+    path
+}
+
+fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// `ui_config` command.
+#[tauri::command]
+pub fn ui_config(state: tauri::State<'_, AppState>) -> UiConfig {
+    let cfg = state.shell_config();
+    UiConfig {
+        minimize_to_tray: cfg.minimize_to_tray,
+        shell: "tauri",
+        port: cfg.effective_port(),
+    }
+}
+
+/// `set_ui_config` command.
+#[tauri::command]
+pub fn set_ui_config<R: Runtime>(
+    app: AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+    patch: SetUiConfig,
+) -> Result<UiConfig, String> {
+    let mut cfg = state.shell_config();
+    if let Some(value) = patch.minimize_to_tray {
+        cfg.minimize_to_tray = value;
+        state
+            .save_shell_config(&cfg)
+            .map_err(|e| format!("save shell config: {e}"))?;
+        tray::sync_minimize_check(&app, cfg.minimize_to_tray);
+    }
+    Ok(UiConfig {
+        minimize_to_tray: cfg.minimize_to_tray,
+        shell: "tauri",
+        port: cfg.effective_port(),
+    })
+}
+
+/// `backend_info` command.
+#[tauri::command]
+pub async fn backend_info(state: tauri::State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let info = state.sidecar().status().await;
+    serde_json::to_value(info).map_err(|e| e.to_string())
+}
+
+/// `backend_restart` command: restarts the sidecar and returns fresh backend info.
+#[tauri::command]
+pub async fn backend_restart(
+    state: tauri::State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    let sidecar = state.sidecar();
+    match sidecar.restart().await {
+        Ok(_) => {
+            let info = sidecar.status().await;
+            serde_json::to_value(info).map_err(|e| e.to_string())
+        }
+        Err(e) => {
+            let info = sidecar.status().await;
+            let mut value = serde_json::to_value(info).map_err(|err| err.to_string())?;
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("error".into(), serde_json::Value::String(e));
+            }
+            Ok(value)
+        }
+    }
+}
+
+/// `open_data_dir` command: opens the data directory in the OS file manager.
+#[tauri::command]
+pub fn open_data_dir(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let dir = state.data_dir();
+    std::fs::create_dir_all(dir).map_err(|e| format!("create data dir: {e}"))?;
+    open_in_file_manager(dir)
+}
+
+fn open_in_file_manager(dir: &Path) -> Result<(), String> {
+    let path = dir.to_string_lossy().into_owned();
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = StdCommand::new("explorer");
+        c.arg(&path);
+        c
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = StdCommand::new("open");
+        c.arg(&path);
+        c
+    };
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    let mut cmd = {
+        let mut c = StdCommand::new("xdg-open");
+        c.arg(&path);
+        c
+    };
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("open data dir: {e}"))
+}
+
+/// `host_versions` command.
+#[tauri::command]
+pub fn host_versions() -> HostVersions {
+    HostVersions {
+        app: env!("CARGO_PKG_VERSION").to_string(),
+        tauri: tauri::VERSION.to_string(),
+        shell: "tauri",
+        platform: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+    }
+}
+
+/// `open_aux_window` command: creates a secondary webview window over `app/ui`.
+///
+/// Accepts `{}`, `{ route }`, and `{ route, title }`. An empty route opens the
+/// default view.
+#[tauri::command]
+pub async fn open_aux_window<R: Runtime>(
+    app: AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+    route: Option<String>,
+    title: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let cfg = state.shell_config();
+    let info = state.sidecar().status().await;
+    let label = state.next_aux_label();
+    build_aux_window(
+        &app,
+        &label,
+        &info,
+        cfg.port,
+        route.as_deref(),
+        title.as_deref(),
+    )
+}
+
+/// Opens an auxiliary window off the UI thread.
+pub fn create_aux_window<R: Runtime>(
+    app: &AppHandle<R>,
+    route: Option<&str>,
+    port: u16,
+    title: Option<&str>,
+) -> Result<(), String> {
+    let label = app.state::<AppState>().next_aux_label();
+    let handle = app.clone();
+    let route = route.map(str::to_string);
+    let title = title.map(str::to_string);
+    tauri::async_runtime::spawn(async move {
+        let info = handle.state::<AppState>().sidecar().status().await;
+        if let Err(e) = build_aux_window(
+            &handle,
+            &label,
+            &info,
+            port,
+            route.as_deref(),
+            title.as_deref(),
+        ) {
+            tracing::warn!("aux window failed: {e}");
+        }
+    });
+    Ok(())
+}
+
+fn build_aux_window<R: Runtime>(
+    app: &AppHandle<R>,
+    label: &str,
+    info: &crate::sidecar::BackendInfo,
+    port: u16,
+    route: Option<&str>,
+    title: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let path = build_ui_entry_path(&info.base_url, &info.api_key, route);
+    let window_title = title
+        .filter(|t| !t.is_empty())
+        .map_or_else(|| format!("Whorl 控制窗 {label} :{port}"), str::to_string);
+    let window = WebviewWindowBuilder::new(app, label, WebviewUrl::App(path.into()))
+        .title(window_title)
+        .inner_size(640.0, 480.0)
+        .min_inner_size(420.0, 320.0)
+        .build()
+        .map_err(|e| format!("create aux window: {e}"))?;
+    Ok(serde_json::json!({
+        "label": window.label(),
+        "route": normalize_route(route),
+    }))
+}
+
+/// `check_update` command: checks the updater endpoint, never failing the caller.
+#[tauri::command]
+pub async fn check_update<R: Runtime>(app: AppHandle<R>) -> UpdateStatus {
+    let configured = app.config().plugins.0.get("updater").is_some_and(|v| {
+        let pubkey = v.get("pubkey").and_then(|p| p.as_str()).unwrap_or("");
+        let endpoints = v
+            .get("endpoints")
+            .and_then(|e| e.as_array())
+            .map_or(0, Vec::len);
+        !pubkey.is_empty() && endpoints > 0
+    });
+    if !configured {
+        return UpdateStatus {
+            available: false,
+            version: None,
+            body: None,
+            reason: Some("updater_not_configured".into()),
+        };
+    }
+    let updater = match app.updater() {
+        Ok(u) => u,
+        Err(_) => {
+            return UpdateStatus {
+                available: false,
+                version: None,
+                body: None,
+                reason: Some("updater_not_configured".into()),
+            };
+        }
+    };
+    match updater.check().await {
+        Ok(Some(update)) => UpdateStatus {
+            available: true,
+            version: Some(update.version.clone()),
+            body: update.body.clone(),
+            reason: None,
+        },
+        Ok(None) => UpdateStatus {
+            available: false,
+            version: None,
+            body: None,
+            reason: Some("up_to_date".into()),
+        },
+        Err(e) => UpdateStatus {
+            available: false,
+            version: None,
+            body: None,
+            reason: Some(format!("check_failed: {e}")),
+        },
+    }
+}
+
+/// Marks a real quit, allows windows to close, and exits the process.
+pub fn request_quit<R: Runtime>(app: &AppHandle<R>) {
+    let state = app.state::<AppState>();
+    state.set_quitting();
+    // Aux windows are children of the shell; close them so Destroyed handlers do not
+    // treat the main window exit as a minimize-to-tray request.
+    for (label, window) in app.webview_windows() {
+        if label != "main" {
+            let _ = window.destroy();
+        }
+    }
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.destroy();
+    }
+    app.exit(0);
+}
+
+/// Runs the sidecar exit policy synchronously during `RunEvent::ExitRequested`.
+pub fn shutdown_sidecar_on_exit<R: Runtime>(app: &AppHandle<R>) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let policy = if state.shell_config().stop_backend_on_exit {
+        ShutdownPolicy::Stop
+    } else {
+        ShutdownPolicy::KeepRunning
+    };
+    let sidecar = state.sidecar();
+    tauri::async_runtime::block_on(async move {
+        sidecar.shutdown(policy).await;
+    });
+}
+
+/// Persists a full shell config (used by tests and future settings).
+pub fn save_config(state: &AppState, cfg: &ShellConfig) -> std::io::Result<()> {
+    state.save_shell_config(cfg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn route_normalization_accepts_all_common_shapes() {
+        assert_eq!(normalize_route(Some("sync")), "#/sync");
+        assert_eq!(normalize_route(Some("/sync")), "#/sync");
+        assert_eq!(normalize_route(Some("#sync")), "#/sync");
+        assert_eq!(normalize_route(Some("#/sync")), "#/sync");
+        assert_eq!(normalize_route(Some("  #/sync?env=1  ")), "#/sync?env=1");
+    }
+
+    #[test]
+    fn route_normalization_empty_forms_yield_empty() {
+        assert_eq!(normalize_route(None), "");
+        assert_eq!(normalize_route(Some("")), "");
+        assert_eq!(normalize_route(Some("   ")), "");
+        assert_eq!(normalize_route(Some("#")), "");
+        assert_eq!(normalize_route(Some("/")), "");
+        assert_eq!(normalize_route(Some("#/")), "");
+    }
+
+    #[test]
+    fn route_normalization_does_not_double_prefix() {
+        assert_eq!(normalize_route(Some("##//windows")), "#/windows");
+        assert_eq!(normalize_route(Some("windows/abc")), "#/windows/abc");
+    }
+
+    #[test]
+    fn ui_entry_path_encodes_query_and_appends_route() {
+        let path = build_ui_entry_path("http://127.0.0.1:52800/", "whorl_test_key", Some("sync"));
+        assert_eq!(
+            path,
+            "index.html?mock=0&base=http%3A%2F%2F127.0.0.1%3A52800&key=whorl_test_key#/sync"
+        );
+    }
+
+    #[test]
+    fn ui_entry_path_without_route_has_no_hash() {
+        let path = build_ui_entry_path("http://127.0.0.1:1", "", None);
+        assert!(!path.contains('#'));
+        assert!(path.ends_with("&key="));
+    }
+}

@@ -161,9 +161,9 @@ Tauri v2 在三端分别使用 **WebView2 (Windows)**、**WKWebView (macOS)**、
 
 ### 阶段 3：并行落地 Tauri v2 轻壳（`app/desktop-tauri`）
 
-- [ ] 在 `app/desktop-tauri` 初始化 Tauri v2 工程，配置 `externalBin`（Sidecar 指向 `whorl`）与前端静态资源（指向 `app/ui`）；同步更新白名单式 `.gitignore` 与 `scripts/check-repo-hygiene.mjs`（放行 Tauri 源码、配置与图标资源）。
-- [ ] 实现 5 项极薄宿主能力：Sidecar 拉起/健康检查/退出清理、主窗口与次级控制窗、系统托盘菜单、单实例锁、Updater 接入。
-- [ ] 实现首次启动内核缺失引导（复用 `whorl kernel install` 进度接口）。
+- [x] 在 `app/desktop-tauri` 初始化 Tauri v2 工程，配置 `externalBin`（Sidecar 指向 `whorl`）与前端静态资源（指向 `app/ui`）；同步更新白名单式 `.gitignore` 与 `scripts/check-repo-hygiene.mjs`（放行 Tauri 源码、配置与图标资源）。
+- [x] 实现 5 项极薄宿主能力：Sidecar 拉起/健康检查/退出清理、主窗口与次级控制窗、系统托盘菜单、单实例锁、Updater 接入。
+- [x] 实现首次启动内核缺失引导（复用 `whorl kernel install` 进度接口）。
 - [ ] 与旧 `app/desktop`（Electron）并存，在 Windows / macOS / Linux 三端完成核心视图与 WebKitGTK 兼容性验收。
 - **验收门禁**：主包体积 ≤ 15 MB（不含内核）；常驻内存较 Electron 下降 ≥ 50%；15 个 UI 视图、托盘、多窗口排布、1 主 N 从同步在三端正常。
 

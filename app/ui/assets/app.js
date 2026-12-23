@@ -1,7 +1,8 @@
 /* app.js — 壳层 + hash 路由 + 全局交互。 */
 
 import { icon } from './icons.js';
-import { api, state, isMock, setWorkspace, setRole } from './api.js';
+import { api, state, isMock, setWorkspace, setRole, initHostConnection } from './api.js';
+import { maybeShowKernelOnboarding } from './onboarding.js';
 import { $, $$, esc, toast, openMenu, initMisc } from './ui.js';
 import { renderWindows } from './views/windows.js';
 import { renderProxies } from './views/proxies.js';
@@ -356,12 +357,17 @@ window.matchMedia(NAV_NARROW).addEventListener('change', (e) => {
   syncNavAria();
 });
 if (!location.hash) location.hash = '#/windows';
-route();
-refreshBadge();
 
-api.health().then((h) => {
-  if (h && h.version) {
-    const el = document.getElementById('tb-mode');
-    if (el) el.title = `${h.status} · v${h.version} · ${h.kernel}`;
-  }
-}).catch(() => {});
+/* 先完成宿主握手（Tauri Sidecar 的 baseUrl/apiKey），再挂载路由与引导。 */
+(async () => {
+  try { await initHostConnection(); } catch (e) { /* 握手失败按原有地址继续 */ }
+  route();
+  refreshBadge();
+  maybeShowKernelOnboarding().catch(() => {});
+  api.health().then((h) => {
+    if (h && h.version) {
+      const el = document.getElementById('tb-mode');
+      if (el) el.title = `${h.status} · v${h.version} · ${h.kernel}`;
+    }
+  }).catch(() => {});
+})();

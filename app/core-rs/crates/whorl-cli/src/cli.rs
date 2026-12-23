@@ -17,7 +17,7 @@ pub fn usage() -> String {
 
 用法: whorl <命令> [参数]
 
-  serve                起本机 HTTP API（--port / --home / --ui）
+  serve                起本机 HTTP API（--port / --home / --ui / --allow-origin）
   apikey               打印当前 api-key（没有就生成）
   list                 列出所有环境
   create               创建环境（--name --os --count）
@@ -48,6 +48,8 @@ pub fn usage() -> String {
   WHORL_KERNEL_DIR 内核目录（含 chrome 或 <版本>/chrome），次高
                    都不设时依次找：<home>/kernel/*/chrome → vendor/*/chrome
                    （从二进制/工作目录向上查找，取最高版本）→ Playwright 兜底
+  WHORL_ALLOW_ORIGINS  serve 的 CORS 精确 Origin 白名单（逗号分隔，默认空 = 同源）
+                   Tauri 壳示例：tauri://localhost,http://tauri.localhost,https://tauri.localhost
 "#
     )
 }
@@ -91,6 +93,7 @@ const KNOWN_FLAGS: &[&str] = &[
     "force",
     "user",
     "pass",
+    "allow-origin",
 ];
 
 /// Go `time.Duration` 的适配（有符号 i64 纳秒）；Go flag 接受负时长。
@@ -334,8 +337,54 @@ pub struct ServeArgs {
         value_parser = BoolishValueParser::new()
     )]
     pub debug_cdp: bool,
+    /// CORS 精确 Origin 白名单（可重复或逗号分隔；拒绝 "*"）
+    #[arg(
+        long = "allow-origin",
+        value_name = "ORIGIN",
+        value_delimiter = ',',
+        action = ArgAction::Append
+    )]
+    pub allow_origin: Vec<String>,
     #[arg(value_name = "ARGS")]
     pub rest: Vec<String>,
+}
+
+/// 合并 `serve --allow-origin` 与 `WHORL_ALLOW_ORIGINS` 得到 CORS 精确白名单。
+///
+/// 两端都按逗号拆分，去空白、去重并保持首次出现顺序；`"*"` 直接报错，
+/// 因为 `whorl-server` 只回显白名单内的精确 Origin。
+pub fn resolve_allowed_origins(
+    cli_values: &[String],
+    env_raw: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |raw: &str| -> Result<(), String> {
+        let origin = raw.trim();
+        if origin.is_empty() {
+            return Ok(());
+        }
+        if origin == "*" {
+            return Err(
+                "CORS 白名单拒绝通配符 \"*\"：请逐个列出精确 Origin（含 scheme 与端口）"
+                    .to_string(),
+            );
+        }
+        if !out.iter().any(|x| x == origin) {
+            out.push(origin.to_string());
+        }
+        Ok(())
+    };
+    for item in cli_values {
+        for piece in item.split(',') {
+            push(piece)?;
+        }
+    }
+    if let Some(raw) = env_raw {
+        for piece in raw.split(',') {
+            push(piece)?;
+        }
+    }
+    Ok(out)
 }
 
 #[derive(Args, Debug)]
@@ -765,5 +814,57 @@ pub fn parse_cli(args: &[String]) -> Parsed {
                 exit_stdout(text)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sv(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn allowed_origins_parse_dedupe_and_trim() {
+        let got = resolve_allowed_origins(
+            &sv(&[
+                "tauri://localhost",
+                " http://tauri.localhost , https://tauri.localhost ",
+                "tauri://localhost",
+            ]),
+            Some("http://tauri.localhost,  , http://127.0.0.1:5173"),
+        )
+        .expect("origins");
+        assert_eq!(
+            got,
+            vec![
+                "tauri://localhost",
+                "http://tauri.localhost",
+                "https://tauri.localhost",
+                "http://127.0.0.1:5173"
+            ]
+        );
+        assert!(
+            resolve_allowed_origins(&[], None)
+                .expect("empty")
+                .is_empty()
+        );
+        assert!(
+            resolve_allowed_origins(&sv(&[""]), Some("  "))
+                .expect("blank")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn allowed_origins_reject_wildcard() {
+        for cli in [sv(&["*"]), sv(&["http://127.0.0.1:5173", "*"])] {
+            let err = resolve_allowed_origins(&cli, None).expect_err("wildcard must fail");
+            assert!(err.contains('*'), "err={err}");
+        }
+        let err = resolve_allowed_origins(&[], Some("tauri://localhost,*"))
+            .expect_err("wildcard in env must fail");
+        assert!(err.contains('*'), "err={err}");
     }
 }

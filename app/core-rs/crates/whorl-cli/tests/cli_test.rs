@@ -140,6 +140,41 @@ fn serve_and_apikey_flags() {
 }
 
 #[test]
+fn serve_allow_origin_repeatable_and_comma_separated() {
+    match parsed(&[
+        "serve",
+        "--allow-origin",
+        "tauri://localhost",
+        "--allow-origin",
+        "http://tauri.localhost,https://tauri.localhost",
+    ]) {
+        Command::Serve(s) => assert_eq!(
+            s.allow_origin,
+            vec![
+                "tauri://localhost",
+                "http://tauri.localhost",
+                "https://tauri.localhost"
+            ]
+        ),
+        other => panic!("{other:?}"),
+    }
+    match parsed(&["serve"]) {
+        Command::Serve(s) => {
+            assert!(s.allow_origin.is_empty());
+            assert_eq!(
+                whorl_cli::cli::resolve_allowed_origins(&s.allow_origin, None).unwrap(),
+                Vec::<String>::new()
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        whorl_cli::cli::resolve_allowed_origins(&["*".to_string()], None).is_err(),
+        "wildcard must be rejected"
+    );
+}
+
+#[test]
 fn create_flags_allow_negative_values_and_go_single_dash() {
     match parsed(&[
         "create",

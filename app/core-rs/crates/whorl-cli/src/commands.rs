@@ -1282,11 +1282,17 @@ pub async fn cmd_serve(args: &crate::cli::ServeArgs) -> Result<()> {
             .into_iter()
             .map(|w| (w.id.clone(), w))
             .collect();
+    let env_origins = std::env::var("WHORL_ALLOW_ORIGINS").ok();
+    let allowed_origins =
+        crate::cli::resolve_allowed_origins(&args.allow_origin, env_origins.as_deref())
+            .map_err(|e| anyhow!(e))?;
     let mut cfg = whorl_server::Config::new(a.st.clone(), key.clone());
     cfg.addr = addr.clone();
     cfg.kernel_path = a.kernel.clone();
     cfg.ui_dir = args.ui.clone();
     cfg.debug_cdp = args.debug_cdp;
+    cfg.allowed_origins = allowed_origins;
+    let allowed_origins_display = cfg.allowed_origins.clone();
     let app = std::sync::Arc::new(whorl_server::App::new(cfg));
     if app.role_header_enabled() {
         println!("  角色演示  X-Role 已启用（WHORL_ALLOW_ROLE_HEADER）—— 这是演示开关，不是鉴权");
@@ -1363,6 +1369,12 @@ pub async fn cmd_serve(args: &crate::cli::ServeArgs) -> Result<()> {
             );
         }
     });
+    if !allowed_origins_display.is_empty() {
+        println!(
+            "  CORS 白名单  {}",
+            go_string_slice(&allowed_origins_display)
+        );
+    }
     if args.print_key {
         println!("{key}");
     }

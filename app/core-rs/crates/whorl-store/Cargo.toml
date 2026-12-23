@@ -14,6 +14,8 @@ getrandom = { workspace = true }
 serde_json = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
 tracing = { workspace = true }
 
 [dev-dependencies]

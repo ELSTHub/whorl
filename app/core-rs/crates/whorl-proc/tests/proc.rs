@@ -303,23 +303,31 @@ async fn child_guard_kills_sleep_process_tree() {
     );
 
     // 等孙进程写入 pid（Windows）；拿不到则只验证直系杀。
-    let mut grand: Option<u32> = None;
-    #[cfg(windows)]
-    {
-        let pid_file = std::env::temp_dir().join(format!("whorl-child-{}.pid", std::process::id()));
-        let deadline = Instant::now() + Duration::from_secs(6);
-        while Instant::now() < deadline {
-            if let Ok(s) = std::fs::read_to_string(&pid_file)
-                && let Ok(n) = s.trim().parse::<u32>()
-                && n > 0
-            {
-                grand = Some(n);
-                break;
+    let grand: Option<u32> = {
+        #[cfg(windows)]
+        {
+            let mut found = None;
+            let pid_file =
+                std::env::temp_dir().join(format!("whorl-child-{}.pid", std::process::id()));
+            let deadline = Instant::now() + Duration::from_secs(6);
+            while Instant::now() < deadline {
+                if let Ok(s) = std::fs::read_to_string(&pid_file)
+                    && let Ok(n) = s.trim().parse::<u32>()
+                    && n > 0
+                {
+                    found = Some(n);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(80)).await;
             }
-            tokio::time::sleep(Duration::from_millis(80)).await;
+            let _ = std::fs::remove_file(&pid_file);
+            found
         }
-        let _ = std::fs::remove_file(&pid_file);
-    }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    };
     if let Some(gp) = grand {
         assert!(is_alive(gp), "孙进程应存活 (pid={gp})");
     }

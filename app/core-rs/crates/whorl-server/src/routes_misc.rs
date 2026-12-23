@@ -1601,11 +1601,10 @@ pub async fn kernel_versions(State(app): State<SharedApp>, _req: Request) -> Res
         });
         if installed {
             if dirs.contains(&e.dir_name) {
-                row["path"] = json!(
-                    root.join(&e.dir_name)
-                        .join(whorl_kernel::exec_name())
-                        .to_string_lossy()
-                );
+                let d = root.join(&e.dir_name);
+                let exec = whorl_kernel::find_installed_exec(&d)
+                    .unwrap_or_else(|| d.join(whorl_kernel::exec_name()));
+                row["path"] = json!(exec.to_string_lossy());
             } else if e.version == current {
                 row["path"] = json!(path);
             }

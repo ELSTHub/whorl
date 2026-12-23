@@ -279,12 +279,12 @@ async fn updates_shape_and_local_manifests() {
         serde_json::to_vec(&json!({"versions": [{"version": "2.5", "notes": "ext"}]})).unwrap(),
     )
     .unwrap();
-    // 更高版本的内核目录（必须带非空 chrome 才算已装）。
+    // 更高版本的内核目录（必须带当前平台可识别的非空可执行文件才算已装）。
     let kdir = home
         .join("kernel")
         .join("aliasmode-chromium-160.0.8000.10-linux-x64");
     std::fs::create_dir_all(&kdir).unwrap();
-    std::fs::write(kdir.join("chrome"), b"fake").unwrap();
+    std::fs::write(kdir.join(whorl_kernel::exec_name()), b"fake").unwrap();
 
     let r = call(&s, "GET", "/updates", None).await;
     assert_eq!(r.code(), 200, "{}", r.raw);

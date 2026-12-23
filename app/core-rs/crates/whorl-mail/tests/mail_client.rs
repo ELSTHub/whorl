@@ -1028,6 +1028,33 @@ async fn mock_renders_rfc822_fallback_headers() {
     assert!(s.contains("From: A <a@b.c>\r\n"));
 }
 
+/// 读取直到累积字节包含 `\r\n` 或对端关闭；TCP 单次 read 可能只拿到分段内容。
+async fn read_until_crlf(s: &mut tokio::net::TcpStream, buf: &mut Vec<u8>) -> String {
+    let res = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut chunk = [0u8; 256];
+        while !buf.windows(2).any(|w| w == b"\r\n") {
+            let n = s.read(&mut chunk).await.expect("read");
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        }
+    })
+    .await;
+    if res.is_err() {
+        panic!(
+            "read_until_crlf 超时，已累积内容: {:?}",
+            String::from_utf8_lossy(buf)
+        );
+    }
+    let end = buf
+        .windows(2)
+        .position(|w| w == b"\r\n")
+        .map_or(buf.len(), |i| i + 2);
+    let line: Vec<u8> = buf.drain(..end).collect();
+    String::from_utf8_lossy(&line).into_owned()
+}
+
 #[tokio::test]
 async fn mock_greeting_then_close_is_clean_eof() {
     // 连上就断：handler 读到 EOF 正常退出，不 panic
@@ -1037,16 +1064,12 @@ async fn mock_greeting_then_close_is_clean_eof() {
     let mut s = tokio::net::TcpStream::connect(("127.0.0.1", srv.port() as u16))
         .await
         .expect("connect");
-    let mut buf = [0u8; 256];
-    let n = s.read(&mut buf).await.expect("read greeting");
-    let g = String::from_utf8_lossy(&buf[..n]).to_string();
-    assert!(
-        g.starts_with("* OK [CAPABILITY IMAP4rev1] WhorlMock IMAP ready\r\n"),
-        "{g:?}"
-    );
+    let mut buf = Vec::new();
+    let g = read_until_crlf(&mut s, &mut buf).await;
+    assert_eq!(g, "* OK [CAPABILITY IMAP4rev1] WhorlMock IMAP ready\r\n");
     s.write_all(b"BADLINE\r\n").await.expect("write");
-    let n = s.read(&mut buf).await.expect("read");
-    assert_eq!(String::from_utf8_lossy(&buf[..n]), "* BAD 命令格式不对\r\n");
+    let bad = read_until_crlf(&mut s, &mut buf).await;
+    assert_eq!(bad, "* BAD 命令格式不对\r\n");
     drop(s);
     srv.close().await;
     // 这里 srv 关闭后端口应很快拒绝连接

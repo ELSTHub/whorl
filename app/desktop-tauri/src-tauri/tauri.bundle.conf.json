@@ -3,7 +3,8 @@
   "bundle": {
     "externalBin": [
       "binaries/whorl"
-    ]
+    ],
+    "createUpdaterArtifacts": false
   },
   "plugins": {
     "updater": {

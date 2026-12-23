@@ -1,3 +1,34 @@
+# Release pipeline: four-target CLI slim packages + Tauri v2 desktop installers.
+#
+# Matrix (artifact names are also used by latest.json platform keys):
+#   windows-x64  -> whorl-<ver>-windows-x64.zip            | Whorl_<ver>_x64-setup.exe, Whorl_<ver>_x64-setup.exe.zip, Whorl_<ver>_x64-portable.zip
+#   macos-arm64  -> whorl-<ver>-macos-arm64.tar.gz         | Whorl_<ver>_aarch64.dmg, Whorl_<ver>_aarch64.app.tar.gz
+#   macos-x64    -> whorl-<ver>-macos-x64.tar.gz           | Whorl_<ver>_x64.dmg, Whorl_<ver>_x64.app.tar.gz
+#   linux-x64    -> whorl-<ver>-linux-x64.tar.gz           | Whorl_<ver>_amd64.AppImage, Whorl_<ver>_amd64.AppImage.tar.gz, Whorl_<ver>_amd64.deb
+#
+# Optional secrets (all conditional; unset secrets never fail the build):
+#   TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD  -> updater .sig files (createUpdaterArtifacts)
+#   TAURI_UPDATER_PUBKEY                                          -> updater public key (base64 minisign pubkey)
+#   WINDOWS_CERTIFICATE, WINDOWS_CERTIFICATE_PASSWORD             -> imported to CurrentUser\My, thumbprint signed by signtool
+#   APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY,
+#   APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID                       -> macOS codesign + notarization
+#
+# Optional repository variables:
+#   WHORL_UPDATER_PUBKEY                                          -> fallback updater public key when TAURI_UPDATER_PUBKEY is unset
+#   WHORL_KERNEL_URL_WINDOWS_X64, WHORL_KERNEL_SHA256_WINDOWS_X64
+#   WHORL_KERNEL_URL_MACOS_ARM64, WHORL_KERNEL_SHA256_MACOS_ARM64
+#   WHORL_KERNEL_URL_MACOS_X64,   WHORL_KERNEL_SHA256_MACOS_X64
+#   WHORL_KERNEL_URL_LINUX_X64,   WHORL_KERNEL_SHA256_LINUX_X64
+#       Required only when workflow_dispatch input `offline_bundle` is true.
+#
+# Offline bundle naming:
+#   CLI slim package + kernel:     whorl-offline-<ver>-<artifact>.<zip|tar.gz>
+#   Desktop slim package + kernel: whorl-offline-desktop-<ver>-<artifact>.<zip|tar.gz>
+#       Windows zip: portable zip (Whorl.exe + whorl.exe + LICENSE + README) + vendor/
+#       macOS tar.gz: Whorl_<ver>_<arch>.dmg / .app.tar.gz + vendor/
+#       Linux tar.gz: Whorl_<ver>_amd64.AppImage / .deb + vendor/
+#   Kernel archives are downloaded, SHA256-checked, then extracted into <package>/vendor/.
+
 name: Release
 
 on:
@@ -16,6 +47,11 @@ on:
         required: false
         default: true
         type: boolean
+      offline_bundle:
+        description: '额外产出 whorl-offline-<ver>-<artifact>（CLI/桌面瘦包 + 预置内核；需要 WHORL_KERNEL_URL_*/SHA256_* vars）'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -28,8 +64,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build:
-    name: Build ${{ matrix.artifact }}
+  build-cli:
+    name: Build CLI ${{ matrix.artifact }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     permissions:
@@ -43,26 +79,39 @@ jobs:
             artifact: windows-x64
             archive: zip
             smoke: native
+            kernel_key: WINDOWS_X64
           - os: macos-latest
             target: aarch64-apple-darwin
             artifact: macos-arm64
             archive: tar.gz
             smoke: native
+            kernel_key: MACOS_ARM64
           - os: macos-latest
             target: x86_64-apple-darwin
             artifact: macos-x64
             archive: tar.gz
             smoke: cross
+            kernel_key: MACOS_X64
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             artifact: linux-x64
             archive: tar.gz
             smoke: native
+            kernel_key: LINUX_X64
     env:
       TARGET: ${{ matrix.target }}
       ARTIFACT: ${{ matrix.artifact }}
       ARCHIVE: ${{ matrix.archive }}
       SMOKE: ${{ matrix.smoke }}
+      KERNEL_KEY: ${{ matrix.kernel_key }}
+      WHORL_KERNEL_URL_WINDOWS_X64: ${{ vars.WHORL_KERNEL_URL_WINDOWS_X64 }}
+      WHORL_KERNEL_SHA256_WINDOWS_X64: ${{ vars.WHORL_KERNEL_SHA256_WINDOWS_X64 }}
+      WHORL_KERNEL_URL_MACOS_ARM64: ${{ vars.WHORL_KERNEL_URL_MACOS_ARM64 }}
+      WHORL_KERNEL_SHA256_MACOS_ARM64: ${{ vars.WHORL_KERNEL_SHA256_MACOS_ARM64 }}
+      WHORL_KERNEL_URL_MACOS_X64: ${{ vars.WHORL_KERNEL_URL_MACOS_X64 }}
+      WHORL_KERNEL_SHA256_MACOS_X64: ${{ vars.WHORL_KERNEL_SHA256_MACOS_X64 }}
+      WHORL_KERNEL_URL_LINUX_X64: ${{ vars.WHORL_KERNEL_URL_LINUX_X64 }}
+      WHORL_KERNEL_SHA256_LINUX_X64: ${{ vars.WHORL_KERNEL_SHA256_LINUX_X64 }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -86,7 +135,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: app/core-rs -> target
-          key: ${{ matrix.target }}
+          key: cli-${{ matrix.target }}
 
       - name: Resolve release version
         shell: bash
@@ -188,22 +237,575 @@ jobs:
           tar -czf "dist/${PKG_NAME}.${ARCHIVE}" -C stage "$PKG_NAME"
           ls -l "dist/${PKG_NAME}.${ARCHIVE}"
 
+      - name: Build offline CLI bundle (Windows)
+        if: runner.os == 'Windows' && inputs.offline_bundle == true
+        shell: pwsh
+        env:
+          KERNEL_KEY: ${{ matrix.kernel_key }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $url = [Environment]::GetEnvironmentVariable("WHORL_KERNEL_URL_$($env:KERNEL_KEY)")
+          $sha = [Environment]::GetEnvironmentVariable("WHORL_KERNEL_SHA256_$($env:KERNEL_KEY)")
+          if ([string]::IsNullOrWhiteSpace($url)) { throw "offline_bundle=true but repository variable WHORL_KERNEL_URL_$($env:KERNEL_KEY) is not set" }
+          if ([string]::IsNullOrWhiteSpace($sha)) { throw "offline_bundle=true but repository variable WHORL_KERNEL_SHA256_$($env:KERNEL_KEY) is not set" }
+          $name = "whorl-offline-$($env:VERSION)-$($env:ARTIFACT)"
+          $stage = Join-Path 'stage' $name
+          $vendor = Join-Path $stage 'vendor'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          New-Item -ItemType Directory -Force -Path $vendor | Out-Null
+          Copy-Item -LiteralPath "app/core-rs/target/$($env:TARGET)/release/whorl.exe" -Destination (Join-Path $stage 'whorl.exe') -Force
+          New-Item -ItemType Directory -Force -Path (Join-Path $stage 'app') | Out-Null
+          Copy-Item -LiteralPath 'app/ui' -Destination (Join-Path $stage 'app') -Recurse -Force
+          Copy-Item -LiteralPath 'LICENSE' -Destination (Join-Path $stage 'LICENSE') -Force
+          Copy-Item -LiteralPath 'README.md' -Destination (Join-Path $stage 'README.md') -Force
+          $archive = Join-Path $env:RUNNER_TEMP 'whorl-kernel-archive'
+          curl.exe -L --fail --retry 3 -sS -o $archive $url
+          if ($LASTEXITCODE -ne 0) { throw "kernel download failed: $url" }
+          $actual = (Get-FileHash -Algorithm SHA256 -Path $archive).Hash.ToLowerInvariant()
+          if ($actual -ne $sha.ToLowerInvariant()) { throw "kernel sha256 mismatch: expected $sha got $actual" }
+          if ($url -match '\.zip$') {
+            Expand-Archive -LiteralPath $archive -DestinationPath $vendor -Force
+          } elseif ($url -match '\.tar(\.gz|\.xz)?$|\.tgz$') {
+            tar -xf $archive -C $vendor
+            if ($LASTEXITCODE -ne 0) { throw 'kernel archive extraction failed' }
+          } else {
+            throw "unsupported kernel archive type: $url"
+          }
+          New-Item -ItemType Directory -Force -Path 'dist' | Out-Null
+          Compress-Archive -Path $stage -DestinationPath (Join-Path 'dist' "$name.zip") -Force
+          Get-ChildItem -Recurse -Depth 2 $vendor | Select-Object FullName
+
+      - name: Build offline CLI bundle (Unix)
+        if: runner.os != 'Windows' && inputs.offline_bundle == true
+        shell: bash
+        env:
+          KERNEL_KEY: ${{ matrix.kernel_key }}
+        run: |
+          set -euo pipefail
+          case "$KERNEL_KEY" in
+            WINDOWS_X64) url="$WHORL_KERNEL_URL_WINDOWS_X64"; sha="$WHORL_KERNEL_SHA256_WINDOWS_X64" ;;
+            MACOS_ARM64) url="$WHORL_KERNEL_URL_MACOS_ARM64"; sha="$WHORL_KERNEL_SHA256_MACOS_ARM64" ;;
+            MACOS_X64) url="$WHORL_KERNEL_URL_MACOS_X64"; sha="$WHORL_KERNEL_SHA256_MACOS_X64" ;;
+            LINUX_X64) url="$WHORL_KERNEL_URL_LINUX_X64"; sha="$WHORL_KERNEL_SHA256_LINUX_X64" ;;
+            *) echo "unknown KERNEL_KEY: $KERNEL_KEY" >&2; exit 1 ;;
+          esac
+          if [ -z "${url:-}" ]; then echo "offline_bundle=true but repository variable WHORL_KERNEL_URL_${KERNEL_KEY} is not set" >&2; exit 1; fi
+          if [ -z "${sha:-}" ]; then echo "offline_bundle=true but repository variable WHORL_KERNEL_SHA256_${KERNEL_KEY} is not set" >&2; exit 1; fi
+          name="whorl-offline-${VERSION}-${ARTIFACT}"
+          stage="stage/${name}"
+          mkdir -p "$stage/app" "$stage/vendor" dist
+          cp "app/core-rs/target/${TARGET}/release/whorl" "$stage/whorl"
+          chmod +x "$stage/whorl"
+          cp -R app/ui "$stage/app/ui"
+          cp LICENSE "$stage/LICENSE"
+          cp README.md "$stage/README.md"
+          archive="${RUNNER_TEMP:-/tmp}/whorl-kernel-archive"
+          curl -fL --retry 3 -sS -o "$archive" "$url"
+          actual=$(shasum -a 256 "$archive" | awk '{print $1}')
+          if [ "$actual" != "$(printf '%s' "$sha" | tr 'A-F' 'a-f')" ]; then
+            echo "kernel sha256 mismatch: expected $sha got $actual" >&2
+            exit 1
+          fi
+          case "$url" in
+            *.zip) unzip -q "$archive" -d "$stage/vendor" ;;
+            *.tar|*.tar.gz|*.tgz|*.tar.xz) tar -xf "$archive" -C "$stage/vendor" ;;
+            *) echo "unsupported kernel archive type: $url" >&2; exit 1 ;;
+          esac
+          tar -czf "dist/${name}.tar.gz" -C stage "$name"
+          ls -l "dist/${name}.tar.gz"
+
       - name: Upload package artifact
         uses: actions/upload-artifact@v7
         with:
           name: dist-${{ matrix.artifact }}
-          path: dist/whorl-*
+          path: |
+            dist/whorl-*
+          if-no-files-found: error
+          retention-days: 7
+
+  build-desktop:
+    name: Build desktop ${{ matrix.artifact }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact: windows-x64
+            arch_label: x64
+            bundles: nsis
+            cross: false
+            kernel_key: WINDOWS_X64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            artifact: macos-arm64
+            arch_label: aarch64
+            bundles: app,dmg
+            cross: false
+            kernel_key: MACOS_ARM64
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            artifact: macos-x64
+            arch_label: x64
+            bundles: app,dmg
+            cross: true
+            kernel_key: MACOS_X64
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            artifact: linux-x64
+            arch_label: amd64
+            bundles: appimage,deb
+            cross: false
+            kernel_key: LINUX_X64
+    env:
+      TARGET: ${{ matrix.target }}
+      ARTIFACT: ${{ matrix.artifact }}
+      ARCH_LABEL: ${{ matrix.arch_label }}
+      BUNDLES: ${{ matrix.bundles }}
+      KERNEL_KEY: ${{ matrix.kernel_key }}
+      # Secrets mapped to SECRET_* first; the "Export signing env" step promotes
+      # only non-empty values so unset secrets never reach tauri-cli as empty vars.
+      SECRET_TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      SECRET_TAURI_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
+      SECRET_WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+      SECRET_WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+      SECRET_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      SECRET_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      SECRET_APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+      SECRET_APPLE_ID: ${{ secrets.APPLE_ID }}
+      SECRET_APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+      SECRET_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      WHORL_UPDATER_PUBKEY: ${{ vars.WHORL_UPDATER_PUBKEY }}
+      WHORL_KERNEL_URL_WINDOWS_X64: ${{ vars.WHORL_KERNEL_URL_WINDOWS_X64 }}
+      WHORL_KERNEL_SHA256_WINDOWS_X64: ${{ vars.WHORL_KERNEL_SHA256_WINDOWS_X64 }}
+      WHORL_KERNEL_URL_MACOS_ARM64: ${{ vars.WHORL_KERNEL_URL_MACOS_ARM64 }}
+      WHORL_KERNEL_SHA256_MACOS_ARM64: ${{ vars.WHORL_KERNEL_SHA256_MACOS_ARM64 }}
+      WHORL_KERNEL_URL_MACOS_X64: ${{ vars.WHORL_KERNEL_URL_MACOS_X64 }}
+      WHORL_KERNEL_SHA256_MACOS_X64: ${{ vars.WHORL_KERNEL_SHA256_MACOS_X64 }}
+      WHORL_KERNEL_URL_LINUX_X64: ${{ vars.WHORL_KERNEL_URL_LINUX_X64 }}
+      WHORL_KERNEL_SHA256_LINUX_X64: ${{ vars.WHORL_KERNEL_SHA256_LINUX_X64 }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Install Rust stable
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Add cross target
+        if: matrix.cross
+        shell: bash
+        run: rustup target add "$TARGET"
+
+      - name: Cache cargo registry and targets
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            app/core-rs -> target
+            app/desktop-tauri/src-tauri -> target
+          key: desktop-${{ matrix.target }}
+
+      - name: Install Linux Tauri v2 dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential curl wget file pkg-config \
+            libssl-dev libgtk-3-dev libsoup-3.0-dev \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev libxdo-dev patchelf libfuse2
+
+      - name: Resolve release version
+        shell: bash
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          EVENT_NAME: ${{ github.event_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          SHA_SHORT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-}"
+          if [ -z "$tag" ]; then
+            if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "${DRY_RUN:-true}" = "true" ]; then
+              tag="0.0.0-dryrun.${SHA_SHORT:0:7}"
+            else
+              tag="$REF_NAME"
+            fi
+          fi
+          tag="${tag#v}"
+          if ! printf '%s' "$tag" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+            echo "非法版本号: $tag" >&2
+            exit 1
+          fi
+          echo "VERSION=$tag" >> "$GITHUB_ENV"
+          echo "PKG_NAME=whorl-${tag}-${ARTIFACT}" >> "$GITHUB_ENV"
+
+      - name: Build whorl CLI sidecar (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --manifest-path app/core-rs/Cargo.toml --release --locked --bin whorl --target $env:TARGET
+          if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
+          New-Item -ItemType Directory -Force -Path 'app/desktop-tauri/src-tauri/binaries' | Out-Null
+          Copy-Item -LiteralPath "app/core-rs/target/$($env:TARGET)/release/whorl.exe" -Destination "app/desktop-tauri/src-tauri/binaries/whorl-$($env:TARGET).exe" -Force
+
+      - name: Build whorl CLI sidecar (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --manifest-path app/core-rs/Cargo.toml --release --locked --bin whorl --target "$TARGET"
+          mkdir -p app/desktop-tauri/src-tauri/binaries
+          cp "app/core-rs/target/${TARGET}/release/whorl" "app/desktop-tauri/src-tauri/binaries/whorl-${TARGET}"
+          chmod +x "app/desktop-tauri/src-tauri/binaries/whorl-${TARGET}"
+
+      - name: Install Tauri v2 CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install -g @tauri-apps/cli@^2
+          tauri --version
+
+      - name: Export signing env
+        shell: bash
+        run: |
+          set -euo pipefail
+          export_secret() {
+            local name="$1" src="$2" val
+            val="${!src:-}"
+            if [ -n "$val" ]; then
+              local delim="WHORL_EOF_$(date +%s%N)_$RANDOM"
+              {
+                printf '%s<<%s\n' "$name" "$delim"
+                printf '%s\n' "$val"
+                printf '%s\n' "$delim"
+              } >> "$GITHUB_ENV"
+              echo "signing env exported: $name"
+            fi
+          }
+          export_secret TAURI_SIGNING_PRIVATE_KEY SECRET_TAURI_SIGNING_PRIVATE_KEY
+          export_secret TAURI_SIGNING_PRIVATE_KEY_PASSWORD SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+          export_secret TAURI_UPDATER_PUBKEY SECRET_TAURI_UPDATER_PUBKEY
+          export_secret WINDOWS_CERTIFICATE SECRET_WINDOWS_CERTIFICATE
+          export_secret WINDOWS_CERTIFICATE_PASSWORD SECRET_WINDOWS_CERTIFICATE_PASSWORD
+          export_secret APPLE_CERTIFICATE SECRET_APPLE_CERTIFICATE
+          export_secret APPLE_CERTIFICATE_PASSWORD SECRET_APPLE_CERTIFICATE_PASSWORD
+          export_secret APPLE_SIGNING_IDENTITY SECRET_APPLE_SIGNING_IDENTITY
+          export_secret APPLE_ID SECRET_APPLE_ID
+          export_secret APPLE_PASSWORD SECRET_APPLE_PASSWORD
+          export_secret APPLE_TEAM_ID SECRET_APPLE_TEAM_ID
+
+      - name: Import Windows code signing certificate
+        if: runner.os == 'Windows' && env.SECRET_WINDOWS_CERTIFICATE != ''
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tmp = Join-Path $env:RUNNER_TEMP 'whorl-signing.pfx'
+          [IO.File]::WriteAllBytes($tmp, [Convert]::FromBase64String($env:SECRET_WINDOWS_CERTIFICATE))
+          $secure = ConvertTo-SecureString -String $env:SECRET_WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+          $cert = Import-PfxCertificate -FilePath $tmp -CertStoreLocation Cert:\CurrentUser\My -Password $secure
+          $thumb = ($cert.Thumbprint -replace '\s', '').ToUpperInvariant()
+          Add-Content -Path $env:GITHUB_ENV -Value "WINDOWS_CERT_THUMBPRINT=$thumb"
+          Remove-Item -LiteralPath $tmp -Force
+          Write-Host "imported Windows signing certificate thumbprint=$thumb"
+
+      - name: Generate runtime Tauri config
+        shell: bash
+        env:
+          UPDATER_ENDPOINT: https://github.com/${{ github.repository }}/releases/latest/download/latest.json
+        run: |
+          set -euo pipefail
+          node - <<'JS'
+          const fs = require('node:fs');
+          const env = process.env;
+          const pubkey = (env.TAURI_UPDATER_PUBKEY || env.WHORL_UPDATER_PUBKEY || '').trim();
+          const hasKey = !!env.TAURI_SIGNING_PRIVATE_KEY;
+          const updaterConfigured = hasKey || !!pubkey;
+          if (hasKey && !pubkey) {
+            console.error('TAURI_SIGNING_PRIVATE_KEY is set but no updater public key: set secret TAURI_UPDATER_PUBKEY or variable WHORL_UPDATER_PUBKEY');
+            process.exit(1);
+          }
+          const src = 'app/desktop-tauri/src-tauri/tauri.bundle.conf.json';
+          const cfg = JSON.parse(fs.readFileSync(src, 'utf8'));
+          cfg.version = env.VERSION;
+          cfg.bundle = Object.assign({}, cfg.bundle, {
+            targets: env.BUNDLES.split(','),
+            createUpdaterArtifacts: hasKey,
+          });
+          if (env.WINDOWS_CERT_THUMBPRINT) {
+            cfg.bundle.windows = Object.assign({}, cfg.bundle.windows, {
+              certificateThumbprint: env.WINDOWS_CERT_THUMBPRINT,
+              timestampUrl: 'http://timestamp.digicert.com',
+            });
+          }
+          cfg.plugins = cfg.plugins || {};
+          cfg.plugins.updater = Object.assign({}, cfg.plugins.updater, updaterConfigured
+            ? { pubkey, endpoints: [env.UPDATER_ENDPOINT] }
+            : { pubkey: '', endpoints: [] });
+          console.log('updater configured: ' + updaterConfigured + ', signing key present: ' + hasKey);
+          fs.writeFileSync('app/desktop-tauri/src-tauri/tauri.ci.conf.json', JSON.stringify(cfg, null, 2) + '\n');
+          console.log('runtime tauri config: ' + JSON.stringify(cfg));
+          JS
+          cat app/desktop-tauri/src-tauri/tauri.ci.conf.json
+
+      - name: Build Tauri desktop bundles
+        uses: tauri-apps/tauri-action@v0
+        with:
+          projectPath: app/desktop-tauri
+          tauriScript: tauri
+          includeUpdaterJson: false
+          args: |
+            --target ${{ matrix.target }}
+            --bundles ${{ matrix.bundles }}
+            --config src-tauri/tauri.bundle.conf.json
+            --config src-tauri/tauri.ci.conf.json
+
+      - name: Collect desktop artifacts (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = "app/desktop-tauri/src-tauri/target/$($env:TARGET)/release"
+          $bundle = Join-Path $base 'bundle'
+          if (Test-Path $bundle) { Get-ChildItem -Path $bundle -Recurse -Depth 2 | Select-Object FullName } else { throw "bundle dir missing: $bundle" }
+          New-Item -ItemType Directory -Force -Path 'dist' | Out-Null
+          $setup = $null
+          foreach ($dir in @('nsis-updater', 'nsis')) {
+            $dirPath = Join-Path $bundle $dir
+            if (-not $setup -and (Test-Path $dirPath)) {
+              $found = Get-ChildItem -Path $dirPath -Filter '*-setup.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($found) { $setup = $found }
+            }
+          }
+          if (-not $setup) { throw 'NSIS setup exe not found under bundle/nsis or bundle/nsis-updater' }
+          $setupOut = "dist/Whorl_$($env:VERSION)_x64-setup.exe"
+          Copy-Item -LiteralPath $setup.FullName -Destination $setupOut -Force
+          # Updater archive: tauri-bundler bundle_update_windows writes <setup>.nsis.zip into the
+          # same directory as the NSIS installer (bundle/nsis, or bundle/nsis-updater when it rebuilds),
+          # and tauri-cli signs that zip. Fall back to zipping the setup exe when no updater archive exists.
+          $updaterZip = $null
+          foreach ($pattern in @('*.nsis.zip', '*.zip')) {
+            if (-not $updaterZip) {
+              $hits = @(Get-ChildItem -Path $bundle -Recurse -File -Filter $pattern -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -match '[\\/]nsis(-updater)?[\\/]' })
+              if ($hits.Count -gt 0) { $updaterZip = $hits[0] }
+            }
+          }
+          $zipOut = "$setupOut.zip"
+          if ($updaterZip) {
+            Write-Host "updater zip source: $($updaterZip.FullName)"
+            Copy-Item -LiteralPath $updaterZip.FullName -Destination $zipOut -Force
+            if (Test-Path "$($updaterZip.FullName).sig") {
+              Copy-Item -LiteralPath "$($updaterZip.FullName).sig" -Destination "$zipOut.sig" -Force
+            }
+          } else {
+            if (-not [string]::IsNullOrEmpty($env:TAURI_SIGNING_PRIVATE_KEY)) {
+              Write-Host "bundle tree:"
+              Get-ChildItem -Path $bundle -Recurse -Depth 3 | ForEach-Object { Write-Host $_.FullName }
+              throw 'updater signing is enabled but no NSIS updater zip was found under bundle/'
+            }
+            Write-Host 'no updater zip found; zipping setup exe for latest.json skeleton'
+            Compress-Archive -LiteralPath $setupOut -DestinationPath $zipOut -Force
+          }
+          $exe = $null
+          foreach ($candidate in @('Whorl.exe', 'whorl-desktop-tauri.exe')) {
+            $p = Join-Path $base $candidate
+            if (Test-Path $p) { $exe = $p; break }
+          }
+          if (-not $exe) { throw "desktop shell exe not found under $base" }
+          $portableName = "Whorl_$($env:VERSION)_x64-portable"
+          $stage = Join-Path 'stage' $portableName
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item -LiteralPath $exe -Destination (Join-Path $stage 'Whorl.exe') -Force
+          Copy-Item -LiteralPath "app/desktop-tauri/src-tauri/binaries/whorl-$($env:TARGET).exe" -Destination (Join-Path $stage 'whorl.exe') -Force
+          Copy-Item -LiteralPath 'LICENSE' -Destination (Join-Path $stage 'LICENSE') -Force
+          Copy-Item -LiteralPath 'README.md' -Destination (Join-Path $stage 'README.md') -Force
+          Compress-Archive -Path $stage -DestinationPath "dist/$portableName.zip" -Force
+          Get-ChildItem -Path 'dist' | Select-Object Name, Length
+
+      - name: Collect desktop artifacts (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="app/desktop-tauri/src-tauri/target/${TARGET}/release/bundle"
+          echo "bundle dir: $bundle"
+          if [ -d "$bundle" ]; then find "$bundle" -maxdepth 2 | sort; else echo "bundle dir missing: $bundle" >&2; exit 1; fi
+          mkdir -p dist
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            dmg=$(find "$bundle/dmg" -maxdepth 1 -name '*.dmg' | head -n 1)
+            [ -n "$dmg" ] || { echo "dmg not found under $bundle/dmg" >&2; exit 1; }
+            cp "$dmg" "dist/Whorl_${VERSION}_${ARCH_LABEL}.dmg"
+            app="$bundle/macos/Whorl.app"
+            tgz="$bundle/macos/Whorl.app.tar.gz"
+            out="dist/Whorl_${VERSION}_${ARCH_LABEL}.app.tar.gz"
+            if [ -f "$tgz" ]; then
+              cp "$tgz" "$out"
+            else
+              [ -d "$app" ] || { echo "Whorl.app not found under $bundle/macos" >&2; exit 1; }
+              tar -czf "$out" -C "$(dirname "$app")" "$(basename "$app")"
+            fi
+            if [ -f "${tgz}.sig" ]; then
+              cp "${tgz}.sig" "${out}.sig"
+            fi
+          else
+            appimage=$(find "$bundle/appimage" -maxdepth 1 -name '*.AppImage' | head -n 1)
+            deb=$(find "$bundle/deb" -maxdepth 1 -name '*.deb' | head -n 1)
+            [ -n "$appimage" ] || { echo "AppImage not found under $bundle/appimage" >&2; exit 1; }
+            [ -n "$deb" ] || { echo "deb not found under $bundle/deb" >&2; exit 1; }
+            cp "$appimage" "dist/Whorl_${VERSION}_amd64.AppImage"
+            cp "$deb" "dist/Whorl_${VERSION}_amd64.deb"
+            # Updater artifact on Linux is the AppImage wrapped as tar.gz (tauri-bundler updater_bundle.rs
+            # bundle_update_linux: source_path.with_added_extension("tar.gz")); the .sig covers those bytes.
+            appimage_tgz=$(find "$bundle/appimage" -maxdepth 1 -name '*.AppImage.tar.gz' | head -n 1)
+            tgz_out="dist/Whorl_${VERSION}_amd64.AppImage.tar.gz"
+            if [ -n "$appimage_tgz" ]; then
+              cp "$appimage_tgz" "$tgz_out"
+              if [ -f "${appimage_tgz}.sig" ]; then
+                cp "${appimage_tgz}.sig" "${tgz_out}.sig"
+              fi
+            elif [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+              echo "bundle tree:"; find "$bundle" -maxdepth 3 | sort >&2
+              echo "updater signing is enabled but AppImage.tar.gz was not produced under $bundle/appimage" >&2
+              exit 1
+            else
+              tar -czf "$tgz_out" -C "$(dirname "$appimage")" "$(basename "$appimage")"
+            fi
+          fi
+          ls -l dist
+
+      - name: Build offline desktop bundle (Windows)
+        if: runner.os == 'Windows' && inputs.offline_bundle == true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $url = [Environment]::GetEnvironmentVariable("WHORL_KERNEL_URL_$($env:KERNEL_KEY)")
+          $sha = [Environment]::GetEnvironmentVariable("WHORL_KERNEL_SHA256_$($env:KERNEL_KEY)")
+          if ([string]::IsNullOrWhiteSpace($url)) { throw "offline_bundle=true but repository variable WHORL_KERNEL_URL_$($env:KERNEL_KEY) is not set" }
+          if ([string]::IsNullOrWhiteSpace($sha)) { throw "offline_bundle=true but repository variable WHORL_KERNEL_SHA256_$($env:KERNEL_KEY) is not set" }
+          $portable = "dist/Whorl_$($env:VERSION)_x64-portable.zip"
+          if (-not (Test-Path $portable)) { throw "offline desktop bundle: portable zip not found: $portable" }
+          $name = "whorl-offline-desktop-$($env:VERSION)-$($env:ARTIFACT)"
+          $stage = Join-Path 'stage' $name
+          $vendor = Join-Path $stage 'vendor'
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          New-Item -ItemType Directory -Force -Path $vendor | Out-Null
+          Copy-Item -LiteralPath $portable -Destination (Join-Path $stage (Split-Path $portable -Leaf)) -Force
+          $archive = Join-Path $env:RUNNER_TEMP 'whorl-kernel-archive'
+          curl.exe -L --fail --retry 3 -sS -o $archive $url
+          if ($LASTEXITCODE -ne 0) { throw "kernel download failed: $url" }
+          $actual = (Get-FileHash -Algorithm SHA256 -Path $archive).Hash.ToLowerInvariant()
+          if ($actual -ne $sha.ToLowerInvariant()) { throw "kernel sha256 mismatch: expected $sha got $actual" }
+          if ($url -match '\.zip$') {
+            Expand-Archive -LiteralPath $archive -DestinationPath $vendor -Force
+          } elseif ($url -match '\.tar(\.gz|\.xz)?$|\.tgz$') {
+            tar -xf $archive -C $vendor
+            if ($LASTEXITCODE -ne 0) { throw 'kernel archive extraction failed' }
+          } else {
+            throw "unsupported kernel archive type: $url"
+          }
+          New-Item -ItemType Directory -Force -Path 'dist' | Out-Null
+          Compress-Archive -Path $stage -DestinationPath (Join-Path 'dist' "$name.zip") -Force
+          Get-ChildItem -Recurse -Depth 2 $vendor | Select-Object FullName
+
+      - name: Build offline desktop bundle (Unix)
+        if: runner.os != 'Windows' && inputs.offline_bundle == true
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$KERNEL_KEY" in
+            WINDOWS_X64) url="$WHORL_KERNEL_URL_WINDOWS_X64"; sha="$WHORL_KERNEL_SHA256_WINDOWS_X64" ;;
+            MACOS_ARM64) url="$WHORL_KERNEL_URL_MACOS_ARM64"; sha="$WHORL_KERNEL_SHA256_MACOS_ARM64" ;;
+            MACOS_X64) url="$WHORL_KERNEL_URL_MACOS_X64"; sha="$WHORL_KERNEL_SHA256_MACOS_X64" ;;
+            LINUX_X64) url="$WHORL_KERNEL_URL_LINUX_X64"; sha="$WHORL_KERNEL_SHA256_LINUX_X64" ;;
+            *) echo "unknown KERNEL_KEY: $KERNEL_KEY" >&2; exit 1 ;;
+          esac
+          if [ -z "${url:-}" ]; then echo "offline_bundle=true but repository variable WHORL_KERNEL_URL_${KERNEL_KEY} is not set" >&2; exit 1; fi
+          if [ -z "${sha:-}" ]; then echo "offline_bundle=true but repository variable WHORL_KERNEL_SHA256_${KERNEL_KEY} is not set" >&2; exit 1; fi
+          base="app/desktop-tauri/src-tauri/target/${TARGET}/release"
+          name="whorl-offline-desktop-${VERSION}-${ARTIFACT}"
+          stage="stage/${name}"
+          rm -rf "$stage"
+          mkdir -p "$stage/vendor" dist
+          shopt -s nullglob
+          artifacts=()
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            artifacts=(dist/Whorl_${VERSION}_${ARCH_LABEL}.dmg dist/Whorl_${VERSION}_${ARCH_LABEL}.app.tar.gz)
+          else
+            artifacts=(dist/Whorl_${VERSION}_amd64.AppImage dist/Whorl_${VERSION}_amd64.deb)
+          fi
+          shopt -u nullglob
+          chosen=()
+          for f in "${artifacts[@]}"; do
+            if [ -f "$f" ]; then chosen+=("$f"); fi
+          done
+          if [ "${#chosen[@]}" -eq 0 ]; then
+            echo "offline desktop bundle: none of ${artifacts[*]} found under dist/" >&2
+            ls -l dist >&2 || true
+            exit 1
+          fi
+          for f in "${chosen[@]}"; do cp "$f" "$stage/"; echo "offline desktop artifact: $f"; done
+          archive="${RUNNER_TEMP:-/tmp}/whorl-kernel-archive"
+          curl -fL --retry 3 -sS -o "$archive" "$url"
+          actual=$(shasum -a 256 "$archive" | awk '{print $1}')
+          if [ "$actual" != "$(printf '%s' "$sha" | tr 'A-F' 'a-f')" ]; then
+            echo "kernel sha256 mismatch: expected $sha got $actual" >&2
+            exit 1
+          fi
+          case "$url" in
+            *.zip) unzip -q "$archive" -d "$stage/vendor" ;;
+            *.tar|*.tar.gz|*.tgz|*.tar.xz) tar -xf "$archive" -C "$stage/vendor" ;;
+            *) echo "unsupported kernel archive type: $url" >&2; exit 1 ;;
+          esac
+          tar -czf "dist/${name}.tar.gz" -C stage "$name"
+          ls -l "dist/${name}.tar.gz"
+
+      - name: Upload desktop artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-desktop-${{ matrix.artifact }}
+          path: |
+            dist/Whorl_*
+            dist/whorl-offline-desktop-*
           if-no-files-found: error
           retention-days: 7
 
   publish:
     name: Checksums and GitHub Release
-    needs: build
+    needs:
+      - build-cli
+      - build-desktop
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     permissions:
       contents: write
     steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
       - name: Download all packages
         uses: actions/download-artifact@v8
         with:
@@ -211,20 +813,97 @@ jobs:
           path: dist
           merge-multiple: true
 
+      - name: Resolve release version
+        shell: bash
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          EVENT_NAME: ${{ github.event_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          SHA_SHORT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-}"
+          if [ -z "$tag" ]; then
+            if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "${DRY_RUN:-true}" = "true" ]; then
+              tag="0.0.0-dryrun.${SHA_SHORT:0:7}"
+            else
+              tag="$REF_NAME"
+            fi
+          fi
+          tag="${tag#v}"
+          if ! printf '%s' "$tag" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+            echo "非法版本号: $tag" >&2
+            exit 1
+          fi
+          echo "VERSION=$tag" >> "$GITHUB_ENV"
+
+      - name: Generate latest.json
+        shell: bash
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ls -la dist
+          node - <<'JS'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const version = process.env.VERSION;
+          const repo = process.env.GITHUB_REPOSITORY;
+          const base = `https://github.com/${repo}/releases/download/v${version}`;
+          const entries = [
+            ['windows-x86_64', `Whorl_${version}_x64-setup.exe.zip`],
+            ['darwin-aarch64', `Whorl_${version}_aarch64.app.tar.gz`],
+            ['darwin-x86_64', `Whorl_${version}_x64.app.tar.gz`],
+            ['linux-x86_64', `Whorl_${version}_amd64.AppImage.tar.gz`],
+          ];
+          const platforms = {};
+          let signed = 0;
+          for (const [key, file] of entries) {
+            const full = path.join('dist', file);
+            if (!fs.existsSync(full)) {
+              console.error(`latest.json: missing artifact ${file}`);
+              process.exit(1);
+            }
+            const sigPath = `${full}.sig`;
+            let signature = '';
+            if (fs.existsSync(sigPath)) {
+              signature = fs.readFileSync(sigPath, 'utf8').trim();
+              if (signature) signed += 1;
+            }
+            platforms[key] = { signature, url: `${base}/${file}` };
+          }
+          const signedAll = signed === entries.length;
+          const notes = signedAll
+            ? `Whorl v${version}`
+            : `Whorl v${version} test build. latest.json is an unsigned skeleton: missing updater signatures mean the desktop shell rejects automatic updates; enable TAURI_SIGNING_PRIVATE_KEY and TAURI_UPDATER_PUBKEY to sign.`;
+          const doc = {
+            version,
+            notes,
+            pub_date: new Date().toISOString(),
+            platforms,
+          };
+          fs.writeFileSync(path.join('dist', 'latest.json'), JSON.stringify(doc, null, 2) + '\n');
+          console.log(JSON.stringify(doc, null, 2));
+          JS
+          node -e "JSON.parse(require('node:fs').readFileSync('dist/latest.json','utf8')); console.log('latest.json is valid JSON')"
+
       - name: Generate SHA256SUMS.txt
         shell: bash
         run: |
           set -euo pipefail
           cd dist
-          ls -1
-          sha256sum -- whorl-* | LC_ALL=C sort -k2 > SHA256SUMS.txt
+          find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%f\n' | LC_ALL=C sort -u > /tmp/whorl-files.txt
+          xargs -d '\n' sha256sum -- < /tmp/whorl-files.txt > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Upload checksums artifact
         uses: actions/upload-artifact@v7
         with:
           name: dist-checksums
-          path: dist/SHA256SUMS.txt
+          path: |
+            dist/SHA256SUMS.txt
+            dist/latest.json
           if-no-files-found: error
           retention-days: 7
 
@@ -251,7 +930,8 @@ jobs:
             echo "非法 release tag: $tag" >&2
             exit 1
           fi
-          assets=(dist/whorl-* dist/SHA256SUMS.txt)
+          mapfile -t assets < <(find dist -maxdepth 1 -type f | LC_ALL=C sort)
+          printf '%s\n' "${assets[@]}"
           if gh release view "$tag" > /dev/null 2>&1; then
             gh release upload "$tag" "${assets[@]}" --clobber
           else

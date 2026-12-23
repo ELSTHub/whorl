@@ -27,7 +27,12 @@ pub const ENV_WHORL_HOME: &str = "WHORL_HOME";
 const HEALTH_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(15);
 const APIKEY_TIMEOUT: Duration = Duration::from_secs(8);
+#[cfg(windows)]
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(windows)]
+const WINDOWS_SIDECAR_FLAGS: u32 = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
 
 /// Current executable suffix for the given OS family.
 #[must_use]
@@ -468,7 +473,7 @@ impl Sidecar {
         }
         #[cfg(windows)]
         {
-            cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
+            cmd.creation_flags(WINDOWS_SIDECAR_FLAGS);
         }
         if let Some(dir) = self.data_dir.as_deref() {
             std::fs::create_dir_all(dir)
@@ -519,7 +524,7 @@ impl Sidecar {
         cmd.kill_on_drop(true);
         #[cfg(windows)]
         {
-            cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
+            cmd.creation_flags(WINDOWS_SIDECAR_FLAGS);
         }
         let fut = cmd.output();
         let out = match tokio::time::timeout(APIKEY_TIMEOUT, fut).await {
@@ -693,6 +698,17 @@ mod tests {
     #[test]
     fn serve_args_are_minimal_and_port_scoped() {
         assert_eq!(build_serve_args(52_800), vec!["serve", "--port", "52800"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_sidecar_flags_hide_console_in_own_process_group() {
+        assert_eq!(WINDOWS_SIDECAR_FLAGS, 0x0800_0200);
+        assert_eq!(
+            WINDOWS_SIDECAR_FLAGS & CREATE_NEW_PROCESS_GROUP,
+            0x0000_0200
+        );
+        assert_eq!(WINDOWS_SIDECAR_FLAGS & CREATE_NO_WINDOW, 0x0800_0000);
     }
 
     #[test]

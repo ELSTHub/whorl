@@ -1,7 +1,8 @@
 # Whorl 演进路线图与内核选型（ROADMAP）
 
 > 本文档是 Whorl 开源后的统一演进路线图，汇总：**产品定位、内核选型、已修复的基线缺陷、未实现能力清单与分阶段里程碑**。
-> 当前代码基线：Rust 19-crate 工作区（`app/core-rs`）+ 原生 ESM 前端（`app/ui`）+ Electron 桌面壳（`app/desktop`）+ Native 补丁源包（`native/patches/0001..0006`），协议 `AGPL-3.0-only`。
+> 当前代码基线：Rust 19-crate 工作区（`app/core-rs`，99 路由）+ 原生 ESM 前端（`app/ui`）+ Tauri v2 极薄原生壳（`app/desktop-tauri`，与旧 Electron 壳 `app/desktop` 过渡并存）+ Native 补丁源包（`native/patches/0001..0006`），协议 `AGPL-3.0-only`。
+> 桌面壳轻量化（Electron → Tauri v2）与 Windows / macOS / Linux 三端自动化发包的专项设计与实时进度见 [`docs/desktop-shell-and-release-plan.md`](desktop-shell-and-release-plan.md)（阶段 1、阶段 2 与阶段 3 主体已落地，待阶段 3 三端实机验收与阶段 4 全平台桌面安装器切流及下线 Electron）。
 
 ---
 
@@ -45,9 +46,9 @@ Whorl 的目标不是单一场景的脚本工具，而是通过**同一套单机
 3. **前端 UI 与桌面壳一致性**：
    - 重写 `app/ui/assets/views/network.js`：清除旧预设中转节点硬编码 IP 与写死的 `macos 15.1` 文案，补齐自定义中转配置表单，真实刷新后端网络状态；
    - 修复 `app/ui/assets/api.js`：后端返回明确 HTTP 4xx/5xx（如零 CDP 下的 `409 cdp_unavailable`）时，GET 请求也不再误降级到 mock；各视图统一补充零 CDP 操作提示与过期异步回调守卫（`createViewGuard`）；
-   - `views/api.js` 改为实时渲染 `/openapi.json` 全部端点；`views/sync.js` 接入桌面壳 `window.whorl.sync` IPC；修复 `windows.js` 批量重置静默吞错与零 CDP toast 文案；
-   - 修复桌面壳 `main.js` Windows 端端口占用探测（不再依赖仅 Linux 存在的 `/proc/net/tcp`）并改为动态扫描 `vendor/` 内核目录。
-4. **CI 硬门禁**：启用 `cargo fmt --check`、`cargo clippy -- -D warnings`、Linux 跨平台编译/测试、全量 PowerShell 脚本 AST 校验、`native/verify-patches.mjs --selftest` 以及开源卫生静态检查脚本。
+   - `views/api.js` 改为实时渲染 `/openapi.json` 全部端点；`views/sync.js` 已切换为直调后端 `/sync/start|stop|status` HTTP API（不再依赖 `window.whorl.sync`）；前端新增 `host.js` 统一封装宿主桥接与 `onboarding.js` 首次启动内核引导；
+   - 修复桌面壳 `main.js` Windows 端端口占用探测并改为动态扫描 `vendor/` 内核目录，且已在阶段 1~3 中将核心逻辑下沉回 `app/core-rs` 并新建 Tauri v2 极薄原生壳 `app/desktop-tauri`。
+4. **CI 与多平台发包门禁**：启用 Windows + Linux + macOS 三端 CI（`cargo fmt --check`、`cargo clippy -- -D warnings`、全量单测、PowerShell AST 校验、`native/verify-patches.mjs --selftest`、开源卫生门禁）以及四目标独立 CLI 瘦包发包流水线 `.github/workflows/release.yml`。
 
 ---
 

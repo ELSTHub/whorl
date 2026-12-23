@@ -4,6 +4,12 @@
 >
 > 当前基线：`app/core-rs`（19-crate Rust 工作区，MSRV 1.88 / edition 2024）+ `app/ui`（零构建原生 ESM 前端）+ `app/desktop`（Electron 壳，约 5,500 行 JS）+ `vendor/`（Chromium 150 内核，~477 MB）。
 
+> **当前实施进度基线（已合入 `main`）**：
+> - **阶段 1（5/5 已完成）**：`46432ea` + `937eb62` — OS 窗口排布/定位、`1 主 N 从` 同步控制器、批量停止、`userdata` 迁移与三端标准目录/便携模式已全部下沉至 `app/core-rs`（路由 94 → 99），`proxy-auth.js` 解耦，`app/ui/assets/host.js` 统一宿主桥接契约。
+> - **阶段 2（4/4 已完成）**：`937eb62` + `0d10002` — 补齐 `whorl-proc` macOS 原生 `sysctl`/`libproc`、`whorl-kernel` 跨平台 `kernel-manifest.json`（含路径穿越校验与示例模板 [docs/kernel-manifest.example.json](kernel-manifest.example.json)）、三端 CI（Windows / Linux / `macos-latest`，run `51262367705` 全绿）与四目标 CLI 瘦包发包流水线（run `51262378765` 5/5 全绿）。
+> - **阶段 3（3/4 已完成）**：`98d7d07` — 独立 Tauri v2 极薄原生壳 `app/desktop-tauri` 落地（Sidecar 进程组解耦守护、原生托盘、单实例锁、次级控制窗、Updater 预留、Whorl 图标集、27 项单测全过），`whorl serve` 支持精确 `--allow-origin` / `WHORL_ALLOW_ORIGINS`，前端 `app/ui/assets/onboarding.js` 首次启动内核引导与自动握手打通；CI/Release 官方 Actions 已升至 `v7`/`v8` 消警。
+> - **待推进**：阶段 3 第 4 项（三端实机 WebView / WebKitGTK 15 视图与体积/内存验收）→ 阶段 4（`ci.yml` 与 `release.yml` 接入 `app/desktop-tauri` 与 `tauri-apps/tauri-action` 产出全平台安装器 + `latest.json`、归档旧 Windows 手工脚本、正式下线 `app/desktop` Electron 壳）。
+
 ---
 
 ## 一、现状诊断与设计目标

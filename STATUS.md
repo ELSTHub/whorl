@@ -9,20 +9,20 @@
 
 | 维度 | 现行状态 |
 |---|---|
-| **开源协议** | `AGPL-3.0-only`（[`LICENSE`](LICENSE)，同步声明于 `app/core-rs/Cargo.toml` 与 `app/desktop/package.json`） |
-| **后端实现** | 纯 Rust Cargo workspace（[`app/core-rs/ARCHITECTURE.md`](app/core-rs/ARCHITECTURE.md)，MSRV `1.88`，edition `2024`，**19 crates**，**94 条路由**，**67 条 OpenAPI paths**） |
-| **前端控制台** | 零构建原生 ESM（[`app/ui/README.md`](app/ui/README.md)，15 条视图路由，支持 `whorl serve --ui app/ui` 或 Electron 加载） |
-| **桌面壳** | Electron 桌面壳（[`app/desktop/README.md`](app/desktop/README.md)，后端拉起与单次自愈、代理 407 桥、Win32/X11 窗口排列、CDP 多窗同步） |
+| **开源协议** | `AGPL-3.0-only`（[`LICENSE`](LICENSE)，同步声明于 `app/core-rs/Cargo.toml`、`app/desktop-tauri/src-tauri/Cargo.toml` 与 `app/desktop/package.json`） |
+| **后端实现** | 纯 Rust Cargo workspace（[`app/core-rs/ARCHITECTURE.md`](app/core-rs/ARCHITECTURE.md)，MSRV `1.88`，edition `2024`，**19 crates**，**99 条路由**，**72 条 OpenAPI paths**） |
+| **前端控制台** | 零构建原生 ESM（[`app/ui/README.md`](app/ui/README.md)，15 条视图路由、`host.js` 统一宿主桥接、`onboarding.js` 首次内核引导，支持 Tauri / Electron / 纯 Web） |
+| **桌面壳** | **Tauri v2 极薄原生壳**（[`app/desktop-tauri/README.md`](app/desktop-tauri/README.md)，独立 Rust 工程、27 项单测通过，过渡期与旧 [`app/desktop`](app/desktop/README.md) Electron 壳并存，见 [`docs/desktop-shell-and-release-plan.md`](docs/desktop-shell-and-release-plan.md)） |
 | **默认运行口径** | 生产**零 CDP**（`port=0`，`whorl-extctl` + MV3 SW provenance 握手 fail-closed）+ 全平台**默认无头**（`--debug-cdp` / `--headful` 均显式 opt-in） |
-| **持久化与并发** | AES-256-GCM 加密存储 + Windows DPAPI / Unix `0600` 密钥保护 + `main-store.json.lock` 与 `runtime.json.lock` 跨进程排它文件锁 |
+| **持久化与并发** | AES-256-GCM 加密存储 + Windows DPAPI / Unix `0600` 密钥保护 + 跨进程排它文件锁 + 三端标准数据目录 / `whorl.portable` 便携模式 / 旧后端目录安全迁移 |
 | **Native 补丁源包** | [`native/patches/0001..0006`](native/README.md)（面向 Chromium `150.0.7871.186`），已通过文本级 `git apply --check` 与验证器自测，**尚未编译为二进制** |
-| **分发方式** | 二进制发布产物不进 Git（`dist/` 与 `vendor/` 均忽略），通过 GitHub Releases 或源码构建获取（见 [`SETUP.md`](SETUP.md)） |
+| **自动化分发** | [`.github/workflows/release.yml`](.github/workflows/release.yml) 已验证四目标独立 CLI 瘦包（`windows-x64` / `macos-arm64` / `macos-x64` / `linux-x64` + `SHA256SUMS.txt`）与跨平台 [`docs/kernel-manifest.example.json`](docs/kernel-manifest.example.json)；桌面安装器（NSIS/DMG/AppImage/DEB）待阶段 4 接入 |
 
 ---
 
 ## 2. CI 与本地硬门禁
 
-GitHub Actions 工作流（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）在 **Windows (`windows-latest`) + Linux (`ubuntu-latest`)** 双平台强制执行以下门禁：
+GitHub Actions 工作流（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）在 **Windows (`windows-latest`) + Linux (`ubuntu-latest`) + macOS (`macos-latest`)** 三端强制执行以下门禁（全部使用 Node 24 最新官方 Actions `v7`/`v8`）：
 
 | 门禁 | 命令 | 说明 |
 |---|---|---|
@@ -49,6 +49,11 @@ GitHub Actions 工作流（[`.github/workflows/ci.yml`](.github/workflows/ci.yml
   - 代理启动参数仅对实际代理主机追加 `--host-resolver-rules` `EXCLUDE`，防止非回环上游代理触发 `ERR_PROXY_CONNECTION_FAILED`。
 - **零预置节点与脱敏**：移除运行时内置中转节点目录，`default_network_state` 不包含任何默认代理地址或凭据；前端示例全面迁移至 RFC 5737 / RFC 2606 保留地址。
 - **前端与桌面壳一致性**：后端返回明确 HTTP 4xx/5xx（如 `409 cdp_unavailable`）时前端不再误回落 mock；各视图接入过期异步回调守卫；OpenAPI 视图实时渲染 `/openapi.json`；删除工作空间迁回 `default` 自动兜底配额上限；桌面壳 Windows 端口探测与 `vendor/` 内核目录扫描跨平台化。
+- **桌面壳轻量化与三端发包基础设施（阶段 1 ~ 3 主体落地）**：
+  - 原先散落在 Electron 壳内的 OS 窗口排布/定位、`1 主 N 从` 同步控制器、批量停止、数据目录解析与旧目录安全迁移均已下沉至 `app/core-rs`（路由由 94 条增至 99 条），`app/ui` 经 `host.js` 统一桥接并内置首次启动内核引导 `onboarding.js`；
+  - `whorl-proc` 补齐 macOS 原生 `sysctl`/`libproc` 进程与端口归属，`whorl-kernel` 支持跨平台 `kernel-manifest.json`（四目标、`.tar.gz`、macOS `.app` 入口、路径穿越防线与 SHA256 校验）；
+  - 独立 Tauri v2 极薄原生壳 `app/desktop-tauri` 已落地（Sidecar 进程组解耦守护、原生托盘、单实例锁、次级控制窗、Updater 预留、27 项单测通过），`whorl serve` 支持精确 `--allow-origin` / `WHORL_ALLOW_ORIGINS`（严格拒 `*`）；
+  - 三端 CI（Windows / Linux / macOS）与四目标 Release CLI 瘦包流水线干跑均已实测全绿。
 
 ---
 
@@ -60,4 +65,5 @@ GitHub Actions 工作流（[`.github/workflows/ci.yml`](.github/workflows/ci.yml
 2. **统一内核抽象与三档 Profile**：在 `whorl-kernel` 引入 `KernelFlavor`，实现 `daily` / `stealth` / `agent` 三档运行模型与多内核免重启切换。
 3. **第三方检测闭环**：在显式 `--debug-cdp` 环境下重采修复后五站全量基线并自动附带 `.meta.json` 元数据（本地采集脚本见 `scripts/detectprobe-baseline.ps1`）。
 4. **AI Agent 与爬虫增强**：实现原生 MCP Server（`whorl mcp`）、升级 `whorl-extctl` 为零 CDP 双向控制通道、补齐代理池巡检/轮换与人机协同接管。
-5. **工程与分发完善**：拆分大文件、公网真实 IMAP 验证、Windows 代码签名与标准安装包。
+5. **桌面壳切换与分发闭环（阶段 3 尾项 + 阶段 4）**：完成 `app/desktop-tauri` 在 Windows/macOS/Linux 三端的实机 WebView 兼容验收，将 `app/desktop-tauri` 接入 `ci.yml` 与 `release.yml`（`tauri-apps/tauri-action` 产出 NSIS/DMG/AppImage/DEB + `latest.json` + 可选代码签名与离线合集包），并正式下线旧 `app/desktop`（Electron）。
+6. **代码模块化与外网验证**：拆分超大单文件、公网真实 IMAP 验证。

@@ -4,7 +4,7 @@
 
 **开源、本地优先（Local-First）的多环境指纹浏览器工作台。**
 
-Whorl 采用 **纯 Rust 单二进制后端（19-crate Cargo workspace） + 零构建原生 ESM 前端 + Electron 桌面壳 + Chromium 150 C++ Native 补丁源包** 架构，零云端依赖、零遥测上报，所有环境配置、账号凭据与浏览器 Profile 均保存在本地加密存储中。
+Whorl 采用 **纯 Rust 单二进制后端（19-crate Cargo workspace） + 零构建原生 ESM 前端 + Tauri v2 极薄原生壳（过渡期与旧 Electron 壳并存） + Chromium 150 C++ Native 补丁源包** 架构，零云端依赖、零遥测上报，所有环境配置、账号凭据与浏览器 Profile 均保存在本地加密存储中。
 
 围绕同一套 Rust 底座，Whorl 正向**三位一体**的使用形态演进（详见 [`docs/ROADMAP.md`](docs/ROADMAP.md)）：
 
@@ -17,16 +17,17 @@ Whorl 采用 **纯 Rust 单二进制后端（19-crate Cargo workspace） + 零�
 ## 核心架构与能力
 
 ```text
-Electron 桌面壳 (app/desktop)  /  任意现代浏览器直接访问
+Tauri v2 极薄桌面壳 (app/desktop-tauri, Sidecar 模式)  /  旧 Electron 壳 (app/desktop, 过渡中)  /  任意现代浏览器
           │
           ▼
-零构建原生 ESM 控制台 (app/ui, 15 视图路由, 无打包构建步骤)
+零构建原生 ESM 控制台 (app/ui, 15 视图路由 + host.js 统一桥接 + 首次启动内核引导, 无打包构建步骤)
           │ HTTP + Bearer API Key (127.0.0.1:52800)
           ▼
-Rust 核心服务 (app/core-rs, 19 crates, 94 路由 / 67 OpenAPI paths)
-  ├── whorl-store       AES-256-GCM 加密存储 + Windows DPAPI / 0600 + 跨进程文件锁
+Rust 核心服务 (app/core-rs, 19 crates, 99 路由 / 72 OpenAPI paths)
+  ├── whorl-store       AES-256-GCM 加密存储 + DPAPI/0600 + 跨进程文件锁 + 三端标准目录/便携模式/迁移
   ├── whorl-fpgen       splitmix64 确定性指纹派生 + 一致性校验 (whorl-consistency)
-  ├── whorl-kernel      双层内核参数翻译 (ArgsCore / ArgsCompat) + 内核清单管理
+  ├── whorl-kernel      双层内核参数翻译 (ArgsCore / ArgsCompat) + 跨平台 kernel-manifest / SHA256
+  ├── whorl-proc        跨平台进程/端口归属 (Win32/Linux/macOS libproc) + OS 原生窗口枚举/排布
   ├── whorl-launcher    进程监管 + 零 CDP 控制面 (whorl-extctl) + verify 读回比对
   ├── whorl-inject      MV3 扩展 document_start 注入 + SW provenance 握手
   ├── whorl-net/rpa/mail/extmgr/proxybridge/detectprobe  网络转发、RPA、IMAP、扩展、检测探针
@@ -38,9 +39,9 @@ Rust 核心服务 (app/core-rs, 19 crates, 94 路由 / 67 OpenAPI paths)
 
 ### 已落地核心能力
 
-- **Rust 19-Crate 后端（`app/core-rs`）**：MSRV 1.88（edition 2024），单二进制 `whorl` 同时提供 CLI 与本机 HTTP 服务（**94 条路由**，`/openapi.json` 覆盖 **67 条路径**），支持独立托管静态前端（`--ui app/ui`）。
-- **零构建 ESM 前端（`app/ui`）**：纯原生 HTML / CSS / ES Module，无 CDN、无构建链路，覆盖窗口管理、代理中心、网络设置、多窗口同步、扩展管理、账号池、RPA 脚本、工作空间、邮件收信、内核管理、Agent 接口、OpenAPI 文档、版本更新、设置等 15 个视图。
-- **Electron 桌面壳（`app/desktop`）**：内置 Rust 后端拉起与自愈监管、托盘菜单、单实例锁、代理 407 认证桥、Win32/X11/CDP 多窗口排列与 1 主 N 从同步。
+- **Rust 19-Crate 后端（`app/core-rs`）**：MSRV 1.88（edition 2024），单二进制 `whorl` 同时提供 CLI 与本机 HTTP 服务（**99 条路由**，`/openapi.json` 覆盖 **72 条路径**），涵盖 OS 原生窗口排布/定位、1 主 N 从同步控制器、批量停止、三端标准数据目录与 `whorl.portable` 便携模式、跨平台 `kernel-manifest.json` 校验，支持独立托管静态前端（`--ui app/ui`）与精确 CORS 白名单（`--allow-origin` / `WHORL_ALLOW_ORIGINS`）。
+- **零构建 ESM 前端（`app/ui`）**：纯原生 HTML / CSS / ES Module，无 CDN、无构建链路，通过 `host.js` 统一适配 Tauri / Electron / 纯 Web 三种入口，内置首次启动内核缺失引导（`onboarding.js`），覆盖窗口管理、代理中心、网络设置、多窗口同步、扩展管理、账号池、RPA 脚本、工作空间、邮件收信、内核管理、Agent 接口、OpenAPI 文档、版本更新、设置等 15 个视图。
+- **Tauri v2 极薄原生壳（`app/desktop-tauri`，与旧 `app/desktop` Electron 壳过渡并存）**：独立 Rust 工程（不让无头 CLI 依赖 WebView/GTK），壳内零业务逻辑，仅负责 Sidecar 守护、系统托盘、单实例锁、次级控制窗、Updater 预留与极薄 IPC 桥接（详见 [`docs/desktop-shell-and-release-plan.md`](docs/desktop-shell-and-release-plan.md) 与 [`app/desktop-tauri/README.md`](app/desktop-tauri/README.md)）。
 - **双层指纹隔离与四线自洽**：
   - 同 `seed` 完全可复现（`splitmix64`），种子基值与会话抖动分离；
   - 设备（平台/UA/UA-CH/CPU/内存/GPU/触控）、网络（代理出口/WebRTC）、时区、语言四线联动自洽；
@@ -162,7 +163,7 @@ curl -H "Authorization: Bearer $API_KEY" http://127.0.0.1:52800/openapi.json
 
 1. **内核二进制未随 Git 分发**：Chromium 150 内核体积超过 GitHub 单文件限制，克隆仓库后需通过 [`SETUP.md`](SETUP.md) 获取，或使用 [`scripts/build-whorl-kernel.ps1`](scripts/build-whorl-kernel.ps1) 自建。
 2. **Native C++ 补丁尚未编入预置二进制**：[`native/patches/0001..0006`](native/README.md) 已完成针对 Chromium `150.0.7871.186` 的文本级 `git apply --check` 验证，但尚未在独立构建机编译产出二进制；当前运行态仍基于 vendor Chromium 150 参数 + MV3 扩展 JS 注入。
-3. **Windows 优先的桌面体验**：Rust 后端与 CI 在 Windows 和 Linux 双平台均已跑通；打包分发与安装/卸载脚本（`scripts/build-win.ps1`、`win-install.ps1`）目前面向 Windows，且未做代码签名。
+3. **多平台分发与桌面壳过渡期**：Rust 后端与 CI 已在 **Windows / Linux / macOS 三端全绿**，`.github/workflows/release.yml` 已打通四目标独立 CLI 瘦包（`windows-x64` / `macos-arm64` / `macos-x64` / `linux-x64` + `SHA256SUMS.txt`）；新 Tauri v2 极薄壳（`app/desktop-tauri`）已完成骨架与单测，尚待三端实机 WebView 兼容验收、桌面安装器（NSIS/DMG/AppImage/DEB + `latest.json`）接入及旧 Electron 壳正式下线（见 [`docs/desktop-shell-and-release-plan.md`](docs/desktop-shell-and-release-plan.md) 阶段 4）。
 4. **Windows 显式有头 `cssLeak` 与受限页面边界**：Windows 显式开启有头窗口时，原生系统窗口几何可能与声明分辨率不一致（API 会如实返回 `cssLeak`，根治方案为 Roadmap 阶段 3 的 Browser 侧 `GetScreenInfos()` 补丁）；Chrome 特权页（`chrome://`、Web Store、PDF viewer、错误页）不在 MV3 扩展注入范围内。
 5. **不宣称「可绕过全部第三方检测站」**：`whorl verify` 是自洽读回检查；第三方检测套件（`whorl-detectprobe sites`）依赖显式 `--debug-cdp`（不等价于生产零 CDP），修复后五站全量基线尚未重采；此外显式指定 Edge 品牌在当前 vendor 内核下仍受 PDF viewer OOPIF 行为影响（随机生成已固定为 Chrome）。
 6. **规划中能力**：Daily 日常主力档、原生 MCP Server（`whorl mcp`）、零 CDP 双向 `extctl` 控制面、代理池自动轮换与健康巡检均在 [`docs/ROADMAP.md`](docs/ROADMAP.md) 路线图中。
@@ -176,12 +177,15 @@ curl -H "Authorization: Bearer $API_KEY" http://127.0.0.1:52800/openapi.json
 | [`START-HERE.md`](START-HERE.md) | 30 秒快速上手、架构速览与本地必跑门禁命令 |
 | [`SETUP.md`](SETUP.md) | 本地环境搭建、Electron 运行时、Chromium 内核获取校验、Windows 打包与 CI 说明 |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | 三位一体产品定位、内核选型策略与四阶段演进路线图 |
+| [`docs/desktop-shell-and-release-plan.md`](docs/desktop-shell-and-release-plan.md) | 桌面壳轻量化（Electron → Tauri v2）与三端自动化发包架构设计及阶段进度 |
+| [`docs/kernel-manifest.example.json`](docs/kernel-manifest.example.json) | 跨平台内核分发清单模板（`windows-x64` / `macos-arm64` / `macos-x64` / `linux-x64`） |
 | [`STATUS.md`](STATUS.md) | 当前 Rust 开源基线的工程状态、验证口径与待办摘要 |
 | [`WINDOWS-PORT.md`](WINDOWS-PORT.md) | Windows 平台适配记录、已知平台差距与复现命令 |
 | [`app/core-rs/ARCHITECTURE.md`](app/core-rs/ARCHITECTURE.md) | Rust 19-crate 工作区架构、依赖方向、加密存储与契约规范 |
 | [`app/ui/README.md`](app/ui/README.md) | 零构建原生 ESM 前端控制台说明（15 路由、数据模式、批量代理导入） |
 | [`app/ui/DESIGN.md`](app/ui/DESIGN.md) | 前端 `devtool` 视觉系统与数值契约（色板、字阶、间距、七态） |
-| [`app/desktop/README.md`](app/desktop/README.md) | Electron 桌面壳架构、后端监管、407 认证桥、窗口排列与多窗同步 |
+| [`app/desktop-tauri/README.md`](app/desktop-tauri/README.md) | Tauri v2 极薄原生桌面壳说明（Sidecar 守护、托盘、IPC 契约与打包约定） |
+| [`app/desktop/README.md`](app/desktop/README.md) | 旧 Electron 桌面壳说明（阶段 4 切换后计划下线） |
 | [`app/desktop/ENV-WINDOW.md`](app/desktop/ENV-WINDOW.md) | 环境窗口分离模型与接管面板设计说明 |
 | [`native/README.md`](native/README.md) | Chromium 150 C++ Native 补丁源包（`0001..0006`）开关契约与构建步骤 |
 | [`native/VERIFY.md`](native/VERIFY.md) | Native 补丁系列离线应用校验与验证器自测实录 |

@@ -118,8 +118,8 @@ Tauri v2 在三端分别使用 **WebView2 (Windows)**、**WKWebView (macOS)**、
 | Runner | 目标架构 | 桌面壳产物（Tauri v2） | 独立 CLI 产物（无头 / Agent） |
 |---|---|---|---|
 | `windows-latest` | `x86_64-pc-windows-msvc` | `Whorl_<ver>_x64-setup.exe` (NSIS)<br>`Whorl_<ver>_x64-portable.zip` | `whorl-<ver>-windows-x64.zip` |
-| `macos-14` | `aarch64-apple-darwin` | `Whorl_<ver>_aarch64.dmg`<br>`Whorl_<ver>_aarch64.app.tar.gz` | `whorl-<ver>-macos-arm64.tar.gz` |
-| `macos-14`（交叉编译） | `x86_64-apple-darwin` | `Whorl_<ver>_x64.dmg`<br>`Whorl_<ver>_x64.app.tar.gz` | `whorl-<ver>-macos-x64.tar.gz` |
+| `macos-latest` | `aarch64-apple-darwin` | `Whorl_<ver>_aarch64.dmg`<br>`Whorl_<ver>_aarch64.app.tar.gz` | `whorl-<ver>-macos-arm64.tar.gz` |
+| `macos-latest`（交叉编译） | `x86_64-apple-darwin` | `Whorl_<ver>_x64.dmg`<br>`Whorl_<ver>_x64.app.tar.gz` | `whorl-<ver>-macos-x64.tar.gz` |
 | `ubuntu-22.04` | `x86_64-unknown-linux-gnu` | `Whorl_<ver>_amd64.AppImage`<br>`Whorl_<ver>_amd64.deb` | `whorl-<ver>-linux-x64.tar.gz` |
 
 > **Linux 兼容性要点**：固定使用 `ubuntu-22.04`（较低 glibc 基线）构建，避免使用过新 runner 导致在 Debian 12 / Ubuntu 22.04 等主流发行版上出现 `GLIBC_2.38 not found`。
@@ -153,7 +153,7 @@ Tauri v2 在三端分别使用 **WebView2 (Windows)**、**WKWebView (macOS)**、
 
 ### 阶段 2：三端核心 CI + 内核解耦 + CLI 瘦包先发
 
-- [x] 在 `.github/workflows/ci.yml` 增加 `macos-14` job，补齐 `whorl-proc` / `whorl-store` / `whorl-kernel` 的 macOS 编译与单测。
+- [x] 在 `.github/workflows/ci.yml` 增加 `macos-latest` job，补齐 `whorl-proc` / `whorl-store` / `whorl-kernel` 的 macOS 编译与单测。
 - [x] 统一三端默认数据目录与便携模式探测规则。
 - [x] 完善 `kernel-manifest.json` 跨平台条目与 SHA256 校验，验证三端 `whorl kernel install` 端到端可用。
 - [x] 新增 `.github/workflows/release.yml`（先产出三端独立 `whorl` CLI + `app/ui` 瘦包）。

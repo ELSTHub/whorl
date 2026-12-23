@@ -43,12 +43,12 @@ jobs:
             artifact: windows-x64
             archive: zip
             smoke: native
-          - os: macos-14
+          - os: macos-latest
             target: aarch64-apple-darwin
             artifact: macos-arm64
             archive: tar.gz
             smoke: native
-          - os: macos-14
+          - os: macos-latest
             target: x86_64-apple-darwin
             artifact: macos-x64
             archive: tar.gz

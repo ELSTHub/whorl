@@ -885,6 +885,255 @@ async fn risk_check_skips_without_proxy_or_when_direct() {
     assert_eq!(r.json["checked"], false, "direct 模式没有出口归属地概念");
 }
 
+#[tokio::test]
+async fn risk_check_force_without_proxy_or_direct_and_empty_body() {
+    let s = new_test_server();
+    let w = call(&s, "POST", "/windows", Some(json!({"name": "force-w"}))).await;
+    let wid = w.json["id"].as_str().unwrap().to_string();
+    let stored = s.app.store.get_window(&wid).unwrap();
+
+    // 空 body / 纯空白 body：与之前完全一致，不报错、不检测。
+    for raw in ["", "   \n\t "] {
+        let r = send_raw(
+            &s.router,
+            Method::POST,
+            &format!("/windows/{wid}/risk-check"),
+            Some(&s.key),
+            &[],
+            Some(("application/json", axum::body::Body::from(raw))),
+        )
+        .await;
+        assert_eq!(r.code(), 200, "{raw:?}: {}", r.raw);
+        assert_eq!(r.json["checked"], false);
+        assert_eq!(r.json["error"], "");
+        assert_eq!(r.json["declaredTimezone"], stored.timezone.as_str());
+        assert_eq!(r.json["declaredLocale"], stored.language_view.as_str());
+        assert_eq!(
+            r.json["localeMatch"],
+            whorl_fpgen::locale_allowed_for_timezone(&stored.language_view, &stored.timezone)
+                && !stored.language_view.is_empty()
+        );
+    }
+
+    // force: true 但窗口没绑代理 → checked:false + 非空 error + 声明时区/语言字段。
+    let r = call(
+        &s,
+        "POST",
+        &format!("/windows/{wid}/risk-check"),
+        Some(json!({"force": true})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["checked"], false);
+    assert!(!r.json["error"].as_str().unwrap().is_empty());
+    assert_eq!(r.json["declaredTimezone"], stored.timezone.as_str());
+    assert_eq!(r.json["declaredLocale"], stored.language_view.as_str());
+    assert!(r.json["localeMatch"].is_boolean());
+    assert_eq!(r.json["aligned"], false);
+    assert_eq!(r.json["timezoneMatch"], false);
+
+    // force: true 但全局 direct 模式（即使绑了代理）→ checked:false + 非空 error。
+    let px = call(
+        &s,
+        "POST",
+        "/proxies",
+        Some(json!({"host": "127.0.0.1", "port": 18080, "protocol": "http"})),
+    )
+    .await;
+    let pid = px.json["id"].as_str().unwrap().to_string();
+    s.app
+        .store
+        .patch_window(&wid, |w| w.proxy_id = pid)
+        .unwrap();
+    let _ = call(&s, "PUT", "/network", Some(json!({"mode": "direct"}))).await;
+    let r = call(
+        &s,
+        "POST",
+        &format!("/windows/{wid}/risk-check"),
+        Some(json!({"force": true})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["checked"], false);
+    assert!(!r.json["error"].as_str().unwrap().is_empty());
+    assert_eq!(r.json["aligned"], false);
+}
+
+/// 起一个本地 HTTP 代理 mock：收到任意 GET（http 代理下是绝对 URI）直接回固定 JSON，
+/// 并统计命中次数，证明 reqwest 确实经代理发出请求而不访问外网。
+async fn spawn_ip_api_mock_proxy(
+    body: &'static str,
+    hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) -> u16 {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let hits = std::sync::Arc::clone(&hits);
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 1024];
+                loop {
+                    match tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        sock.read(&mut tmp),
+                    )
+                    .await
+                    {
+                        Ok(Ok(n)) if n > 0 => {
+                            buf.extend_from_slice(&tmp[..n]);
+                            if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                                break;
+                            }
+                        }
+                        _ => return,
+                    }
+                }
+                hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = sock.write_all(head.as_bytes()).await;
+                let _ = sock.write_all(body.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+    port
+}
+
+#[tokio::test]
+async fn risk_check_end_to_end_align_and_override_manual_via_mock_proxy() {
+    let body = r#"{"status":"success","country":"United States","query":"198.51.100.42","timezone":"America/Los_Angeles","city":"Los Angeles","isp":"Example Net"}"#;
+    let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let port = spawn_ip_api_mock_proxy(body, std::sync::Arc::clone(&hits)).await;
+
+    let s = new_test_server();
+    let px = call(
+        &s,
+        "POST",
+        "/proxies",
+        Some(json!({"host": "127.0.0.1", "port": port, "protocol": "http", "name": "mock-la"})),
+    )
+    .await;
+    assert_eq!(px.code(), 201, "{}", px.raw);
+    let pid = px.json["id"].as_str().unwrap().to_string();
+    let w = call(&s, "POST", "/windows", Some(json!({"name": "align-w"}))).await;
+    let wid = w.json["id"].as_str().unwrap().to_string();
+
+    // 预置：开关关闭（align 也会绕过它）、绑定 mock 代理、手工东京时区 + ja-JP。
+    s.app
+        .store
+        .patch_window(&wid, |w| {
+            w.proxy_id = pid.clone();
+            w.ip_location_pause_switch = false;
+            w.timezone = "Asia/Tokyo".to_string();
+            w.timezone_manual = true;
+            w.language_view = "ja-JP".to_string();
+        })
+        .unwrap();
+
+    let path = format!("/windows/{wid}/risk-check");
+
+    // 1) align: false（force: true）：检测到不一致但不改窗口；代理缓存已刷新。
+    let r = call(
+        &s,
+        "POST",
+        &path,
+        Some(json!({"force": true, "align": false})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["checked"], true);
+    assert_eq!(r.json["error"], "");
+    assert_eq!(r.json["country"], "United States");
+    assert_eq!(r.json["city"], "Los Angeles");
+    assert_eq!(r.json["isp"], "Example Net");
+    assert_eq!(r.json["exitIp"], "198.51.100.42");
+    assert_eq!(r.json["exitTimezone"], "America/Los_Angeles");
+    assert_eq!(r.json["declaredTimezone"], "Asia/Tokyo");
+    assert_eq!(r.json["declaredLocale"], "ja-JP");
+    assert_eq!(r.json["timezoneMatch"], false);
+    assert_eq!(r.json["localeMatch"], false);
+    assert_eq!(r.json["aligned"], false);
+    assert_eq!(r.json["localeRepaired"], false);
+    assert_eq!(r.json["restartRequired"], false);
+    let cached = s.app.store.get_proxy(&pid).unwrap();
+    assert_eq!(cached.timezone, "America/Los_Angeles");
+    assert_eq!(cached.city, "Los Angeles");
+    assert_eq!(cached.isp, "Example Net");
+    assert_eq!(cached.country, "United States");
+    assert_eq!(cached.exit_ip, "198.51.100.42");
+    assert!(cached.last_check_ok);
+    assert!(cached.last_check_at > 0);
+    assert_eq!(s.app.store.get_window(&wid).unwrap().timezone, "Asia/Tokyo");
+
+    // 2) align: true 尊重 timezoneManual=true：窗口不被修改。
+    let r = call(&s, "POST", &path, Some(json!({"align": true}))).await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["checked"], true, "align 应绕过 pause 开关");
+    assert_eq!(r.json["aligned"], false);
+    assert_eq!(r.json["localeRepaired"], false);
+    assert_eq!(r.json["timezoneMatch"], false);
+    assert_eq!(r.json["timezoneManual"], true);
+    assert_eq!(r.json["declaredTimezone"], "Asia/Tokyo");
+    assert_eq!(r.json["declaredLocale"], "ja-JP");
+    assert_eq!(
+        r.json["alignNote"],
+        "窗口时区是显式设置（timezoneManual=true），不覆盖；如需自动对齐请提交一次 {\"timezone\":\"\"} 取消手工值"
+    );
+    let w_after_manual = s.app.store.get_window(&wid).unwrap();
+    assert_eq!(w_after_manual.timezone, "Asia/Tokyo");
+    assert_eq!(w_after_manual.language_view, "ja-JP");
+    assert!(w_after_manual.timezone_manual);
+
+    // 3) align: true + overrideManual: true：清手工标记、改时区、修语言、更新代理缓存。
+    let r = call(
+        &s,
+        "POST",
+        &path,
+        Some(json!({"align": true, "overrideManual": true})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["checked"], true);
+    assert_eq!(r.json["aligned"], true);
+    assert_eq!(r.json["localeRepaired"], true);
+    assert_eq!(r.json["timezoneMatch"], true);
+    assert_eq!(r.json["localeMatch"], true);
+    assert_eq!(r.json["timezoneManual"], false);
+    assert_eq!(r.json["autoTimezoneFromProxy"], true);
+    assert_eq!(r.json["declaredTimezone"], "America/Los_Angeles");
+    assert_eq!(r.json["declaredLocale"], "en-US");
+    assert_eq!(r.json["restartRequired"], false, "窗口未运行无需重启");
+    let w_aligned = s.app.store.get_window(&wid).unwrap();
+    assert_eq!(w_aligned.timezone, "America/Los_Angeles");
+    assert_eq!(w_aligned.language_view, "en-US");
+    assert!(!w_aligned.timezone_manual);
+    assert_eq!(w_aligned.auto_timezone_from_proxy, Some(true));
+    let cached2 = s.app.store.get_proxy(&pid).unwrap();
+    assert_eq!(cached2.timezone, "America/Los_Angeles");
+    assert_eq!(cached2.isp, "Example Net");
+
+    // 4) 已对齐窗口再 align:true：幂等（aligned:false, timezoneMatch:true）。
+    let r = call(&s, "POST", &path, Some(json!({"align": true}))).await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["checked"], true);
+    assert_eq!(r.json["aligned"], false);
+    assert_eq!(r.json["localeRepaired"], false);
+    assert_eq!(r.json["timezoneMatch"], true);
+    assert_eq!(r.json["localeMatch"], true);
+    assert_eq!(r.json["declaredTimezone"], "America/Los_Angeles");
+    assert_eq!(r.json["declaredLocale"], "en-US");
+
+    assert!(hits.load(std::sync::atomic::Ordering::SeqCst) >= 4);
+}
+
 // ---- regenerate ----
 
 #[tokio::test]

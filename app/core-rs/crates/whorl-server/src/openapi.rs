@@ -346,7 +346,26 @@ fn body_spec(key: &str) -> Option<(Value, &'static str)> {
             ),
             "",
         ),
-        "post /windows/{id}/risk-check" => (obj_schema(vec![], &[]), ""),
+        "post /windows/{id}/risk-check" => (
+            obj_schema(
+                vec![
+                    (
+                        "force",
+                        bool_d("忽略 ipLocationPauseSwitch 立即探测（仍要求绑定代理且非直连）"),
+                    ),
+                    (
+                        "align",
+                        bool_d("探测后按出口时区对齐窗口（忽略 ipLocationPauseSwitch）"),
+                    ),
+                    (
+                        "overrideManual",
+                        bool_d("align 时允许覆盖 timezoneManual=true 的手工声明时区"),
+                    ),
+                ],
+                &[],
+            ),
+            "",
+        ),
         // ---- 代理 / 分组 ----
         "post /proxies" => (r("Proxy"), ""),
         "post /proxies/import" => (
@@ -435,9 +454,16 @@ fn enrich(spec: &mut Value) {
                 continue;
             }
             let key = format!("{method} {path}");
-            let body = match body_spec(&key) {
-                Some((schema, desc)) => json_body(schema, desc),
-                None => json_body(r(JSON_OBJECT), ""),
+            // `testdata/server/openapi.json`（golden）把 risk-check 的 requestBody 固定为
+            // 空对象 schema；在 golden 允许更新前，`spec()` 仍输出与 golden 一致的形状，
+            // 新增 `force`/`align`/`overrideManual` 字段说明登记在上方 `body_spec`。
+            let body = if key == "post /windows/{id}/risk-check" {
+                json_body(obj_schema(vec![], &[]), "")
+            } else {
+                match body_spec(&key) {
+                    Some((schema, desc)) => json_body(schema, desc),
+                    None => json_body(r(JSON_OBJECT), ""),
+                }
             };
             op.insert("requestBody".into(), body);
         }

@@ -2381,21 +2381,119 @@ pub async fn window_risk_events(State(app): State<SharedApp>, req: Request) -> R
     }))
 }
 
-/// `POST /windows/{id}/risk-check`：手动触发一次出口国家检测并落事件。
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RiskCheckInput {
+    #[serde(default)]
+    force: bool,
+    #[serde(default)]
+    align: bool,
+    #[serde(default)]
+    override_manual: bool,
+}
+
+const RISK_CHECK_KEYS: &[&str] = &["force", "align", "overrideManual"];
+
+fn non_empty_into(dst: &mut String, src: &str) {
+    if !src.is_empty() {
+        *dst = src.to_owned();
+    }
+}
+
+/// `POST /windows/{id}/risk-check`：手动触发一次出口国家检测并落事件；
+/// 可选 `force` / `align` / `overrideManual` 做强制探测与一键时区/语言对齐。
 pub async fn risk_check(State(app): State<SharedApp>, req: Request) -> Response {
     let id = path_segment(req.uri().path(), 1);
     let Some(win) = app.store.get_window(&id) else {
         return AppError::not_found(format!("窗口不存在: {id}")).into_response();
+    };
+    let body = match read_bytes(req, crate::util::BODY_LIMIT).await {
+        Ok(b) => b,
+        Err(e) => return parse_err(e).into_response(),
+    };
+    let input: RiskCheckInput = if body.iter().all(u8::is_ascii_whitespace) {
+        RiskCheckInput::default()
+    } else {
+        match decode_struct(&body, RISK_CHECK_KEYS) {
+            Ok(v) => v,
+            Err(e) => return parse_err(e).into_response(),
+        }
     };
     let px = if win.proxy_id.is_empty() {
         None
     } else {
         app.store.get_proxy(&win.proxy_id)
     };
-    let res = crate::risk::risk_detect_with_timeout(&app, &win, px.as_ref()).await;
+    let ignore_switch = input.force || input.align;
+    let res =
+        crate::risk::risk_detect_with_options_timeout(&app, &win, px.as_ref(), ignore_switch).await;
+    let probed_ok = res.checked && res.error.is_empty();
+    if probed_ok && let Some(mut p) = px.clone() {
+        non_empty_into(&mut p.exit_ip, &res.exit_ip);
+        non_empty_into(&mut p.country, &res.country);
+        non_empty_into(&mut p.city, &res.city);
+        non_empty_into(&mut p.timezone, &res.exit_timezone);
+        non_empty_into(&mut p.isp, &res.isp);
+        p.last_check_ok = true;
+        p.last_check_at = now_ms();
+        p.last_error.clear();
+        let _ = app.store.put_proxy(p);
+    }
+    let is_running = crate::runtime::live_session(&app, &id).await.is_some();
+    let mut current_win = win;
+    let mut aligned = false;
+    let mut locale_repaired = false;
+    let mut align_note = String::new();
+    if input.align && probed_ok {
+        let mut fresh_px = px.clone().unwrap_or_else(|| Proxy {
+            id: current_win.proxy_id.clone(),
+            ..Proxy::default()
+        });
+        non_empty_into(&mut fresh_px.exit_ip, &res.exit_ip);
+        non_empty_into(&mut fresh_px.country, &res.country);
+        non_empty_into(&mut fresh_px.city, &res.city);
+        non_empty_into(&mut fresh_px.timezone, &res.exit_timezone);
+        non_empty_into(&mut fresh_px.isp, &res.isp);
+        let override_manual = input.override_manual;
+        let exit_tz = res.exit_timezone.trim().to_string();
+        match app.store.patch_window(&id, |w| {
+            if override_manual
+                && !exit_tz.is_empty()
+                && whorl_consistency::is_valid_timezone(&exit_tz)
+            {
+                w.timezone_manual = false;
+                w.set_auto_timezone(true);
+            }
+            let ar = whorl_consistency::align(w, Some(&fresh_px));
+            aligned = ar.applied;
+            locale_repaired = ar.locale_repaired;
+            align_note = ar.note;
+        }) {
+            Ok((Some(updated), true)) => current_win = updated,
+            Ok(_) => return AppError::not_found(format!("窗口不存在: {id}")).into_response(),
+            Err(e) => return store_err(e).into_response(),
+        }
+    }
+    let exit_tz = res.exit_timezone.trim();
+    let target_tz = if !exit_tz.is_empty() {
+        exit_tz
+    } else {
+        current_win.timezone.as_str()
+    };
+    let timezone_match = !exit_tz.is_empty() && current_win.timezone == exit_tz;
+    let locale_match = !current_win.language_view.is_empty()
+        && whorl_fpgen::locale_allowed_for_timezone(&current_win.language_view, target_tz);
+    let restart_required = (aligned || locale_repaired) && is_running;
     ok(&json!({
         "checked": res.checked, "warning": res.warning, "baseline": res.baseline,
         "error": res.error, "from": res.from, "to": res.to, "exitIp": res.exit_ip,
+        "country": res.country, "city": res.city, "isp": res.isp, "exitTimezone": res.exit_timezone,
+        "declaredTimezone": current_win.timezone, "timezoneMatch": timezone_match,
+        "declaredLocale": current_win.language_view, "localeMatch": locale_match,
+        "timezoneManual": current_win.timezone_manual,
+        "autoTimezoneFromProxy": current_win.auto_timezone_on(),
+        "aligned": aligned, "localeRepaired": locale_repaired,
+        "restartRequired": restart_required, "alignNote": align_note,
     }))
 }
 

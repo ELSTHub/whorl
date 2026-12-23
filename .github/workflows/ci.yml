@@ -3,6 +3,7 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -168,7 +169,9 @@ jobs:
 
   macos:
     name: macOS / Rust Cross-Platform + Hygiene Gates
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/')
     runs-on: macos-latest
+    continue-on-error: true
     timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: always

@@ -777,9 +777,7 @@ Object.assign(api, {
      所以降级时返回空列表/明确失败，不编造事件。 */
   riskEvents: (windowId) => realOr('/windows/' + encodeURIComponent(windowId) + '/risk-events', {},
     () => ({ windowId, count: 0, events: [], lastCountry: '', lastExitIp: '', mock: true })),
-  riskCheck: (windowId) => realOr('/windows/' + encodeURIComponent(windowId) + '/risk-check',
-    { method: 'POST', body: {} },
-    () => ({ ok: false, exitIp: '', warning: null, mock: true, error: '离线演示不做出口探测' }))
+  riskCheck: (windowId, opts) => realOr('/windows/' + encodeURIComponent(windowId) + '/risk-check', { method: 'POST', body: opts && typeof opts === 'object' ? opts : {} }, () => ({ checked: false, exitIp: '', warning: null, baseline: false, from: '', to: '', country: '', city: '', isp: '', exitTimezone: '', declaredTimezone: '', timezoneMatch: false, declaredLocale: '', localeMatch: false, timezoneManual: false, autoTimezoneFromProxy: true, aligned: false, localeRepaired: false, restartRequired: false, alignNote: '', mock: true, error: '离线演示不做出口探测' }))
 });
 
 /* 代理数组 → 粘贴文本（core 的 import 走文本解析，保留一份可读原文更稳） */

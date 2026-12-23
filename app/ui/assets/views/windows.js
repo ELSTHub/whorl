@@ -360,18 +360,28 @@ export async function renderWindows(root, ctx) {
       style="border:0;cursor:pointer">${icon('alert-triangle', 16)}出口变化 ${Number(r.count)}</button>`;
   }
 
-  /* 出口事件详情 + 立即重检（空壳清理：risk-events / risk-check 的 UI 入口）。 */
-  function openRiskModal(windowId) {
+  /* 出口 IP / 时区对齐校验 + 出口国家变化历史（risk-check / risk-events 的 UI 入口）。 */
+  function openRiskModal(windowId, reload) {
     import('../ui.js').then(({ openModal }) => {
       openModal({
-        title: '出口归属地变化',
-        sub: '按 open 与手动检测时的出口 IP 记录。变化本身不是错误，但同一环境出口在不同国家之间跳，是站点侧最强的关联信号之一。',
+        title: '出口 IP 与时区对齐',
+        sub: '经当前窗口绑定代理探测出口 IP 与时区，校验是否与窗口声明的时区/语言一致；不会在代理失败时直连泄漏真实 IP。',
         size: 'md',
-        body: `<div id="rk-body" aria-busy="true"><p class="muted">读取中…</p></div>`,
+        body: `<div class="panel" id="rk-align" aria-live="polite">
+                 <div class="panel__body"><p class="muted" style="font-size:var(--text-small)">正在经绑定代理探测出口 IP 与时区…</p></div>
+               </div>
+               <div class="panel mt4">
+                 <div class="panel__head"><span class="panel__title">出口归属地变化历史</span></div>
+                 <div class="panel__body" id="rk-body" aria-busy="true"><p class="muted" style="font-size:var(--text-small)">读取中…</p></div>
+               </div>`,
         foot: `<button class="btn" type="button" data-close>关闭</button>
-               <button class="btn btn--primary" type="button" id="rk-check">${icon('refresh-cw', 16)}<span>立即检测</span></button>`,
+               <button class="btn" type="button" id="rk-check">${icon('refresh-cw', 16)}<span>仅校验</span></button>
+               <button class="btn btn--primary" type="button" id="rk-align-btn">${icon('globe', 16)}<span>一键对齐时区</span></button>`,
         onMount: ({ root }) => {
+          const alignEl = root.querySelector('#rk-align');
           const body = root.querySelector('#rk-body');
+          let probeSeq = 0;
+
           const draw = async () => {
             try {
               const d = await api.riskEvents(windowId);
@@ -392,22 +402,145 @@ export async function renderWindows(root, ctx) {
               body.innerHTML = `<p class="muted" style="font-size:var(--text-small)">读取失败：${esc(String(err && err.message ? err.message : err))}</p>`;
             }
           };
+
+          const drawAlign = (r) => {
+            const data = r || {};
+            const probed = Boolean(data.checked && !data.error);
+            const tzTag = probed
+              ? (data.timezoneMatch
+                  ? `<span class="tag tag--plain">${icon('check-circle', 16)}时区一致</span>`
+                  : `<span class="tag tag--warn">${icon('alert-triangle', 16)}时区不一致</span>`)
+              : `<span class="tag tag--plain">${icon('info', 16)}未校验</span>`;
+            const localeTag = probed
+              ? (data.localeMatch
+                  ? `<span class="tag tag--plain">${icon('check-circle', 16)}语言一致</span>`
+                  : `<span class="tag tag--warn">${icon('alert-triangle', 16)}语言不一致</span>`)
+              : `<span class="tag tag--plain">${icon('info', 16)}未校验</span>`;
+            const overallTag = !probed
+              ? ''
+              : (data.timezoneMatch && data.localeMatch
+                  ? `<span class="tag tag--plain">${icon('check-circle', 16)}已对齐</span>`
+                  : `<span class="tag tag--warn">${icon('alert-triangle', 16)}未完全对齐</span>`);
+            const geo = [data.country, data.city, data.isp].filter((v) => v != null && String(v).trim() !== '').map(String);
+            const canForce = !data.aligned && data.checked && !data.error && !data.timezoneMatch
+              && (data.timezoneManual || data.autoTimezoneFromProxy === false);
+
+            alignEl.innerHTML = `
+              <div class="panel__head">
+                <span class="panel__title">出口与时区对齐状态</span>
+                <span class="grow"></span>
+                ${overallTag}
+              </div>
+              <div class="panel__body">
+                <dl class="kv">
+                  <dt>出口 IP</dt><dd>${esc(data.exitIp || '—')}</dd>
+                  ${geo.length ? `<dt>国家 / 城市 / ISP</dt><dd>${esc(geo.join(' / '))}</dd>` : ''}
+                  <dt>出口时区 / 窗口时区</dt>
+                  <dd><div class="row">
+                    <span class="mono">${esc(data.exitTimezone || '—')}</span>
+                    <span class="muted">vs</span>
+                    <span class="mono">${esc(data.declaredTimezone || '—')}</span>
+                    ${tzTag}
+                  </div></dd>
+                  <dt>窗口语言</dt>
+                  <dd><div class="row">
+                    <span class="mono">${esc(data.declaredLocale || '—')}</span>
+                    ${localeTag}
+                  </div></dd>
+                  ${data.timezoneManual || data.autoTimezoneFromProxy === false
+                    ? `<dt>时区设置</dt><dd><span class="muted" style="font-family:inherit">${esc([
+                        data.timezoneManual ? '手工设置时区' : '',
+                        data.autoTimezoneFromProxy === false ? '已关闭自动对齐' : ''
+                      ].filter(Boolean).join(' · '))}</span></dd>`
+                    : ''}
+                </dl>
+                ${data.restartRequired ? `<div class="row mt2"><span class="tag tag--warn" role="status">${icon('alert-triangle', 16)}已更新配置，窗口正在运行，重启后生效</span></div>` : ''}
+                ${data.warning ? `<div class="row mt2"><span class="tag tag--warn">${icon('alert-triangle', 16)}${data.baseline ? `首次记录出口归属地：${esc(data.warning.to || data.to || '')}` : `出口国家变化：${esc(data.warning.from || data.from || '?')} → ${esc(data.warning.to || data.to || '?')}`}</span></div>` : ''}
+                ${data.alignNote ? `<p class="help mt2">${esc(String(data.alignNote))}</p>` : ''}
+                ${!probed && !data.error ? `<p class="help mt2">本次未完成出口探测（请确认窗口已绑定代理且当前不是直连模式）。</p>` : ''}
+                ${data.error ? `<div class="errorbox mt2" style="margin-bottom:0">${icon('alert-triangle', 20)}
+                  <div class="grow"><div class="errorbox__title">出口探测失败</div>
+                  <div class="errorbox__desc">${esc(String(data.error))}</div></div></div>` : ''}
+                ${canForce ? `<div class="row mt4">
+                  <button class="btn btn--sm" type="button" id="rk-force-align">强制对齐（覆盖手工设置）</button>
+                  <span class="help">将清除手工时区标记并恢复按代理自动对齐</span>
+                </div>` : ''}
+              </div>`;
+          };
+
+          const runProbe = async (opts) => {
+            const seq = ++probeSeq;
+            alignEl.setAttribute('aria-busy', 'true');
+            let r = null;
+            try {
+              r = await api.riskCheck(windowId, opts || {});
+            } catch (err) {
+              if (seq !== probeSeq || !document.body.contains(alignEl)) return;
+              alignEl.removeAttribute('aria-busy');
+              const msg = String(err && err.message ? err.message : err);
+              drawAlign({ checked: false, error: msg });
+              toast('检测失败', { desc: msg, type: 'error' });
+              return;
+            }
+            if (seq !== probeSeq || !document.body.contains(alignEl)) return;
+            alignEl.removeAttribute('aria-busy');
+            drawAlign(r || {});
+
+            if (r && (r.aligned || r.localeRepaired || r.warning || r.baseline)) {
+              if (typeof reload === 'function') reload();
+            }
+            if (document.body.contains(body)) await draw();
+
+            if (!document.body.contains(alignEl)) return;
+            if (!r) return;
+            if (r.error) {
+              toast('出口探测失败', { desc: String(r.error), type: 'error' });
+            } else if (r.restartRequired) {
+              toast('已更新配置，重启后生效', {
+                desc: ['窗口正在运行，重启后生效', r.alignNote || ''].filter(Boolean).join(' · '),
+                type: 'info'
+              });
+            } else if (r.aligned || r.localeRepaired) {
+              const parts = [];
+              if (r.aligned) parts.push(`时区 ${r.declaredTimezone || r.exitTimezone || ''}`.trim());
+              if (r.localeRepaired) parts.push(`语言已调整为 ${r.declaredLocale || ''}`.trim());
+              toast(r.aligned ? '出口时区已对齐' : '窗口语言已对齐', {
+                desc: [parts.join(' · '), r.alignNote || ''].filter(Boolean).join(' · ') || '时区与语言配置已更新',
+                type: 'ok'
+              });
+            } else if (r.warning && !r.baseline) {
+              toast('出口国家变化', { desc: `${r.warning.from || r.from || '?'} → ${r.warning.to || r.to || '?'}`, type: 'error' });
+            } else if (!r.checked) {
+              toast('未执行出口探测', { desc: r.alignNote || '请确认窗口已绑定代理且未处于直连模式', type: 'info' });
+            } else if (!r.timezoneMatch || !r.localeMatch) {
+              const diff = [];
+              if (!r.timezoneMatch) diff.push(`出口时区 ${r.exitTimezone || '?'} vs 窗口时区 ${r.declaredTimezone || '?'}`);
+              if (!r.localeMatch) diff.push(`窗口语言 ${r.declaredLocale || '?'} 与出口不匹配`);
+              toast('时区或语言不一致', { desc: diff.join('；'), type: 'info' });
+            } else {
+              toast('校验完成：时区与语言一致', {
+                desc: [r.exitIp ? `出口 ${r.exitIp}` : '', r.exitTimezone || ''].filter(Boolean).join(' · ') || '无需改动',
+                type: 'ok'
+              });
+            }
+          };
+
           draw();
-          root.querySelector('#rk-check').addEventListener('click', async (ev) => {
+          runProbe({ force: true, align: false });
+
+          alignEl.addEventListener('click', (e) => {
+            const forceBtn = e.target.closest('#rk-force-align');
+            if (!forceBtn) return;
+            withLoading(forceBtn, () => runProbe({ force: true, align: true, overrideManual: true }))();
+          });
+
+          root.querySelector('#rk-check').addEventListener('click', (ev) => {
             const btn = ev.currentTarget;
-            await withLoading(btn, async () => {
-              try {
-                const r = await api.riskCheck(windowId);
-                if (r && r.warning) {
-                  toast('出口国家变化', { desc: `${r.warning.from || '?'} → ${r.warning.to || '?'}`, type: 'error' });
-                } else {
-                  toast('检测完成', { desc: r && r.exitIp ? `出口 ${r.exitIp}` : '未变化', type: 'ok' });
-                }
-                await draw();
-              } catch (err) {
-                toast('检测失败', { desc: String(err && err.message ? err.message : err), type: 'error' });
-              }
-            })();
+            withLoading(btn, () => runProbe({ force: true, align: false }))();
+          });
+          root.querySelector('#rk-align-btn').addEventListener('click', (ev) => {
+            const btn = ev.currentTarget;
+            withLoading(btn, () => runProbe({ force: true, align: true }))();
           });
         }
       });
@@ -455,6 +588,7 @@ export async function renderWindows(root, ctx) {
       <button class="icon-btn icon-btn--sm" type="button" data-act="open" data-id="${w.id}" aria-label="打开 ${esc(w.name)}" title="打开">${icon('play', 16)}</button>
       <button class="icon-btn icon-btn--sm" type="button" data-act="edit" data-id="${w.id}" aria-label="编辑 ${esc(w.name)}" title="编辑">${icon('pencil', 16)}</button>
       <button class="icon-btn icon-btn--sm" type="button" data-act="copy" data-id="${w.id}" aria-label="复制 ${esc(w.name)}" title="复制">${icon('copy', 16)}</button>
+      <button class="icon-btn icon-btn--sm" type="button" data-act="align-exit" data-id="${w.id}" aria-label="校验/对齐出口 ${esc(w.name)}" title="校验/对齐出口">${icon('globe', 16)}</button>
       <button class="icon-btn icon-btn--sm" type="button" data-act="more" data-id="${w.id}" aria-label="更多操作 ${esc(w.name)}" title="更多">${icon('more-horizontal', 16)}</button>
     </span>`;
   }
@@ -577,7 +711,7 @@ export async function renderWindows(root, ctx) {
     const riskEl = e.target.closest('[data-risk]');
     if (riskEl) {
       e.stopPropagation();
-      openRiskModal(riskEl.dataset.risk);
+      openRiskModal(riskEl.dataset.risk, load);
       return;
     }
     const btn = e.target.closest('[data-act]');
@@ -625,11 +759,16 @@ export async function renderWindows(root, ctx) {
       }
       return;
     }
+    if (act === 'align-exit') {
+      openRiskModal(id, load);
+      return;
+    }
     if (act === 'more') {
       openMenu(btn, [
         { label: '环境' },
         { text: '读取启动参数', icon: 'terminal', onSelect: () => openArgsModal(id) },
         { text: '校验实际指纹', icon: 'shield', onSelect: () => openVerifyModal(id) },
+        { text: '校验/对齐出口', icon: 'globe', onSelect: () => openRiskModal(id, load) },
         { text: '重新随机指纹', icon: 'shuffle', onSelect: () => openResetModal([id], load) },
         '-',
         { text: '移动到分组', icon: 'folder', onSelect: () => openMoveModal([id], load) },

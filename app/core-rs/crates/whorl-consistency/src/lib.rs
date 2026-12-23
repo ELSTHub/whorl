@@ -67,6 +67,12 @@ fn valid_location(tz: &str) -> bool {
     tz == "Local" || Tz::from_str(tz).is_ok()
 }
 
+/// `valid_location` 的公开入口：供 risk-check 在覆盖手工时区前校验出口时区。
+#[must_use]
+pub fn is_valid_timezone(tz: &str) -> bool {
+    valid_location(tz)
+}
+
 /// 把代理出口时区接到窗口上，并按需重配语言。
 #[must_use]
 pub fn align(w: &mut Window, p: Option<&Proxy>) -> AlignResult {

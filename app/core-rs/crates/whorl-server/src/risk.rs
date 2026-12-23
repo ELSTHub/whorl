@@ -127,6 +127,12 @@ struct ExitInfo {
     country: String,
     #[serde(default)]
     query: String,
+    #[serde(default)]
+    city: String,
+    #[serde(default)]
+    timezone: String,
+    #[serde(default)]
+    isp: String,
 }
 
 /// 一次出口探测的完整结果。
@@ -140,6 +146,12 @@ pub struct ExitProbe {
     pub country: String,
     /// 探测响应里的 `query`（出口 IP）。
     pub exit_ip: String,
+    /// 探测响应里的城市名。
+    pub city: String,
+    /// 探测响应里的 IANA 时区。
+    pub timezone: String,
+    /// 探测响应里的 ISP。
+    pub isp: String,
     /// `None` = 成功；`Some(文案)` = 失败。
     pub error: Option<String>,
 }
@@ -227,6 +239,9 @@ pub async fn probe_exit(p: &Proxy, endpoint: &str) -> ExitProbe {
         return ExitProbe {
             country: r.country,
             exit_ip: r.query,
+            city: r.city,
+            timezone: r.timezone,
+            isp: r.isp,
             error: Some(msg),
         };
     }
@@ -235,12 +250,18 @@ pub async fn probe_exit(p: &Proxy, endpoint: &str) -> ExitProbe {
         return ExitProbe {
             country: String::new(),
             exit_ip: r.query,
+            city: r.city,
+            timezone: r.timezone,
+            isp: r.isp,
             error: Some("探测响应没有 country 字段".to_string()),
         };
     }
     ExitProbe {
         country: r.country,
         exit_ip: r.query,
+        city: r.city,
+        timezone: r.timezone,
+        isp: r.isp,
         error: None,
     }
 }
@@ -468,40 +489,65 @@ pub struct RiskCheckResult {
     pub to: String,
     /// 出口 IP。
     pub exit_ip: String,
+    /// 本次探测到的国家名（未归一，便于回写代理缓存）。
+    pub country: String,
+    /// 本次探测到的城市名。
+    pub city: String,
+    /// 本次探测到的 ISP。
+    pub isp: String,
+    /// 本次探测到的出口时区。
+    pub exit_timezone: String,
 }
 
 /// Go `riskDetect`：open 前 / 手动重检的核心。
 pub async fn risk_detect(app: &App, win: &Window, px: Option<&Proxy>) -> RiskCheckResult {
+    risk_detect_with_options(app, win, px, false).await
+}
+
+/// `risk_detect` 的可选忽略开关版本：`ignore_switch = true` 时只跳过 `ip_location_pause_switch`，
+/// 无代理与全局直连仍然不探测。
+pub async fn risk_detect_with_options(
+    app: &App,
+    win: &Window,
+    px: Option<&Proxy>,
+    ignore_switch: bool,
+) -> RiskCheckResult {
     let mut res = RiskCheckResult::default();
-    if !win.ip_location_pause_switch {
+    if !ignore_switch && !win.ip_location_pause_switch {
         return res;
     }
     let Some(px) = px.filter(|p| !p.host.is_empty()) else {
+        if ignore_switch {
+            res.error = "窗口未绑定代理".to_string();
+        }
         return res;
     };
     if app.store.network_state().mode == whorl_model::network::DIRECT {
+        if ignore_switch {
+            res.error = "当前全局网络模式为直连（direct），不进行代理出口对齐".to_string();
+        }
         return res;
     }
     res.checked = true;
     // Go `risk.go:428-433`：`res.ExitIP = exitIP` 先赋值、再判 err —— 探测失败（status 非
     // success / country 缺失）时响应里照样带 exitIp，UI 的「出口变化」事件表才拿得到出口 IP。
-    let ExitProbe {
-        country: raw,
-        exit_ip,
-        error,
-    } = probe_exit(px, &ip_check_endpoint()).await;
-    res.exit_ip = exit_ip;
-    if let Some(e) = error {
+    let probe = probe_exit(px, &ip_check_endpoint()).await;
+    res.exit_ip = probe.exit_ip;
+    if let Some(e) = probe.error {
         res.error = e;
         return res;
     }
-    let to = normalize_country(&raw);
+    res.country = probe.country.clone();
+    res.city = probe.city;
+    res.isp = probe.isp;
+    res.exit_timezone = probe.timezone;
+    let to = normalize_country(&probe.country);
     res.to = to.clone();
     let store = risk_store(app);
     let (last, _, _) = store.snapshot(&win.id);
     res.from = last.clone();
     if to.is_empty() {
-        res.error = format!("出口归属地无法识别: {raw}");
+        res.error = format!("出口归属地无法识别: {}", probe.country);
         return res;
     }
     let (changed, from, to_code) = detect_exit_risk(&last, &to, &res.exit_ip);
@@ -584,7 +630,22 @@ pub async fn risk_detect_with_timeout(
     win: &Window,
     px: Option<&Proxy>,
 ) -> RiskCheckResult {
-    match tokio::time::timeout(Duration::from_millis(8500), risk_detect(app, win, px)).await {
+    risk_detect_with_options_timeout(app, win, px, false).await
+}
+
+/// `risk_detect_with_options` 带 8500ms 独立超时的版本。
+pub async fn risk_detect_with_options_timeout(
+    app: &App,
+    win: &Window,
+    px: Option<&Proxy>,
+    ignore_switch: bool,
+) -> RiskCheckResult {
+    match tokio::time::timeout(
+        Duration::from_millis(8500),
+        risk_detect_with_options(app, win, px, ignore_switch),
+    )
+    .await
+    {
         Ok(r) => r,
         Err(_) => RiskCheckResult {
             checked: true,
@@ -698,5 +759,87 @@ mod tests {
         let st = RiskStore::open(dir.path().to_string_lossy().as_ref());
         assert!(st.snapshot("x").2.is_empty());
         assert!(dir.path().join("risk-events.json.corrupt").exists());
+    }
+
+    async fn spawn_mock_http_proxy(body: &'static str) -> (u16, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock proxy");
+        let port = listener.local_addr().expect("local addr").port();
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 1024];
+                    loop {
+                        match tokio::time::timeout(Duration::from_secs(5), sock.read(&mut tmp))
+                            .await
+                        {
+                            Ok(Ok(n)) if n > 0 => {
+                                buf.extend_from_slice(&tmp[..n]);
+                                if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                                    break;
+                                }
+                            }
+                            _ => return,
+                        }
+                    }
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = sock.write_all(head.as_bytes()).await;
+                    let _ = sock.write_all(body.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+        (port, handle)
+    }
+
+    #[tokio::test]
+    async fn probe_and_detect_via_local_mock_proxy() {
+        let body = r#"{"status":"success","country":"United States","query":"203.0.113.7","timezone":"America/Los_Angeles","city":"Los Angeles","isp":"Example Net"}"#;
+        let (port, handle) = spawn_mock_http_proxy(body).await;
+        let px = Proxy {
+            protocol: "http".into(),
+            host: "127.0.0.1".into(),
+            port: i64::from(port),
+            ..Proxy::default()
+        };
+        let probed = probe_exit(&px, DEFAULT_IP_CHECK_URL).await;
+        assert_eq!(probed.error, None);
+        assert_eq!(probed.country, "United States");
+        assert_eq!(probed.exit_ip, "203.0.113.7");
+        assert_eq!(probed.city, "Los Angeles");
+        assert_eq!(probed.timezone, "America/Los_Angeles");
+        assert_eq!(probed.isp, "Example Net");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = whorl_store::Store::open(dir.path()).expect("store");
+        let cfg = crate::Config::new(store, "k".to_string());
+        let app = App::new(cfg);
+        let win = Window {
+            id: "w-risk-proxy".into(),
+            ip_location_pause_switch: false,
+            ..Window::default()
+        };
+        // 默认忽略开关=false：开关关闭时不探测。
+        let skipped = risk_detect_with_options(&app, &win, Some(&px), false).await;
+        assert!(!skipped.checked);
+        // 忽略开关=true：走代理探测并落基线。
+        let res = risk_detect_with_options(&app, &win, Some(&px), true).await;
+        assert!(res.checked);
+        assert!(res.error.is_empty(), "{}", res.error);
+        assert_eq!(res.country, "United States");
+        assert_eq!(res.city, "Los Angeles");
+        assert_eq!(res.isp, "Example Net");
+        assert_eq!(res.exit_timezone, "America/Los_Angeles");
+        assert_eq!(res.to, "US");
+        handle.abort();
     }
 }

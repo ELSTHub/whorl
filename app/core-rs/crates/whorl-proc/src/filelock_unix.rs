@@ -7,13 +7,13 @@ use std::path::Path;
 use crate::error::ProcError;
 
 pub(crate) fn acquire_file_lock(path: &Path) -> Result<File, ProcError> {
-    if let Some(dir) = path.parent() {
-        if !dir.as_os_str().is_empty() {
-            std::fs::create_dir_all(dir).map_err(|e| ProcError::LockDir {
-                path: path.display().to_string(),
-                detail: e.to_string(),
-            })?;
-        }
+    if let Some(dir) = path.parent()
+        && !dir.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(dir).map_err(|e| ProcError::LockDir {
+            path: path.display().to_string(),
+            detail: e.to_string(),
+        })?;
     }
     let f = OpenOptions::new()
         .read(true)
@@ -48,8 +48,4 @@ pub(crate) fn release_file_lock(f: &File) {
     unsafe {
         let _ = libc::flock(f.as_raw_fd(), libc::LOCK_UN);
     }
-}
-
-pub(crate) fn lock_exclusive_once(_f: &File) -> Result<(), String> {
-    Ok(())
 }

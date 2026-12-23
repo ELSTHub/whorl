@@ -667,12 +667,10 @@ pub async fn cmd_check(_args: &CheckArgs) -> Result<()> {
         } else {
             warn("xvfb-run", "未找到（headful 验证需要它）");
         }
-        if let Ok(d) = std::env::var("DISPLAY") {
-            if !d.is_empty() {
-                ok("DISPLAY", &d);
-            } else {
-                ok("DISPLAY", "未设置 → 默认走 headless");
-            }
+        if let Ok(d) = std::env::var("DISPLAY")
+            && !d.is_empty()
+        {
+            ok("DISPLAY", &d);
         } else {
             ok("DISPLAY", "未设置 → 默认走 headless");
         }

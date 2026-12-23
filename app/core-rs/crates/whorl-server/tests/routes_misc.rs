@@ -91,78 +91,6 @@ async fn network_get_defaults_and_put_relay_forms() {
     assert_eq!(r.err_code(), "bad_request");
 }
 
-// ---- sync ----
-
-#[tokio::test]
-async fn sync_get_put_patch_validation() {
-    let s = new_test_server();
-    let r = call(&s, "GET", "/sync", None).await;
-    assert_eq!(r.code(), 200);
-    assert_eq!(r.json["columns"], 3);
-    assert_eq!(r.json["gap"], 8);
-    assert_eq!(r.json["slaveIds"], json!([]));
-    assert_eq!(r.json["running"], false);
-
-    for (body, msg) in [
-        (json!({"columns": 0}), "columns 必须在 1..8"),
-        (json!({"columns": 9}), "columns 必须在 1..8"),
-        (json!({"gap": 65}), "gap 必须在 0..64"),
-        (
-            json!({"masterId": "ghost"}),
-            "masterId 指向不存在的窗口: ghost",
-        ),
-        (
-            json!({"slaveIds": ["a", "ghost"]}),
-            "slaveIds 含不存在的窗口: a",
-        ),
-    ] {
-        let r = call(&s, "PUT", "/sync", Some(body)).await;
-        assert_eq!(r.code(), 400, "{}", r.raw);
-        assert_eq!(r.err_code(), "invalid");
-        assert_eq!(r.err_msg(), msg);
-    }
-
-    // 造两个窗口。
-    let w = call(&s, "POST", "/windows", Some(json!({"name": "m"}))).await;
-    let mid = w.json["id"].as_str().unwrap().to_string();
-    let w = call(&s, "POST", "/windows", Some(json!({"name": "s"}))).await;
-    let sid = w.json["id"].as_str().unwrap().to_string();
-
-    // 部分字段：columns/gap；主窗口从从集合剔除。
-    let r = call(
-        &s,
-        "PUT",
-        "/sync",
-        Some(json!({"masterId": mid, "slaveIds": [mid, sid], "running": true, "columns": 4, "gap": 0})),
-    )
-    .await;
-    assert_eq!(r.code(), 200, "{}", r.raw);
-    assert_eq!(r.json["masterId"], mid);
-    assert_eq!(r.json["slaveIds"], json!([sid]));
-    assert_eq!(r.json["running"], true);
-    assert_eq!(r.json["columns"], 4);
-    assert_eq!(r.json["gap"], 8, "Go Store.Sync 把 Gap==0 归一成默认 8");
-
-    // 只改 columns，其余保留。
-    let r = call(&s, "PUT", "/sync", Some(json!({"columns": 2}))).await;
-    assert_eq!(r.json["columns"], 2);
-    assert_eq!(r.json["masterId"], mid);
-    assert_eq!(r.json["running"], true);
-
-    // viewer 不允许 → 403。
-    let r = do_h(
-        &s,
-        "PUT",
-        "/sync",
-        &s.key,
-        &[("X-Role", "viewer")],
-        Some(json!({"columns": 2})),
-    )
-    .await;
-    assert_eq!(r.code(), 403);
-    assert_eq!(r.err_code(), "forbidden");
-}
-
 // ---- apiKey ----
 
 #[tokio::test]
@@ -173,18 +101,6 @@ async fn api_key_get_and_reset_rotate_runtime_key() {
     assert_eq!(r.json["value"], s.key.as_str());
     assert!(r.json["createdAt"].as_str().unwrap().contains('T'));
     assert!(r.json["lastUsedAt"].is_null());
-
-    // operator 没有 settings.write → 403。
-    let r = do_h(
-        &s,
-        "POST",
-        "/apiKey/reset",
-        &s.key,
-        &[("X-Role", "operator")],
-        None,
-    )
-    .await;
-    assert_eq!(r.code(), 403);
 
     // reset：新 key 生效，旧 key 401。
     let old = s.key.clone();
@@ -448,8 +364,17 @@ async fn kernel_versions_rows_and_features() {
         .next()
         .expect("manifest entry");
     let dir = home.join("kernel").join(&entry.dir_name);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join(whorl_kernel::exec_name()), b"fake").unwrap();
+    let exec_path = if entry.exec_rel_path.is_empty() {
+        dir.join(whorl_kernel::exec_name())
+    } else {
+        entry
+            .exec_rel_path
+            .split(['/', '\\'])
+            .filter(|s| !s.is_empty())
+            .fold(dir.clone(), |p, seg| p.join(seg))
+    };
+    std::fs::create_dir_all(exec_path.parent().unwrap()).unwrap();
+    std::fs::write(&exec_path, b"fake").unwrap();
     let r = call(&s, "GET", "/kernel/versions", None).await;
     let row = r.json["items"]
         .as_array()
@@ -460,12 +385,7 @@ async fn kernel_versions_rows_and_features() {
         .clone();
     assert_eq!(row["installed"], true);
     assert_eq!(row["status"], "installed");
-    assert_eq!(
-        row["path"],
-        dir.join(whorl_kernel::exec_name())
-            .to_string_lossy()
-            .as_ref()
-    );
+    assert_eq!(row["path"], exec_path.to_string_lossy().as_ref());
 }
 
 #[tokio::test]
@@ -1011,31 +931,10 @@ async fn regenerate_replaces_fingerprint_and_respects_role() {
     let again = s.app.store.get_window(&wid).unwrap();
     assert_ne!(again.seed, after.seed);
 
-    // 不存在 → 404；viewer → 403。
+    // 不存在 → 404。
     let r = call(&s, "POST", "/windows/win_nope/regenerate", None).await;
     assert_eq!(r.code(), 404);
     assert_eq!(r.err_code(), "not_found");
-    let r = do_h(
-        &s,
-        "POST",
-        &format!("/windows/{wid}/regenerate"),
-        &s.key,
-        &[("X-Role", "viewer")],
-        None,
-    )
-    .await;
-    assert_eq!(r.code(), 403);
-    assert_eq!(r.err_code(), "forbidden");
-    let r = do_h(
-        &s,
-        "POST",
-        &format!("/windows/{wid}/regenerate"),
-        &s.key,
-        &[("X-Role", "operator")],
-        None,
-    )
-    .await;
-    assert_eq!(r.code(), 200, "operator 有 window.write");
 }
 
 // ---- profile 级 export / import ----

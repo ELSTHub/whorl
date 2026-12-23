@@ -129,7 +129,7 @@ pub fn exec_candidates_for_target(target: &str) -> Vec<&'static str> {
         TARGET_MACOS_ARM64 | TARGET_MACOS_X64 => MACOS_EXEC_CANDIDATES
             .iter()
             .copied()
-            .chain(std::iter::once(EXEC_NAME_LINUX))
+            .chain(["Chromium", EXEC_NAME_LINUX])
             .collect(),
         TARGET_WINDOWS_X64 => vec![EXEC_NAME_WINDOWS, EXEC_NAME_LINUX],
         TARGET_LINUX_X64 => vec![EXEC_NAME_LINUX, EXEC_NAME_WINDOWS],

@@ -128,47 +128,6 @@ fn domain_schemas() -> Map<String, Value> {
         ),
     );
     add(
-        "AccountFill",
-        obj_schema(
-            vec![
-                (
-                    "windowId",
-                    str_d("在哪个运行中的环境里填（必填，环境没跑 → 409 window_not_running）"),
-                ),
-                (
-                    "accountId",
-                    str_d("仅 /accounts/fill 需要；/accounts/{id}/fill 由路径给出"),
-                ),
-                (
-                    "loginUrl",
-                    str_d(
-                        "登录页地址。**给了就先导航过去再填**（环境默认停在 new-tab）；留空则用平台内置登录页，custom 平台留空且当前页没有表单 → 422 form_not_found",
-                    ),
-                ),
-                (
-                    "selectors",
-                    obj_schema(
-                        vec![
-                            (
-                                "username",
-                                str_d("用户名输入框选择器，可给逗号分隔的多候选"),
-                            ),
-                            ("password", str_d("密码输入框选择器")),
-                            ("submit", str_d("提交按钮选择器；只有 submit=true 时才点")),
-                        ],
-                        &[],
-                    ),
-                ),
-                (
-                    "submit",
-                    bool_d("填完是否点提交按钮，默认 false（人工核对后再登）"),
-                ),
-                ("timeout", int_d("整体超时毫秒数，默认 20000")),
-            ],
-            &["windowId"],
-        ),
-    );
-    add(
         "WindowCreate",
         obj_schema(
             vec![
@@ -213,61 +172,6 @@ fn domain_schemas() -> Map<String, Value> {
         ),
     );
     add(
-        "MailConfig",
-        obj_schema(
-            vec![
-                ("host", str_d("IMAP 主机")),
-                ("port", int_d("端口；0 = 按 tls 取默认（993/143）")),
-                (
-                    "username",
-                    str_d(
-                        "登录账号。别名：account；只给 mailbox 且值形如邮箱地址时也会被当作 username",
-                    ),
-                ),
-                (
-                    "password",
-                    str_d("密码；留空 = 沿用已保存的（不会因为编辑表单而清空）"),
-                ),
-                ("tls", bool_d("隐式 TLS（993）")),
-                ("insecure", bool_d("跳过证书校验（自签的本机服务器）")),
-                ("mailbox", str_d("收件箱目录，缺省 INBOX。别名：folder")),
-                ("folder", str_d("mailbox 的别名")),
-                ("account", str_d("username 的别名")),
-            ],
-            &["host", "username"],
-        ),
-    );
-    add(
-        "Workspace",
-        obj_schema(vec![("name", str_d("工作空间名"))], &["name"]),
-    );
-    add(
-        "Member",
-        obj_schema(
-            vec![
-                (
-                    "name",
-                    str_d("成员名（本机版没有 userId 概念，成员就是一条名字+角色）"),
-                ),
-                (
-                    "role",
-                    enum_d(&["owner", "admin", "operator", "viewer"], "缺省 operator"),
-                ),
-            ],
-            &["name"],
-        ),
-    );
-    add(
-        "Quota",
-        obj_schema(
-            vec![
-                ("maxWindows", int_d("窗口额度")),
-                ("maxProxies", int_d("代理额度")),
-            ],
-            &[],
-        ),
-    );
-    add(
         "Network",
         obj_schema(
             vec![
@@ -292,60 +196,6 @@ fn domain_schemas() -> Map<String, Value> {
                 ),
             ],
             &["mode"],
-        ),
-    );
-    add(
-        "Script",
-        obj_schema(
-            vec![
-                ("name", str_d("")),
-                ("description", str_d("")),
-                ("onError", enum_d(&["stop", "continue"], "缺省 stop")),
-                (
-                    "steps",
-                    arr_d(
-                        obj_schema(
-                            vec![
-                                (
-                                    "action",
-                                    enum_d(
-                                        &[
-                                            "navigate",
-                                            "click",
-                                            "type",
-                                            "wait",
-                                            "eval",
-                                            "screenshot",
-                                            "assert",
-                                        ],
-                                        "",
-                                    ),
-                                ),
-                                ("selector", str_d("click/type 用")),
-                                ("url", str_d("navigate 用")),
-                                ("value", str_d("type 的值 / assert 的表达式")),
-                                ("ms", int_d("wait 毫秒")),
-                            ],
-                            &["action"],
-                        ),
-                        "",
-                    ),
-                ),
-            ],
-            &["name", "steps"],
-        ),
-    );
-    add(
-        "ScriptRun",
-        obj_schema(
-            vec![(
-                "windowIds",
-                arr_d(
-                    str_d(""),
-                    "在哪些环境上跑；空 = 该脚本上次用的（必须显式给）",
-                ),
-            )],
-            &["windowIds"],
         ),
     );
     add(
@@ -413,25 +263,6 @@ fn domain_schemas() -> Map<String, Value> {
                 bool_d("是否生成全新 key（false = 重新读出当前 key）"),
             )],
             &[],
-        ),
-    );
-    add(
-        "SyncSwitches",
-        obj_schema(
-            vec![
-                ("cookies", bool_d("导出/导入是否包含 cookies")),
-                ("storage", bool_d("")),
-                ("history", bool_d("")),
-                ("bookmarks", bool_d("")),
-                ("passwords", bool_d("")),
-                ("extensions", bool_d("")),
-                ("preferences", bool_d("")),
-                ("localStorage", bool_d("")),
-                ("indexedDB", bool_d("")),
-                ("serviceWorkers", bool_d("")),
-            ],
-            // 同 WindowCreate：Go 传的是 `objSchema(props, "")` → `"required":[""]`。
-            &[""],
         ),
     );
     add(
@@ -529,35 +360,13 @@ fn body_spec(key: &str) -> Option<(Value, &'static str)> {
         "post /proxies/{id}/check" => (obj_schema(vec![], &[]), ""),
         "post /groups" => (r("Group"), ""),
         "put /groups/{id}" => (r("Group"), ""),
-        // ---- 内核 / 设置 / 同步 ----
+        // ---- 内核 / 设置 ----
         "post /kernel/download" => (r("KernelDownload"), ""),
         "post /kernel/integrity" => (
             obj_schema(vec![("force", bool_d("忽略 60s 缓存"))], &[]),
             "",
         ),
         "put /settings" => (r("Settings"), ""),
-        "put /sync" => (r("SyncSwitches"), ""),
-        "post /sync/start" => (
-            obj_schema(
-                vec![
-                    ("masterId", str_d("主窗口 id（运行中，非零 CDP）")),
-                    (
-                        "slaveIds",
-                        arr_d(str_d(""), "从窗口 id 列表（至少一个，主窗口会被剔除）"),
-                    ),
-                    (
-                        "opts",
-                        json!({
-                            "type": "object",
-                            "additionalProperties": true,
-                            "description": "{scale, forwardClick, forwardWheel, forwardKey}"
-                        }),
-                    ),
-                ],
-                &["masterId", "slaveIds"],
-            ),
-            "",
-        ),
         "put /network" => (
             r("Network"),
             "三模式；relay 模式下 relay.{id|host,port,protocol} 必填。",
@@ -568,65 +377,19 @@ fn body_spec(key: &str) -> Option<(Value, &'static str)> {
         "put /extensions/{id}" => (r(JSON_OBJECT), "enable / name / description 局部更新。"),
         "post /extensions/{id}/bind" => (r("BindRef"), ""),
         "post /extensions/{id}/unbind" => (r("BindRef"), ""),
-        // ---- 账号池（新增域 1）----
+        // ---- 账号池 ----
         "post /accounts" => (r("Account"), ""),
         "post /accounts/batch" => (
             r("AccountBatch"),
             "顶层 platform 作为整批默认值（单条显式 platform 优先）；单条不合格只跳过不整批失败。",
         ),
-        "post /accounts/fill" => (r("AccountFill"), "不带 id 版，body 里要 accountId。"),
-        "post /accounts/{id}/fill" => (r("AccountFill"), ""),
         "put /accounts/{id}" => (
             r("Account"),
             "password 传空串=不改，显式 clearPassword=true 才清。",
         ),
         "post /accounts/{id}/bind" => (r("BindRef"), ""),
         "post /accounts/{id}/unbind" => (r("BindRef"), ""),
-        // ---- RPA（新增域 2）----
-        "post /scripts" => (r("Script"), ""),
-        "put /scripts/{id}" => (r("Script"), ""),
-        "post /scripts/{id}/run" => (
-            r("ScriptRun"),
-            "202 立即返回 run 列表；日志走 GET /runs/{id}/logs 轮询。",
-        ),
-        "post /runs/{id}/cancel" => (obj_schema(vec![], &[]), ""),
-        // ---- 工作空间 / 成员 / 额度（新增域 3）----
-        "post /workspaces" => (r("Workspace"), "只吃 name；额度与 owner 成员自动补。"),
-        "put /workspaces/{id}" => (r("Workspace"), "只改名字，id 不可变。"),
-        "post /workspaces/{id}/members" => (
-            r("Member"),
-            "字段是 name + role（没有 userId —— 本机版成员就是名字）。",
-        ),
-        "put /workspaces/{id}/members/{mid}" => (r("Member"), ""),
-        "put /workspaces/{id}/quota" => (r("Quota"), ""),
-        // ---- 邮件（新增域 4）----
-        "post /mail/config" => (
-            r("MailConfig"),
-            "字段名是 mailbox（别名 folder）、username（别名 account）；密码留空=沿用。",
-        ),
-        "post /mail/extract-code" => (
-            obj_schema(
-                vec![
-                    ("subject", str_d("按主题子串过滤")),
-                    ("regex", str_d("自定义正则，默认内置「验证码附近数字」")),
-                    ("limit", int_d("最多看几封，默认 20")),
-                ],
-                &[],
-            ),
-            "",
-        ),
-        "post /mail/test" => (obj_schema(vec![], &[]), ""),
-        // ---- Agent / 更新 ----
-        "post /agent/execute" => (
-            obj_schema(
-                vec![
-                    ("action", str_d("8 个动作之一，见 GET /agent/schema")),
-                    ("params", r(JSON_OBJECT)),
-                ],
-                &["action"],
-            ),
-            "",
-        ),
+        // ---- 更新 ----
         "post /updates/check" => (obj_schema(vec![], &[]), ""),
         "post /import" => (r(JSON_OBJECT), "也接受 application/gzip 原始 body。"),
         _ => return None,

@@ -75,14 +75,6 @@ jobs:
           CARGO_BUILD_JOBS: 4
         run: cargo test --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --locked
 
-      - name: Node zero-CDP / headless defaults regression
-        shell: pwsh
-        run: node app/desktop/tools/test-cdp-defaults.js
-
-      - name: Native patch verifier selftest
-        shell: pwsh
-        run: node native/verify-patches.mjs --selftest
-
       - name: Open-source repo hygiene & JS syntax gate
         shell: pwsh
         run: node scripts/check-repo-hygiene.mjs
@@ -170,12 +162,6 @@ jobs:
         env:
           CARGO_BUILD_JOBS: 4
         run: cargo test --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --locked
-
-      - name: Node zero-CDP / headless defaults regression
-        run: node app/desktop/tools/test-cdp-defaults.js
-
-      - name: Native patch verifier selftest
-        run: node native/verify-patches.mjs --selftest
 
       - name: Open-source repo hygiene & JS syntax gate
         run: node scripts/check-repo-hygiene.mjs

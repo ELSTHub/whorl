@@ -1,4 +1,4 @@
-# stop.ps1 —— 停止由 start.ps1 / Electron 壳拉起的 whorl 进程（对应 stop.sh）
+# stop.ps1 —— 停止由 start.ps1 / Tauri 桌面壳拉起的 whorl 进程（对应 stop.sh）
 #
 #   .\stop.ps1           # 杀 whorl serve 与内核进程
 #   .\stop.ps1 -Force    # 同义（Windows 无优雅信号，统一 taskkill /T /F）

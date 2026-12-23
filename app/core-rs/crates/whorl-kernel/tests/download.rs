@@ -1110,7 +1110,7 @@ fn golden_install() {
         && let Some(obj) = want.as_object_mut()
     {
         if obj.get("chromePathRel").and_then(serde_json::Value::as_str) == Some("chrome.exe") {
-            obj.insert("chromePathRel".into(), json!("chrome"));
+            obj.insert("chromePathRel".into(), json!(exec_name()));
         }
         for key in ["alreadyInstalled", "replacedPrefix"] {
             if let Some(s) = obj.get(key).and_then(serde_json::Value::as_str) {

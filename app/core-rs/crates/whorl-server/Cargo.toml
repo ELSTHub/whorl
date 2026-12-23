@@ -31,7 +31,6 @@ whorl-store = { workspace = true }
 whorl-fpgen = { workspace = true }
 whorl-kernel = { workspace = true }
 whorl-consistency = { workspace = true }
-whorl-rpa = { workspace = true }
 whorl-net = { workspace = true }
 whorl-launcher = { workspace = true }
 whorl-inject = { workspace = true }
@@ -39,7 +38,6 @@ whorl-proc = { workspace = true }
 whorl-cdp = { workspace = true }
 reqwest = { workspace = true }
 whorl-extmgr = { workspace = true }
-whorl-mail = { workspace = true }
 sha2 = { workspace = true }
 zip = { workspace = true }
 

@@ -28,7 +28,6 @@ fn server_with(runtime: Arc<dyn WindowRuntime>) -> (SharedApp, Router, String, t
     let store = Store::open(dir.path()).expect("store");
     let key = store.ensure_api_key().expect("api key");
     let mut cfg = Config::new(store, key.clone());
-    cfg.allow_role_header = true;
     cfg.kernel_path = String::new();
     cfg.runtime = Some(runtime);
     let app = Arc::new(App::new(cfg));
@@ -202,6 +201,7 @@ async fn open_window_missing_is_404_and_viewer_is_403() {
     assert_eq!(r.err_code(), "not_found");
     assert_eq!(r.err_msg(), "窗口不存在: win_nope");
 
+    // 角色头不再参与鉴权：带 X-Role: viewer 的写请求仍按正常路径处理（这里是假内核）。
     let id = create_window(&s.router, &s.key, "viewer-open").await;
     let r = send(
         &s.router,
@@ -212,8 +212,7 @@ async fn open_window_missing_is_404_and_viewer_is_403() {
         Some(json!({})),
     )
     .await;
-    assert_eq!(r.code(), 403);
-    assert_eq!(r.err_code(), "forbidden");
+    assert_ne!(r.code(), 403, "{}", r.raw);
 }
 
 #[tokio::test]
@@ -517,8 +516,7 @@ async fn close_window_missing_404_viewer_403() {
         None,
     )
     .await;
-    assert_eq!(r.code(), 403);
-    assert_eq!(r.err_code(), "forbidden");
+    assert_eq!(r.code(), 200, "角色头不再拦截写操作: {}", r.raw);
 }
 
 async fn do_none(router: &Router, key: &str, path: &str) -> Resp {
@@ -738,7 +736,6 @@ async fn args_window_debug_cdp_is_controlled_only_by_server_config() {
     let store = Store::open(dir.path()).expect("store");
     let key = store.ensure_api_key().expect("api key");
     let mut cfg = Config::new(store, key.clone());
-    cfg.allow_role_header = true;
     cfg.kernel_path = String::new();
     cfg.debug_cdp = true;
     let app = Arc::new(App::new(cfg));

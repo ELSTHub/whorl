@@ -130,7 +130,6 @@ fn server_with_runtime(runtime: Arc<dyn WindowRuntime>) -> (Router, String, temp
     let store = Store::open(dir.path()).expect("store");
     let key = store.ensure_api_key().expect("api key");
     let mut cfg = Config::new(store, key.clone());
-    cfg.allow_role_header = true;
     cfg.kernel_path = String::new();
     cfg.runtime = Some(runtime);
     let app = Arc::new(App::new(cfg));
@@ -194,19 +193,6 @@ async fn position_validation_errors() {
     .await;
     assert_eq!(r.code(), 400, "{}", r.raw);
     assert_eq!(r.err_code(), "bad_request");
-
-    // viewer 没有 window.write 权限
-    let r = send(
-        &router,
-        Method::POST,
-        &format!("/windows/{id}/position"),
-        Some(&key),
-        &[("X-Role", "viewer")],
-        Some(json!({"left": 10})),
-    )
-    .await;
-    assert_eq!(r.code(), 403, "{}", r.raw);
-    assert_eq!(r.err_code(), "forbidden");
 }
 
 #[tokio::test]
@@ -375,18 +361,6 @@ async fn stop_all_reports_failed_close_and_forbids_viewer() {
             .unwrap_or("")
             .contains("fake close 失败")
     );
-
-    let r = send(
-        &router,
-        Method::POST,
-        "/windows/stop-all",
-        Some(&key),
-        &[("X-Role", "viewer")],
-        Some(json!({})),
-    )
-    .await;
-    assert_eq!(r.code(), 403, "{}", r.raw);
-    assert_eq!(r.err_code(), "forbidden");
 }
 
 // ---- 调试 CDP 路径（本地 mock CDP） ----

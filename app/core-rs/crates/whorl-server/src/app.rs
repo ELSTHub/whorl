@@ -1,4 +1,4 @@
-//! 服务状态、配置与三层中间件（CORS → Bearer 鉴权 → 作用域/角色）。
+//! 服务状态、配置与中间件（CORS → Bearer 鉴权）。
 
 use std::sync::{Arc, RwLock};
 
@@ -6,8 +6,6 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use whorl_model::workspace::role;
-use whorl_model::{has_permission, in_workspace, valid_role, workspace_of};
 use whorl_store::Store;
 
 use crate::error::{AppError, codes};
@@ -23,8 +21,6 @@ pub struct Config {
     pub api_key: String,
     /// 本机内核可执行文件路径（`GET /health`、`/settings` 回显用）。
     pub kernel_path: String,
-    /// 是否接受 `X-Role` 头（演示矩阵）；环境变量 `WHORL_ALLOW_ROLE_HEADER` 亦可打开。
-    pub allow_role_header: bool,
     /// 监听地址；只允许回环地址。默认 `127.0.0.1:52800`。
     pub addr: String,
     /// 运行时实现。`None`（[`Config::new`] 的默认）→ [`LauncherRuntime`]；
@@ -51,7 +47,6 @@ impl Config {
             store,
             api_key: api_key.into(),
             kernel_path: String::new(),
-            allow_role_header: false,
             addr: "127.0.0.1:52800".to_string(),
             runtime: None,
             injection_lost: Vec::new(),
@@ -66,7 +61,6 @@ impl Config {
 pub struct App {
     pub store: Store,
     pub kernel_path: String,
-    pub allow_role_header: bool,
     pub addr: String,
     /// 当前生效的 key（reset 会改写）。
     api_key: RwLock<String>,
@@ -79,45 +73,7 @@ pub struct App {
     pub allowed_origins: std::collections::HashSet<String>,
     /// 显式打开 CDP 调试端口。
     pub debug_cdp: bool,
-    /// 多窗口同步运行时控制器（1 主 N 从，`/sync/start|stop|status`）。
-    pub sync_ctrl: Arc<crate::sync_ctrl::SyncController>,
 }
-
-/// 一次请求解析出来的身份上下文（Go `requestScope`）。
-#[derive(Debug, Clone)]
-pub struct RequestScope {
-    pub workspace: String,
-    pub role: String,
-    pub role_source: String,
-}
-
-impl Default for RequestScope {
-    fn default() -> Self {
-        Self {
-            workspace: whorl_model::WORKSPACE_DEFAULT_ID.to_string(),
-            role: role::OWNER.to_string(),
-            role_source: "default".to_string(),
-        }
-    }
-}
-
-impl RequestScope {
-    /// Go `requestScope.can`：角色是否拥有权限点（空 perm = 读，恒 true）。
-    pub fn can(&self, perm: &str) -> bool {
-        has_permission(&self.role, perm)
-    }
-}
-
-/// 取请求的作用域（中间件一定已放好；缺失时退回 default/owner/default）。
-pub fn scope_of(req: &Request) -> RequestScope {
-    req.extensions()
-        .get::<RequestScope>()
-        .cloned()
-        .unwrap_or_default()
-}
-
-/// 全部权限点（顺序同 Go `allPerms`，即 `whorl_model::workspace::PERMISSIONS`）。
-pub const ALL_PERMS: [&str; 9] = whorl_model::workspace::PERMISSIONS;
 
 impl App {
     /// 由配置构造共享状态（Go `server.New`）。
@@ -136,7 +92,6 @@ impl App {
             verify_locks: VerifyLocks::default(),
             store: cfg.store,
             kernel_path: cfg.kernel_path,
-            allow_role_header: cfg.allow_role_header,
             addr: cfg.addr,
             api_key: RwLock::new(cfg.api_key),
             ui_dir: cfg.ui_dir,
@@ -147,7 +102,6 @@ impl App {
                 .filter(|o| !o.is_empty() && o != "*")
                 .collect(),
             debug_cdp: cfg.debug_cdp,
-            sync_ctrl: Arc::new(crate::sync_ctrl::SyncController::new()),
         }
     }
 
@@ -199,49 +153,6 @@ impl App {
     pub fn home(&self) -> &std::path::Path {
         self.store.home()
     }
-
-    /// `X-Role` 演示矩阵是否打开：显式配置 > 环境变量 > 关闭。
-    pub fn role_header_enabled(&self) -> bool {
-        if self.allow_role_header {
-            return true;
-        }
-        role_header_env_enabled(std::env::var("WHORL_ALLOW_ROLE_HEADER").ok().as_deref())
-    }
-
-    /// Go `handleQuota` 的权限检查：不通过时返回 403 `forbidden`。
-    pub fn gate(&self, sc: &RequestScope, perm: &str) -> Result<(), AppError> {
-        if sc.can(perm) {
-            return Ok(());
-        }
-        Err(AppError::forbidden(format!(
-            "角色 {:?} 没有 {} 权限（用 X-Role 头模拟角色）",
-            sc.role, perm
-        )))
-    }
-
-    /// Go `quotaExceeded`：403 + `quota_exceeded` + 原版文案 + 顶层 `quota`。
-    pub fn quota_exceeded(&self, ws: &str) -> AppError {
-        let mut e = AppError::new(
-            StatusCode::FORBIDDEN,
-            codes::QUOTA_EXCEEDED,
-            whorl_model::QUOTA_EXCEEDED_MESSAGE,
-        );
-        if !ws.is_empty() {
-            e = e.with("quota", crate::util::val(&self.store.quota_of(ws)));
-        }
-        e
-    }
-}
-
-/// `WHORL_ALLOW_ROLE_HEADER` 的取值口径：只认 `1` / `true` / `yes` / `on`（忽略大小写与首尾空白）。
-#[must_use]
-pub fn role_header_env_enabled(raw: Option<&str>) -> bool {
-    raw.is_some_and(|v| {
-        matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    })
 }
 
 /// 共享句柄。
@@ -348,134 +259,6 @@ pub async fn auth_mw(State(app): State<SharedApp>, req: Request, next: Next) -> 
     next.run(req).await
 }
 
-fn is_write_method(m: &Method) -> bool {
-    !matches!(*m, Method::GET | Method::HEAD | Method::OPTIONS)
-}
-
-/// Go `isReadOnlyPath`：看着像写、其实是查询的端点。
-pub fn is_read_only_path(p: &str) -> bool {
-    p.ends_with("/check")
-        || p.ends_with("/verify")
-        || p.ends_with("/args")
-        || p == "/updates/check"
-        || p == "/agent/execute"
-        || p == "/mail/extract-code"
-        || p == "/export"
-        || p == "/mail/inbox"
-}
-
-/// Go `nonIDWindowSegments`：`/windows/<seg>` 里不是窗口 id 的那一段。
-const NON_ID_WINDOW_SEGMENTS: [&str; 2] = ["batch-create", "stop-all"];
-
-/// Go `guardScopedPath`：路径上的资源必须属于当前工作空间，否则按不存在处理（404）。
-fn guard_scoped_path(app: &App, path: &str, ws: &str) -> Result<(), AppError> {
-    let trimmed = path.trim_matches('/');
-    let parts: Vec<&str> = trimmed.split('/').collect();
-    if parts.len() < 2 {
-        return Ok(());
-    }
-    let id = parts[1];
-    if id.is_empty() {
-        return Ok(());
-    }
-    match parts[0] {
-        "windows" => {
-            if NON_ID_WINDOW_SEGMENTS.contains(&id) {
-                return Ok(());
-            }
-            if let Some(win) = app.store.get_window(id)
-                && !in_workspace(&win.workspace_id, ws)
-            {
-                return Err(AppError::not_found(format!("窗口不存在: {id}")));
-            }
-        }
-        "proxies" => {
-            if id == "import" {
-                return Ok(());
-            }
-            if let Some(p) = app.store.get_proxy(id)
-                && !in_workspace(&p.workspace_id, ws)
-            {
-                return Err(AppError::not_found(format!("代理不存在: {id}")));
-            }
-        }
-        "groups" => {
-            if let Some(g) = app.store.get_group(id)
-                && !in_workspace(&g.workspace_id, ws)
-            {
-                return Err(AppError::not_found(format!("分组不存在: {id}")));
-            }
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-fn header_trimmed(req: &Request, name: &str) -> String {
-    req.headers()
-        .get(name)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .trim()
-        .to_string()
-}
-
-/// 作用域中间件：解析工作空间与角色，工作空间不存在直接 404；viewer 粗粒度只读；路径级隔离。
-pub async fn scope_mw(State(app): State<SharedApp>, mut req: Request, next: Next) -> Response {
-    let mut sc = RequestScope::default();
-
-    let mut ws = header_trimmed(&req, "x-workspace");
-    if ws.is_empty() {
-        ws = query_get(req.uri().query().unwrap_or(""), "workspace")
-            .trim()
-            .to_string();
-    }
-    if !ws.is_empty() {
-        if app.store.get_workspace(&ws).is_none() {
-            return AppError::new(
-                StatusCode::NOT_FOUND,
-                codes::WORKSPACE_NOT_FOUND,
-                format!("工作空间不存在: {ws}"),
-            )
-            .into_response();
-        }
-        sc.workspace = workspace_of(&ws);
-    }
-
-    let role_hdr = header_trimmed(&req, "x-role");
-    if !role_hdr.is_empty() {
-        if !app.role_header_enabled() {
-            sc.role = role::OWNER.to_string();
-            sc.role_source = "default".to_string();
-        } else {
-            if !valid_role(&role_hdr) {
-                return AppError::new(
-                    StatusCode::BAD_REQUEST,
-                    codes::INVALID_ROLE,
-                    format!("X-Role 必须是 {:?} 之一", whorl_model::ROLES),
-                )
-                .into_response();
-            }
-            sc.role = role_hdr;
-            sc.role_source = "header".to_string();
-        }
-    }
-
-    let method = req.method().clone();
-    let path = req.uri().path().to_string();
-    if sc.role == role::VIEWER && is_write_method(&method) && !is_read_only_path(&path) {
-        return AppError::forbidden(format!("viewer 角色是只读的：{method} {path} 被拒绝"))
-            .into_response();
-    }
-
-    if let Err(e) = guard_scoped_path(&app, &path, &sc.workspace) {
-        return e.into_response();
-    }
-
-    req.extensions_mut().insert(sc);
-    next.run(req).await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -498,30 +281,5 @@ mod tests {
         assert!(api_key_matches("", ""));
         assert!(api_key_matches("opaque", "opaque"));
         assert!(!api_key_matches("opaque", "whorl_opaque"));
-    }
-
-    #[test]
-    fn role_header_env_values() {
-        for v in ["1", "true", "TRUE", " Yes ", "on"] {
-            assert!(role_header_env_enabled(Some(v)), "{v}");
-        }
-        for v in ["0", "", "off", "false", "no", "2"] {
-            assert!(!role_header_env_enabled(Some(v)), "{v}");
-        }
-        assert!(!role_header_env_enabled(None));
-    }
-
-    #[test]
-    fn read_only_paths() {
-        assert!(is_read_only_path("/proxies/x/check"));
-        assert!(is_read_only_path("/windows/x/verify"));
-        assert!(is_read_only_path("/windows/x/args"));
-        assert!(is_read_only_path("/updates/check"));
-        assert!(is_read_only_path("/agent/execute"));
-        assert!(is_read_only_path("/mail/extract-code"));
-        assert!(is_read_only_path("/export"));
-        assert!(is_read_only_path("/mail/inbox"));
-        assert!(!is_read_only_path("/windows"));
-        assert!(!is_read_only_path("/windows/x/open"));
     }
 }

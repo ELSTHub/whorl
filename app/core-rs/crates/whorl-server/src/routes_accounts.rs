@@ -1,7 +1,4 @@
-//! 平台账号池（Go `accounts.go`）：账号 CRUD、批量导入、绑定/解绑、窗口反查与 RPA 填表。
-
-use std::collections::BTreeMap;
-use std::time::Duration;
+//! 平台账号池（Go `accounts.go`）：账号 CRUD、批量导入、绑定/解绑、窗口反查。
 
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
@@ -10,9 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use whorl_model::Account;
 use whorl_model::defaults::normalize_account;
-use whorl_rpa::{FillOptions, Selectors};
 
-use crate::app::{SharedApp, scope_of};
+use crate::app::SharedApp;
 use crate::error::{AppError, codes};
 use crate::util::{decode_struct, json_response, ok, path_segment, query_get, read_body};
 
@@ -120,7 +116,6 @@ fn decode_or_err<T: serde::de::DeserializeOwned + Default>(
 
 /// Go `handleListAccounts`。
 pub async fn list_accounts(State(app): State<SharedApp>, req: Request) -> Response {
-    let _ = scope_of(&req);
     let q = req.uri().query().unwrap_or("");
     let list = app.store.list_accounts(
         query_get(q, "platform").trim(),
@@ -133,7 +128,6 @@ pub async fn list_accounts(State(app): State<SharedApp>, req: Request) -> Respon
 
 /// Go `handleCreateAccount`。
 pub async fn create_account(State(app): State<SharedApp>, req: Request) -> Response {
-    let _ = scope_of(&req);
     let body = match read_body_or_err(req).await {
         Ok(b) => b,
         Err(r) => return r,
@@ -184,7 +178,6 @@ const ACCOUNT_UPDATE_KEYS: &[&str] = &[
 
 /// Go `handleBatchAccounts`：坏行跳过并回明细，顶层 platform 作整批默认值。
 pub async fn batch_accounts(State(app): State<SharedApp>, req: Request) -> Response {
-    let _ = scope_of(&req);
     let body = match read_body_or_err(req).await {
         Ok(b) => b,
         Err(r) => return r,
@@ -269,7 +262,6 @@ pub async fn batch_accounts(State(app): State<SharedApp>, req: Request) -> Respo
 
 /// Go `handleGetAccount`。
 pub async fn get_account(State(app): State<SharedApp>, req: Request) -> Response {
-    let _ = scope_of(&req);
     let id = path_segment(req.uri().path(), 1);
     match app.store.get_account(&id) {
         Some(a) => ok(&crate::util::val(&new_account_view(a))),
@@ -279,7 +271,6 @@ pub async fn get_account(State(app): State<SharedApp>, req: Request) -> Response
 
 /// Go `handleUpdateAccount`：局部更新，`password` 空串不改（`clearPassword=true` 才清空）。
 pub async fn update_account(State(app): State<SharedApp>, req: Request) -> Response {
-    let _ = scope_of(&req);
     let id = path_segment(req.uri().path(), 1);
     if app.store.get_account(&id).is_none() {
         return AppError::not_found(format!("账号不存在: {id}")).into_response();
@@ -334,7 +325,6 @@ pub async fn update_account(State(app): State<SharedApp>, req: Request) -> Respo
 
 /// Go `handleDeleteAccount`。
 pub async fn delete_account(State(app): State<SharedApp>, req: Request) -> Response {
-    let _ = scope_of(&req);
     let id = path_segment(req.uri().path(), 1);
     match app.store.delete_account(&id) {
         Err(e) => store_err(e).into_response(),
@@ -362,7 +352,6 @@ fn parse_window_id(body: &[u8]) -> Result<String, Response> {
 
 /// Go `handleBindAccount`。
 pub async fn bind_account(State(app): State<SharedApp>, req: Request) -> Response {
-    let _ = scope_of(&req);
     let id = path_segment(req.uri().path(), 1);
     let body = match read_body_or_err(req).await {
         Ok(b) => b,
@@ -386,7 +375,6 @@ pub async fn bind_account(State(app): State<SharedApp>, req: Request) -> Respons
 
 /// Go `handleUnbindAccount`。
 pub async fn unbind_account(State(app): State<SharedApp>, req: Request) -> Response {
-    let _ = scope_of(&req);
     let id = path_segment(req.uri().path(), 1);
     let body = match read_body_or_err(req).await {
         Ok(b) => b,
@@ -407,7 +395,6 @@ pub async fn unbind_account(State(app): State<SharedApp>, req: Request) -> Respo
 
 /// Go `handleWindowAccounts`。
 pub async fn window_accounts(State(app): State<SharedApp>, req: Request) -> Response {
-    let _ = scope_of(&req);
     let id = path_segment(req.uri().path(), 1);
     if app.store.get_window(&id).is_none() {
         return AppError::not_found(format!("环境不存在: {id}")).into_response();
@@ -419,187 +406,4 @@ pub async fn window_accounts(State(app): State<SharedApp>, req: Request) -> Resp
         .map(new_account_view)
         .collect();
     ok(&json!({"items": items, "total": items.len()}))
-}
-
-/// Go `fillRequest`。
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-struct FillRequest {
-    #[serde(rename = "accountId")]
-    account_id: String,
-    #[serde(rename = "windowId")]
-    window_id: String,
-    selectors: FillSelectors,
-    submit: bool,
-    #[serde(rename = "loginUrl")]
-    login_url: String,
-    timeout: i64,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-struct FillSelectors {
-    username: String,
-    password: String,
-    submit: String,
-}
-
-const FILL_KEYS: &[&str] = &[
-    "accountId",
-    "windowId",
-    "selectors",
-    "submit",
-    "loginUrl",
-    "timeout",
-];
-const FILL_SELECTOR_KEYS: &[&str] = &["username", "password", "submit"];
-
-/// 解析填表请求体（`selectors` 内层键也做归一）。
-fn parse_fill_request(body: &[u8]) -> Result<FillRequest, String> {
-    let mut v = if body.is_empty() {
-        json!({})
-    } else {
-        crate::util::parse_first_value(body)?
-    };
-    if v.is_null() {
-        v = json!({});
-    }
-    whorl_model::canonicalize_keys(&mut v, FILL_KEYS);
-    if let Value::Object(map) = &mut v
-        && let Some(sel) = map.get_mut("selectors")
-    {
-        whorl_model::canonicalize_keys(sel, FILL_SELECTOR_KEYS);
-    }
-    if let Value::Object(map) = &v
-        && let Some(bad) = map.keys().find(|k| !FILL_KEYS.contains(&k.as_str()))
-    {
-        return Err(format!("json: unknown field {bad:?}"));
-    }
-    serde_json::from_value::<FillRequest>(v).map_err(|e| e.to_string())
-}
-
-/// Go `handleFillAccountRoot`：POST /accounts/fill。
-pub async fn fill_account_root(State(app): State<SharedApp>, req: Request) -> Response {
-    let _ = scope_of(&req);
-    let body = match read_body_or_err(req).await {
-        Ok(b) => b,
-        Err(r) => return r,
-    };
-    let input = match parse_fill_request(&body) {
-        Ok(v) => v,
-        Err(e) => return AppError::bad_request(format!("JSON 解析失败: {e}")).into_response(),
-    };
-    do_fill(app, input).await
-}
-
-/// Go `handleFillAccount`：POST /accounts/{id}/fill，路径 id 覆盖 body 的 accountId。
-pub async fn fill_account(State(app): State<SharedApp>, req: Request) -> Response {
-    let _ = scope_of(&req);
-    let id = path_segment(req.uri().path(), 1);
-    let body = match read_body_or_err(req).await {
-        Ok(b) => b,
-        Err(r) => return r,
-    };
-    let mut input = match parse_fill_request(&body) {
-        Ok(v) => v,
-        Err(e) => return AppError::bad_request(format!("JSON 解析失败: {e}")).into_response(),
-    };
-    input.account_id = id;
-    do_fill(app, input).await
-}
-
-/// Go `doFill`：两个填表端点共用的实现。
-async fn do_fill(app: SharedApp, input: FillRequest) -> Response {
-    if input.account_id.trim().is_empty() {
-        return AppError::bad_request("需要 accountId").into_response();
-    }
-    if input.window_id.trim().is_empty() {
-        return AppError::bad_request("需要 windowId").into_response();
-    }
-    let Some(acc) = app.store.get_account(&input.account_id) else {
-        return AppError::not_found(format!("账号不存在: {}", input.account_id)).into_response();
-    };
-    if acc.password.is_empty() {
-        return AppError::new(
-            StatusCode::BAD_REQUEST,
-            codes::NO_PASSWORD,
-            format!("账号 {} 没有保存密码，无法自动填表", acc.id),
-        )
-        .into_response();
-    }
-    let Some(sess) = crate::runtime::live_session(&app, &input.window_id).await else {
-        return AppError::new(
-            StatusCode::CONFLICT,
-            codes::WINDOW_NOT_RUNNING,
-            format!(
-                "环境 {} 未在运行（先在 UI 里打开它，或用 POST /windows/{{id}}/open）",
-                input.window_id
-            ),
-        )
-        .into_response();
-    };
-    if let Err(e) = crate::runtime::check_port_owner_for(&sess, "账号填表") {
-        return e.into_response();
-    }
-    let port = sess.port;
-    let timeout_ms = if input.timeout <= 0 {
-        20_000
-    } else {
-        input.timeout
-    };
-    let timeout = Duration::from_millis(u64::try_from(timeout_ms).unwrap_or(20_000));
-    let opts = FillOptions {
-        window_id: input.window_id.clone(),
-        account: acc.clone(),
-        selectors: Selectors {
-            username: input.selectors.username.clone(),
-            password: input.selectors.password.clone(),
-            submit: input.selectors.submit.clone(),
-        },
-        login_url: input.login_url.clone(),
-        submit: input.submit,
-        timeout,
-    };
-    let work = whorl_rpa::fill(None, i32::from(port), opts);
-    let res = match tokio::time::timeout(timeout + Duration::from_secs(5), work).await {
-        Ok(Ok(r)) => r,
-        Ok(Err(e)) => {
-            if let Some(fnf) = e.form_not_found() {
-                return AppError::new(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    codes::FORM_NOT_FOUND,
-                    fnf.to_string(),
-                )
-                .into_response();
-            }
-            return AppError::new(StatusCode::BAD_GATEWAY, codes::PAGE_ERROR, e.to_string())
-                .into_response();
-        }
-        Err(_) => {
-            return AppError::new(
-                StatusCode::BAD_GATEWAY,
-                codes::PAGE_ERROR,
-                "操作超时（CDP 端口无响应或环境未启动）",
-            )
-            .into_response();
-        }
-    };
-    app.store.touch_account(&acc.id);
-    let matched: BTreeMap<String, String> = res.matched.clone();
-    tracing::info!(
-        account = %acc.id,
-        window = %input.window_id,
-        filled = ?res.filled,
-        url = %res.url,
-        "[accounts] 填表"
-    );
-    ok(&json!({
-        "ok": true,
-        "platform": res.platform,
-        "filled": res.filled,
-        "url": res.url,
-        "message": res.message,
-        "matched": matched,
-        "navigated": res.navigated,
-    }))
 }

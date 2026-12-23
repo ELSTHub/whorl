@@ -386,7 +386,7 @@ function basePane(m, groups, proxies) {
         <div class="field">
           <label class="field__label" for="f-platform">平台账号</label>
           <input class="input input--mono" id="f-platform" data-field="platformId" value="${esc(m.platformId || '')}" placeholder="fb_8812" autocomplete="off">
-          <div class="field__desc">用于把环境与平台账号池里的账号关联，便于批量轮换。</div>
+          <div class="field__desc">仅作为备注标签随环境保存，不参与指纹计算。</div>
         </div>
         <div class="field field--full">
           <span class="field__label">拓展插件</span>

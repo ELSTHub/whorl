@@ -94,35 +94,13 @@ const db = {
   kernels: structuredClone(seed.kernels),
   settings: structuredClone(seed.settings),
   apiKey: structuredClone(seed.apiKey),
-  syncState: structuredClone(seed.syncState),
   networkState: structuredClone(seed.networkState),
   extensions: structuredClone(seed.extensionsList),
-  accounts: structuredClone(seed.accountsList),
-  scripts: structuredClone(seed.scriptsList),
-  runs: structuredClone(seed.runsList),
-  /* 工作空间三件套（#31/#32/#33 的本地等价物）。种子数据全部落在 default 空间，
-     所以 mock 首屏与真后端空库升级后的行为一致。 */
-  workspaces: [
-    { id: 'default', name: '本机工作空间', owner: 'local', createdAt: 1733300000000 },
-    { id: 'ws_demo_b', name: '演示团队 B', owner: 'local', createdAt: 1733400000000 }
-  ],
-  members: [
-    { id: 'mem_local_owner', workspaceId: 'default', name: 'local', role: 'owner', createdAt: 1733300000000 },
-    { id: 'mem_b_operator', workspaceId: 'ws_demo_b', name: 'operator-01', role: 'operator', createdAt: 1733400000000 }
-  ],
-  quotas: {
-    default: { workspaceId: 'default', maxWindows: 200, maxProxies: 50 },
-    ws_demo_b: { workspaceId: 'ws_demo_b', maxWindows: 20, maxProxies: 10 }
-  }
 };
 
 let seqCounter = db.windows.length;
 
-/* mock 的 RPA「运行中」进度表：runId → {steps, cursor}。只在内存里，刷新即清空。 */
-const runProgress = new Map();
-
-/* activeWorkspace 是 mock 侧的"当前工作空间"。真后端由 X-Workspace 头决定，
-   mock 侧只是一个模块级变量 —— 两边都通过 api.setWorkspace(id) 切换，视图不需要知道区别。 */
+/* 单机版固定使用 default 工作空间。 */
 let activeWorkspace = 'default';
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -446,61 +424,6 @@ const mock = {
     db.settings = Object.assign({}, db.settings, payload);
     return db.settings;
   },
-  async getApiKey() {
-    await wait(40);
-    return Object.assign({}, db.apiKey);
-  },
-  async resetApiKey() {
-    await wait(140);
-    const rand = Array.from({ length: 32 }, () => '0123456789abcdef'[Math.floor(Math.random() * 16)]).join('');
-    db.apiKey = { value: 'nb_live_' + rand, createdAt: nowIso(), lastUsedAt: null };
-    return db.apiKey;
-  },
-  /* 一键排列：与 Go 侧 /windows/arrange 同一套网格公式。
-     cols = clamp(columns,1,12)，gap 取非负整数；w/h 向下取整后再算 x/y，
-     保证窗口右/下边界不越过屏幕（最后一行不满也按整行高度排）。 */
-  async arrangeWindows(payload) {
-    await wait(360);
-    const p = payload || {};
-    const display = {
-      width: Number(p.display && p.display.width) || 1920,
-      height: Number(p.display && p.display.height) || 1080
-    };
-    const cols = Math.max(1, Math.min(12, Math.round(Number(p.columns) || 1)));
-    const gap = Math.max(0, Math.round(Number(p.gap) || 0));
-    const running = db.windows.filter((w) => w.status === 'running');
-    const n = running.length;
-    const rows = Math.max(1, Math.ceil(n / cols));
-    const cw = Math.floor((display.width - gap * (cols + 1)) / cols);
-    const ch = Math.floor((display.height - gap * (rows + 1)) / rows);
-    const applied = running.map((w, i) => {
-      const column = i % cols;
-      const row = Math.floor(i / cols);
-      return {
-        windowId: w.id,
-        name: w.name,
-        cdpWindowId: w.cdpWindowId || '',
-        column, row,
-        left: gap + column * (cw + gap),
-        top: gap + row * (ch + gap),
-        width: cw,
-        height: ch
-      };
-    });
-    if (n) {
-      db.syncState = Object.assign({}, db.syncState, { columns: cols, gap });
-    }
-    return { ok: true, columns: cols, rows, gap, applied, skipped: [], display, count: applied.length };
-  },
-  async syncState() {
-    await wait(40);
-    return structuredClone(db.syncState);
-  },
-  async saveSyncState(payload) {
-    await wait(80);
-    db.syncState = Object.assign({}, db.syncState, payload);
-    return structuredClone(db.syncState);
-  },
   async networkState() {
     await wait(40);
     return structuredClone(db.networkState);
@@ -517,14 +440,6 @@ const mock = {
     db.networkState = next;
     db.networkState.effective = mockEffective(db.networkState);
     return structuredClone(db.networkState);
-  },
-  async exportAll() {
-    await wait(220);
-    return { ok: true, windows: db.windows.length, proxies: db.proxies.length, archive: 'whorl-export.tar.gz' };
-  },
-  async importAll() {
-    await wait(300);
-    return { ok: true, imported: db.windows.length, conflicts: 0 };
   },
   /* 窗口级导出：mock 给一个几字节的假 gzip（带正确的 gzip magic），
      头部按该窗口的 8 个开关算，行为与真实接口一致（true 进包、false 进 skipped）。 */
@@ -641,345 +556,6 @@ const mock = {
     return { deleted: id };
   },
 
-  /* ── 账号池 ── */
-  async listAccounts(filter) {
-    await wait(100);
-    const f = filter || {};
-    return db.accounts.filter((a) => {
-      if (f.platform && f.platform !== 'all' && a.platform !== f.platform) return false;
-      if (f.status && f.status !== 'all' && a.status !== f.status) return false;
-      if (f.groupId && f.groupId !== 'all' && a.groupId !== f.groupId) return false;
-      return true;
-    }).map((a) => Object.assign({}, a, { boundWindowIds: a.boundWindowIds.slice() }));
-  },
-  async createAccount(payload) {
-    await wait(140);
-    const now = Date.now();
-    const item = Object.assign({
-      id: 'acc_' + (1000 + db.accounts.length + 1), phone: '', note: '', groupId: 'g1',
-      status: 'active', email: '', lastUsedAt: null, boundWindowIds: []
-    }, payload);
-    item.hasPassword = Boolean(payload && payload.password);
-    delete item.password;
-    item.createdAt = now;
-    item.updatedAt = now;
-    db.accounts.push(item);
-    return Object.assign({}, item, { boundWindowIds: [] });
-  },
-  async batchAccounts(list) {
-    await wait(360);
-    const out = list.map((p, i) => {
-      const now = Date.now();
-      const item = Object.assign({
-        id: 'acc_' + (2000 + db.accounts.length + i + 1), phone: '', note: '批量导入', groupId: 'g1',
-        status: 'active', lastUsedAt: null, boundWindowIds: []
-      }, p);
-      item.hasPassword = Boolean(p && p.password);
-      delete item.password;
-      item.createdAt = now;
-      item.updatedAt = now;
-      db.accounts.push(item);
-      return Object.assign({}, item, { boundWindowIds: [] });
-    });
-    return { imported: out.length, items: out };
-  },
-  async getAccount(id) {
-    await wait(50);
-    const a = db.accounts.find((x) => x.id === id);
-    if (!a) throw new Error('account not found: ' + id);
-    return Object.assign({}, a, { boundWindowIds: a.boundWindowIds.slice() });
-  },
-  async updateAccount(id, patch) {
-    await wait(120);
-    const i = db.accounts.findIndex((x) => x.id === id);
-    if (i < 0) throw new Error('account not found: ' + id);
-    const p = Object.assign({}, patch);
-    if ('password' in p) {
-      db.accounts[i].hasPassword = Boolean(p.password);
-      delete p.password;
-    }
-    db.accounts[i] = Object.assign({}, db.accounts[i], p, { updatedAt: Date.now() });
-    const a = db.accounts[i];
-    return Object.assign({}, a, { boundWindowIds: a.boundWindowIds.slice() });
-  },
-  async deleteAccount(id) {
-    await wait(100);
-    const i = db.accounts.findIndex((x) => x.id === id);
-    if (i < 0) throw new Error('account not found: ' + id);
-    db.accounts.splice(i, 1);
-    return { deleted: id };
-  },
-  async bindAccount(id, windowId) {
-    await wait(150);
-    const a = db.accounts.find((x) => x.id === id);
-    if (!a) throw new Error('account not found: ' + id);
-    if (!a.boundWindowIds.includes(windowId)) a.boundWindowIds.push(windowId);
-    a.updatedAt = Date.now();
-    return { ok: true, account: Object.assign({}, a, { boundWindowIds: a.boundWindowIds.slice() }) };
-  },
-  async unbindAccount(id, windowId) {
-    await wait(130);
-    const a = db.accounts.find((x) => x.id === id);
-    if (!a) throw new Error('account not found: ' + id);
-    a.boundWindowIds = a.boundWindowIds.filter((w) => w !== windowId);
-    a.updatedAt = Date.now();
-    return { ok: true, account: Object.assign({}, a, { boundWindowIds: a.boundWindowIds.slice() }) };
-  },
-  async windowAccounts(windowId) {
-    await wait(70);
-    const items = db.accounts
-      .filter((a) => a.boundWindowIds.includes(windowId))
-      .map((a) => Object.assign({}, a, { boundWindowIds: a.boundWindowIds.slice() }));
-    return { items };
-  },
-  /* 填表：失败码与后端一致（window_not_running / no_password / form_not_found / page_error）。
-     mock 只做真实存在的判断，page_error 不编。给了 loginUrl 就按"导航过去再填"算成功。 */
-  async fillAccount(id, windowId, selectors, loginUrl) {
-    await wait(420);
-    const a = db.accounts.find((x) => x.id === id);
-    if (!a) return { error: { code: 'page_error', message: 'account not found: ' + id } };
-    const w = db.windows.find((x) => x.id === windowId);
-    if (!w || w.status !== 'running') {
-      return { error: { code: 'window_not_running', message: '环境 ' + windowId + ' 未在运行，先启动内核再填表' } };
-    }
-    if (!a.hasPassword) {
-      return { error: { code: 'no_password', message: '账号 ' + a.username + ' 没有保存密码，无法填表' } };
-    }
-    const LOGIN_URL = {
-      facebook: 'https://www.facebook.com/login',
-      twitter: 'https://x.com/i/flow/login',
-      tiktok: 'https://www.tiktok.com/login',
-      custom: loginUrl || w.startupUrl || 'about:blank'
-    };
-    // custom 平台且既没给 loginUrl、当前页也不是登录页 → 与后端一致地报 form_not_found
-    if (a.platform === 'custom' && !loginUrl && !w.startupUrl) {
-      return {
-        error: {
-          code: 'form_not_found',
-          message: '页面里没有可填的登录表单；先在内核里打开登录页，或在请求里给 loginUrl；页面 URL=chrome://new-tab-page-third-party/'
-        }
-      };
-    }
-    a.lastUsedAt = Date.now();
-    return {
-      ok: true, platform: a.platform, filled: ['username', 'password'],
-      url: LOGIN_URL[a.platform] || 'about:blank',
-      navigated: Boolean(loginUrl),
-      matched: { username: (selectors && selectors.username) || 'input[type="email"]', password: (selectors && selectors.password) || 'input[type="password"]' },
-      message: 'mock 模式：选择器 ' + (selectors && selectors.username ? selectors.username : '默认 #email/#pass') + ' 未真实注入'
-    };
-  },
-
-  /* ── RPA 脚本 ── */
-  async listScripts() {
-    await wait(90);
-    return db.scripts.map((s) => Object.assign({}, s, { steps: s.steps.map((t) => Object.assign({}, t)) }));
-  },
-  async createScript(payload) {
-    await wait(160);
-    const now = Date.now();
-    const item = Object.assign({ onError: 'stop', description: '', steps: [] }, payload);
-    item.id = 'scr_' + Math.random().toString(16).slice(2, 10);
-    item.createdAt = now;
-    item.updatedAt = now;
-    db.scripts.unshift(item);
-    return Object.assign({}, item, { steps: item.steps.map((t) => Object.assign({}, t)) });
-  },
-  async updateScript(id, patch) {
-    await wait(140);
-    const i = db.scripts.findIndex((s) => s.id === id);
-    if (i < 0) throw new Error('script not found: ' + id);
-    db.scripts[i] = Object.assign({}, db.scripts[i], patch, { updatedAt: Date.now() });
-    const s = db.scripts[i];
-    return Object.assign({}, s, { steps: s.steps.map((t) => Object.assign({}, t)) });
-  },
-  async deleteScript(id) {
-    await wait(100);
-    const i = db.scripts.findIndex((s) => s.id === id);
-    if (i < 0) throw new Error('script not found: ' + id);
-    db.scripts.splice(i, 1);
-    return { deleted: id };
-  },
-  /* 运行：给每个 windowId 建一条 run，登记到 progress 表，由 runLogs() 逐次推进。 */
-  async runScript(id, windowIds) {
-    await wait(320);
-    const s = db.scripts.find((x) => x.id === id);
-    if (!s) throw new Error('script not found: ' + id);
-    const wins = Array.isArray(windowIds) ? windowIds : [];
-    if (!wins.length) throw new Error('windowIds 为空，至少选择一个环境');
-    const stamp = Date.now();
-    const runs = wins.map((wid, i) => {
-      const run = {
-        id: 'run_' + stamp.toString(36) + '_' + i, scriptId: s.id, windowId: wid,
-        status: 'running', logs: [], startedAt: Date.now(), endedAt: null, error: ''
-      };
-      db.runs.unshift(run);
-      runProgress.set(run.id, { steps: s.steps.map((t) => Object.assign({}, t)), cursor: 0, failed: false });
-      return Object.assign({}, run);
-    });
-    return { runs };
-  },
-  async listRuns(filter) {
-    await wait(80);
-    const f = filter || {};
-    return db.runs.filter((r) => {
-      if (f.scriptId && r.scriptId !== f.scriptId) return false;
-      if (f.windowId && r.windowId !== f.windowId) return false;
-      return true;
-    }).map((r) => Object.assign({}, r, { logs: r.logs.slice(-20) }));
-  },
-  async getRun(id) {
-    await wait(70);
-    const r = db.runs.find((x) => x.id === id);
-    if (!r) throw new Error('run not found: ' + id);
-    return Object.assign({}, r, { logs: r.logs.slice() });
-  },
-  /* 轮询：after 是已消费的最大 seq。每次调用最多吐出 1 步（模拟真实执行节奏）。 */
-  async runLogs(id, after) {
-    await wait(60);
-    const r = db.runs.find((x) => x.id === id);
-    if (!r) throw new Error('run not found: ' + id);
-    const prog = runProgress.get(id);
-    const seen = Number(after) || 0;
-
-    if (prog && r.status === 'running') {
-      const step = prog.steps[prog.cursor];
-      if (step) {
-        const seq = r.logs.length + 1;
-        const ok = prog.failed ? false : true;
-        r.logs.push({
-          seq, at: Date.now(), stepIndex: prog.cursor, action: step.action, ok,
-          message: `[mock] ${step.action} ${step.selector || step.url || step.value || ''}`.trim(),
-          value: ok ? '' : 'mock 占位：真实执行由 app/core 完成'
-        });
-        prog.cursor += 1;
-        if (prog.cursor >= prog.steps.length) {
-          r.status = 'success';
-          r.endedAt = Date.now();
-        }
-      } else {
-        r.status = 'success';
-        r.endedAt = Date.now();
-      }
-    }
-    return {
-      logs: r.logs.filter((l) => l.seq > seen),
-      next: r.logs.length ? r.logs[r.logs.length - 1].seq : seen,
-      status: r.status
-    };
-  },
-  async cancelRun(id) {
-    await wait(80);
-    const r = db.runs.find((x) => x.id === id);
-    if (!r) throw new Error('run not found: ' + id);
-    if (r.status === 'success' || r.status === 'failed') return { ok: false, status: r.status };
-    r.status = 'cancelled';
-    r.endedAt = Date.now();
-    r.error = r.error || '用户取消';
-    r.logs.push({ seq: r.logs.length + 1, at: Date.now(), stepIndex: -1, action: 'cancel', ok: false, message: '运行被取消', value: '' });
-    return { ok: true };
-  },
-
-  /* ── 工作空间（#31/#32/#33 的本地等价物）──
-     mock 侧也要能切换：db.workspaces 与 db.members 是本地的两份数组，
-     窗口/代理按 workspaceId 过滤，额度现算 —— 与真后端的语义一致。 */
-  async listWorkspaces() {
-    await wait(60);
-    return db.workspaces.map((w) => Object.assign({}, w, {
-      windows: db.windows.filter((x) => (x.workspaceId || 'default') === w.id).length,
-      proxies: db.proxies.filter((x) => (x.workspaceId || 'default') === w.id).length,
-      members: db.members.filter((m) => m.workspaceId === w.id).length
-    }));
-  },
-  async createWorkspace(payload) {
-    await wait(120);
-    const ws = {
-      id: 'ws_' + Math.random().toString(36).slice(2, 8),
-      name: payload.name, owner: 'local', createdAt: Date.now()
-    };
-    db.workspaces.push(ws);
-    db.members.push({ id: 'mem_' + Math.random().toString(36).slice(2, 8), workspaceId: ws.id, name: 'local', role: 'owner', createdAt: Date.now() });
-    db.quotas[ws.id] = { workspaceId: ws.id, maxWindows: 200, maxProxies: 50 };
-    return Object.assign({}, ws, { windows: 0, proxies: 0, members: 1 });
-  },
-  async updateWorkspace(id, payload) {
-    await wait(80);
-    const w = db.workspaces.find((x) => x.id === id);
-    if (!w) throw new Error('workspace not found: ' + id);
-    Object.assign(w, payload);
-    return w;
-  },
-  async deleteWorkspace(id) {
-    await wait(100);
-    if (id === 'default') throw new Error('默认工作空间不能删除');
-    const moved = db.windows.filter((x) => (x.workspaceId || 'default') === id).length;
-    db.windows.forEach((x) => { if ((x.workspaceId || 'default') === id) x.workspaceId = 'default'; });
-    db.proxies.forEach((x) => { if ((x.workspaceId || 'default') === id) x.workspaceId = 'default'; });
-    db.groups.forEach((x) => { if ((x.workspaceId || 'default') === id) x.workspaceId = 'default'; });
-    db.workspaces = db.workspaces.filter((x) => x.id !== id);
-    db.members = db.members.filter((m) => m.workspaceId !== id);
-    delete db.quotas[id];
-    return { deleted: id, movedTo: 'default', windows: moved };
-  },
-  async listMembers(wsId) {
-    await wait(50);
-    return db.members.filter((m) => m.workspaceId === wsId).map((m) => Object.assign({}, m));
-  },
-  async createMember(wsId, payload) {
-    await wait(80);
-    const m = {
-      id: 'mem_' + Math.random().toString(36).slice(2, 8),
-      workspaceId: wsId, name: payload.name, role: payload.role || 'operator', createdAt: Date.now()
-    };
-    db.members.push(m);
-    return m;
-  },
-  async updateMember(wsId, mid, payload) {
-    await wait(60);
-    const m = db.members.find((x) => x.id === mid && x.workspaceId === wsId);
-    if (!m) throw new Error('member not found: ' + mid);
-    Object.assign(m, payload);
-    return m;
-  },
-  async deleteMember(wsId, mid) {
-    await wait(60);
-    const m = db.members.find((x) => x.id === mid && x.workspaceId === wsId);
-    if (!m) throw new Error('member not found: ' + mid);
-    if (m.role === 'owner') {
-      const owners = db.members.filter((x) => x.workspaceId === wsId && x.role === 'owner').length;
-      if (owners <= 1) throw new Error('不能删除最后一个 owner（该工作空间将无人可管理）');
-    }
-    db.members = db.members.filter((x) => x.id !== mid);
-    return { deleted: mid };
-  },
-  async getQuota(wsId) {
-    await wait(40);
-    const q = db.quotas[wsId] || { workspaceId: wsId, maxWindows: 200, maxProxies: 50 };
-    return Object.assign({}, q, {
-      usedWindows: db.windows.filter((x) => (x.workspaceId || 'default') === wsId).length,
-      usedProxies: db.proxies.filter((x) => (x.workspaceId || 'default') === wsId).length
-    });
-  },
-  async putQuota(wsId, payload) {
-    await wait(60);
-    const q = Object.assign({ workspaceId: wsId, maxWindows: 200, maxProxies: 50 }, payload);
-    db.quotas[wsId] = { workspaceId: wsId, maxWindows: q.maxWindows, maxProxies: q.maxProxies };
-    return this.getQuota(wsId);
-  },
-  async currentWorkspace(wsId, role) {
-    await wait(30);
-    const ws = db.workspaces.find((x) => x.id === wsId) || db.workspaces[0];
-    return {
-      workspace: Object.assign({}, ws, {
-        windows: db.windows.filter((x) => (x.workspaceId || 'default') === ws.id).length
-      }),
-      role: role || 'owner',
-      roleSource: 'mock',
-      permissions: mockPerms(role || 'owner'),
-      quota: await this.getQuota(ws.id)
-    };
-  },
-
   /* ── 更新检查（#25 的本地等价物）──
      诚信约定：mock 也要能看见真实结构，但数据是**演示用的三行**，
      字段语义与真后端一致（available 空串 = 没有新版本）。 */
@@ -999,23 +575,9 @@ const mock = {
     };
   },
 
-  /* ── Agent 接口（#36 的本地等价物）── */
-  async agentSchema() {
-    await wait(40);
-    return mockAgentSchema();
-  },
-  async agentExecute(action, params) {
-    await wait(120);
-    return mockAgentExecute(this, action, params || {});
-  }
 };
 
-/* ── 工作空间 / 更新 / Agent / 邮件的真实实现（覆盖 mock 版）──
- *
- * 这四块是新域，契约不经过 normalize（后端直接给 UI 形态）。写法统一：
- *   真实优先 → 失败时（auto/on 模式）回落 mock → off 模式直接抛。
- * 这样 ?mock=1 / ?mock=0 两条路径都能跑通，且 mock=0 时错误会如实冒出来。
- */
+/* 真实优先 / 失败回落：更新检查与 IP 风险共用。 */
 async function realOr(path, opts, mockFn) {
   if (state.mockMode === 'on') return mockFn();
   try {
@@ -1025,8 +587,7 @@ async function realOr(path, opts, mockFn) {
     return data;
   } catch (err) {
     state.lastError = err;
-    // 同 call()：后端答复过的写操作（workspaces / mail / agent）直接上抛，
-    // 否则"403 额度已满"会被 mock 的成功结果盖掉，UI 弹「已创建」。
+    // 同 call()：后端答复过的写操作直接上抛，否则 403 会被 mock 成功结果盖掉。
     const isWrite = opts && opts.method && String(opts.method).toUpperCase() !== 'GET';
     if (isWrite && err && err.status) throw err;
     if (state.mockMode === 'off') throw err;
@@ -1034,81 +595,6 @@ async function realOr(path, opts, mockFn) {
     return mockFn();
   }
 }
-
-
-// ---- mock 侧的小工具（工作空间/agent）----
-
-function mockPerms(role) {
-  const m = {
-    owner: ['workspace.write', 'workspace.delete', 'member.write', 'quota.write', 'window.write', 'proxy.write', 'group.write', 'settings.write', 'agent.execute'],
-    admin: ['workspace.write', 'member.write', 'quota.write', 'window.write', 'proxy.write', 'group.write', 'settings.write', 'agent.execute'],
-    operator: ['window.write', 'proxy.write', 'group.write', 'agent.execute'],
-    viewer: []
-  };
-  return m[role] || [];
-}
-
-const AGENT_ACTIONS = [
-  { name: 'list_windows', description: '列出当前工作空间的浏览器环境。只读。', permission: '', sideEffect: false,
-    parameters: { type: 'object', properties: { status: { type: 'string' }, query: { type: 'string' } }, additionalProperties: false } },
-  { name: 'create_window', description: '新建指纹浏览器环境。', permission: 'window.write', sideEffect: true,
-    parameters: { type: 'object', properties: { name: { type: 'string' }, osType: { type: 'string' }, count: { type: 'integer' }, proxyId: { type: 'string' }, timezone: { type: 'string' } }, required: ['name'], additionalProperties: false } },
-  { name: 'open_window', description: '启动环境内核（headless）。', permission: 'window.write', sideEffect: true,
-    parameters: { type: 'object', properties: { windowId: { type: 'string' } }, required: ['windowId'], additionalProperties: false } },
-  { name: 'close_window', description: '关闭环境内核（幂等）。', permission: 'window.write', sideEffect: true,
-    parameters: { type: 'object', properties: { windowId: { type: 'string' } }, required: ['windowId'], additionalProperties: false } },
-  { name: 'get_fingerprint', description: '读取环境下发的完整指纹与启动参数。只读。', permission: '', sideEffect: false,
-    parameters: { type: 'object', properties: { windowId: { type: 'string' } }, required: ['windowId'], additionalProperties: false } },
-  { name: 'run_script', description: '在环境上执行 RPA 脚本。', permission: 'agent.execute', sideEffect: true,
-    parameters: { type: 'object', properties: { scriptId: { type: 'string' }, windowId: { type: 'string' } }, required: ['scriptId', 'windowId'], additionalProperties: false } },
-  { name: 'fill_account', description: '把账号填进登录表单（不提交）。', permission: 'agent.execute', sideEffect: true,
-    parameters: { type: 'object', properties: { accountId: { type: 'string' }, windowId: { type: 'string' }, submit: { type: 'boolean' } }, required: ['accountId', 'windowId'], additionalProperties: false } },
-  { name: 'screenshot', description: '截一张 PNG 落盘。', permission: 'agent.execute', sideEffect: true,
-    parameters: { type: 'object', properties: { windowId: { type: 'string' } }, required: ['windowId'], additionalProperties: false } }
-];
-
-function mockAgentSchema() {
-  return {
-    version: '1.0',
-    transport: {
-      endpoint: 'POST /agent/execute',
-      body: { action: '<动作名>', params: { '<参数>': '…' } },
-      headers: { Authorization: 'Bearer <api-key>', 'X-Workspace': '<工作空间 id，可选>', 'X-Role': '<owner|admin|operator|viewer，可选>' }
-    },
-    model: { builtin: false, note: '本机不内置模型。本接口把能力以 JSON Schema 暴露出来，供外部 Agent（LLM 或脚本）调用。' },
-    actions: AGENT_ACTIONS,
-    tools: AGENT_ACTIONS.map((a) => ({ name: a.name, description: a.description, input_schema: a.parameters, permission: a.permission, sideEffect: a.sideEffect })),
-    count: AGENT_ACTIONS.length
-  };
-}
-
-async function mockAgentExecute(apiObj, action, params) {
-  const base = { action, ok: true, workspace: 'default', role: 'owner', elapsedMs: 5 };
-  switch (action) {
-    case 'list_windows': {
-      const rows = await apiObj.listWindows();
-      return Object.assign(base, { data: { items: rows.map((w) => ({ id: w.id, name: w.name, status: w.status, running: w.status === 'running' })), total: rows.length } });
-    }
-    case 'create_window': {
-      const w = await apiObj.createWindow({ name: params.name || 'AGENT', osType: params.osType || 'windows' });
-      return Object.assign(base, { data: { items: [{ id: w.id, name: w.name }], total: 1 } });
-    }
-    case 'open_window':
-    case 'close_window': {
-      const r = action === 'open_window' ? await apiObj.openWindow(params.windowId) : await apiObj.closeWindow(params.windowId);
-      return Object.assign(base, { data: r });
-    }
-    case 'get_fingerprint': {
-      const w = await apiObj.getWindow(params.windowId);
-      return Object.assign(base, { data: { windowId: w.id, userAgent: w.userAgent, timezone: w.timezone, cpu: w.deviceCpu } });
-    }
-    case 'screenshot':
-      return Object.assign(base, { ok: false, error: '离线演示不支持截图（没有真实内核）' });
-    default:
-      return Object.assign(base, { ok: false, error: '离线演示未实现动作: ' + action });
-  }
-}
-
 
 /* ── 真实请求 ── */
 async function request(path, { method = 'GET', body } = {}) {
@@ -1184,7 +670,6 @@ const q = (o) => {
 
 export const api = {
   health: () => call('/health', {}, () => mock.health(), 'health'),
-  openApiSpec: () => call('/openapi.json', {}, () => null, null),
 
   listWindows: (filter) => call('/windows' + q(filter), {}, () => mock.listWindows(), 'windowList'),
   getWindow: (id) => call('/windows/' + id, {}, () => mock.getWindow(id), 'window'),
@@ -1254,41 +739,18 @@ export const api = {
   getSettings: () => call('/settings', {}, () => mock.getSettings(), 'settings'),
   saveSettings: (p) => call('/settings', { method: 'PUT', body: p }, () => mock.saveSettings(p), 'settings'),
 
-  getApiKey: () => call('/apiKey', {}, () => mock.getApiKey(), 'apiKey'),
-  resetApiKey: () => call('/apiKey/reset', { method: 'POST' }, () => mock.resetApiKey(), 'apiKey'),
-
-  syncState: () => call('/sync', {}, () => mock.syncState(), 'sync'),
-  saveSyncState: (p) => call('/sync', { method: 'PUT', body: p }, () => mock.saveSyncState(p), 'sync'),
-  /* 1 主 N 从同步运行时控制面：由 whorl-server 的 SyncController 驱动，Web 与桌面壳同一入口。
-     POST /sync/start 在零 CDP（409 cdp_unavailable）等后端明确拒绝时原样上抛，
-     视图用 formatApiError 转成可操作提示。 */
-  startSync: (masterId, slaveIds, opts) => mutateJson('/sync/start',
-    jsonOpts('POST', { masterId, slaveIds: slaveIds || [], opts: opts || {} }),
-    () => ({ running: true, masterId, slaveIds: (slaveIds || []).slice(), mock: true })),
-  stopSync: () => mutateJson('/sync/stop', jsonOpts('POST', {}),
-    () => ({ running: false, masterId: null, slaveIds: [], mock: true })),
-  getSyncStatus: () => realOr('/sync/status', {}, () => ({
-    running: false, masterId: null, slaveIds: [], forwarded: { click: 0, wheel: 0, key: 0 },
-    connectedSlaves: 0, lastError: '', startedAt: null, mock: true
-  })),
   /* 分组改名/排序/删除：后端早就有（PUT/DELETE /groups/{id}），UI 之前只做了新建，
      于是"建错的分组删不掉"，只能去改 store —— 这正是空壳审计里的那 9 条之一。 */
   updateGroup: (id, p) => call('/groups/' + encodeURIComponent(id), { method: 'PUT', body: p },
     () => mock.updateGroup(id, p), 'group'),
   deleteGroup: (id) => call('/groups/' + encodeURIComponent(id), { method: 'DELETE' },
     () => mock.deleteGroup(id)),
-  /* 一键排列：后端按真实屏幕网格重排正在运行的内核窗口。
-     响应形状就是 UI 直接用的形状（没有需要归一的枚举），shape 传 null。 */
-  arrangeWindows: (payload) => call('/windows/arrange', { method: 'POST', body: payload },
-    () => mock.arrangeWindows(payload), null),
-
   networkState: () => call('/network', {}, () => mock.networkState(), 'network'),
   /* 写路径必须洗成 core 形态：归一后的对象带 relayHost/relayPort/effective 这类派生键，
      core 的 PUT /network 用 DisallowUnknownFields 解码，原样回传会 400（mode 根本存不进去）。 */
   saveNetworkState: (p) => call('/network', { method: 'PUT', body: denormalizeNetwork(p) },
     () => mock.saveNetworkState(denormalizeNetwork(p)), 'network'),
 
-  exportAll: () => call('/export', {}, () => mock.exportAll(), 'export'),
   /* 窗口级导出/导入：直接用裸 fetch（要 blob、要响应头、要发原始字节），不走 call()。 */
   exportWindow: (id, types) => windowArchive.exportWindow(id, types),
   importWindow: (id, buf) => windowArchive.importWindow(id, buf),
@@ -1300,51 +762,9 @@ export const api = {
   kernelDownloadStatus: (jobId) => kernelOps.status(jobId),
   startKernelDownload: (version, force) => kernelOps.download(version, force),
   getKernelDownload: (jobId) => kernelOps.status(jobId),
-  kernelIntegrity: () => kernelOps.integrity(),
-  /* importAll：core 要 {version, data}。UI 的导入弹窗没有文件读取（静态页拿不到路径），
-     所以真实路径是"取一次 /export，再原样回灌" —— 语义等价于把当前库重放一遍，
-     能真正验通 /export → /import 这条链路，而不是发一个必然 400 的空 data。 */
-  importAll: async () => {
-    if (state.mockMode === 'on') return mock.importAll();
-    try {
-      const archive = await request('/export', {});
-      const data = { method: 'POST', body: { version: archive.version || 1, data: archive.data || {} } };
-      const raw = await request('/import', data);
-      state.degraded = false;
-      state.lastError = null;
-      return normalize('import', raw);
-    } catch (err) {
-      state.lastError = err;
-      if (state.mockMode === 'off') throw err;
-      state.degraded = true;
-      return mock.importAll();
-    }
-  }
+  kernelIntegrity: () => kernelOps.integrity()
 };
 Object.assign(api, {
-  /* ---- 工作空间 ---- */
-  /* 后端回 {items,total,current,role}；视图只吃数组，统一在这里收口。 */
-  listWorkspaces: () => realOr('/workspaces', {}, () => mock.listWorkspaces())
-    .then((d) => (Array.isArray(d) ? d : (d.items || []))),
-  currentWorkspace: () => realOr('/workspaces/current', {}, () => mock.currentWorkspace(state.workspace, state.role)),
-  getWorkspace: (id) => realOr('/workspaces/' + encodeURIComponent(id), {}, () => mock.listWorkspaces().then((l) => l.find((w) => w.id === id))),
-  createWorkspace: (p) => realOr('/workspaces', { method: 'POST', body: p }, () => mock.createWorkspace(p)),
-  updateWorkspace: (id, p) => realOr('/workspaces/' + encodeURIComponent(id), { method: 'PUT', body: p },
-    () => mock.updateWorkspace(id, p)),
-  deleteWorkspace: (id) => realOr('/workspaces/' + encodeURIComponent(id), { method: 'DELETE' },
-    () => mock.deleteWorkspace(id)),
-  listMembers: (id) => realOr('/workspaces/' + encodeURIComponent(id) + '/members', {}, () => mock.listMembers(id))
-    .then((d) => (Array.isArray(d) ? d : (d.items || []))),
-  createMember: (id, p) => realOr('/workspaces/' + encodeURIComponent(id) + '/members', { method: 'POST', body: p },
-    () => mock.createMember(id, p)),
-  updateMember: (id, mid, p) => realOr('/workspaces/' + encodeURIComponent(id) + '/members/' + encodeURIComponent(mid),
-    { method: 'PUT', body: p }, () => mock.updateMember(id, mid, p)),
-  deleteMember: (id, mid) => realOr('/workspaces/' + encodeURIComponent(id) + '/members/' + encodeURIComponent(mid),
-    { method: 'DELETE' }, () => mock.deleteMember(id, mid)),
-  getQuota: (id) => realOr('/workspaces/' + encodeURIComponent(id) + '/quota', {}, () => mock.getQuota(id)),
-  putQuota: (id, p) => realOr('/workspaces/' + encodeURIComponent(id) + '/quota', { method: 'PUT', body: p },
-    () => mock.putQuota(id, p)),
-
   /* ---- 更新检查 ---- */
   updates: () => realOr('/updates', {}, () => mock.updates()),
   /* POST /updates/check 与 GET /updates 是同一个处理函数：区别只在语义
@@ -1359,27 +779,8 @@ Object.assign(api, {
     () => ({ windowId, count: 0, events: [], lastCountry: '', lastExitIp: '', mock: true })),
   riskCheck: (windowId) => realOr('/windows/' + encodeURIComponent(windowId) + '/risk-check',
     { method: 'POST', body: {} },
-    () => ({ ok: false, exitIp: '', warning: null, mock: true, error: '离线演示不做出口探测' })),
-
-  /* ---- Agent ---- */
-  agentSchema: () => realOr('/agent/schema', {}, () => mock.agentSchema()),
-  agentExecute: (action, params) => realOr('/agent/execute', { method: 'POST', body: { action, params: params || {} } },
-    () => mock.agentExecute(api, action, params)),
-
-  /* ---- 邮件 ---- */
-  mailConfig: () => realOr('/mail/config', {}, () => ({ configured: false, port: 993, tls: true, mailbox: 'INBOX', hasPassword: false })),
-  saveMailConfig: (p) => realOr('/mail/config', { method: 'POST', body: p }, () => Object.assign({ configured: true, hasPassword: !!p.password }, p)),
-  deleteMailConfig: () => realOr('/mail/config', { method: 'DELETE' }, () => ({ cleared: true })),
-  mailInbox: (limit) => realOr('/mail/inbox?limit=' + (limit || 20), {}, () => ({ items: [], total: 0, mock: true })),
-  mailExtractCode: (p) => realOr('/mail/extract-code', { method: 'POST', body: p || {} },
-    () => ({ found: false, error: '离线演示不连 IMAP' })),
-  mailTest: () => realOr('/mail/test', { method: 'POST', body: {} }, () => ({ ok: false, error: '离线演示不连 IMAP' }))
+    () => ({ ok: false, exitIp: '', warning: null, mock: true, error: '离线演示不做出口探测' }))
 });
-
-/* 角色矩阵在 mock 侧也要生效（前端只用来提前禁用按钮，服务端才是权威） */
-export function roleAllows(perm) {
-  return mockPerms(state.role).includes(perm);
-}
 
 /* 代理数组 → 粘贴文本（core 的 import 走文本解析，保留一份可读原文更稳） */
 function toProxyText(list) {
@@ -1584,7 +985,7 @@ function degraded(err) {
  * 旧写法是 `try { realJson } catch { mock }`，于是后端 400「扩展包不合法」
  * 被 catch 吃掉、换成 mock 的成功结果、视图 toast「扩展已上传」——
  * 用户以为装上了，磁盘上什么都没有。四类写操作（扩展上传/商店安装、账号建改、
- * 脚本存）全中；同文件里的 accountOps.fill / extOps.remove 却有 mockMode==='off'
+ * 脚本存）全中；同文件里的 extOps.update 等有 mockMode===.off.
  * 保护，说明这是漏改而不是设计。
  *
  * 只有"根本没连上后端"（fetch 抛 TypeError / AbortError，没有 status）才算
@@ -1719,274 +1120,17 @@ export const extOps = {
   }
 };
 
-export const accountOps = {
-  async list(filter) {
-    if (state.mockMode === 'on') {
-      const items = await mock.listAccounts(filter || {});
-      return { items, total: items.length, mock: true };
-    }
-    try {
-      const d = await realJson('/accounts' + q(filter), { method: 'GET', headers: authHeaders() });
-      const items = Array.isArray(d) ? d : (d.items || []);
-      state.degraded = false;
-      state.lastError = null;
-      return { items, total: Number(d.total || items.length) };
-    } catch (err) {
-      if (state.mockMode === 'off') throw err;
-      const items = await mock.listAccounts(filter || {});
-      return Object.assign({ items, total: items.length }, degraded(err));
-    }
-  },
-
-  async create(payload) {
-    if (state.mockMode === 'on') return mock.createAccount(payload);
-    // 写操作：username 为空 / 缺密码这类 400 必须冒出去（ACC-ALL P0-2）。
-    const d = await mutateJson('/accounts', jsonOpts('POST', payload),
-      () => mock.createAccount(payload));
-    return d.account || d;
-  },
-
-  async batch(list) {
-    if (state.mockMode === 'on') return mock.batchAccounts(list);
-    return mutateJson('/accounts/batch', jsonOpts('POST', { accounts: list }),
-      () => mock.batchAccounts(list));
-  },
-
-  async get(id) {
-    if (state.mockMode === 'on') return mock.getAccount(id);
-    try {
-      const d = await realJson('/accounts/' + encodeURIComponent(id), { method: 'GET', headers: authHeaders() });
-      state.degraded = false;
-      return d.account || d;
-    } catch (err) {
-      if (state.mockMode === 'off') throw err;
-      state.degraded = true;
-      return mock.getAccount(id);
-    }
-  },
-
-  async update(id, patch) {
-    if (state.mockMode === 'on') return mock.updateAccount(id, patch);
-    const d = await mutateJson('/accounts/' + encodeURIComponent(id), jsonOpts('PUT', patch),
-      () => mock.updateAccount(id, patch));
-    return d.account || d;
-  },
-
-  async remove(id) {
-    if (state.mockMode === 'on') return mock.deleteAccount(id);
-    try {
-      const d = await realJson('/accounts/' + encodeURIComponent(id), { method: 'DELETE', headers: authHeaders() });
-      state.degraded = false;
-      return d;
-    } catch (err) {
-      if (state.mockMode === 'off') throw err;
-      state.degraded = true;
-      return mock.deleteAccount(id);
-    }
-  },
-
-  async bind(id, windowId) {
-    if (state.mockMode === 'on') return mock.bindAccount(id, windowId);
-    return mutateJson('/accounts/' + encodeURIComponent(id) + '/bind', jsonOpts('POST', { windowId }),
-      () => mock.bindAccount(id, windowId));
-  },
-
-  async unbind(id, windowId) {
-    if (state.mockMode === 'on') return mock.unbindAccount(id, windowId);
-    return mutateJson('/accounts/' + encodeURIComponent(id) + '/unbind', jsonOpts('POST', { windowId }),
-      () => mock.unbindAccount(id, windowId));
-  },
-
-  async windowAccounts(windowId) {
-    if (state.mockMode === 'on') return mock.windowAccounts(windowId);
-    try {
-      const d = await realJson('/windows/' + encodeURIComponent(windowId) + '/accounts', { method: 'GET', headers: authHeaders() });
-      state.degraded = false;
-      return d;
-    } catch (err) {
-      if (state.mockMode === 'off') throw err;
-      state.degraded = true;
-      return mock.windowAccounts(windowId);
-    }
-  },
-
-  /* 填表：**不回落 mock**。这是"往真实运行中的页面里敲字"的动作，失败时必须把
-     后端的 code（window_not_running / no_password / form_not_found / page_error）
-     原样给用户，拿 mock 的成功结果冒充只会误导。网络失败时同样抛给视图。
-
-     loginUrl（P1-1 新增）：给了就先导航到这个页面再填。环境刚打开停在 new-tab，
-     不给 loginUrl 时后端只会"在当前页找表单"，找不到就回 422 form_not_found。 */
-  async fill(id, windowId, selectors, loginUrl) {
-    if (state.mockMode === 'on') return mock.fillAccount(id, windowId, selectors, loginUrl);
-    try {
-      const d = await realJson('/accounts/' + encodeURIComponent(id) + '/fill',
-        jsonOpts('POST', { windowId, selectors: selectors || undefined, loginUrl: loginUrl || undefined }));
-      state.degraded = false;
-      state.lastError = null;
-      return d;
-    } catch (err) {
-      state.lastError = err;
-      if (err.body && err.body.error) return err.body;
-      throw err;
-    }
-  }
-};
-
-export const rpaOps = {
-  async listScripts() {
-    if (state.mockMode === 'on') {
-      const items = await mock.listScripts();
-      return { items, mock: true };
-    }
-    try {
-      const d = await realJson('/scripts', { method: 'GET', headers: authHeaders() });
-      const items = Array.isArray(d) ? d : (d.items || []);
-      state.degraded = false;
-      state.lastError = null;
-      return { items };
-    } catch (err) {
-      if (state.mockMode === 'off') throw err;
-      const items = await mock.listScripts();
-      return Object.assign({ items }, degraded(err));
-    }
-  },
-
-  async create(payload) {
-    if (state.mockMode === 'on') return mock.createScript(payload);
-    // 写操作：步骤非法 / 动作为空这类 400 必须冒出去（ACC-ALL P0-2）。
-    const d = await mutateJson('/scripts', jsonOpts('POST', payload),
-      () => mock.createScript(payload));
-    return d.script || d;
-  },
-
-  async get(id) {
-    if (state.mockMode === 'on') {
-      const list = await mock.listScripts();
-      const hit = list.find((s) => s.id === id);
-      if (!hit) throw new Error('script not found: ' + id);
-      return hit;
-    }
-    try {
-      const d = await realJson('/scripts/' + encodeURIComponent(id), { method: 'GET', headers: authHeaders() });
-      state.degraded = false;
-      return d.script || d;
-    } catch (err) {
-      if (state.mockMode === 'off') throw err;
-      state.degraded = true;
-      const list = await mock.listScripts();
-      const hit = list.find((s) => s.id === id);
-      if (!hit) throw err;
-      return hit;
-    }
-  },
-
-  async update(id, patch) {
-    if (state.mockMode === 'on') return mock.updateScript(id, patch);
-    const d = await mutateJson('/scripts/' + encodeURIComponent(id), jsonOpts('PUT', patch),
-      () => mock.updateScript(id, patch));
-    return d.script || d;
-  },
-
-  async remove(id) {
-    if (state.mockMode === 'on') return mock.deleteScript(id);
-    try {
-      const d = await realJson('/scripts/' + encodeURIComponent(id), { method: 'DELETE', headers: authHeaders() });
-      state.degraded = false;
-      return d;
-    } catch (err) {
-      if (state.mockMode === 'off') throw err;
-      state.degraded = true;
-      return mock.deleteScript(id);
-    }
-  },
-
-  async run(id, windowIds) {
-    if (state.mockMode === 'on') return mock.runScript(id, windowIds);
-    // 409 no_running_window 是真实答复：不能回落 mock 假装跑起来了。
-    return mutateJson('/scripts/' + encodeURIComponent(id) + '/run', jsonOpts('POST', { windowIds }),
-      () => mock.runScript(id, windowIds));
-  },
-
-  async listRuns(filter) {
-    if (state.mockMode === 'on') {
-      const items = await mock.listRuns(filter || {});
-      return { items, mock: true };
-    }
-    try {
-      const d = await realJson('/runs' + q(filter), { method: 'GET', headers: authHeaders() });
-      const items = Array.isArray(d) ? d : (d.items || []);
-      state.degraded = false;
-      return { items };
-    } catch (err) {
-      if (state.mockMode === 'off') throw err;
-      const items = await mock.listRuns(filter || {});
-      return Object.assign({ items }, degraded(err));
-    }
-  },
-
-  async getRun(id) {
-    if (state.mockMode === 'on') return mock.getRun(id);
-    try {
-      const d = await realJson('/runs/' + encodeURIComponent(id), { method: 'GET', headers: authHeaders() });
-      state.degraded = false;
-      return d.run || d;
-    } catch (err) {
-      if (state.mockMode === 'off') throw err;
-      state.degraded = true;
-      return mock.getRun(id);
-    }
-  },
-
-  /* 日志轮询：这是热路径（1s 一次），失败一律往回抛，由视图决定"重试还是停"。
-     回落 mock 会让日志和真实 run 对不上，比报错更糟。 */
-  async runLogs(id, after) {
-    if (state.mockMode === 'on') return mock.runLogs(id, after);
-    const d = await realJson('/runs/' + encodeURIComponent(id) + '/logs?after=' + Number(after || 0), {
-      method: 'GET', headers: authHeaders()
-    });
-    state.degraded = false;
-    return { logs: d.logs || [], next: Number(d.next || after || 0), status: d.status || 'running' };
-  },
-
-  async cancel(runId) {
-    if (state.mockMode === 'on') return mock.cancelRun(runId);
-    return mutateJson('/runs/' + encodeURIComponent(runId) + '/cancel', { method: 'POST', headers: authHeaders() },
-      () => mock.cancelRun(runId));
-  }
-};
-
-/* ── 工作空间切换（#31/#32）──
- * state.workspace 是"当前在哪个空间看东西"，state.role 是"以什么角色操作"。
- * 真后端读 X-Workspace / X-Role 头；mock 侧读模块变量。视图只调 setWorkspace/setRole，
- * 不需要知道背后是哪种。
- */
-state.workspace = localStorage.getItem('whorl.workspace') || 'default';
-state.role = localStorage.getItem('whorl.role') || 'owner';
+/* 单机版固定 default 工作空间；X-Workspace 头仍随请求发出，兼容多空间后端。 */
+state.workspace = 'default';
+state.role = 'owner';
 
 function workspaceHeaders() {
-  const h = {};
-  if (state.workspace) h['X-Workspace'] = state.workspace;
-  if (state.role && state.role !== 'owner') h['X-Role'] = state.role;
-  return h;
+  return state.workspace ? { 'X-Workspace': state.workspace } : {};
 }
 
-export function setWorkspace(id) {
-  state.workspace = id || 'default';
-  activeWorkspace = state.workspace;
-  localStorage.setItem('whorl.workspace', state.workspace);
-}
-
-export function setRole(role) {
-  state.role = role || 'owner';
-  localStorage.setItem('whorl.role', state.role);
-}
-
-/* 启动时把 mock 侧的活动空间对齐到 localStorage 里记住的那个 */
-activeWorkspace = state.workspace;
-
-/* 真请求封装（工作空间/更新/agent/邮件共用）：不走 call() 的 mock 回落，
+/* 真请求封装（更新检查 / IP 风险共用）：不走 call() 的 mock 回落，
    因为这几处 mock 由调用方自己给（见 api.xxx 里的条件分支）。 */
-export async function rawRequest(path, { method = 'GET', body, headers } = {}) {
+async function rawRequest(path, { method = 'GET', body, headers } = {}) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), TIMEOUT);
   try {

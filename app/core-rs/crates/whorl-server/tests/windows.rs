@@ -842,16 +842,6 @@ async fn dto_json_keys_case_insensitive_raw_map_exact() {
     .await;
     assert_eq!(r.code(), 201, "{}", r.raw);
     assert_eq!(r.json["name"], "ci-group");
-    let r = do_req(
-        &s,
-        "POST",
-        "/workspaces",
-        &s.key,
-        Some(json!({"Name": "CI空间"})),
-    )
-    .await;
-    assert_eq!(r.code(), 201, "{}", r.raw);
-    assert_eq!(r.json["name"], "CI空间");
     // 未知字段被拒（Go DisallowUnknownFields）。
     let r = do_req(
         &s,

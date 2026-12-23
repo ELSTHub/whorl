@@ -11,7 +11,7 @@ LOG_DIR="$ROOT/logs"
 PID_DIR="$LOG_DIR"
 CORE_BIN="$ROOT/app/core-rs/target/release/whorl"
 [[ -x "$CORE_BIN" ]] || CORE_BIN="$ROOT/app/core-rs/target/debug/whorl"
-DESKTOP_DIR="$ROOT/app/desktop"
+DESKTOP_DIR="$ROOT/app/desktop-tauri"
 
 FORCE=0
 DRY=0
@@ -133,14 +133,13 @@ while read -r pid exe; do
   else stop_pid "$pid" "kernel chrome"; fi
 done < <(collect_ours)
 
-# 3) 兜底：本项目桌面目录下起的 Electron（cwd 在 app/desktop 且 exe 是 electron）
+# 3) 兜底：本项目桌面目录下起的 Tauri 壳（exe 落在 app/desktop-tauri）
 for d in /proc/[0-9]*; do
   pid="${d#/proc/}"
   [[ "$SELF_CHAIN" == *" $pid "* ]] && continue
   exe="$(exe_of "$pid")"
-  [[ "$exe" == *"/electron/dist/electron" ]] || continue
-  cwd="$(readlink -f "/proc/$pid/cwd" 2>/dev/null || true)"
-  [[ "$cwd" == "$DESKTOP_DIR" ]] && stop_pid "$pid" "electron"
+  [[ -n "$exe" && "$exe" == "$DESKTOP_DIR"/* ]] || continue
+  stop_pid "$pid" "desktop shell"
 done
 
 # 4) 复查（同样按 exe，不用 pgrep 免得自己算自己）
@@ -151,15 +150,13 @@ for d in /proc/[0-9]*; do
   pid="${d#/proc/}"
   [[ "$SELF_CHAIN" == *" $pid "* ]] && continue
   exe="$(exe_of "$pid")"
-  [[ "$exe" == *"/electron/dist/electron" ]] || continue
-  cwd="$(readlink -f "/proc/$pid/cwd" 2>/dev/null || true)"
-  [[ "$cwd" == "$DESKTOP_DIR" ]] && left=$((left + 1))
+  [[ -n "$exe" && "$exe" == "$DESKTOP_DIR"/* ]] && left=$((left + 1))
 done
 
 if [[ $DRY -eq 1 ]]; then
   say "${c_dim}dry-run：以上为将要终止的进程${c_0}"
 elif [[ $left -eq 0 ]]; then
-  say "${c_ok}干净${c_0} ${c_dim}无残留 whorl / electron / 内核 chrome${c_0}"
+  say "${c_ok}干净${c_0} ${c_dim}无残留 whorl / desktop shell / 内核 chrome${c_0}"
 else
   say "${c_warn}仍有 $left 个进程存活，试 ./stop.sh --force${c_0}"
   exit 1

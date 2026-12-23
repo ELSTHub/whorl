@@ -2,9 +2,8 @@
 
 mod common;
 
-use common::{TestServer, do_req, new_test_server};
+use common::{do_req, new_test_server};
 use serde_json::{Value, json};
-use std::process::Command;
 
 fn items(v: &Value) -> &Vec<Value> {
     v["items"].as_array().expect("items 应为数组")
@@ -521,87 +520,3 @@ async fn proxy_check_requires_network() {
     assert_eq!(r.json["ok"], false);
     assert!(r.json["error"].is_string());
 }
-
-#[tokio::test]
-async fn test_role_header_env_switch_subprocess() {
-    // Go TestRoleHeaderEnvSwitch 的环境变量路径：环境变量是进程级的，为避免与并行用例竞态，
-    // 用子进程重新跑当前测试二进制里的 `role_env_child` 用例（带/不带 WHORL_ALLOW_ROLE_HEADER）。
-    let exe = std::env::current_exe().expect("current_exe");
-    for (val, want_enabled) in [("1", true), ("0", false), ("TRUE", true), ("off", false)] {
-        let out = Command::new(&exe)
-            .args([
-                "--exact",
-                "role_env_child",
-                "--nocapture",
-                "--test-threads=1",
-            ])
-            .env("WHORL_ALLOW_ROLE_HEADER", val)
-            .env(
-                "WHORL_ROLE_CHILD_EXPECT",
-                if want_enabled { "on" } else { "off" },
-            )
-            .output()
-            .expect("spawn child test");
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            out.status.success(),
-            "WHORL_ALLOW_ROLE_HEADER={val}: {stdout}\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(
-            stdout.contains("1 passed"),
-            "子进程未跑 role_env_child: {stdout}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn role_env_child() {
-    // 仅在 WHORL_ROLE_CHILD_EXPECT 设置时执行断言（父进程用上面的用例驱动）。
-    let Ok(expect) = std::env::var("WHORL_ROLE_CHILD_EXPECT") else {
-        return;
-    };
-    let s = common::new_test_server_no_role_header();
-    let r = common::do_h(
-        &s,
-        "GET",
-        "/workspaces/current",
-        &s.key,
-        &[("X-Role", "viewer")],
-        None,
-    )
-    .await;
-    assert_eq!(r.code(), 200);
-    if expect == "on" {
-        assert_eq!(r.json["roleHeaderEnabled"], true);
-        assert_eq!(r.json["role"], "viewer");
-        assert_eq!(r.json["roleSource"], "header");
-        let w = common::do_h(
-            &s,
-            "POST",
-            "/windows",
-            &s.key,
-            &[("X-Role", "viewer")],
-            Some(json!({"name": "v"})),
-        )
-        .await;
-        assert_eq!(w.code(), 403, "开启后 viewer 写操作应 403");
-    } else {
-        assert_eq!(r.json["roleHeaderEnabled"], false);
-        assert_eq!(r.json["role"], "owner");
-        assert_eq!(r.json["roleSource"], "default");
-        let w = common::do_h(
-            &s,
-            "POST",
-            "/windows",
-            &s.key,
-            &[("X-Role", "viewer")],
-            Some(json!({"name": "v"})),
-        )
-        .await;
-        assert_eq!(w.code(), 201, "关闭时 viewer 头被忽略");
-    }
-}
-
-#[allow(dead_code)]
-fn _anchor(_: &TestServer) {}

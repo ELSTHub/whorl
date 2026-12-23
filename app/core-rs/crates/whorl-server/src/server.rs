@@ -7,21 +7,20 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use whorl_model::workspace::permission;
 use whorl_model::{Window, os_type};
 
-use crate::app::{SharedApp, scope_of};
+use crate::app::SharedApp;
 use crate::archive::{
     archive_window_profile, profile_info, remove_profile_dir, sanitize_profile_name,
 };
 use crate::error::{AppError, codes};
-use crate::model_ext::{align, filter_windows, summarize};
+use crate::model_ext::{align, summarize};
 use crate::util::{
     decode_struct, json_response, now_rfc3339, ok, parse_raw_map, path_segment, query_get,
     raw_bool, raw_i64, raw_int, raw_str, raw_strings, read_body, rfc3339_from_millis, val,
 };
+use crate::wire::proxy_of_window;
 use crate::wire::{decorate_one, new_decorator, with_runtime};
-use crate::workspaces::proxy_of_window;
 
 pub const DEFAULT_START_PORT: i64 = 9300;
 pub const PORT_SPAN: i64 = 100;
@@ -66,9 +65,8 @@ pub fn window_matches_query(w: &Window, needle: &str) -> bool {
 
 /// Go `handleListWindows`。
 pub async fn list_windows(State(app): State<SharedApp>, req: Request) -> Response {
-    let sc = scope_of(&req);
-    let list = filter_windows(app.store.list_windows(), &sc.workspace);
-    let d = new_decorator(&app.store, &sc.workspace);
+    let list = app.store.list_windows();
+    let d = new_decorator(&app.store);
     let mut out: Vec<Value> = list
         .iter()
         .map(|win| Value::Object(with_runtime(&app, d.decorate(win), win)))
@@ -100,7 +98,7 @@ pub async fn list_windows(State(app): State<SharedApp>, req: Request) -> Respons
         "items": out,
         "total": out.len(),
         "totalAll": all,
-        "workspace": sc.workspace,
+        "workspace": whorl_model::WORKSPACE_DEFAULT_ID,
     }))
 }
 
@@ -434,12 +432,8 @@ pub fn write_window_created(query: &str, views: Vec<Value>) -> Response {
 
 /// Go `handleCreateWindow`（`POST /windows` 与 `POST /windows/batch-create` 共用）。
 pub async fn create_window(State(app): State<SharedApp>, req: Request) -> Response {
-    let sc = scope_of(&req);
-    if let Err(e) = app.gate(&sc, permission::WINDOW_WRITE) {
-        return e.into_response();
-    }
     let query = req.uri().query().unwrap_or("").to_string();
-    let ws = sc.workspace.clone();
+    let ws = whorl_model::WORKSPACE_DEFAULT_ID.to_string();
     let body = match read_body(req).await {
         Ok(b) => b,
         Err(e) => return AppError::bad_request(format!("JSON 解析失败: {e}")).into_response(),
@@ -516,7 +510,7 @@ pub async fn create_window(State(app): State<SharedApp>, req: Request) -> Respon
         if count > 1 && names.is_none() {
             win.name = name;
         }
-        let px = proxy_of_window(&app, &win);
+        let px = proxy_of_window(&app.store, &win);
         let al = align(&mut win, px.as_ref());
         win.normalize_defaults();
         if let Err(e) = win.validate_in_place() {
@@ -527,20 +521,22 @@ pub async fn create_window(State(app): State<SharedApp>, req: Request) -> Respon
         aligns.push(al);
     }
 
-    let created = match app.store.add_windows_quota(&ws, pending) {
-        Ok(c) => c,
-        Err(ref e) if e.is_quota_exceeded() => return app.quota_exceeded(&ws).into_response(),
-        Err(e) => {
-            return AppError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                codes::STORE_ERROR,
-                e.to_string(),
-            )
-            .into_response();
+    let mut created: Vec<Window> = Vec::with_capacity(pending.len());
+    for w in pending {
+        match app.store.add_window(w) {
+            Ok(saved) => created.push(saved),
+            Err(e) => {
+                return AppError::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    codes::STORE_ERROR,
+                    e.to_string(),
+                )
+                .into_response();
+            }
         }
-    };
+    }
 
-    let d = new_decorator(&app.store, &ws);
+    let d = new_decorator(&app.store);
     let mut views: Vec<Value> = Vec::with_capacity(created.len());
     for (i, win) in created.iter().enumerate() {
         let dir = app
@@ -587,7 +583,7 @@ pub async fn get_window(State(app): State<SharedApp>, req: Request) -> Response 
         return AppError::not_found(format!("窗口不存在: {id}")).into_response();
     };
     let mut v = with_runtime(&app, decorate_one(&app.store, &win), &win);
-    let px = proxy_of_window(&app, &win);
+    let px = proxy_of_window(&app.store, &win);
     let sum = summarize(&win, px.as_ref());
     let mismatch = !sum.timezone_aligned;
     // Go `wire.go` 的 `json:"timezoneMismatch,omitempty"`：只在不自洽时出现。
@@ -607,10 +603,6 @@ pub async fn get_window(State(app): State<SharedApp>, req: Request) -> Response 
 
 /// Go `handleUpdateWindow`：白名单局部更新；校验在改动前的副本上做，通过才落盘。
 pub async fn update_window(State(app): State<SharedApp>, req: Request) -> Response {
-    let sc = scope_of(&req);
-    if let Err(e) = app.gate(&sc, permission::WINDOW_WRITE) {
-        return e.into_response();
-    }
     let id = path_segment(req.uri().path(), 1);
     if app.store.get_window(&id).is_none() {
         return AppError::not_found(format!("窗口不存在: {id}")).into_response();
@@ -632,7 +624,7 @@ pub async fn update_window(State(app): State<SharedApp>, req: Request) -> Respon
     if let Err(e) = candidate.validate() {
         return AppError::invalid(e.to_string()).into_response();
     }
-    let px = proxy_of_window(&app, &cur);
+    let px = proxy_of_window(&app.store, &cur);
     let mut align_holder = crate::model_ext::AlignResult::default();
     let patched = app.store.patch_window(&id, |w| {
         apply_patch(w, &in_map);
@@ -681,10 +673,6 @@ fn live_session_running(app: &SharedApp, id: &str) -> bool {
 
 /// Go `handleDeleteWindow`：关进程 → 归档 profile → 删记录 → 删 profile 目录。
 pub async fn delete_window(State(app): State<SharedApp>, req: Request) -> Response {
-    let sc = scope_of(&req);
-    if let Err(e) = app.gate(&sc, permission::WINDOW_WRITE) {
-        return e.into_response();
-    }
     let id = path_segment(req.uri().path(), 1);
     if app.store.get_window(&id).is_none() {
         return AppError::not_found(format!("窗口不存在: {id}")).into_response();
@@ -862,10 +850,6 @@ impl SettingsPatch {
 
 /// Go `handlePutSettings`：patch 语义；apiKey 不在这里改。
 pub async fn put_settings(State(app): State<SharedApp>, req: Request) -> Response {
-    let sc = scope_of(&req);
-    if let Err(e) = app.gate(&sc, permission::SETTINGS_WRITE) {
-        return e.into_response();
-    }
     let body = match read_body(req).await {
         Ok(b) => b,
         Err(e) => return AppError::bad_request(format!("JSON 解析失败: {e}")).into_response(),

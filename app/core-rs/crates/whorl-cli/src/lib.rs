@@ -60,7 +60,6 @@ pub async fn run_main(args: &[String]) -> i32 {
         }
         Command::Verify(a) => commands::cmd_verify(a).await,
         Command::Serve(a) => commands::cmd_serve(a).await.map(|()| 0),
-        Command::Mailmock(a) => commands::cmd_mailmock(a).await,
         Command::Fpcanvas(a) => commands::cmd_fpcanvas(a).await,
         Command::Version(_) => {
             println!("whorl {}", cli::VERSION);

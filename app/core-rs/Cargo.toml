@@ -12,9 +12,7 @@ members = [
     "crates/whorl-launcher",
     "crates/whorl-server",
     "crates/whorl-net",
-    "crates/whorl-mail",
     "crates/whorl-extmgr",
-    "crates/whorl-rpa",
     "crates/whorl-consistency",
     "crates/whorl-detectprobe",
     "crates/whorl-cli",
@@ -47,9 +45,7 @@ whorl-proc = { path = "crates/whorl-proc" }
 whorl-launcher = { path = "crates/whorl-launcher" }
 whorl-server = { path = "crates/whorl-server" }
 whorl-net = { path = "crates/whorl-net" }
-whorl-mail = { path = "crates/whorl-mail" }
 whorl-extmgr = { path = "crates/whorl-extmgr" }
-whorl-rpa = { path = "crates/whorl-rpa" }
 whorl-consistency = { path = "crates/whorl-consistency" }
 whorl-detectprobe = { path = "crates/whorl-detectprobe" }
 
@@ -70,8 +66,8 @@ tokio-util = { version = "0.7", features = ["io"] }
 tokio-tungstenite = "0.30"
 reqwest = { version = "0.12", default-features = false, features = ["json", "socks", "rustls-tls-webpki-roots", "blocking"] }
 regex = "1"
-# TLS：mail.Config.Insecure 用 rustls::client::danger::ServerCertVerifier（0.23 新版已不需要 dangerous_configuration feature）；
-# 根证书用 webpki-roots（Mozilla 包）而非系统库 —— 与 Go 的已知差异，记入 ARCHITECTURE。
+# TLS：whorl-net / whorl-proxybridge / whorl-kernel 的 HTTPS 出口用 rustls + webpki-roots（Mozilla 包）
+# 而非系统库 —— 与 Go 的已知差异，记入 ARCHITECTURE。
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 webpki-roots = "1"

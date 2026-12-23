@@ -1,6 +1,6 @@
 # Whorl Rust 后端架构与工程契约（`app/core-rs`）
 
-> `app/core-rs` 是 Whorl 的唯一后端实现（Cargo workspace，**19 个 crate**，MSRV `1.88`，edition `2024`，协议 `AGPL-3.0-only`）。
+> `app/core-rs` 是 Whorl 的唯一后端实现（Cargo workspace，**17 个 crate**，MSRV `1.88`，edition `2024`，协议 `AGPL-3.0-only`）。
 > 早期 Go 参照实现已从仓库移除；本文档记录当前 Rust 工作区的模块划分、依赖方向、代码规范、持久化/接口契约与关键设计决策。
 
 ---
@@ -11,7 +11,7 @@
 |---|---|
 | **单二进制产物** | `whorl-cli` 编译产出唯一二进制 `whorl`（Windows 为 `whorl.exe`），集成本机 HTTP API、静态 UI 托管、CLI 管理、指纹验证与内建测试辅助子命令。发布产物不跟踪进 Git，走 GitHub Releases 或本地构建。 |
 | **加密存储格式** | `<home>/main-store.json` + `<home>/main-store.key`：AES-256-GCM 信封 `{iv, authTag, data}`（base64，12 B nonce，16 B tag）；Windows 使用 DPAPI 保护主密钥、Unix 使用 `0600` 权限；加载顺序 `main-store.json` → `.previous` → 空库；跨进程读写由 `<home>/main-store.json.lock` 排它锁串行化。 |
-| **HTTP API 契约** | 默认监听 `127.0.0.1:52800`，**94 条路由**（`/health` 免鉴权，其余强制 `Authorization: Bearer <api-key>`），`GET /openapi.json` 覆盖 **67 条路径**（真源位于 `whorl-server/src/router.rs`）。 |
+| **HTTP API 契约** | 默认监听 `127.0.0.1:52800`，**62 条路由**（`/health` 免鉴权，其余强制 `Authorization: Bearer <api-key>`），`GET /openapi.json` 覆盖 **47 条路径**（真源位于 `whorl-server/src/router.rs`）。 |
 | **CLI 与磁盘布局** | 提供 `serve` / `apikey` / `list` / `create` / `open` / `close` / `verify` / `check` / `explain` / `fingerprint` / `inject` / `kernel` / `detectprobe` / `fpcanvas` / `mailmock` 等子命令；运行时数据位于 `<home>/{runtime.json,sessions/,profiles/<id>/,extensions/}`。 |
 | **确定性指纹派生** | `whorl-fpgen` 采用 `splitmix64`（`wrapping_mul`）从整型 seed 确定性派生全套基础指纹；同一 seed 在任意平台产出完全一致的基准配置，与会话级抖动严格解耦。 |
 | **零 CDP 安全默认** | 生产启动默认 `port=0`、无 `--remote-debugging-port` / `--enable-automation` / `--no-sandbox`；通过 `whorl-extctl` + MV3 `sw.js` provenance 握手做 fail-closed 启动校验；CDP 能力仅在显式 `--debug-cdp` 时启用。 |
@@ -34,11 +34,9 @@
 | `whorl-proxybridge` | 本地代理认证与转发桥接辅助模块 |
 | `whorl-launcher` | 内核进程生命周期（`open` / `close` / `reattach` / `adopt_or_open`）、`runtime.json` 跨进程锁、偏好设置清理、`verify` 48 行读回比对与内核路径解析 |
 | `whorl-net` | 网络三模式（`direct` / `system` / `relay`）、本地回环 SOCKS5 两跳转发器与代理连通性检测 |
-| `whorl-mail` | 零依赖异步 IMAP 客户端（支持 TLS / 验证码提取）与本机测试用 Mock IMAP 服务器 |
 | `whorl-extmgr` | zip / crx 扩展解包（路径穿越与 zip-bomb 防护）及 Chrome Web Store 下载 |
-| `whorl-rpa` | 基于 CDP 的多步骤脚本执行引擎（`navigate` / `eval` / `click` / `type` / `assert` / `screenshot`）与登录表单检测填表 |
 | `whorl-detectprobe` | 独立于注入层的 8 项启发式指纹自评探针 + 第三方检测站套件（`sites`） |
-| `whorl-server` | 基于 Axum 的本机 HTTP API（94 路由）、OpenAPI 生成、鉴权/工作空间中间件与静态前端托管 |
+| `whorl-server` | 基于 Axum 的本机 HTTP API（62 路由）、OpenAPI 生成、Bearer 鉴权中间件与静态前端托管 |
 | `whorl-cli` | 顶层二进制 `whorl`，汇总全部 CLI 子命令与服务启动入口 |
 | `whorl-golden` | 测试用金标准（golden fixture）JSON/文本比对辅助库（各 crate 的 `testdata/`） |
 
@@ -53,13 +51,13 @@ whorl-cli ──► whorl-server ──► whorl-launcher ──► whorl-cdp   
     │              │                 │        ──► whorl-proxybridge
     │              │                 │        ──► whorl-inject     ──► whorl-kernel ──► whorl-fpgen ──► whorl-model
     │              ├──► whorl-store ─┴──► whorl-model                                   (chrono-tz)
-    │              ├──► whorl-net / whorl-mail / whorl-extmgr / whorl-rpa (──► whorl-cdp)
+    │              ├──► whorl-net / whorl-extmgr
     │              └──► whorl-consistency ──► whorl-fpgen
     └──► 以上全部 + whorl-detectprobe
 ```
 
-- 同步核心 crate：`whorl-model`、`whorl-fpgen`、`whorl-kernel`、`whorl-inject`、`whorl-store`、`whorl-consistency`、`whorl-extmgr`、`whorl-mail`、`whorl-golden`。
-- 异步运行时 crate：`whorl-cdp`、`whorl-proc`、`whorl-extctl`、`whorl-proxybridge`、`whorl-launcher`、`whorl-net`、`whorl-rpa`、`whorl-server`、`whorl-detectprobe`、`whorl-cli`。
+- 同步核心 crate：`whorl-model`、`whorl-fpgen`、`whorl-kernel`、`whorl-inject`、`whorl-store`、`whorl-consistency`、`whorl-extmgr`、`whorl-golden`。
+- 异步运行时 crate：`whorl-cdp`、`whorl-proc`、`whorl-extctl`、`whorl-proxybridge`、`whorl-launcher`、`whorl-net`、`whorl-server`、`whorl-detectprobe`、`whorl-cli`。
 - 第三方依赖统一在根 `app/core-rs/Cargo.toml` 的 `[workspace.dependencies]` 声明版本，各成员 crate 仅使用 `{ workspace = true }`。
 
 ---

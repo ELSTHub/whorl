@@ -1,7 +1,7 @@
 # start.ps1 —— Whorl Windows 启动脚本（对应 start.sh）
 #
-#   .\start.ps1                 # 桌面壳（Electron，原生窗口）
-#   .\start.ps1 -Mode web       # Rust 服务 + 静态前端，打印可点的 URL
+#   .\start.ps1                 # Web 控制台（whorl serve --ui app\ui）
+#   .\start.ps1 -Mode desktop   # Tauri v2 桌面壳（app\desktop-tauri 存在时）
 #   .\start.ps1 -Mode serve     # 只起 Rust 服务（前台，Ctrl-C 退出）
 #   .\start.ps1 -Port 52800     # 指定 API 端口（占用则顺延）
 #   .\start.ps1 -DataDir C:\data  # 指定数据目录
@@ -11,7 +11,7 @@
 
 param(
     [ValidateSet("desktop", "web", "serve")]
-    [string]$Mode = "desktop",
+    [string]$Mode = "web",
     [int]$Port = 52800,
     [string]$DataDir = "",
     [switch]$Help
@@ -29,7 +29,7 @@ $Core = Join-Path $Root "app\core-rs"
 $CoreBin = Join-Path $Core "target\release\whorl.exe"
 if (-not (Test-Path $CoreBin)) { $CoreBin = Join-Path $Core "target\debug\whorl.exe" }
 $UiDir = Join-Path $Root "app\ui"
-$DesktopDir = Join-Path $Root "app\desktop"
+$DesktopDir = Join-Path $Root "app\desktop-tauri"
 $LogDir = Join-Path $Root "logs"
 $DataDir = if ($DataDir) { $DataDir } elseif ($env:WHORL_HOME) { $env:WHORL_HOME } else { Join-Path $Root "data" }
 
@@ -63,6 +63,11 @@ $key = (& $CoreBin apikey --home $DataDir 2>$null | Select-Object -Last 1)
 if (-not $key) { Fail "读不到 api-key（$CoreBin apikey --home $DataDir）" }
 $env:WHORL_CORE_PORT = "$apiPort"
 
+if ($Mode -eq "desktop" -and -not (Test-Path $DesktopDir)) {
+    Say "app\desktop-tauri 不存在，回退到 Web 控制台模式"
+    $Mode = "web"
+}
+
 switch ($Mode) {
     "serve" {
         Say "前台运行 Rust 服务，Ctrl-C 退出"
@@ -95,17 +100,16 @@ switch ($Mode) {
     }
 
     "desktop" {
-        $electron = Join-Path $DesktopDir "node_modules\electron\dist\electron.exe"
-        if (-not (Test-Path $electron)) { $electron = Join-Path $DesktopDir "node_modules\.bin\electron.cmd" }
-        if (-not (Test-Path $electron)) { Fail "找不到 Electron（$DesktopDir\node_modules\electron）—— 先 cd $DesktopDir; npm install" }
-        $env:WHORL_CORE_PORT = "$apiPort"
-        $env:WHORL_USER_DATA = Join-Path $LogDir "electron-profile"
-        $env:WHORL_NO_SANDBOX = "1"
-        # 环境窗口默认无头（与 start.sh 一致，避免 CSS @media 泄漏真实分辨率）；
-        # 需要原生有头窗口时显式设置环境变量 WHORL_WINDOWS_HEADFUL=1（或在启动 Electron 时传 --headful-windows）。
-        Say "启动桌面壳（API 端口 $apiPort）"
-        Push-Location $DesktopDir
-        try { & $electron . --no-sandbox --disable-gpu } finally { Pop-Location }
+        $shell = Get-ChildItem -Path (Join-Path $DesktopDir "src-tauri\target\release") -Filter "Whorl.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $shell) {
+            $shell = Get-ChildItem -Path (Join-Path $DesktopDir "src-tauri\target\release") -Filter "whorl-desktop-tauri.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+        }
+        if (-not $shell) {
+            Fail "找不到 Tauri 桌面壳（先 cd app\desktop-tauri; cargo build --release --manifest-path src-tauri\Cargo.toml）"
+        }
+        $env:WHORL_BIN = $CoreBin
+        Say "启动 Tauri v2 桌面壳（API 端口 $apiPort）"
+        & $shell.FullName
         exit $LASTEXITCODE
     }
 }

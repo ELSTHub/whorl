@@ -962,9 +962,25 @@ fn manifest_matches_go() {
         assert_eq!(got_lookup.as_ref(), Some(&m["lookup"]["entry"]));
         assert_eq!(m["lookup"]["ok"].as_bool(), Some(got_lookup.is_some()));
     } else {
-        assert_eq!(platform(), "linux");
-        assert_eq!(exec_name(), "chrome");
-        assert_eq!(conv(entries()), m["linux"]);
+        let want_plat = if cfg!(target_os = "macos") {
+            "macos"
+        } else {
+            "linux"
+        };
+        assert_eq!(platform(), want_plat);
+        assert_eq!(
+            exec_name(),
+            if cfg!(target_os = "macos") {
+                "Chromium"
+            } else {
+                "chrome"
+            }
+        );
+        if !cfg!(target_os = "macos") {
+            assert_eq!(conv(entries()), m["linux"]);
+        } else {
+            assert!(!entries().is_empty());
+        }
         assert!(lookup("159.0.8154.34").is_some());
     }
     let got_for = lookup_for("windows", "159.0.8154.34").map(|e| serde_json::to_value(e).unwrap());

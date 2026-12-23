@@ -60,12 +60,11 @@ pub fn testdata_dir() -> std::path::PathBuf {
     whorl_golden::testdata_dir(env!("CARGO_MANIFEST_DIR"))
 }
 
-fn with_role(allow_role_header: bool) -> TestServer {
+fn server() -> TestServer {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = Store::open(dir.path()).expect("store open");
     let key = store.ensure_api_key().expect("api key");
     let mut cfg = Config::new(store, key.clone());
-    cfg.allow_role_header = allow_role_header;
     cfg.kernel_path = "/x/chrome".to_string();
     let app = Arc::new(App::new(cfg));
     let router = build_router(app.clone());
@@ -77,14 +76,9 @@ fn with_role(allow_role_header: bool) -> TestServer {
     }
 }
 
-/// 同 Go `newTestServer`：显式打开 `X-Role` 演示矩阵。
+/// 临时 home + `/x/chrome` 假内核的测试服务。
 pub fn new_test_server() -> TestServer {
-    with_role(true)
-}
-
-/// 同 Go `newTestServerNoRoleHeader`：默认形态（`X-Role` 关闭）。
-pub fn new_test_server_no_role_header() -> TestServer {
-    with_role(false)
+    server()
 }
 
 /// 真实内核夹具：`kernel_path` 走 `resolve_kernel()`（vendor/*/chrome），
@@ -100,7 +94,6 @@ pub fn new_live_server() -> TestServer {
         .patch_settings(|st| st.headless = true)
         .expect("set headless");
     let mut cfg = Config::new(store, key.clone());
-    cfg.allow_role_header = true;
     cfg.kernel_path = whorl_launcher::kernelpath::resolve_kernel()
         .to_string_lossy()
         .into_owned();

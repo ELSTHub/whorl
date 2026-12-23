@@ -210,16 +210,7 @@ function normSettings(d) {
   return out;
 }
 
-/* ── sync / network ── */
-function normSync(d) {
-  const out = Object.assign({ masterId: '', slaveIds: [], running: false, columns: 3, gap: 8 }, d || {});
-  if (!Array.isArray(out.slaveIds)) out.slaveIds = [];
-  if (typeof out.columns !== 'number') out.columns = 3;
-  if (typeof out.gap !== 'number') out.gap = 8;
-  if (typeof out.running !== 'boolean') out.running = false;
-  return out;
-}
-
+/* ── network ── */
 function normNetwork(d) {
   const out = Object.assign({ mode: 'system' }, d || {});
   if (!['direct', 'system', 'relay'].includes(out.mode)) out.mode = 'system';
@@ -304,36 +295,6 @@ function normVerify(d, windowModel) {
   return out;
 }
 
-/* ── 导出 / 导入 ── */
-function normExport(d) {
-  if (!d || typeof d !== 'object') return d;
-  const out = Object.assign({}, d);
-  const data = d.data || {};
-  if (typeof out.windows !== 'number') out.windows = Array.isArray(data.windows) ? data.windows.length : 0;
-  if (typeof out.proxies !== 'number') out.proxies = Array.isArray(data.proxies) ? data.proxies.length : 0;
-  if (!out.archive) {
-    const dt = new Date();
-    const pad = (n) => String(n).padStart(2, '0');
-    out.archive = `whorl-${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}.tar.br`;
-  }
-  out.ok = true;
-  return out;
-}
-
-function normImport(d) {
-  if (!d || typeof d !== 'object') return d;
-  const out = Object.assign({}, d);
-  // core 的 imported 是 {windows:N, proxies:N, groups:N} 对象；UI 当数字用
-  if (out.imported && typeof out.imported === 'object') {
-    out.counts = Object.assign({}, out.imported);
-    out.imported = Number(out.imported.windows || 0);
-  }
-  if (typeof out.imported !== 'number') out.imported = 0;
-  if (typeof out.conflicts !== 'number') out.conflicts = 0;
-  out.ok = true;
-  return out;
-}
-
 /* ── 索引：把 listProxies / listGroups 的结果缓存成 map，给 window 展开兜底 ── */
 export const index = {
   proxies: new Map(),
@@ -384,21 +345,10 @@ export function normalize(which, data) {
     }
     case 'settings':
       return normSettings(data.settings || data);
-    case 'sync':
-      return normSync(data.sync || data);
     case 'network':
       return normNetwork(data.network || data);
     case 'verify':
       return normVerify(data);
-    case 'apiKey': {
-      const k = Object.assign({ value: '', createdAt: '', lastUsedAt: null }, data || {});
-      if (!k.value && data && data.key) k.value = data.key;
-      return k;
-    }
-    case 'export':
-      return normExport(data);
-    case 'import':
-      return normImport(data);
     case 'health':
       return data;
     default:

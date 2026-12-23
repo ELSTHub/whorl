@@ -44,7 +44,7 @@ python3 -m http.server 8099
 
 ---
 
-## 视图与路由（15 个路由）
+## 视图与路由（8 个视图）
 
 | 路由 | 视图说明 |
 |---|---|
@@ -53,17 +53,12 @@ python3 -m http.server 8099
 | `#/windows/:id` | 编辑环境（支持按 id / 序号 / 名称定位） |
 | `#/proxies` | 代理中心：统计卡、列表、添加、批量导入解析、连通性单条/批量检测 |
 | `#/network` | 网络设置：`direct` / `system` / `relay` 三模式切换与自定义中转节点配置 |
-| `#/sync` | 多窗口同步：1 主 N 从同步控制（接入桌面壳 IPC）与窗口排列 |
 | `#/extensions` | 扩展管理：本地 zip/crx 上传、Chrome Web Store 安装、环境绑定/解绑 |
-| `#/accounts` | 账号池：加密账号增删改、批量导入、绑定环境与 CDP 自动填表 |
-| `#/rpa` | RPA 脚本：多步骤脚本管理、执行、增量日志与运行取消 |
-| `#/workspaces` | 工作空间：多空间隔离、成员角色与窗口/代理配额管理 |
-| `#/mail` | 邮件收信：IMAP 配置、连通性测试、收件箱查看与验证码提取 |
 | `#/kernel` | 内核管理：本机内核版本表、下载/安装、切换与降级阻断 |
-| `#/agent` | Agent 接口：8 个动作 JSON Schema / OpenAI `tools` 视图与在线调试执行 |
-| `#/api` | 本机 OpenAPI：API Key 查看/复制/重置、鉴权示例与实时 `/openapi.json` 端点表 |
 | `#/updates` | 版本更新：本机客户端、内核与注入扩展版本扫描 |
 | `#/settings` | 系统设置：服务地址、API Key、数据模式、默认参数与快捷键 |
+
+已移除的 15 视图版本归档在 `origin/archive/full-v1`。
 
 `demo-states.html` 为七态（hover / focus-visible / active / disabled / loading / empty / error）集中展示页。
 

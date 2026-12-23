@@ -1,4 +1,4 @@
-//! 路由覆盖：99 条路由逐条探测（已实现的不回 501；占位的返回 501 `not_implemented` 信封）。
+//! 路由覆盖：62 条路由逐条探测（已实现的不回 501；占位的返回 501 `not_implemented` 信封）。
 
 mod common;
 
@@ -9,18 +9,7 @@ use serde_json::json;
 /// 把 `METHOD /path` 形状填成具体路径（`{id}` → `win_probe_0001` 之类）。
 fn concrete(method: &str, pattern: &str, key: &str) -> (Method, String) {
     let mut p = pattern.to_string();
-    if !p.contains("/members/{mid}") {
-        p = p.replace(
-            "{id}",
-            if p.starts_with("/workspaces") {
-                "ws_probe"
-            } else {
-                "win_probe_0001"
-            },
-        );
-    } else {
-        p = p.replace("{id}", "ws_probe").replace("{mid}", "mem_probe");
-    }
+    p = p.replace("{id}", "win_probe_0001");
     p = p.replace("{jobId}", "kjob_1");
     let m = Method::from_bytes(method.as_bytes()).expect("method");
     let _ = key;
@@ -32,13 +21,11 @@ async fn every_route_is_wired_implemented_or_501_placeholder() {
     let s = new_test_server();
     let implemented: Vec<&str> = whorl_server::IMPLEMENTED_ROUTES.to_vec();
     let table = whorl_server::route_table();
-    assert_eq!(table.len(), 99);
-    // 已实现条数必须正好是 99（ROUTES 与 IMPLEMENTED_ROUTES 都已是 99 条）：
-    // 下界断言会让「少实现若干条」静默通过。
+    assert_eq!(table.len(), 62);
     assert_eq!(
         implemented.len(),
-        99,
-        "IMPLEMENTED_ROUTES 应覆盖全部 99 条路由"
+        62,
+        "IMPLEMENTED_ROUTES 应覆盖全部 62 条路由"
     );
     let mut placeholders = 0usize;
     for entry in &table {
@@ -59,10 +46,8 @@ async fn every_route_is_wired_implemented_or_501_placeholder() {
             assert_ne!(code, 501, "{entry}: 已实现路由不应回 501（{}）", r.raw);
             assert_ne!(r.err_code(), "not_implemented", "{entry}");
             if code == 404 {
-                // 业务信封（含 Go 的怪癖：POST /workspaces/{id}/members 404 + code=invalid）。
                 assert!(
-                    ["not_found", "no_profile", "workspace_not_found", "invalid"]
-                        .contains(&r.err_code().as_str()),
+                    ["not_found", "no_profile", "invalid"].contains(&r.err_code().as_str()),
                     "{entry}: 404 应是业务信封而不是路由未接通: {}",
                     r.raw
                 );
@@ -72,8 +57,7 @@ async fn every_route_is_wired_implemented_or_501_placeholder() {
                     r.raw
                 );
             } else {
-                // 业务层 5xx 是已接通路由的合法响应：例如 /mail/inbox 未配置 IMAP → 503 mail_unavailable；
-                // 探测只证明路由被分发（501 已在上方排除）。
+                // 业务层 5xx 也是合法响应；探测只证明路由被分发（501 已在上方排除）。
                 assert!(code != 501, "{entry}: 探测得到 {code} {}", r.raw);
             }
         } else {
@@ -93,8 +77,8 @@ async fn every_route_is_wired_implemented_or_501_placeholder() {
     }
     assert_eq!(
         placeholders,
-        99 - implemented.len(),
-        "占位路由数 = 99 - IMPLEMENTED_ROUTES.len()"
+        62 - implemented.len(),
+        "占位路由数 = 62 - IMPLEMENTED_ROUTES.len()"
     );
 }
 
@@ -128,7 +112,7 @@ async fn placeholder_requires_auth_first() {
     let r = send(&s.router, gm.clone(), &gp, None, &[], None).await;
     assert_eq!(r.code(), 401, "{gp}");
     assert_eq!(r.err_code(), "unauthorized");
-    // 不存在的 workspace 打占位路由也是 404 workspace_not_found。
+    // 带鉴权后打占位路由 → 501（X-Workspace / X-Role 头已不参与作用域或角色门控）。
     let r = send(
         &s.router,
         gm.clone(),
@@ -138,9 +122,7 @@ async fn placeholder_requires_auth_first() {
         None,
     )
     .await;
-    assert_eq!(r.code(), 404);
-    assert_eq!(r.err_code(), "workspace_not_found");
-    // viewer 打写占位路由 → 403 forbidden（粗粒度层先拦），读占位路由 → 501。
+    assert_eq!(r.code(), 501);
     let r = send(
         &s.router,
         pm,
@@ -150,8 +132,7 @@ async fn placeholder_requires_auth_first() {
         Some(json!({})),
     )
     .await;
-    assert_eq!(r.code(), 403, "{pp}");
-    assert_eq!(r.err_code(), "forbidden");
+    assert_eq!(r.code(), 501, "{pp}");
     let r = send(
         &s.router,
         gm,

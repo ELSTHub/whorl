@@ -112,17 +112,6 @@ try {
   fail('app/desktop-tauri/src-tauri/Cargo.toml', e.message);
 }
 
-try {
-  const pkg = JSON.parse(readUtf8('app/desktop/package.json'));
-  if (pkg.license === 'AGPL-3.0-only') {
-    pass('app/desktop/package.json license is AGPL-3.0-only');
-  } else {
-    fail('app/desktop/package.json license', `got ${JSON.stringify(pkg.license)}`);
-  }
-} catch (e) {
-  fail('app/desktop/package.json', e.message);
-}
-
 // 2. Forbidden paths, binaries, sensitive filenames, and oversized files
 const targets = listTargetFiles();
 
@@ -238,11 +227,9 @@ const USER_HOME_RE = /(?:C:\\Users\\|\/Users\/|\/home\/)([A-Za-z0-9._-]+)(?:\\|\
 
 const ACTIVE_SCAN_PREFIXES = [
   'app/ui/assets/',
-  'app/desktop/src/',
   'app/desktop-tauri/src-tauri/src/',
   'app/core-rs/crates/',
   'docs/',
-  'native/',
   'scripts/',
 ];
 const ACTIVE_SCAN_FILES = new Set([
@@ -250,9 +237,7 @@ const ACTIVE_SCAN_FILES = new Set([
   'START-HERE.md',
   'CONTRIBUTING.md',
   'docs/ROADMAP.md',
-  'native/README.md',
   'app/ui/README.md',
-  'app/desktop/README.md',
   'app/desktop-tauri/README.md',
 ]);
 
@@ -340,9 +325,7 @@ const jsTargets = targets.filter((f) => {
   if (!/\.(?:js|mjs|cjs)$/i.test(f)) return false;
   return (
     f.startsWith('app/ui/assets/') ||
-    f.startsWith('app/desktop/src/') ||
     f.startsWith('app/desktop-tauri/') ||
-    f.startsWith('native/') ||
     f.startsWith('scripts/')
   );
 });

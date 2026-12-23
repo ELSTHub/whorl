@@ -772,13 +772,15 @@ mod tests {
     fn playwright_fallback_layout() {
         let tmp = tempfile::tempdir().unwrap();
         let exe = kernel_exec_name();
-        let sub = if cfg!(windows) {
-            "chrome-win"
+        let rel = if cfg!(windows) {
+            format!("chrome-win/{exe}")
+        } else if cfg!(target_os = "macos") {
+            "chrome-mac/Chromium.app/Contents/MacOS/Chromium".to_string()
         } else {
-            "chrome-linux64"
+            format!("chrome-linux64/{exe}")
         };
-        let old = tmp.path().join("chromium-1000").join(sub).join(exe);
-        let new = tmp.path().join("chromium-1200").join(sub).join(exe);
+        let old = tmp.path().join("chromium-1000").join(&rel);
+        let new = tmp.path().join("chromium-1200").join(&rel);
         for p in [&old, &new] {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, "x").unwrap();

@@ -11,16 +11,15 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use whorl_model::workspace::permission;
 use whorl_model::{Proxy, Window};
 
-use crate::app::{App, SharedApp, scope_of};
+use crate::app::{App, SharedApp};
 use crate::error::{AppError, codes};
 use crate::runtime::{
     self, AdoptRequest, OpenRequest, PlanRequest, RuntimeError, RuntimeOwnership, SessionView,
 };
 use crate::util::{decode_struct, ok, path_segment, query_get, read_body};
-use crate::workspaces::proxy_of_window;
+use crate::wire::proxy_of_window;
 
 /// open 请求体：只认 `display`（per-window 覆盖）；未知字段拒绝（Go `DisallowUnknownFields`）。
 #[derive(Debug, Default, Deserialize)]
@@ -149,10 +148,6 @@ fn headful_css_warning(leaks: bool, known: bool) -> Option<&'static str> {
 
 /// Go `handleOpen`：启动内核实例并完成注入自检。
 pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response {
-    let sc = scope_of(&req);
-    if let Err(e) = app.gate(&sc, permission::WINDOW_WRITE) {
-        return e.into_response();
-    }
     let id = path_segment(req.uri().path(), 1);
     let Some(win) = app.store.get_window(&id) else {
         return AppError::not_found(format!("窗口不存在: {id}")).into_response();
@@ -161,7 +156,7 @@ pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response
         return AppError::new(StatusCode::CONFLICT, codes::ALREADY_RUNNING, "窗口已在运行")
             .into_response();
     }
-    let px = proxy_of_window(&app, &win);
+    let px = proxy_of_window(&app.store, &win);
 
     let body = match read_body(req).await {
         Ok(b) => b,
@@ -334,10 +329,6 @@ async fn open_failure(app: &SharedApp, id: &str, e: &RuntimeError) -> Response {
 
 /// Go `handleClose`：幂等关闭。进程早就没了也回 200（不回 404 not_running）。
 pub async fn close_window(State(app): State<SharedApp>, req: Request) -> Response {
-    let sc = scope_of(&req);
-    if let Err(e) = app.gate(&sc, permission::WINDOW_WRITE) {
-        return e.into_response();
-    }
     let id = path_segment(req.uri().path(), 1);
     let start = Instant::now();
     if app.store.get_window(&id).is_none() {
@@ -615,10 +606,6 @@ async fn position_via_os(
 /// CDP 失败或零 CDP 生产会话回退 OS 顶层窗口（[`whorl_proc::window`]）。
 /// 零 CDP 且找不到真实可见顶层窗口 → 409 `cdp_unavailable`。
 pub async fn position_window(State(app): State<SharedApp>, req: Request) -> Response {
-    let sc = scope_of(&req);
-    if let Err(e) = app.gate(&sc, permission::WINDOW_WRITE) {
-        return e.into_response();
-    }
     let id = path_segment(req.uri().path(), 1);
     if app.store.get_window(&id).is_none() {
         return AppError::not_found(format!("窗口不存在: {id}")).into_response();
@@ -695,10 +682,6 @@ async fn stop_one(app: &SharedApp, id: &str, closed: &mut Vec<Value>, failed: &m
 /// 返回 `{ ok: true, closed: [id...], failed: [{id, error}], total }`；
 /// `total = closed.len() + failed.len()`。
 pub async fn stop_all_windows(State(app): State<SharedApp>, req: Request) -> Response {
-    let sc = scope_of(&req);
-    if let Err(e) = app.gate(&sc, permission::WINDOW_WRITE) {
-        return e.into_response();
-    }
     let body = match read_body(req).await {
         Ok(b) => b,
         Err(e) => return AppError::bad_request(format!("JSON 解析失败: {e}")).into_response(),
@@ -716,7 +699,7 @@ pub async fn stop_all_windows(State(app): State<SharedApp>, req: Request) -> Res
     let mut closed: Vec<Value> = Vec::new();
     let mut failed: Vec<Value> = Vec::new();
     if requested.is_empty() {
-        for w in whorl_store::filter_windows(app.store.list_windows(), &sc.workspace) {
+        for w in app.store.list_windows() {
             if runtime::live_session(&app, &w.id).await.is_some() {
                 stop_one(&app, &w.id, &mut closed, &mut failed).await;
             }
@@ -727,14 +710,10 @@ pub async fn stop_all_windows(State(app): State<SharedApp>, req: Request) -> Res
             if !seen.insert(id.clone()) {
                 continue;
             }
-            let Some(w) = app.store.get_window(&id) else {
+            if app.store.get_window(&id).is_none() {
                 failed.push(json!({"id": id, "error": format!("窗口不存在: {id}")}));
                 continue;
             };
-            if !whorl_model::in_workspace(&w.workspace_id, &sc.workspace) {
-                failed.push(json!({"id": id, "error": format!("窗口不存在: {id}")}));
-                continue;
-            }
             if runtime::live_session(&app, &id).await.is_none() {
                 continue;
             }
@@ -760,7 +739,7 @@ pub async fn args_window(State(app): State<SharedApp>, req: Request) -> Response
     let Some(win) = app.store.get_window(&id) else {
         return AppError::not_found(format!("窗口不存在: {id}")).into_response();
     };
-    let px = proxy_of_window(&app, &win);
+    let px = proxy_of_window(&app.store, &win);
     let query = req.uri().query().unwrap_or("").to_string();
     // Go `strconv.Atoi(q.Get("port"))`：缺省 / 非数字 → 0（不输出 --remote-debugging-port）。
     let port: i64 = query_get(&query, "port").trim().parse().unwrap_or(0);
@@ -916,7 +895,7 @@ async fn verify_inner(
     win: &Window,
     ephemeral_slot: &std::sync::Mutex<Option<RuntimeOwnership>>,
 ) -> Response {
-    let px = proxy_of_window(app, win);
+    let px = proxy_of_window(&app.store, win);
     let live = runtime::live_session(app, id).await;
     // 运行中的生产零 CDP 会话没有调试端口：直接 409，不读回、不拨端口、不关别人的会话。
     if let Some(s) = &live
@@ -1053,7 +1032,7 @@ async fn verify_inner(
     // Compare 内部走 fpgen.ExpectedOf(win, fp, …)：fp 只提供派生回落值。
     let fp = whorl_fpgen::from_window(win);
     // 出口时区取自当前代理记录（不是 open 时的快照）：verify 的意义是"现在这个环境对不对"。
-    let cur_px = proxy_of_window(app, win);
+    let cur_px = proxy_of_window(&app.store, win);
     let proxy_tz = cur_px.as_ref().map(|p| p.timezone.as_str()).unwrap_or("");
     let rows = whorl_launcher::compare_with_proxy(win, &fp, &actual, proxy_tz);
     let (pass, total) = whorl_launcher::count_hard(&rows);

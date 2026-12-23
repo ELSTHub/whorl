@@ -5,26 +5,20 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 use whorl_model::Group;
-use whorl_model::workspace::permission;
 
-use crate::app::{SharedApp, scope_of};
+use crate::app::SharedApp;
 use crate::error::{AppError, codes};
 use crate::util::{decode_struct, json_response, ok, path_segment, read_body};
 use crate::wire::{group_view, group_views};
 
 /// Go `handleListGroups`。
-pub async fn list_groups(State(app): State<SharedApp>, req: Request) -> Response {
-    let sc = scope_of(&req);
-    let list = group_views(&app.store, &sc.workspace);
-    ok(&json!({"items": list, "total": list.len(), "workspace": sc.workspace}))
+pub async fn list_groups(State(app): State<SharedApp>, _req: Request) -> Response {
+    let list = group_views(&app.store);
+    ok(&json!({"items": list, "total": list.len(), "workspace": whorl_model::WORKSPACE_DEFAULT_ID}))
 }
 
 /// Go `handleCreateGroup`。
 pub async fn create_group(State(app): State<SharedApp>, req: Request) -> Response {
-    let sc = scope_of(&req);
-    if let Err(e) = app.gate(&sc, permission::GROUP_WRITE) {
-        return e.into_response();
-    }
     let body = match read_body(req).await {
         Ok(b) => b,
         Err(e) => return AppError::bad_request(format!("JSON 解析失败: {e}")).into_response(),
@@ -36,7 +30,7 @@ pub async fn create_group(State(app): State<SharedApp>, req: Request) -> Respons
     if g.name.trim().is_empty() {
         return AppError::invalid("name 必填").into_response();
     }
-    g.workspace_id = sc.workspace.clone();
+    g.workspace_id = whorl_model::WORKSPACE_DEFAULT_ID.to_string();
     match app.store.add_group(g) {
         Ok(saved) => json_response(StatusCode::CREATED, &group_view(&saved, 0)),
         Err(e) => AppError::new(
@@ -50,10 +44,6 @@ pub async fn create_group(State(app): State<SharedApp>, req: Request) -> Respons
 
 /// Go `handleUpdateGroup`。
 pub async fn update_group(State(app): State<SharedApp>, req: Request) -> Response {
-    let sc = scope_of(&req);
-    if let Err(e) = app.gate(&sc, permission::GROUP_WRITE) {
-        return e.into_response();
-    }
     let id = path_segment(req.uri().path(), 1);
     let Some(cur) = app.store.get_group(&id) else {
         return AppError::not_found(format!("分组不存在: {id}")).into_response();
@@ -85,10 +75,6 @@ pub async fn update_group(State(app): State<SharedApp>, req: Request) -> Respons
 
 /// Go `handleDeleteGroup`。
 pub async fn delete_group(State(app): State<SharedApp>, req: Request) -> Response {
-    let sc = scope_of(&req);
-    if let Err(e) = app.gate(&sc, permission::GROUP_WRITE) {
-        return e.into_response();
-    }
     let id = path_segment(req.uri().path(), 1);
     match app.store.delete_group(&id) {
         Err(e) => AppError::new(

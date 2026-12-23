@@ -275,7 +275,6 @@ async fn test_api_key_requires_auth() {
     for p in [
         "/apiKey",
         "/apiKey/reset",
-        "/sync",
         "/network",
         "/windows",
         "/settings",
@@ -298,9 +297,9 @@ async fn test_api_key_requires_auth() {
 }
 
 #[tokio::test]
-async fn roles_ignored_when_header_disabled() {
-    // TestRoleHeaderDisabledByDefault 的前置：默认形态下无 key 仍是 401（X-Role 不绕过鉴权）。
-    let s = common::new_test_server_no_role_header();
+async fn role_header_is_ignored() {
+    // 本机单用户版：X-Role / X-Workspace 头不再参与鉴权或作用域隔离。
+    let s = new_test_server();
     let r = send(
         &s.router,
         Method::GET,
@@ -311,6 +310,16 @@ async fn roles_ignored_when_header_disabled() {
     )
     .await;
     assert_eq!(r.code(), 401);
+    let r = send(
+        &s.router,
+        Method::POST,
+        "/windows",
+        Some(&s.key),
+        &[("X-Role", "viewer"), ("X-Workspace", "ws_other")],
+        Some(json!({"name": "hdr"})),
+    )
+    .await;
+    assert_eq!(r.code(), 201, "{}", r.raw);
 }
 
 #[tokio::test]

@@ -120,7 +120,7 @@ export async function renderSettings(root) {
           <div class="field">
             <label class="field__label" for="s-apikey">API Key</label>
             <input class="input input--mono" id="s-apikey" value="${esc(state.apiKey)}" autocomplete="off">
-            <div class="field__desc">与「本机 OpenAPI」页共用同一份密钥。</div>
+            <div class="field__desc">本机 API 请求使用的 Bearer 密钥；与桌面壳握手注入的值一致。</div>
           </div>
           <div class="field">
             <label class="field__label" for="s-ipcheck">IP 检测服务</label>

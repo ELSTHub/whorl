@@ -1,4 +1,4 @@
-//! 其余杂项路由：network/sync/apiKey、整体与 profile 导入导出、更新检查、内核版本、
+//! 其余杂项路由：network/apiKey、整体与 profile 导入导出、更新检查、内核版本、
 //! 代理批量导入/检测、窗口排列、出口风险、指纹重生成。
 
 use std::collections::{BTreeMap, HashSet};
@@ -21,11 +21,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tar::{Builder, EntryType, Header};
 use tokio::io::AsyncWriteExt;
-use whorl_model::workspace::permission;
 use whorl_model::{NetworkState, Proxy, Window};
 use whorl_net::proxy::{CheckResult, apply_result, check, parse_batch};
 
-use crate::app::{App, SharedApp, scope_of};
+use crate::app::{App, SharedApp};
 use crate::error::{AppError, codes};
 use crate::util::{
     decode_struct, json_response, ok, parse_first_value, path_segment, query_get,
@@ -70,7 +69,7 @@ async fn read_struct<T: Default + serde::de::DeserializeOwned>(
     decode_struct(&body, keys).map_err(parse_err)
 }
 
-// ---- network / sync / apiKey ----
+// ---- network / apiKey ----
 
 fn proxy_of_window(app: &App, w: &Window) -> Option<Proxy> {
     if w.proxy_id.is_empty() {
@@ -161,10 +160,6 @@ pub async fn get_network(State(app): State<SharedApp>, req: Request) -> Response
 /// `PUT /network`：校验 mode，保留调用方填写的 relay 字段并落盘。
 /// Rust 独立分发版没有内置节点目录；不能仅给一个预设 ID 就由服务端补出地址。
 pub async fn put_network(State(app): State<SharedApp>, req: Request) -> Response {
-    let sc = scope_of(&req);
-    if let Err(e) = app.gate(&sc, permission::SETTINGS_WRITE) {
-        return e.into_response();
-    }
     let mut input: NetworkState = match read_struct(req, NetworkState::JSON_KEYS).await {
         Ok(v) => v,
         Err(e) => return e.into_response(),
@@ -199,83 +194,6 @@ pub async fn put_network(State(app): State<SharedApp>, req: Request) -> Response
     network_response(&app, st, None).await
 }
 
-/// `GET /sync`。
-pub async fn get_sync(State(app): State<SharedApp>, _req: Request) -> Response {
-    ok(&val(&app.store.sync_state()))
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct SyncPatch {
-    #[serde(rename = "masterId")]
-    master_id: Option<String>,
-    #[serde(rename = "slaveIds")]
-    slave_ids: Option<Vec<String>>,
-    running: Option<bool>,
-    columns: Option<i64>,
-    gap: Option<i64>,
-}
-
-const SYNC_KEYS: &[&str] = &["masterId", "slaveIds", "running", "columns", "gap"];
-
-/// `PUT /sync`：部分字段更新；列数/间距范围校验，窗口引用校验，主窗口从从集合剔除。
-pub async fn put_sync(State(app): State<SharedApp>, req: Request) -> Response {
-    let sc = scope_of(&req);
-    if let Err(e) = app.gate(&sc, permission::SETTINGS_WRITE) {
-        return e.into_response();
-    }
-    let input: SyncPatch = match read_struct(req, SYNC_KEYS).await {
-        Ok(v) => v,
-        Err(e) => return e.into_response(),
-    };
-    if let Some(c) = input.columns
-        && !(1..=8).contains(&c)
-    {
-        return AppError::invalid("columns 必须在 1..8").into_response();
-    }
-    if let Some(g) = input.gap
-        && !(0..=64).contains(&g)
-    {
-        return AppError::invalid("gap 必须在 0..64").into_response();
-    }
-    if let Some(mid) = input.master_id.as_deref()
-        && !mid.is_empty()
-        && app.store.get_window(mid).is_none()
-    {
-        return AppError::invalid(format!("masterId 指向不存在的窗口: {mid}")).into_response();
-    }
-    if let Some(ids) = &input.slave_ids {
-        for id in ids {
-            if app.store.get_window(id).is_none() {
-                return AppError::invalid(format!("slaveIds 含不存在的窗口: {id}")).into_response();
-            }
-        }
-    }
-    let mut cur = app.store.sync_state();
-    if let Some(v) = input.master_id {
-        cur.master_id = v;
-    }
-    if let Some(v) = input.slave_ids {
-        cur.slave_ids = v;
-    }
-    if let Some(v) = input.running {
-        cur.running = v;
-    }
-    if let Some(v) = input.columns {
-        cur.columns = v;
-    }
-    if let Some(v) = input.gap {
-        cur.gap = v;
-    }
-    if !cur.slave_ids.is_empty() && !cur.master_id.is_empty() {
-        cur.slave_ids.retain(|id| id != &cur.master_id);
-    }
-    if let Err(e) = app.store.put_sync(cur) {
-        return store_err(e).into_response();
-    }
-    ok(&val(&app.store.sync_state()))
-}
-
 fn api_key_payload(key: &str, created: i64, used: i64) -> Value {
     json!({
         "value": key,
@@ -299,11 +217,7 @@ pub async fn get_api_key(State(app): State<SharedApp>, _req: Request) -> Respons
 }
 
 /// `POST /apiKey/reset`：生成新 key、立即替换运行期 key 并返回 Go 形状。
-pub async fn reset_api_key(State(app): State<SharedApp>, req: Request) -> Response {
-    let sc = scope_of(&req);
-    if let Err(e) = app.gate(&sc, permission::SETTINGS_WRITE) {
-        return e.into_response();
-    }
+pub async fn reset_api_key(State(app): State<SharedApp>, _req: Request) -> Response {
     let key = match app.store.reset_api_key() {
         Ok(k) => k,
         Err(e) => return store_err(e).into_response(),
@@ -2041,9 +1955,9 @@ pub async fn arrange_windows(State(app): State<SharedApp>, req: Request) -> Resp
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
-    let sync = app.store.sync_state();
-    let mut columns = sync.columns;
-    let mut gap = sync.gap;
+    let defaults = whorl_model::defaults::default_sync_state();
+    let mut columns = defaults.columns;
+    let mut gap = defaults.gap;
     if let Some(c) = input.columns {
         columns = c;
     }
@@ -2490,10 +2404,6 @@ pub async fn risk_check(State(app): State<SharedApp>, req: Request) -> Response 
 
 /// `POST /windows/{id}/regenerate`：运行中拒绝；否则换 seed，派生出整套新指纹并覆盖。
 pub async fn regenerate_window(State(app): State<SharedApp>, req: Request) -> Response {
-    let sc = scope_of(&req);
-    if let Err(e) = app.gate(&sc, permission::WINDOW_WRITE) {
-        return e.into_response();
-    }
     let id = path_segment(req.uri().path(), 1);
     let Some(win) = app.store.get_window(&id) else {
         return AppError::not_found(format!("窗口不存在: {id}")).into_response();

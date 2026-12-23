@@ -38,7 +38,6 @@ pub fn usage() -> String {
                        = 硬指标失败数（历史契约）；summary.fail = 含软项的失败数
   explain              打印全部 flag 的中文说明表
   kernel list|install  内核清单 / 下载安装（install 装到 <home>/kernel/<版本>/）
-  mailmock             起本地 mock IMAP（手验邮件链路；--port --user --pass --count）
   fpcanvas -port       打印某个已运行环境页面的「文字 canvas」指纹哈希
   version              版本
 
@@ -259,27 +258,8 @@ pub enum Command {
         allow_hyphen_values = true
     )]
     Detectprobe(DetectprobeArgs),
-    #[command(name = "mailmock")]
-    Mailmock(MailmockArgs),
     #[command(name = "fpcanvas")]
     Fpcanvas(FpcanvasArgs),
-}
-
-/// `mailmock`（Go `cmd/mailmock/main.go`）：起一个本地 mock IMAP 服务器。
-#[derive(Args, Debug)]
-pub struct MailmockArgs {
-    /// 监听端口
-    #[arg(long, default_value_t = 1143, allow_hyphen_values = true)]
-    pub port: i64,
-    /// 用户名
-    #[arg(long, default_value = "inbox@test.local")]
-    pub user: String,
-    /// 密码
-    #[arg(long, default_value = "pw-123")]
-    pub pass: String,
-    /// 预置几封邮件
-    #[arg(long, default_value_t = 3, allow_hyphen_values = true)]
-    pub count: i64,
 }
 
 /// `fpcanvas`（Go `cmd/fpcanvas/main.go`）：文字 canvas 指纹哈希。
@@ -778,7 +758,6 @@ pub fn parse_cli(args: &[String]) -> Parsed {
         "kernel",
         "version",
         "detectprobe",
-        "mailmock",
         "fpcanvas",
     ];
     if !known_top.contains(&top) {

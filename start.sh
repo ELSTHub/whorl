@@ -1,15 +1,13 @@
 #!/usr/bin/env bash
-# start.sh —— Whorl 一键启动（Rust 内核 API + 静态前端 + Electron 桌面壳）
+# start.sh —— Whorl 一键启动（Rust 内核 API + 静态前端 + Tauri v2 桌面壳）
 #
-#   ./start.sh                    # 桌面壳（无 DISPLAY 自动 xvfb-run）
+#   ./start.sh                    # Web 控制台（Rust 服务 + 静态前端）
 #   ./start.sh --web              # Rust 服务 + 静态站点，打印可点的 URL
+#   ./start.sh --desktop          # Tauri v2 桌面壳（app/desktop-tauri 存在时）
 #   ./start.sh --serve            # 只起 Rust 服务（前台，Ctrl-C 退出）
-#   ./start.sh --headful          # 壳窗口强制有头（用现有 DISPLAY）
-#   ./start.sh --headful-windows  # 环境窗口也有头（每窗口一块几何正确的 Xvfb）
-#   ./start.sh --headless-windows # 环境窗口无头（默认）
 #   ./start.sh --port 52800       # 指定 API 端口（占用则顺延）
 #
-# 退出（Ctrl-C / kill）时清理全部子进程：Rust 服务、静态站、Electron、遗留内核 chrome。
+# 退出（Ctrl-C / kill）时清理全部子进程：Rust 服务、静态站、桌面壳、遗留内核 chrome。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -18,28 +16,20 @@ CORE="$APP/core-rs"
 CORE_BIN="$CORE/target/release/whorl"
 if [[ ! -x "$CORE_BIN" && -x "$CORE/target/debug/whorl" ]]; then CORE_BIN="$CORE/target/debug/whorl"; fi
 UI_DIR="$APP/ui"
-DESKTOP_DIR="$APP/desktop"
+DESKTOP_DIR="$APP/desktop-tauri"
 # 数据目录：显式 WHORL_HOME，否则仓库 data/。
 DATA_DIR="${WHORL_HOME:-$ROOT/data}"
 export WHORL_HOME="$DATA_DIR"
 LOG_DIR="$ROOT/logs"
 PID_DIR="$LOG_DIR"
 
-MODE="desktop"
-# 壳内环境窗口默认是否"有头"。desktop 模式 = 管理器窗口有头（用户要看见），
-# 但**环境窗口**默认无头：有头窗口的 CSS 引擎会读真实 X 分辨率，而
-# --ozone-override-screen-size 在 X11 后端不生效（REALWORLD-TEST-3 N2）。
-# 壳已实现"每个窗口一块几何正确的 Xvfb"，所以有头也能安全 —— 但那要求
-# 每窗口一块 Xvfb（内存 + 启动开销），默认关掉，需要时 --headful-windows 打开。
-WINDOWS_HEADFUL=0
+MODE="web"
 API_PORT_WANT=52800
 WEB_PORT_WANT=8099
-CDP_PORT_WANT=9222
 PORT_GIVEN=0
-FORCE_HEADFUL=0
 
 usage() {
-  sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit 0
 }
 
@@ -48,9 +38,6 @@ while [[ $# -gt 0 ]]; do
     --web)      MODE="web" ;;
     --desktop)  MODE="desktop" ;;
     --serve)    MODE="serve" ;;
-    --headful)  FORCE_HEADFUL=1 ;;
-    --headful-windows) WINDOWS_HEADFUL=1 ;;
-    --headless-windows) WINDOWS_HEADFUL=0 ;;
     --port)     API_PORT_WANT="${2:?--port 需要一个值}"; PORT_GIVEN=1; shift ;;
     --port=*)   API_PORT_WANT="${1#*=}"; PORT_GIVEN=1 ;;
     --home)     DATA_DIR="${2:?--home 需要一个目录}"; shift ;;
@@ -142,7 +129,7 @@ cleanup() {
     kill_tree "$pid" "$name"
   done
 
-  # 兜底：按 exe 精确匹配本项目产物（Go 服务 / 内核 chrome / 本目录起的 Electron）
+  # 兜底：按 exe 精确匹配本项目产物（Go 服务 / 内核 chrome / Tauri 桌面壳）
   # 内核路径可能来自 WHORL_KERNEL 或 <home>/kernel（kernel install），
   # 只匹配 $ROOT/vendor 会漏掉这两类 —— 留下的 chrome 占着端口，下一轮起不来。
   local chain d pid exe cwd kb
@@ -160,9 +147,8 @@ cleanup() {
       kill -TERM "$pid" 2>/dev/null || true
       continue
     fi
-    if [[ "$exe" == *"/electron/dist/electron" ]]; then
-      cwd="$(readlink -f "$d/cwd" 2>/dev/null || true)"
-      [[ "$cwd" == "$DESKTOP_DIR" ]] && { kill -TERM "$pid" 2>/dev/null || true; }
+    if [[ "$exe" == "$DESKTOP_DIR"/* ]]; then
+      kill -TERM "$pid" 2>/dev/null || true
     fi
   done
 
@@ -181,7 +167,7 @@ cleanup() {
   done
 
   rm -f "$PID_DIR"/*.pid 2>/dev/null || true
-  say "${c_ok}已清理${c_0} ${c_dim}(服务 / 静态站 / Xvfb / Electron / 遗留内核)${c_0}"
+  say "${c_ok}已清理${c_0} ${c_dim}(服务 / 静态站 / 桌面壳 / 遗留内核)${c_0}"
 }
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
@@ -222,10 +208,8 @@ API_KEY="$("$CORE_BIN" apikey --home "$DATA_DIR" 2>/dev/null | tail -1 || true)"
 # ---------------------------------------------------------------- 端口分配 --
 API_PORT="$(pick_port "$API_PORT_WANT" 20)" || die "端口 $API_PORT_WANT..$((API_PORT_WANT+20)) 全被占用"
 WEB_PORT="$(pick_port "$WEB_PORT_WANT" 20)" || die "端口 $WEB_PORT_WANT..$((WEB_PORT_WANT+20)) 全被占用"
-CDP_PORT="$(pick_port "$CDP_PORT_WANT" 20)" || die "端口 $CDP_PORT_WANT..$((CDP_PORT_WANT+20)) 全被占用"
 [[ "$API_PORT" != "$API_PORT_WANT" ]] && warn "API 端口 $API_PORT_WANT 被占，顺延到 $API_PORT"
 [[ "$WEB_PORT" != "$WEB_PORT_WANT" ]] && warn "Web 端口 $WEB_PORT_WANT 被占，顺延到 $WEB_PORT"
-[[ "$CDP_PORT" != "$CDP_PORT_WANT" ]] && warn "CDP 端口 $CDP_PORT_WANT 被占，顺延到 $CDP_PORT"
 
 API_BASE="http://127.0.0.1:$API_PORT"
 
@@ -253,17 +237,9 @@ start_serve() {        # 后台起 Go 服务；pid 写进全局 SERVE_PID
 
 print_banner() {
   local web_url="${1:-}"
-  local WINDOWS_HEADFUL_NOTE=""
-  if [[ "$MODE" == "desktop" ]]; then
-    if [[ $WINDOWS_HEADFUL -eq 1 ]]; then
-      WINDOWS_HEADFUL_NOTE=" ${c_dim}（环境窗口 有头 · 每窗口独立 Xvfb）${c_0}"
-    else
-      WINDOWS_HEADFUL_NOTE=" ${c_dim}（环境窗口 无头 · CSS 不泄漏分辨率）${c_0}"
-    fi
-  fi
   say ""
   say "${c_b}Whorl${c_0} ${c_dim}$CORE_VER${c_0}"
-  say "  模式      ${c_b}$MODE${c_0}${WINDOWS_HEADFUL_NOTE}"
+  say "  模式      ${c_b}$MODE${c_0}"
   say "  API       $API_BASE"
   say "  API Key   $API_KEY"
   [[ -n "$web_url" ]] && say "  Web 界面  $web_url"
@@ -311,84 +287,42 @@ case "$MODE" in
     ;;
 
   desktop)
-    [[ -f "$UI_DIR/index.html" ]] || die "前端入口缺失: $UI_DIR/index.html"
-    ELECTRON_BIN=""
-    for cand in "$DESKTOP_DIR/node_modules/electron/dist/electron" "$DESKTOP_DIR/node_modules/.bin/electron"; do
-      [[ -x "$cand" ]] && { ELECTRON_BIN="$cand"; break; }
+    [[ -d "$DESKTOP_DIR" ]] || die "找不到 app/desktop-tauri 目录；改用 ./start.sh --web"
+
+    DESKTOP_BIN=""
+    for cand in \
+      "$DESKTOP_DIR/src-tauri/target/release/whorl-desktop-tauri" \
+      "$DESKTOP_DIR/src-tauri/target/release/Whorl" \
+      "$DESKTOP_DIR/src-tauri/target/debug/whorl-desktop-tauri"; do
+      [[ -x "$cand" ]] && { DESKTOP_BIN="$cand"; break; }
     done
-    [[ -n "$ELECTRON_BIN" ]] || die "找不到 Electron（$DESKTOP_DIR/node_modules/electron）"
+    [[ -n "$DESKTOP_BIN" ]] || die "找不到 Tauri 桌面壳（先 cd app/desktop-tauri; cargo build --release --manifest-path src-tauri/Cargo.toml）"
 
-    USER_DATA="${WHORL_USER_DATA:-$LOG_DIR/electron-profile}"
-    mkdir -p "$USER_DATA"
-
-    ELECTRON_ARGS=(. --no-sandbox --disable-gpu)
-    # 壳自己会 spawn `whorl serve --home <WHORL_HOME>`，这里只交代端口/目录
+    # 壳自己会 spawn `whorl serve --port <port>`；这里只交代二进制/端口/目录
+    export WHORL_BIN="$CORE_BIN"
     export WHORL_CORE_PORT="$API_PORT"
-    export WHORL_CDP_PORT="$CDP_PORT"
     export WHORL_HOME="$DATA_DIR"
-    export WHORL_USER_DATA="$USER_DATA"
-    export WHORL_NO_SANDBOX=1
-    # 环境窗口的 headful 档位交给壳（见 src/main.js 的 WHORL_WINDOWS_HEADFUL）。
-    # 传环境变量而不是 PUT /settings：settings 是持久配置，`--headful-windows`
-    # 会把 headless=false + 一个具体 display 写进加密 store，壳退出后 display
-    # 随 Xvfb 一起没了，之后绕开壳直连 POST /open 就 Missing X server。
-    # 会话级变量只在本次进程树里有效，Go 侧 resolveOpenMode 优先读它。
-    if [[ $WINDOWS_HEADFUL -eq 1 ]]; then
-      export WHORL_WINDOWS_HEADFUL=1
-      [[ -n "${DISPLAY:-}" ]] && export WHORL_DISPLAY="$DISPLAY"
-    else
-      export WHORL_WINDOWS_HEADFUL=0
-    fi
-
-    LAUNCH=()
-    if [[ $FORCE_HEADFUL -eq 1 ]]; then
-      [[ -n "${DISPLAY:-}" ]] || die "--headful 需要 DISPLAY（当前为空）"
-      say "${c_dim}有头模式，DISPLAY=$DISPLAY${c_0}"
-    elif [[ -n "${DISPLAY:-}" ]]; then
-      say "${c_dim}检测到 DISPLAY=$DISPLAY，直接用${c_0}"
-    else
-      # 自己起 Xvfb 而不是 xvfb-run：xvfb-run 把 Xvfb 放后台再 exec 命令，
-      # 一旦壳被信号带走，Xvfb 会被 init 收养、留在机器上（反复跑就堆一串）。
-      # 自己起就能把 pid 记进来，cleanup 里保证一并收掉。
-      command -v Xvfb >/dev/null 2>&1 || die "无 DISPLAY 且没装 Xvfb"
-      DISP_NUM=90
-      while [[ -e "/tmp/.X11-unix/X$DISP_NUM" || -e "/tmp/.X${DISP_NUM}-lock" ]] && (( DISP_NUM < 130 )); do
-        DISP_NUM=$(( DISP_NUM + 1 ))
-      done
-      (( DISP_NUM < 130 )) || die "找不到空闲 X display（:90..:129 全占）"
-      setsid Xvfb ":$DISP_NUM" -screen 0 1600x1000x24 -nolisten tcp >"$LOG_DIR/xvfb.log" 2>&1 &
-      XVFB_PID=$!
-      track "$XVFB_PID" "Xvfb :$DISP_NUM" xvfb
-      export DISPLAY=":$DISP_NUM"
-      for i in $(seq 1 40); do [[ -e "/tmp/.X11-unix/X$DISP_NUM" ]] && break; sleep 0.1; done
-      [[ -e "/tmp/.X11-unix/X$DISP_NUM" ]] || die "Xvfb 没起来（$LOG_DIR/xvfb.log）"
-      say "${c_dim}无 DISPLAY，自带 Xvfb display=$DISPLAY 1600x1000x24${c_0}"
-    fi
-
-    : >"$LOG_DIR/electron.log"
+    export WHORL_WINDOWS_HEADFUL=0
+    : >"$LOG_DIR/desktop.log"
     # setsid --wait 很关键：不带 -w 时 setsid 会 fork 后立刻退出，捕获到的 $!
     # 是一个已经结束的壳 pid —— 随后的 wait 立即返回，脚本会误以为窗口关了，
-    # 直接进 cleanup 把刚起来的后端和窗口全杀掉。带 -w 后 $! 与 Electron 同寿。
-    ( cd "$DESKTOP_DIR" && exec setsid --wait "$ELECTRON_BIN" "${ELECTRON_ARGS[@]}" \
-        >>"$LOG_DIR/electron.log" 2>&1 ) &
-    ELECTRON_PID=$!
-    track "$ELECTRON_PID" "Electron 壳" electron
+    # 直接进 cleanup 把刚起来的后端和窗口全杀掉。带 -w 后 $! 与桌面壳同寿。
+    ( cd "$DESKTOP_DIR" && exec setsid --wait "$DESKTOP_BIN" \
+        >>"$LOG_DIR/desktop.log" 2>&1 ) &
+    DESKTOP_PID=$!
+    track "$DESKTOP_PID" "Tauri 桌面壳" desktop
 
-    # 等壳自己把 Go 服务和窗口拉起来
+    # 等壳自己把后端拉起来
     for i in $(seq 1 120); do
       curl -fsS -o /dev/null --max-time 1 "$API_BASE/health" 2>/dev/null && break
-      kill -0 "$ELECTRON_PID" 2>/dev/null || { tail -30 "$LOG_DIR/electron.log" >&2; die "Electron 提前退出，见 $LOG_DIR/electron.log"; }
+      kill -0 "$DESKTOP_PID" 2>/dev/null || { tail -30 "$LOG_DIR/desktop.log" >&2; die "桌面壳提前退出，见 $LOG_DIR/desktop.log"; }
       sleep 0.25
     done
-    # 子进程里的真实 electron pid（setsid 那层包的）：只用于显示
-    REAL_EPID="$(pgrep -P "$ELECTRON_PID" -f electron 2>/dev/null | head -1 || true)"
-    [[ -n "$REAL_EPID" ]] || REAL_EPID="$(pgrep -f "$DESKTOP_DIR.*electron" 2>/dev/null | head -1 || true)"
 
     print_banner "（桌面窗口内）$UI_DIR/index.html"
-    say "  ${c_ok}Electron${c_0} pid ${REAL_EPID:-$ELECTRON_PID}   ${c_dim}日志: $LOG_DIR/electron.log${c_0}"
-    say "  ${c_dim}答辩点：壳解析到的是 core/bin/whorl，不是 stub${c_0}"
+    say "  ${c_ok}Tauri${c_0} pid $DESKTOP_PID   ${c_dim}日志: $LOG_DIR/desktop.log${c_0}"
     say ""
     say "${c_dim}关窗或 Ctrl-C 结束${c_0}"
-    wait "$ELECTRON_PID" 2>/dev/null || true
+    wait "$DESKTOP_PID" 2>/dev/null || true
     ;;
 esac

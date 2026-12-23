@@ -595,6 +595,12 @@ mod tests {
         w.language_view = "de-DE".to_string();
         w.timezone = "Europe/Berlin".to_string();
         let opts = LaunchOpts {
+            // 显式指向 legacy adryfish 路径，避免 CI 无 vendor/ 时落到 AliasModeChromium。
+            bin: Some(
+                home.path()
+                    .join("ungoogled-chromium_150.0.7871.186-1.1_windows_x64")
+                    .join("chrome.exe"),
+            ),
             display: ":99".to_string(),
             font_shield: "/tmp/fonts.conf".to_string(),
             ..LaunchOpts::default()
@@ -651,10 +657,15 @@ mod tests {
         )
         .unwrap();
         assert!(plan.bin.to_string_lossy().contains("aliasmode-chromium"));
+        let want_platform = if cfg!(target_os = "macos") {
+            "--fingerprint-platform=macos"
+        } else {
+            "--fingerprint-platform=windows"
+        };
         assert!(
+            plan.args.iter().any(|a| a == want_platform),
+            "expected {want_platform} in {:?}",
             plan.args
-                .iter()
-                .any(|a| a == "--fingerprint-platform=windows")
         );
         assert!(
             plan.args

@@ -14,7 +14,7 @@ use crate::app::{
 };
 use crate::cli::{
     ApikeyArgs, CheckArgs, CreateArgs, ExplainArgs, FingerprintArgs, FpcanvasArgs, InjectArgs,
-    KernelCommand, KernelInstallArgs, ListArgs, MailmockArgs, OpenArgs, VerifyArgs,
+    KernelCommand, KernelInstallArgs, ListArgs, OpenArgs, VerifyArgs,
 };
 use crate::verify;
 
@@ -729,57 +729,6 @@ pub async fn version_at_port(port: i64) -> Result<whorl_cdp::VersionInfo> {
         .map_err(|e| anyhow!(e.to_string()))
 }
 
-/// `mailmock`（Go `cmd/mailmock/main.go`）：起一个本地 mock IMAP，手验邮件链路。
-///
-/// 返回进程退出码：监听失败按 Go 原文写 stderr 并给 1，Ctrl-C 正常收尾给 0。
-pub async fn cmd_mailmock(args: &MailmockArgs) -> Result<i32> {
-    let now = chrono::Local::now();
-    let cap = usize::try_from(args.count).unwrap_or(0);
-    let mut msgs: Vec<whorl_mail::Message> = Vec::with_capacity(cap);
-    for i in 0..args.count {
-        let code = format!("{:06}", 400000 + i);
-        // Go：now.Add(time.Duration(i-*count) * time.Minute).Format(time.RFC1123Z)
-        let date = (now + chrono::Duration::minutes(i - args.count))
-            .format("%a, %d %b %Y %H:%M:%S %z")
-            .to_string();
-        msgs.push(whorl_mail::Message {
-            seq: i + 1,
-            subject: format!("【Demo】第 {} 封验证码", i + 1),
-            from: "noreply@demo.local".to_string(),
-            to: args.user.clone(),
-            date,
-            body: format!(
-                "您的验证码是 {code}，10 分钟内有效。\n这是一封 mock 邮件（不是真实收信）。"
-            ),
-            ..whorl_mail::Message::default()
-        });
-    }
-    let srv =
-        match whorl_mail::MockServer::on_port("127.0.0.1", args.port, &args.user, &args.pass, msgs)
-            .await
-        {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("起 mock IMAP 失败: {e}");
-                return Ok(1);
-            }
-        };
-    println!("mock IMAP 已就绪 127.0.0.1:{}", srv.port());
-    println!(
-        "  用户 {} / 密码 {}（不是真实服务器）",
-        args.user, args.pass
-    );
-    println!(
-        "  预置 {} 封，第一封验证码 {:06}",
-        srv.messages().len(),
-        400000
-    );
-    println!("  Ctrl-C 退出");
-    let _ = tokio::signal::ctrl_c().await;
-    srv.close().await;
-    Ok(0)
-}
-
 /// 固定测试表达式：不要改（跨环境对比靠它）。
 const FPCANVAS_EXPR: &str = r#"(function(){
   var c=document.createElement('canvas');c.width=280;c.height=60;
@@ -1294,11 +1243,7 @@ pub async fn cmd_serve(args: &crate::cli::ServeArgs) -> Result<()> {
     cfg.allowed_origins = allowed_origins;
     let allowed_origins_display = cfg.allowed_origins.clone();
     let app = std::sync::Arc::new(whorl_server::App::new(cfg));
-    if app.role_header_enabled() {
-        println!("  角色演示  X-Role 已启用（WHORL_ALLOW_ROLE_HEADER）—— 这是演示开关，不是鉴权");
-    } else {
-        println!("  角色演示  X-Role 已关闭（默认）—— 真实边界只有 api-key");
-    }
+    println!("  鉴权      仅 Bearer api-key（单用户本机模式）");
     // 接管上一个 serve 遗留的存活窗口（后台执行，不阻塞监听）。
     let reattach_mgr = mgr.clone();
     let reattach_home = a.home.clone();

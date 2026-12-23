@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 use whorl_extmgr::{self as extmgr};
 use whorl_model::Extension;
 
-use crate::app::{SharedApp, scope_of};
+use crate::app::SharedApp;
 use crate::error::{AppError, codes};
 use crate::util::{decode_struct, ok, path_segment, query_get, val};
 
@@ -85,7 +85,6 @@ fn read_manifest_summary(dir: &str) -> Option<Value> {
 
 /// Go `handleListExtensions`。
 pub async fn list_extensions(State(app): State<SharedApp>, req: Request) -> Response {
-    let _ = scope_of(&req);
     let src = query_get(req.uri().query().unwrap_or(""), "source");
     let items: Vec<Value> = app
         .store
@@ -99,7 +98,6 @@ pub async fn list_extensions(State(app): State<SharedApp>, req: Request) -> Resp
 
 /// Go `handleGetExtension`。
 pub async fn get_extension(State(app): State<SharedApp>, req: Request) -> Response {
-    let _ = scope_of(&req);
     let id = path_segment(req.uri().path(), 1);
     let Some(e) = app.store.get_extension(&id) else {
         return AppError::not_found(format!("扩展不存在: {id}")).into_response();
@@ -227,7 +225,6 @@ async fn read_package(req: Request) -> Result<(Vec<u8>, String), String> {
 
 /// Go `handleUploadExtension`。
 pub async fn upload_extension(State(app): State<SharedApp>, req: Request) -> Response {
-    let _ = scope_of(&req);
     let (raw, filename) = match read_package(req).await {
         Ok(v) => v,
         Err(e) => return AppError::bad_request(e).into_response(),
@@ -275,7 +272,6 @@ pub async fn upload_extension(State(app): State<SharedApp>, req: Request) -> Res
 
 /// Go `handleWebstoreExtension`。
 pub async fn webstore_extension(State(app): State<SharedApp>, req: Request) -> Response {
-    let _ = scope_of(&req);
     #[derive(Default, serde::Deserialize)]
     #[serde(default)]
     struct In {
@@ -380,7 +376,6 @@ pub async fn webstore_extension(State(app): State<SharedApp>, req: Request) -> R
 
 /// Go `handleUpdateExtension`：启停 / 改名 / 改描述。
 pub async fn update_extension(State(app): State<SharedApp>, req: Request) -> Response {
-    let _ = scope_of(&req);
     let id = path_segment(req.uri().path(), 1);
     if app.store.get_extension(&id).is_none() {
         return AppError::not_found(format!("扩展不存在: {id}")).into_response();
@@ -424,7 +419,6 @@ pub async fn update_extension(State(app): State<SharedApp>, req: Request) -> Res
 
 /// Go `handleDeleteExtension`：删记录 + 删目录。
 pub async fn delete_extension(State(app): State<SharedApp>, req: Request) -> Response {
-    let _ = scope_of(&req);
     let id = path_segment(req.uri().path(), 1);
     let (old, found) = match app.store.delete_extension(&id) {
         Ok(v) => v,
@@ -465,7 +459,6 @@ fn parse_window_id(body: &[u8]) -> Result<String, Response> {
 
 /// Go `handleBindExtension`：把扩展 id 写进窗口 `pluginId`（去重追加）。
 pub async fn bind_extension(State(app): State<SharedApp>, req: Request) -> Response {
-    let _ = scope_of(&req);
     let id = path_segment(req.uri().path(), 1);
     if app.store.get_extension(&id).is_none() {
         return AppError::not_found(format!("扩展不存在: {id}")).into_response();
@@ -494,7 +487,6 @@ pub async fn bind_extension(State(app): State<SharedApp>, req: Request) -> Respo
 
 /// Go `handleUnbindExtension`。
 pub async fn unbind_extension(State(app): State<SharedApp>, req: Request) -> Response {
-    let _ = scope_of(&req);
     let id = path_segment(req.uri().path(), 1);
     let body = match crate::util::read_body(req).await {
         Ok(b) => b,

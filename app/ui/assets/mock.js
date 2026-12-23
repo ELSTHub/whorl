@@ -210,30 +210,6 @@ export const windows = [
   })
 ];
 
-export const openApiEndpoints = [
-  { method: 'GET', path: '/health', desc: '本机服务存活与版本' },
-  { method: 'GET', path: '/windows', desc: '列出全部环境，支持 groupId / status 过滤' },
-  { method: 'POST', path: '/windows', desc: '创建环境，缺省字段走默认指纹模板' },
-  { method: 'PUT', path: '/windows/{id}', desc: '更新环境，只提交需要变更的字段' },
-  { method: 'DELETE', path: '/windows/{id}', desc: '删除环境并清理其 user-data-dir' },
-  { method: 'POST', path: '/windows/{id}/open', desc: '启动内核，返回 pid / 调试端口 / CDP 地址' },
-  { method: 'POST', path: '/windows/{id}/close', desc: '关闭环境进程' },
-  { method: 'POST', path: '/windows/{id}/regenerate', desc: '重新生成全部指纹字段' },
-  { method: 'POST', path: '/windows/batch-create', desc: '批量创建 {count,namePrefix,osType}' },
-  { method: 'GET', path: '/windows/{id}/args', desc: '读取实际启动参数' },
-  { method: 'GET', path: '/windows/{id}/verify', desc: '读回运行中的真实指纹，用于一致性核对' },
-  { method: 'GET', path: '/proxies', desc: '代理列表' },
-  { method: 'POST', path: '/proxies/import', desc: '按行导入 http/https/socks5 代理' },
-  { method: 'POST', path: '/proxies/{id}/check', desc: '检测出口 IP、归属地、时区与延迟' },
-  { method: 'GET', path: '/groups', desc: '分组列表' },
-  { method: 'GET', path: '/kernel/versions', desc: '内核版本与安装状态' },
-  { method: 'GET', path: '/settings', desc: '读取本机设置' },
-  { method: 'GET', path: '/windows/{id}/export', desc: '按开关过滤类型，打一个未加密 tar.gz（?types=…）' },
-  { method: 'POST', path: '/windows/{id}/import', desc: '上传 tar.gz 原始字节，按包内类型写回该环境' },
-  { method: 'GET', path: '/export', desc: '导出环境与代理为 JSON 全量归档（整库，非窗口级）' },
-  { method: 'POST', path: '/import', desc: '导入整库归档，冲突时按 id 覆盖' }
-];
-
 export const languages = [
   { code: 'en-US', label: 'English (United States)' },
   { code: 'en-GB', label: 'English (United Kingdom)' },
@@ -304,14 +280,6 @@ export const apiKey = {
   value: 'nb_live_7f3c9a21d84b4e60a5c2f1093b7e4d85',
   createdAt: '2026-11-02T10:14:00+08:00',
   lastUsedAt: '2026-12-04T20:44:00+08:00'
-};
-
-export const syncState = {
-  masterId: 'w1',
-  slaveIds: ['w2', 'w5', 'w10'],
-  running: true,
-  columns: 4,
-  gap: 8
 };
 
 /* effective 是后端 GET /network 新增的"真实生效参数"，mock 给一份形态相同的数据，
@@ -395,127 +363,5 @@ export const extensionsList = [
     manifestVersion: 3, path: '/data/profiles/extensions/nb_fingerprint_probe/1.2.0',
     source: 'builtin', sourceUrl: '', enabled: true, sizeBytes: 137216, iconUrl: '',
     createdAt: TS('2026-10-30T08:00:00+08:00')
-  }
-];
-
-export const accountsList = [
-  {
-    id: 'acc_1001', platform: 'facebook', username: 'marla.whitfield', email: 'marla.whitfield@outlook.com',
-    phone: '+1 415 555 0142', note: 'FB 主号 · 投放组 A', groupId: 'g1', status: 'active',
-    createdAt: TS('2026-11-02T09:12:00+08:00'), updatedAt: TS('2026-12-04T20:38:00+08:00'),
-    lastUsedAt: TS('2026-12-04T20:38:00+08:00'), hasPassword: true, boundWindowIds: ['w1']
-  },
-  {
-    id: 'acc_1002', platform: 'tiktok', username: 'uk_lily.makes', email: 'lily.makes@gmail.com',
-    phone: '+44 7700 900312', note: '英国区内容号 · 日更', groupId: 'g2', status: 'active',
-    createdAt: TS('2026-11-05T13:40:00+08:00'), updatedAt: TS('2026-12-04T19:02:00+08:00'),
-    lastUsedAt: TS('2026-12-04T19:02:00+08:00'), hasPassword: true, boundWindowIds: ['w2']
-  },
-  {
-    id: 'acc_1003', platform: 'twitter', username: 'bluev_x01', email: 'bluev.x01@proton.me',
-    phone: '', note: 'X 蓝 V 矩阵 #1', groupId: 'g2', status: 'active',
-    createdAt: TS('2026-11-07T10:05:00+08:00'), updatedAt: TS('2026-12-04T20:44:00+08:00'),
-    lastUsedAt: TS('2026-12-04T20:44:00+08:00'), hasPassword: true, boundWindowIds: ['w5']
-  },
-  {
-    id: 'acc_1004', platform: 'facebook', username: 'de.seller.hoffmann', email: 'hoffmann.seller@web.de',
-    phone: '+49 30 5550 118', note: '德国站卖家后台 · 双因素在手机上', groupId: 'g1', status: 'unverified',
-    createdAt: TS('2026-11-11T16:22:00+08:00'), updatedAt: TS('2026-12-03T18:02:00+08:00'),
-    lastUsedAt: TS('2026-12-03T18:02:00+08:00'), hasPassword: false, boundWindowIds: []
-  },
-  {
-    id: 'acc_1005', platform: 'tiktok', username: 'sg.shop.customer', email: 'cs.shopee.sg@qq.com',
-    phone: '+65 8123 4477', note: '新加坡店铺客服共用号', groupId: 'g1', status: 'active',
-    createdAt: TS('2026-11-14T11:11:00+08:00'), updatedAt: TS('2026-12-04T12:20:00+08:00'),
-    lastUsedAt: TS('2026-12-04T12:20:00+08:00'), hasPassword: true, boundWindowIds: ['w4']
-  },
-  {
-    id: 'acc_1006', platform: 'twitter', username: 'jp_yt_archive', email: 'archive.jp@yahoo.co.jp',
-    phone: '', note: '日本区养号，已限制发帖', groupId: 'g3', status: 'banned',
-    createdAt: TS('2026-11-16T08:47:00+08:00'), updatedAt: TS('2026-11-30T21:10:00+08:00'),
-    lastUsedAt: TS('2026-11-30T21:10:00+08:00'), hasPassword: true, boundWindowIds: []
-  },
-  {
-    id: 'acc_1007', platform: 'custom', username: 'au_ebay_reseller', email: 'reseller.au@gmail.com',
-    phone: '+61 400 555 019', note: 'eBay 澳洲站 · 关联号，勿与主号同 IP', groupId: 'g1', status: 'active',
-    createdAt: TS('2026-11-20T15:30:00+08:00'), updatedAt: TS('2026-12-01T11:08:00+08:00'),
-    lastUsedAt: TS('2026-12-01T11:08:00+08:00'), hasPassword: true, boundWindowIds: ['w8']
-  },
-  {
-    id: 'acc_1008', platform: 'custom', username: 'br_kwai_test', email: 'kwai.br.test@outlook.com',
-    phone: '+55 11 95555 2210', note: '巴西拉美区测试号，尚未验证手机', groupId: 'g3', status: 'unverified',
-    createdAt: TS('2026-11-25T17:55:00+08:00'), updatedAt: TS('2026-11-28T14:03:00+08:00'),
-    lastUsedAt: null, hasPassword: true, boundWindowIds: []
-  }
-];
-
-export const scriptsList = [
-  {
-    id: 'scr_daily_checkin', name: 'TikTok 每日签到 + 点赞', onError: 'continue',
-    description: '打开推荐页，等加载完，给前 3 条视频点赞并截图存档；某一步失败继续跑下一步。',
-    steps: [
-      { action: 'navigate', selector: '', value: '', url: 'https://www.tiktok.com/foryou', timeout: 30000 },
-      { action: 'wait', selector: '[data-e2e="recommend-list-item-container"]', value: '12000', url: '', timeout: 15000 },
-      { action: 'click', selector: '[data-e2e="like-icon"]', value: '', url: '', timeout: 5000 },
-      { action: 'screenshot', selector: '', value: 'tiktok-checkin', url: '', timeout: 5000 }
-    ],
-    createdAt: TS('2026-11-21T10:00:00+08:00'), updatedAt: TS('2026-12-04T09:15:00+08:00')
-  },
-  {
-    id: 'scr_fb_login_fill', name: 'Facebook 登录页填表', onError: 'stop',
-    description: '打开登录页，填入账号池里的用户名与密码，不点提交（提交由人工确认）。',
-    steps: [
-      { action: 'navigate', selector: '', value: '', url: 'https://www.facebook.com/login', timeout: 30000 },
-      { action: 'type', selector: '#email', value: '{{account.username}}', url: '', timeout: 8000 },
-      { action: 'type', selector: '#pass', value: '{{account.password}}', url: '', timeout: 8000 },
-      { action: 'assert', selector: '#email', value: 'marla.whitfield', url: '', timeout: 4000 }
-    ],
-    createdAt: TS('2026-11-27T14:20:00+08:00'), updatedAt: TS('2026-12-03T22:41:00+08:00')
-  },
-  {
-    id: 'scr_fp_report', name: '指纹一致性自检', onError: 'stop',
-    description: '读 navigator / WebGL / 时区，与配置逐项比对，不一致就截图并中止。',
-    steps: [
-      { action: 'navigate', selector: '', value: '', url: 'https://browserleaks.com/javascript', timeout: 30000 },
-      { action: 'eval', selector: '', value: 'navigator.userAgent', url: '', timeout: 5000 },
-      { action: 'assert', selector: '', value: 'Windows NT 10.0', url: '', timeout: 5000 },
-      { action: 'screenshot', selector: '', value: 'fp-report', url: '', timeout: 5000 }
-    ],
-    createdAt: TS('2026-11-29T09:00:00+08:00'), updatedAt: TS('2026-12-02T16:30:00+08:00')
-  }
-];
-
-/* 历史运行：logs 只给前若干条（真实接口的列表也只给最后 20 条），
-   视图点开详情才去 /runs/{id} 拉全量。 */
-export const runsList = [
-  {
-    id: 'run_20261204_0931', scriptId: 'scr_daily_checkin', windowId: 'w2', status: 'success',
-    startedAt: TS('2026-12-04T09:31:00+08:00'), endedAt: TS('2026-12-04T09:31:42+08:00'), error: '',
-    logs: [
-      { seq: 1, at: TS('2026-12-04T09:31:00+08:00'), stepIndex: 0, action: 'navigate', ok: true, message: '已打开 https://www.tiktok.com/foryou', value: 'HTTP 200' },
-      { seq: 2, at: TS('2026-12-04T09:31:09+08:00'), stepIndex: 1, action: 'wait', ok: true, message: '选择器已出现', value: '9021ms' },
-      { seq: 3, at: TS('2026-12-04T09:31:12+08:00'), stepIndex: 2, action: 'click', ok: true, message: '已点击点赞按钮', value: '' },
-      { seq: 4, at: TS('2026-12-04T09:31:41+08:00'), stepIndex: 3, action: 'screenshot', ok: true, message: '截图已保存', value: 'tiktok-checkin.png · 412 KB' }
-    ]
-  },
-  {
-    id: 'run_20261204_2044', scriptId: 'scr_fb_login_fill', windowId: 'w5', status: 'failed',
-    startedAt: TS('2026-12-04T20:44:00+08:00'), endedAt: TS('2026-12-04T20:44:18+08:00'),
-    error: 'step 3: 断言失败，期望值未出现在 #email 中',
-    logs: [
-      { seq: 1, at: TS('2026-12-04T20:44:00+08:00'), stepIndex: 0, action: 'navigate', ok: true, message: '已打开 https://www.facebook.com/login', value: 'HTTP 200' },
-      { seq: 2, at: TS('2026-12-04T20:44:06+08:00'), stepIndex: 1, action: 'type', ok: true, message: '已填入 #email', value: 'marla.whitfield' },
-      { seq: 3, at: TS('2026-12-04T20:44:11+08:00'), stepIndex: 2, action: 'type', ok: false, message: '选择器 #pass 未找到', value: '' },
-      { seq: 4, at: TS('2026-12-04T20:44:18+08:00'), stepIndex: 3, action: 'assert', ok: false, message: '断言失败，onError=stop，已中止', value: '期望 marla.whitfield' }
-    ]
-  },
-  {
-    id: 'run_20261205_1010', scriptId: 'scr_fp_report', windowId: 'w1', status: 'cancelled',
-    startedAt: TS('2026-12-05T10:10:00+08:00'), endedAt: TS('2026-12-05T10:10:07+08:00'), error: '用户取消',
-    logs: [
-      { seq: 1, at: TS('2026-12-05T10:10:00+08:00'), stepIndex: 0, action: 'navigate', ok: true, message: '已打开 https://browserleaks.com/javascript', value: 'HTTP 200' },
-      { seq: 2, at: TS('2026-12-05T10:10:05+08:00'), stepIndex: 1, action: 'eval', ok: true, message: 'navigator.userAgent 已读取', value: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)…' },
-      { seq: 3, at: TS('2026-12-05T10:10:07+08:00'), stepIndex: -1, action: 'cancel', ok: false, message: '运行被取消', value: '' }
-    ]
   }
 ];

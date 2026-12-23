@@ -1,23 +1,16 @@
 /* app.js — 壳层 + hash 路由 + 全局交互。 */
 
 import { icon } from './icons.js';
-import { api, state, isMock, setWorkspace, setRole, initHostConnection } from './api.js';
+import { api, state, initHostConnection } from './api.js';
 import { maybeShowKernelOnboarding } from './onboarding.js';
 import { $, $$, esc, toast, openMenu, initMisc } from './ui.js';
 import { renderWindows } from './views/windows.js';
 import { renderProxies } from './views/proxies.js';
 import { renderNetwork } from './views/network.js';
-import { renderSync } from './views/sync.js';
 import { renderKernel } from './views/kernel.js';
-import { renderApi } from './views/api.js';
 import { renderSettings } from './views/settings.js';
 import { renderExtensions } from './views/extensions.js';
-import { renderAccounts } from './views/accounts.js';
-import { renderRpa } from './views/rpa.js';
-import { renderWorkspaces } from './views/workspaces.js';
 import { renderUpdates } from './views/updates.js';
-import { renderAgent } from './views/agent.js';
-import { renderMail } from './views/mail.js';
 import { openWindowForm } from './views/window-form.js';
 
 window.__errs = [];
@@ -30,16 +23,9 @@ const ROUTES = [
   { path: 'proxies', label: '代理中心', ico: 'network', group: '资源', render: renderProxies },
   { path: 'network', label: '网络设置', ico: 'globe', group: '资源', render: renderNetwork },
   { path: 'extensions', label: '扩展市场', ico: 'puzzle', group: '资源', render: renderExtensions },
-  { path: 'accounts', label: '账号池', ico: 'users', group: '资源', render: renderAccounts },
-  { path: 'sync', label: '多窗口同步', ico: 'layers', group: '自动化' },
-  { path: 'kernel', label: '内核管理', ico: 'cpu', group: '自动化' },
-  { path: 'rpa', label: 'RPA 脚本', ico: 'workflow', group: '自动化', render: renderRpa },
-  { path: 'workspaces', label: '工作空间', ico: 'users', group: '团队', render: renderWorkspaces },
-  { path: 'mail', label: '邮件收信', ico: 'inbox', group: '自动化', render: renderMail },
-  { path: 'agent', label: 'Agent 接口', ico: 'zap', group: '接入', render: renderAgent },
+  { path: 'kernel', label: '内核管理', ico: 'cpu', group: '自动化', render: renderKernel },
   { path: 'updates', label: '版本更新', ico: 'download', group: '接入', render: renderUpdates },
-  { path: 'api', label: '本机 OpenAPI', ico: 'terminal', group: '接入' },
-  { path: 'settings', label: '设置', ico: 'settings', group: '接入' }
+  { path: 'settings', label: '设置', ico: 'settings', group: '接入', render: renderSettings }
 ];
 
 const LS_NAV = 'whorl.navCollapsed';
@@ -147,13 +133,11 @@ function markActive(path) {
 function renderTopbar() {
   $('#topbar').innerHTML = `
     <button class="icon-btn" type="button" id="tb-nav" aria-label="${navCollapsed() ? '展开侧边栏' : '折叠侧边栏'}" aria-pressed="${navCollapsed()}">${icon('panel-left', 16)}</button>
-    <button class="ws-picker" type="button" id="tb-ws">
+    <span class="ws-picker" id="tb-ws">
       <span class="ws-picker__dot"></span>
       <span id="tb-ws-name">本机工作空间</span>
       <span class="ws-picker__meta" id="tb-ws-meta">/ — 环境</span>
-      <span class="ws-picker__meta" id="tb-ws-role">owner</span>
-      ${icon('chevron-down', 16)}
-    </button>
+    </span>
     <span class="topbar__spacer"></span>
     <span class="tag tag--plain" id="tb-mode">—</span>
     <button class="icon-btn" type="button" id="tb-bell" aria-label="通知">${icon('bell', 16)}</button>
@@ -169,45 +153,6 @@ function renderTopbar() {
 
   $('#tb-mode').innerHTML = '<span class="dot dot--running" style="margin-right:4px"></span>' + (state.mockMode === 'on' ? '离线演示' : '本机服务');
 
-  /* 工作空间切换器：列表真从 GET /workspaces 读，选中项写入 state.workspace，
-     后续所有请求带 X-Workspace 头 —— 切换之后列表由后端过滤，不是前端筛。
-     环境数由 refreshBadge() 从后端读回来后填。 */
-  $('#tb-ws').addEventListener('click', async (e) => {
-    const anchor = e.currentTarget;
-    let list = [];
-    try {
-      list = await api.listWorkspaces();
-    } catch (err) {
-      toast('工作空间列表读取失败', { desc: String(err.message || err), type: 'error' });
-      return;
-    }
-    const items = [{ label: '切换工作空间' }];
-    list.forEach((w) => {
-      const cur = w.id === state.workspace;
-      items.push({
-        text: `${w.name}${cur ? ' · 当前' : ''}（${w.windows || 0} 环境）`,
-        icon: cur ? 'check' : 'users',
-        onSelect: async () => {
-          if (cur) return;
-          setWorkspace(w.id);
-          toast('已切换工作空间', { desc: `${w.name} · ${w.windows || 0} 个环境`, type: 'ok' });
-          await refreshBadge();
-          renderTopbar();
-          if (location.hash.replace(/^#\/?/, '').split('?')[0] === 'windows') {
-            location.hash = '#/windows';
-            route();
-          } else {
-            route();
-          }
-        }
-      });
-    });
-    items.push('-');
-    items.push({ text: '管理工作空间…', icon: 'sliders', onSelect: () => { location.hash = '#/workspaces'; } });
-    items.push({ text: '本机 OpenAPI', icon: 'terminal', onSelect: () => { location.hash = '#/api'; } });
-    openMenu(anchor, items, { align: 'left' });
-  });
-
   $('#tb-bell').addEventListener('click', (e) => {
     openMenu(e.currentTarget, [
       { label: '通知' },
@@ -219,8 +164,7 @@ function renderTopbar() {
   $('#tb-who').addEventListener('click', (e) => {
     openMenu(e.currentTarget, [
       { label: '本机单用户 · 无云端账号' },
-      { text: '本机 OpenAPI', icon: 'terminal' },
-      { text: '设置', icon: 'settings' },
+      { text: '设置', icon: 'settings', onSelect: () => { location.hash = '#/settings'; } },
       '-',
       { text: '退出登录', icon: 'power', danger: true }
     ]);
@@ -235,17 +179,6 @@ async function refreshBadge() {
     // 顶栏的工作空间名字与环境数：都从后端读，不写死
     const meta = document.getElementById('tb-ws-meta');
     if (meta) meta.textContent = `/ ${rows.length} 环境`;
-    const nameEl = document.getElementById('tb-ws-name');
-    if (nameEl) {
-      try {
-        const me = await api.currentWorkspace();
-        if (me && me.workspace) {
-          nameEl.textContent = me.workspace.name || me.workspace.id;
-          const roleEl = document.getElementById('tb-ws-role');
-          if (roleEl) roleEl.textContent = me.role || 'owner';
-        }
-      } catch (e) { /* 名字回退到静态文案 */ }
-    }
   } catch (e) { /* 忽略角标失败 */ }
 }
 
@@ -292,21 +225,7 @@ async function route() {
     return;
   }
 
-  const map = {
-    windows: renderWindows,
-    proxies: renderProxies,
-    network: renderNetwork,
-    sync: renderSync,
-    kernel: renderKernel,
-    api: renderApi,
-    settings: renderSettings,
-    extensions: renderExtensions,
-    accounts: renderAccounts,
-    rpa: renderRpa
-  };
-  /* map 是历史遗留的显式表（sync / kernel 两条 ROUTES 至今没有 render 字段）。
-     新视图只在 ROUTES 里带 render，这里补一条兜底，免得再漏一次。 */
-  const fn = map[path] || (ROUTES.find((r) => r.path === path) || {}).render;
+  const fn = (ROUTES.find((r) => r.path === path) || {}).render;
   if (!fn) {
     viewHost.innerHTML = `
       <div class="view">

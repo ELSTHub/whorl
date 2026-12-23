@@ -126,6 +126,7 @@ fn aliasmode_args_match_contract() {
     let win = w("windows");
     let o = Opts {
         flavor: KernelFlavor::AliasModeChromium,
+        host_platform: "windows".to_string(),
         headless: true,
         ..Opts::default()
     };

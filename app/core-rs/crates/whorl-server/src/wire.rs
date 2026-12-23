@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 use whorl_model::{Group, Proxy, Window};
 use whorl_store::Store;
 
-use crate::model_ext::{expected_physical, filter_groups, filter_proxies, filter_windows};
+use crate::model_ext::expected_physical;
 
 // ---- 数值 wire 口径（Go `encoding/json`） ----
 
@@ -195,12 +195,21 @@ pub fn new_proxy_views(list: &[Proxy]) -> Vec<Value> {
         .collect()
 }
 
+/// 窗口绑定的代理（不存在返回 `None`）。
+#[must_use]
+pub fn proxy_of_window(store: &Store, win: &Window) -> Option<Proxy> {
+    if win.proxy_id.is_empty() {
+        return None;
+    }
+    store.get_proxy(&win.proxy_id)
+}
+
 // ---- group ----
 
-/// Go `groupViews`：当前工作空间的分组 + 每个分组下的窗口数。
-pub fn group_views(store: &Store, ws: &str) -> Vec<Value> {
-    let groups = filter_groups(store.list_groups(), ws);
-    let wins = filter_windows(store.list_windows(), ws);
+/// Go `groupViews`：全部分组 + 每个分组下的窗口数。
+pub fn group_views(store: &Store) -> Vec<Value> {
+    let groups = store.list_groups();
+    let wins = store.list_windows();
     let mut counts: HashMap<String, i64> = HashMap::new();
     for w in &wins {
         if !w.group_id.is_empty() {
@@ -236,11 +245,11 @@ pub struct Decorator {
     counts: HashMap<String, i64>,
 }
 
-/// Go `newDecorator`：只取当前工作空间的资源。
-pub fn new_decorator(store: &Store, ws: &str) -> Decorator {
-    let px = filter_proxies(store.list_proxies(), ws);
-    let gs = filter_groups(store.list_groups(), ws);
-    let wins = filter_windows(store.list_windows(), ws);
+/// Go `newDecorator`：建好全部代理 / 分组 / 计数的索引。
+pub fn new_decorator(store: &Store) -> Decorator {
+    let px = store.list_proxies();
+    let gs = store.list_groups();
+    let wins = store.list_windows();
     let mut counts: HashMap<String, i64> = HashMap::new();
     for w in &wins {
         if !w.group_id.is_empty() {
@@ -298,7 +307,7 @@ pub fn align_at(
 
 /// Go `s.decorateOne(w)`：装饰 + expectedScreen 派生字段。
 pub fn decorate_one(store: &Store, w: &Window) -> Map<String, Value> {
-    let d = new_decorator(store, &w.workspace_id);
+    let d = new_decorator(store);
     let mut v = d.decorate(w);
     let fp = whorl_fpgen::from_window(w);
     let exp = whorl_fpgen::expected_for(w);

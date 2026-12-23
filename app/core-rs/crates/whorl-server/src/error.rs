@@ -1,7 +1,7 @@
 //! 错误信封：Go `writeErr(w, status, code, message)` 的 Rust 对应。
 //!
 //! 响应体恒为 `{"error":{"code":..., "message":...}}`（Go 用 json.Encoder，末尾带换行）；
-//! `extra` 里的键平铺在顶层（目前只有 quota_exceeded 的 `quota`）。
+//! `extra` 里的键平铺在顶层。
 
 use axum::Json;
 use axum::http::StatusCode;
@@ -20,22 +20,12 @@ pub mod codes {
     pub const INVALID: &str = "invalid";
     /// 400 `?status=` 只接受 running / idle / error。
     pub const INVALID_STATUS: &str = "invalid_status";
-    /// 400 `X-Role` 不是四种角色之一。
-    pub const INVALID_ROLE: &str = "invalid_role";
     /// 400 代理 host / port / protocol 不合法。
     pub const INVALID_PROXY: &str = "invalid_proxy";
     /// 400 扩展包不合法。
     pub const INVALID_EXTENSION: &str = "invalid_extension";
     /// 400 PUT 落盘失败（窗口在补丁期间被删）。
     pub const PATCH_FAILED: &str = "patch_failed";
-    /// 403 角色没有对应权限点。
-    pub const FORBIDDEN: &str = "forbidden";
-    /// 403 额度用尽（响应额外带 `quota`）。
-    pub const QUOTA_EXCEEDED: &str = "quota_exceeded";
-    /// 404 `X-Workspace` / `?workspace=` 指向不存在的工作空间。
-    pub const WORKSPACE_NOT_FOUND: &str = "workspace_not_found";
-    /// 409 业务规则冲突（最后一个 owner 不可删）。
-    pub const CONFLICT: &str = "conflict";
     /// 409 窗口已在运行。
     pub const ALREADY_RUNNING: &str = "already_running";
     /// 409 同一窗口的 verify 正在进行。
@@ -44,14 +34,8 @@ pub mod codes {
     pub const PORT_OWNER_MISMATCH: &str = "port_owner_mismatch";
     /// 409 环境以生产零 CDP 模式运行，没有调试端口可供 CDP 操作。
     pub const CDP_UNAVAILABLE: &str = "cdp_unavailable";
-    /// 409 账号填表 / RPA 需要运行中的窗口。
+    /// 409 操作需要运行中的窗口。
     pub const WINDOW_NOT_RUNNING: &str = "window_not_running";
-    /// 409 没有运行中的窗口。
-    pub const NO_RUNNING_WINDOW: &str = "no_running_window";
-    /// 422 页面上找不到登录表单。
-    pub const FORM_NOT_FOUND: &str = "form_not_found";
-    /// 400 账号没有密码可用。
-    pub const NO_PASSWORD: &str = "no_password";
     /// 500 存储读写失败。
     pub const STORE_ERROR: &str = "store_error";
     /// 500 注入链不可用，拒绝启动裸指纹浏览器。
@@ -60,8 +44,6 @@ pub mod codes {
     pub const OPEN_FAILED: &str = "open_failed";
     /// 500 指纹校验失败。
     pub const VERIFY_FAILED: &str = "verify_failed";
-    /// 400 未知 agent 动作。
-    pub const UNKNOWN_ACTION: &str = "unknown_action";
     /// 400 tar 包损坏 / 路径穿越 / 条目超限。
     pub const BAD_TAR: &str = "bad_tar";
     /// 413 导入包过大 / 条目过多。
@@ -74,10 +56,6 @@ pub mod codes {
     pub const DOWNLOAD_FAILED: &str = "download_failed";
     /// 502 Chrome Web Store 不可达。
     pub const WEBSTORE_UNAVAILABLE: &str = "webstore_unavailable";
-    /// 502 邮件拉取失败。
-    pub const MAIL_FETCH_FAILED: &str = "mail_fetch_failed";
-    /// 503 邮件服务未配置。
-    pub const MAIL_UNAVAILABLE: &str = "mail_unavailable";
     /// 502 页面操作失败。
     pub const PAGE_ERROR: &str = "page_error";
     /// 500 内核下载 job 失败。
@@ -123,11 +101,6 @@ impl AppError {
         Self::new(StatusCode::NOT_FOUND, codes::NOT_FOUND, message)
     }
 
-    /// 403 `forbidden`（gate 失败）。
-    pub fn forbidden(message: impl Into<String>) -> Self {
-        Self::new(StatusCode::FORBIDDEN, codes::FORBIDDEN, message)
-    }
-
     /// 500 `store_error`。
     pub fn store(message: impl Into<String>) -> Self {
         Self::new(
@@ -146,7 +119,7 @@ impl AppError {
         )
     }
 
-    /// 附加一个顶层字段（如 quota_exceeded 的 `quota`）。
+    /// 附加一个顶层字段。
     #[must_use]
     pub fn with(mut self, key: &str, value: Value) -> Self {
         self.extra.insert(key.to_string(), value);

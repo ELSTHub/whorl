@@ -2013,7 +2013,6 @@ dependencies = [
  "whorl-inject",
  "whorl-kernel",
  "whorl-launcher",
- "whorl-mail",
  "whorl-model",
  "whorl-net",
  "whorl-proc",
@@ -2164,23 +2163,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "whorl-mail"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "chrono",
- "regex",
- "rustls",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "tokio-rustls",
- "webpki-roots",
- "whorl-golden",
-]
-
-[[package]]
 name = "whorl-model"
 version = "0.1.0"
 dependencies = [
@@ -2234,22 +2216,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "whorl-rpa"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "futures-util",
- "reqwest",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "tokio-tungstenite",
- "whorl-golden",
- "whorl-model",
-]
-
-[[package]]
 name = "whorl-server"
 version = "0.1.0"
 dependencies = [
@@ -2278,11 +2244,9 @@ dependencies = [
  "whorl-inject",
  "whorl-kernel",
  "whorl-launcher",
- "whorl-mail",
  "whorl-model",
  "whorl-net",
  "whorl-proc",
- "whorl-rpa",
  "whorl-store",
  "zip",
 ]

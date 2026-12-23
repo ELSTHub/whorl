@@ -1,172 +1,6 @@
 {
   "components": {
     "schemas": {
-      "APIKeyReset": {
-        "properties": {
-          "rotate": {
-            "description": "是否生成全新 key（false = 重新读出当前 key）",
-            "type": "boolean"
-          }
-        },
-        "type": "object"
-      },
-      "Account": {
-        "properties": {
-          "email": {
-            "type": "string"
-          },
-          "groupId": {
-            "type": "string"
-          },
-          "id": {
-            "description": "可选；留空由服务端生成",
-            "type": "string"
-          },
-          "note": {
-            "type": "string"
-          },
-          "password": {
-            "description": "登录密码（只在服务端加密存储，任何响应都不回传）",
-            "type": "string"
-          },
-          "phone": {
-            "type": "string"
-          },
-          "platform": {
-            "description": "缺省 custom",
-            "enum": [
-              "facebook",
-              "twitter",
-              "tiktok",
-              "custom"
-            ],
-            "type": "string"
-          },
-          "status": {
-            "description": "缺省 active",
-            "enum": [
-              "active",
-              "banned",
-              "unverified"
-            ],
-            "type": "string"
-          },
-          "username": {
-            "description": "登录名/邮箱",
-            "type": "string"
-          }
-        },
-        "required": [
-          "username"
-        ],
-        "type": "object"
-      },
-      "AccountBatch": {
-        "properties": {
-          "accounts": {
-            "description": "至少一条；username 为空的条目会被跳过并计入 skippedDetail",
-            "items": {
-              "$ref": "#/components/schemas/Account"
-            },
-            "type": "array"
-          },
-          "platform": {
-            "description": "整批默认平台；单条显式给了 platform 的仍以单条为准",
-            "enum": [
-              "facebook",
-              "twitter",
-              "tiktok",
-              "custom"
-            ],
-            "type": "string"
-          }
-        },
-        "required": [
-          "accounts"
-        ],
-        "type": "object"
-      },
-      "AccountFill": {
-        "properties": {
-          "accountId": {
-            "description": "仅 /accounts/fill 需要；/accounts/{id}/fill 由路径给出",
-            "type": "string"
-          },
-          "loginUrl": {
-            "description": "登录页地址。**给了就先导航过去再填**（环境默认停在 new-tab）；留空则用平台内置登录页，custom 平台留空且当前页没有表单 → 422 form_not_found",
-            "type": "string"
-          },
-          "selectors": {
-            "properties": {
-              "password": {
-                "description": "密码输入框选择器",
-                "type": "string"
-              },
-              "submit": {
-                "description": "提交按钮选择器；只有 submit=true 时才点",
-                "type": "string"
-              },
-              "username": {
-                "description": "用户名输入框选择器，可给逗号分隔的多候选",
-                "type": "string"
-              }
-            },
-            "type": "object"
-          },
-          "submit": {
-            "description": "填完是否点提交按钮，默认 false（人工核对后再登）",
-            "type": "boolean"
-          },
-          "timeout": {
-            "description": "整体超时毫秒数，默认 20000",
-            "type": "integer"
-          },
-          "windowId": {
-            "description": "在哪个运行中的环境里填（必填，环境没跑 → 409 window_not_running）",
-            "type": "string"
-          }
-        },
-        "required": [
-          "windowId"
-        ],
-        "type": "object"
-      },
-      "Arrange": {
-        "properties": {
-          "columns": {
-            "description": "列数",
-            "type": "integer"
-          },
-          "display": {
-            "description": "X display，如 :106",
-            "type": "string"
-          },
-          "gap": {
-            "description": "间距像素",
-            "type": "integer"
-          },
-          "windowIds": {
-            "description": "只排这些；空 = 全部运行中的",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          }
-        },
-        "type": "object"
-      },
-      "BindRef": {
-        "properties": {
-          "windowId": {
-            "description": "目标环境 id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "windowId"
-        ],
-        "type": "object"
-      },
       "Error": {
         "properties": {
           "error": {
@@ -187,193 +21,208 @@
         },
         "type": "object"
       },
-      "ExtensionWebstore": {
+      "Account": {
+        "type": "object",
         "properties": {
           "id": {
-            "description": "32 位商店 id，或整条商店 URL",
-            "type": "string"
-          }
-        },
-        "required": [
-          "id"
-        ],
-        "type": "object"
-      },
-      "Group": {
-        "properties": {
-          "name": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "name"
-        ],
-        "type": "object"
-      },
-      "ImportRef": {
-        "properties": {
-          "path": {
-            "description": "本机绝对路径（也可以是 application/gzip 原始 body）",
-            "type": "string"
-          }
-        },
-        "required": [
-          "path"
-        ],
-        "type": "object"
-      },
-      "JSONObject": {
-        "additionalProperties": true,
-        "description": "开放对象：字段以源码 handler 为准（该端点尚未逐个登记 schema）",
-        "type": "object"
-      },
-      "KernelDownload": {
-        "properties": {
-          "force": {
-            "description": "已存在也重下",
-            "type": "boolean"
+            "type": "string",
+            "description": "可选；留空由服务端生成"
           },
-          "installDir": {
-            "description": "可选，装到哪",
-            "type": "string"
-          },
-          "sha256": {
-            "description": "可选，给定时下载后校验",
-            "type": "string"
-          },
-          "version": {
-            "description": "内置清单里的版本号",
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
-      "MailConfig": {
-        "properties": {
-          "account": {
-            "description": "username 的别名",
-            "type": "string"
-          },
-          "folder": {
-            "description": "mailbox 的别名",
-            "type": "string"
-          },
-          "host": {
-            "description": "IMAP 主机",
-            "type": "string"
-          },
-          "insecure": {
-            "description": "跳过证书校验（自签的本机服务器）",
-            "type": "boolean"
-          },
-          "mailbox": {
-            "description": "收件箱目录，缺省 INBOX。别名：folder",
-            "type": "string"
-          },
-          "password": {
-            "description": "密码；留空 = 沿用已保存的（不会因为编辑表单而清空）",
-            "type": "string"
-          },
-          "port": {
-            "description": "端口；0 = 按 tls 取默认（993/143）",
-            "type": "integer"
-          },
-          "tls": {
-            "description": "隐式 TLS（993）",
-            "type": "boolean"
+          "platform": {
+            "type": "string",
+            "enum": [
+              "facebook",
+              "twitter",
+              "tiktok",
+              "custom"
+            ],
+            "description": "缺省 custom"
           },
           "username": {
-            "description": "登录账号。别名：account；只给 mailbox 且值形如邮箱地址时也会被当作 username",
-            "type": "string"
-          }
-        },
-        "required": [
-          "host",
-          "username"
-        ],
-        "type": "object"
-      },
-      "Member": {
-        "properties": {
-          "name": {
-            "description": "成员名（本机版没有 userId 概念，成员就是一条名字+角色）",
+            "type": "string",
+            "description": "登录名/邮箱"
+          },
+          "password": {
+            "type": "string",
+            "description": "登录密码（只在服务端加密存储，任何响应都不回传）"
+          },
+          "email": {
             "type": "string"
           },
-          "role": {
-            "description": "缺省 operator",
-            "enum": [
-              "owner",
-              "admin",
-              "operator",
-              "viewer"
-            ],
+          "phone": {
             "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "groupId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "banned",
+              "unverified"
+            ],
+            "description": "缺省 active"
           }
         },
         "required": [
-          "name"
-        ],
-        "type": "object"
+          "username"
+        ]
+      },
+      "AccountBatch": {
+        "type": "object",
+        "properties": {
+          "platform": {
+            "type": "string",
+            "enum": [
+              "facebook",
+              "twitter",
+              "tiktok",
+              "custom"
+            ],
+            "description": "整批默认平台；单条显式给了 platform 的仍以单条为准"
+          },
+          "accounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Account"
+            },
+            "description": "至少一条；username 为空的条目会被跳过并计入 skippedDetail"
+          }
+        },
+        "required": [
+          "accounts"
+        ]
+      },
+      "WindowCreate": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "名字；批量时作为前缀，配 count>1 会编号"
+          },
+          "namePrefix": {
+            "type": "string",
+            "description": "批量场景的别名（UI 用它），等价于 name 作前缀"
+          },
+          "names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "逐条指定名字，优先于 name/namePrefix"
+          },
+          "count": {
+            "type": "integer",
+            "description": "一次建几个，1..200，默认 1"
+          },
+          "osType": {
+            "type": "string",
+            "enum": [
+              "windows",
+              "macos",
+              "linux"
+            ],
+            "description": "也可用 os"
+          },
+          "seed": {
+            "type": "integer",
+            "description": "指纹随机种子；0 = 按时间戳派生（批量自动错开）"
+          },
+          "autoOpen": {
+            "type": "boolean",
+            "description": "建完是否后台自动打开"
+          },
+          "startupUrl": {
+            "type": "string",
+            "description": "启动页"
+          },
+          "userAgent": {
+            "type": "string",
+            "description": "手工指定 UA。给了非空值 → userAgentManual=true，之后改 brand 不再重算；给空串 → 取消手工值并按当前 brand 重算；不给 → UA 随 brand/osType 自动派生"
+          },
+          "timezone": {
+            "type": "string",
+            "description": "IANA 时区，如 Asia/Shanghai"
+          },
+          "brand": {
+            "type": "string",
+            "enum": [
+              "Chrome",
+              "Edge",
+              "Opera",
+              "Vivaldi"
+            ],
+            "description": "浏览器品牌；改了它 UA 会自动重算（除非 userAgentManual）"
+          }
+        },
+        "required": [
+          ""
+        ]
       },
       "Network": {
+        "type": "object",
         "properties": {
           "mode": {
-            "description": "direct=--no-proxy-server；system=跟随宿主代理；relay=使用自行配置的中转节点",
+            "type": "string",
             "enum": [
               "direct",
               "system",
               "relay"
             ],
-            "type": "string"
+            "description": "direct=--no-proxy-server；system=跟随宿主代理；relay=使用自行配置的中转节点"
           },
           "relay": {
+            "type": "object",
             "properties": {
-              "host": {
-                "type": "string"
-              },
               "id": {
-                "description": "用户自定义节点 id；本版本不预置节点",
+                "type": "string",
+                "description": "用户自定义节点 id；本版本不预置节点"
+              },
+              "host": {
                 "type": "string"
               },
               "port": {
                 "type": "integer"
               },
               "protocol": {
-                "description": "socks5 / http",
-                "type": "string"
+                "type": "string",
+                "description": "socks5 / http"
               }
-            },
-            "type": "object"
+            }
           }
         },
         "required": [
           "mode"
-        ],
-        "type": "object"
+        ]
       },
       "Proxy": {
+        "type": "object",
         "properties": {
+          "protocol": {
+            "type": "string",
+            "enum": [
+              "http",
+              "https",
+              "socks5"
+            ]
+          },
           "host": {
-            "type": "string"
-          },
-          "note": {
-            "type": "string"
-          },
-          "password": {
             "type": "string"
           },
           "port": {
             "type": "integer"
           },
-          "protocol": {
-            "enum": [
-              "http",
-              "https",
-              "socks5"
-            ],
+          "username": {
             "type": "string"
           },
-          "username": {
+          "password": {
+            "type": "string"
+          },
+          "note": {
             "type": "string"
           }
         },
@@ -381,237 +230,135 @@
           "protocol",
           "host",
           "port"
-        ],
-        "type": "object"
+        ]
       },
-      "Quota": {
-        "properties": {
-          "maxProxies": {
-            "description": "代理额度",
-            "type": "integer"
-          },
-          "maxWindows": {
-            "description": "窗口额度",
-            "type": "integer"
-          }
-        },
-        "type": "object"
-      },
-      "Script": {
-        "properties": {
-          "description": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "onError": {
-            "description": "缺省 stop",
-            "enum": [
-              "stop",
-              "continue"
-            ],
-            "type": "string"
-          },
-          "steps": {
-            "items": {
-              "properties": {
-                "action": {
-                  "enum": [
-                    "navigate",
-                    "click",
-                    "type",
-                    "wait",
-                    "eval",
-                    "screenshot",
-                    "assert"
-                  ],
-                  "type": "string"
-                },
-                "ms": {
-                  "description": "wait 毫秒",
-                  "type": "integer"
-                },
-                "selector": {
-                  "description": "click/type 用",
-                  "type": "string"
-                },
-                "url": {
-                  "description": "navigate 用",
-                  "type": "string"
-                },
-                "value": {
-                  "description": "type 的值 / assert 的表达式",
-                  "type": "string"
-                }
-              },
-              "required": [
-                "action"
-              ],
-              "type": "object"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "name",
-          "steps"
-        ],
-        "type": "object"
-      },
-      "ScriptRun": {
-        "properties": {
-          "windowIds": {
-            "description": "在哪些环境上跑；空 = 该脚本上次用的（必须显式给）",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "windowIds"
-        ],
-        "type": "object"
-      },
-      "Settings": {
-        "properties": {
-          "defaultBrowserCore": {
-            "type": "string"
-          },
-          "defaultOSType": {
-            "enum": [
-              "windows",
-              "macos",
-              "linux"
-            ],
-            "type": "string"
-          },
-          "openMode": {
-            "type": "string"
-          },
-          "theme": {
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
-      "SyncSwitches": {
-        "properties": {
-          "bookmarks": {
-            "type": "boolean"
-          },
-          "cookies": {
-            "description": "导出/导入是否包含 cookies",
-            "type": "boolean"
-          },
-          "extensions": {
-            "type": "boolean"
-          },
-          "history": {
-            "type": "boolean"
-          },
-          "indexedDB": {
-            "type": "boolean"
-          },
-          "localStorage": {
-            "type": "boolean"
-          },
-          "passwords": {
-            "type": "boolean"
-          },
-          "preferences": {
-            "type": "boolean"
-          },
-          "serviceWorkers": {
-            "type": "boolean"
-          },
-          "storage": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          ""
-        ],
-        "type": "object"
-      },
-      "WindowCreate": {
-        "properties": {
-          "autoOpen": {
-            "description": "建完是否后台自动打开",
-            "type": "boolean"
-          },
-          "brand": {
-            "description": "浏览器品牌；改了它 UA 会自动重算（除非 userAgentManual）",
-            "enum": [
-              "Chrome",
-              "Edge",
-              "Opera",
-              "Vivaldi"
-            ],
-            "type": "string"
-          },
-          "count": {
-            "description": "一次建几个，1..200，默认 1",
-            "type": "integer"
-          },
-          "name": {
-            "description": "名字；批量时作为前缀，配 count>1 会编号",
-            "type": "string"
-          },
-          "namePrefix": {
-            "description": "批量场景的别名（UI 用它），等价于 name 作前缀",
-            "type": "string"
-          },
-          "names": {
-            "description": "逐条指定名字，优先于 name/namePrefix",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "osType": {
-            "description": "也可用 os",
-            "enum": [
-              "windows",
-              "macos",
-              "linux"
-            ],
-            "type": "string"
-          },
-          "seed": {
-            "description": "指纹随机种子；0 = 按时间戳派生（批量自动错开）",
-            "type": "integer"
-          },
-          "startupUrl": {
-            "description": "启动页",
-            "type": "string"
-          },
-          "timezone": {
-            "description": "IANA 时区，如 Asia/Shanghai",
-            "type": "string"
-          },
-          "userAgent": {
-            "description": "手工指定 UA。给了非空值 → userAgentManual=true，之后改 brand 不再重算；给空串 → 取消手工值并按当前 brand 重算；不给 → UA 随 brand/osType 自动派生",
-            "type": "string"
-          }
-        },
-        "required": [
-          ""
-        ],
-        "type": "object"
-      },
-      "Workspace": {
+      "Group": {
+        "type": "object",
         "properties": {
           "name": {
-            "description": "工作空间名",
             "type": "string"
           }
         },
         "required": [
           "name"
-        ],
-        "type": "object"
+        ]
+      },
+      "ExtensionWebstore": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "32 位商店 id，或整条商店 URL"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "BindRef": {
+        "type": "object",
+        "properties": {
+          "windowId": {
+            "type": "string",
+            "description": "目标环境 id"
+          }
+        },
+        "required": [
+          "windowId"
+        ]
+      },
+      "ImportRef": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "本机绝对路径（也可以是 application/gzip 原始 body）"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "Arrange": {
+        "type": "object",
+        "properties": {
+          "columns": {
+            "type": "integer",
+            "description": "列数"
+          },
+          "gap": {
+            "type": "integer",
+            "description": "间距像素"
+          },
+          "display": {
+            "type": "string",
+            "description": "X display，如 :106"
+          },
+          "windowIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "只排这些；空 = 全部运行中的"
+          }
+        }
+      },
+      "KernelDownload": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "string",
+            "description": "内置清单里的版本号"
+          },
+          "force": {
+            "type": "boolean",
+            "description": "已存在也重下"
+          },
+          "sha256": {
+            "type": "string",
+            "description": "可选，给定时下载后校验"
+          },
+          "installDir": {
+            "type": "string",
+            "description": "可选，装到哪"
+          }
+        }
+      },
+      "APIKeyReset": {
+        "type": "object",
+        "properties": {
+          "rotate": {
+            "type": "boolean",
+            "description": "是否生成全新 key（false = 重新读出当前 key）"
+          }
+        }
+      },
+      "Settings": {
+        "type": "object",
+        "properties": {
+          "theme": {
+            "type": "string"
+          },
+          "defaultOSType": {
+            "type": "string",
+            "enum": [
+              "windows",
+              "macos",
+              "linux"
+            ]
+          },
+          "defaultBrowserCore": {
+            "type": "string"
+          },
+          "openMode": {
+            "type": "string"
+          }
+        }
+      },
+      "JSONObject": {
+        "type": "object",
+        "additionalProperties": true,
+        "description": "开放对象：字段以源码 handler 为准（该端点尚未逐个登记 schema）"
       }
     },
     "securitySchemes": {
@@ -668,16 +415,6 @@
         "summary": "列出账号（?platform=&status=&groupId=）"
       },
       "post": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/Account"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
           "200": {
             "description": "OK"
@@ -713,12 +450,59 @@
             "description": "不存在"
           }
         },
-        "summary": "新建账号（密码只在服务端，响应不下发）"
+        "summary": "新建账号（密码只在服务端，响应不下发）",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Account"
+              }
+            }
+          }
+        }
       }
     },
     "/accounts/batch": {
       "post": {
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "参数错误"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "鉴权失败"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "不存在"
+          }
+        },
+        "summary": "批量导入 {accounts:[...]}，单条不合格只跳过不整批失败",
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -726,96 +510,8 @@
               }
             }
           },
-          "description": "顶层 platform 作为整批默认值（单条显式 platform 优先）；单条不合格只跳过不整批失败。",
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "批量导入 {accounts:[...]}，单条不合格只跳过不整批失败"
-      }
-    },
-    "/accounts/fill": {
-      "post": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/AccountFill"
-              }
-            }
-          },
-          "description": "不带 id 版，body 里要 accountId。",
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "填表（不带 id 版）：{accountId,windowId,selectors?}"
+          "description": "顶层 platform 作为整批默认值（单条显式 platform 优先）；单条不合格只跳过不整批失败。"
+        }
       }
     },
     "/accounts/{id}": {
@@ -896,7 +592,44 @@
         "summary": "读单个账号"
       },
       "put": {
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "参数错误"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "鉴权失败"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "不存在"
+          }
+        },
+        "summary": "更新账号（password 空串=不改）",
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -904,298 +637,108 @@
               }
             }
           },
-          "description": "password 传空串=不改，显式 clearPassword=true 才清。",
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "更新账号（password 空串=不改）"
+          "description": "password 传空串=不改，显式 clearPassword=true 才清。"
+        }
       }
     },
     "/accounts/{id}/bind": {
       "post": {
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "参数错误"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "鉴权失败"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "不存在"
+          }
+        },
+        "summary": "绑定账号到环境 {windowId}",
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/BindRef"
               }
             }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
           }
-        },
-        "summary": "绑定账号到环境 {windowId}"
-      }
-    },
-    "/accounts/{id}/fill": {
-      "post": {
-        "description": "内置 facebook/twitter/tiktok/custom 四套选择器，可传 selectors 覆盖。React 受控组件走 native setter + input/change 事件，不会只改 DOM 值。",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/AccountFill"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "通过 CDP 把账号填进环境的当前页面"
+        }
       }
     },
     "/accounts/{id}/unbind": {
       "post": {
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "参数错误"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "鉴权失败"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "不存在"
+          }
+        },
+        "summary": "解绑 {windowId}",
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/BindRef"
               }
             }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
           }
-        },
-        "summary": "解绑 {windowId}"
-      }
-    },
-    "/agent/execute": {
-      "post": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "properties": {
-                  "action": {
-                    "description": "8 个动作之一，见 GET /agent/schema",
-                    "type": "string"
-                  },
-                  "params": {
-                    "$ref": "#/components/schemas/JSONObject"
-                  }
-                },
-                "required": [
-                  "action"
-                ],
-                "type": "object"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "统一执行入口 {action, params}"
-      }
-    },
-    "/agent/schema": {
-      "get": {
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "8 个动作的 JSON Schema（供外部 LLM 做 function calling）"
+        }
       }
     },
     "/apiKey": {
@@ -1240,16 +783,6 @@
     },
     "/apiKey/reset": {
       "post": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/APIKeyReset"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
           "200": {
             "description": "OK"
@@ -1285,7 +818,17 @@
             "description": "不存在"
           }
         },
-        "summary": "重置 api-key（旧 key 立即失效）"
+        "summary": "重置 api-key（旧 key 立即失效）",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/APIKeyReset"
+              }
+            }
+          }
+        }
       }
     },
     "/export": {
@@ -1371,16 +914,57 @@
     "/extensions/upload": {
       "post": {
         "description": "安全约束：拒绝路径穿越（..）、符号链接、非白名单扩展名；解压后 >100MB 或条目 >5000 一律拒绝。manifest.json 必须有 name/version/manifest_version。",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "参数错误"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "鉴权失败"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "不存在"
+          }
+        },
+        "summary": "上传 zip/crx（multipart file= 或裸 body），解包到 <home>/extensions/<id>/",
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/JSONObject"
               }
             }
-          },
-          "required": true
-        },
+          }
+        }
+      }
+    },
+    "/extensions/webstore": {
+      "post": {
+        "description": "body {id} —— 32 位商店 id（也可直接贴商店 URL）。服务端走 clients2.google.com 的 update2 接口，剥 Crx3 头后解包。204/404 会如实回报状态码（下架/区域限制）。",
         "responses": {
           "200": {
             "description": "OK"
@@ -1416,58 +1000,17 @@
             "description": "不存在"
           }
         },
-        "summary": "上传 zip/crx（multipart file= 或裸 body），解包到 <home>/extensions/<id>/"
-      }
-    },
-    "/extensions/webstore": {
-      "post": {
-        "description": "body {id} —— 32 位商店 id（也可直接贴商店 URL）。服务端走 clients2.google.com 的 update2 接口，剥 Crx3 头后解包。204/404 会如实回报状态码（下架/区域限制）。",
+        "summary": "从 Chrome Web Store 下载 crx 并安装",
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ExtensionWebstore"
               }
             }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
           }
-        },
-        "summary": "从 Chrome Web Store 下载 crx 并安装"
+        }
       }
     },
     "/extensions/{id}": {
@@ -1548,7 +1091,44 @@
         "summary": "读单个扩展（含 manifest 摘要与目录是否存在）"
       },
       "put": {
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "参数错误"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "鉴权失败"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "不存在"
+          }
+        },
+        "summary": "启用/禁用/改名/改描述",
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -1556,59 +1136,12 @@
               }
             }
           },
-          "description": "enable / name / description 局部更新。",
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "启用/禁用/改名/改描述"
+          "description": "enable / name / description 局部更新。"
+        }
       }
     },
     "/extensions/{id}/bind": {
       "post": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/BindRef"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
           "200": {
             "description": "OK"
@@ -1644,21 +1177,21 @@
             "description": "不存在"
           }
         },
-        "summary": "绑定扩展到环境（写 window.pluginId）"
+        "summary": "绑定扩展到环境（写 window.pluginId）",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BindRef"
+              }
+            }
+          }
+        }
       }
     },
     "/extensions/{id}/unbind": {
       "post": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/BindRef"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
           "200": {
             "description": "OK"
@@ -1694,7 +1227,17 @@
             "description": "不存在"
           }
         },
-        "summary": "解绑扩展"
+        "summary": "解绑扩展",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BindRef"
+              }
+            }
+          }
+        }
       }
     },
     "/groups": {
@@ -1737,16 +1280,6 @@
         "summary": "列出分组"
       },
       "post": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/Group"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
           "200": {
             "description": "OK"
@@ -1782,7 +1315,17 @@
             "description": "不存在"
           }
         },
-        "summary": "新增分组"
+        "summary": "新增分组",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Group"
+              }
+            }
+          }
+        }
       }
     },
     "/groups/{id}": {
@@ -1825,16 +1368,6 @@
         "summary": "删除分组"
       },
       "put": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/Group"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
           "200": {
             "description": "OK"
@@ -1870,7 +1403,17 @@
             "description": "不存在"
           }
         },
-        "summary": "更新分组"
+        "summary": "更新分组",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Group"
+              }
+            }
+          }
+        }
       }
     },
     "/health": {
@@ -1915,17 +1458,6 @@
     },
     "/import": {
       "post": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/JSONObject"
-              }
-            }
-          },
-          "description": "也接受 application/gzip 原始 body。",
-          "required": true
-        },
         "responses": {
           "200": {
             "description": "OK"
@@ -1961,21 +1493,22 @@
             "description": "不存在"
           }
         },
-        "summary": "导入全量数据"
+        "summary": "导入全量数据",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JSONObject"
+              }
+            }
+          },
+          "description": "也接受 application/gzip 原始 body。"
+        }
       }
     },
     "/kernel/download": {
       "post": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/KernelDownload"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
           "202": {
             "description": "任务已受理，返回 jobId/url/sha256/sizeBytes/state"
@@ -2011,7 +1544,17 @@
             "description": "版本不在内置清单"
           }
         },
-        "summary": "下载并安装内核（202 + jobId，后台执行；body {version, force}）"
+        "summary": "下载并安装内核（202 + jobId，后台执行；body {version, force}）",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KernelDownload"
+              }
+            }
+          }
+        }
       }
     },
     "/kernel/download/{jobId}": {
@@ -2084,22 +1627,6 @@
         "summary": "内核目录完整性摘要（60s 缓存）"
       },
       "post": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "properties": {
-                  "force": {
-                    "description": "忽略 60s 缓存",
-                    "type": "boolean"
-                  }
-                },
-                "type": "object"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
           "200": {
             "description": "OK"
@@ -2135,7 +1662,23 @@
             "description": "不存在"
           }
         },
-        "summary": "强制重算完整性摘要（733MB 读盘，秒级）"
+        "summary": "强制重算完整性摘要（733MB 读盘，秒级）",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "force": {
+                    "type": "boolean",
+                    "description": "忽略 60s 缓存"
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/kernel/versions": {
@@ -2178,288 +1721,6 @@
         "summary": "内核版本与能力门控（available 来自内置清单，可下载为 true）"
       }
     },
-    "/mail/config": {
-      "delete": {
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "清掉 IMAP 配置"
-      },
-      "get": {
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "读 IMAP 配置（密码只回 hasPassword）"
-      },
-      "post": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/MailConfig"
-              }
-            }
-          },
-          "description": "字段名是 mailbox（别名 folder）、username（别名 account）；密码留空=沿用。",
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "保存 IMAP 配置（密码留空=沿用）"
-      }
-    },
-    "/mail/extract-code": {
-      "post": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "properties": {
-                  "limit": {
-                    "description": "最多看几封，默认 20",
-                    "type": "integer"
-                  },
-                  "regex": {
-                    "description": "自定义正则，默认内置「验证码附近数字」",
-                    "type": "string"
-                  },
-                  "subject": {
-                    "description": "按主题子串过滤",
-                    "type": "string"
-                  }
-                },
-                "type": "object"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "从邮件正文提验证码（可给 subject 过滤与自定义正则）"
-      }
-    },
-    "/mail/inbox": {
-      "get": {
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "真连 IMAP 拉最新 N 封（?limit=20）"
-      }
-    },
-    "/mail/test": {
-      "post": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "properties": {},
-                "type": "object"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "连通性自检（LOGIN + SELECT + 邮件数）"
-      }
-    },
     "/network": {
       "get": {
         "responses": {
@@ -2500,17 +1761,6 @@
         "summary": "读网络接入配置"
       },
       "put": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/Network"
-              }
-            }
-          },
-          "description": "三模式；relay 模式下 relay.{id|host,port,protocol} 必填。",
-          "required": true
-        },
         "responses": {
           "200": {
             "description": "OK"
@@ -2546,7 +1796,18 @@
             "description": "不存在"
           }
         },
-        "summary": "写网络接入配置"
+        "summary": "写网络接入配置",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Network"
+              }
+            }
+          },
+          "description": "三模式；relay 模式下 relay.{id|host,port,protocol} 必填。"
+        }
       }
     },
     "/openapi.json": {
@@ -2629,75 +1890,56 @@
         "summary": "列出代理"
       },
       "post": {
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "参数错误"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "鉴权失败"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "不存在"
+          }
+        },
+        "summary": "新增代理",
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/Proxy"
               }
             }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
           }
-        },
-        "summary": "新增代理"
+        }
       }
     },
     "/proxies/import": {
       "post": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "properties": {
-                  "text": {
-                    "description": "每行一条：scheme://user:pass@host:port 备注",
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "text"
-                ],
-                "type": "object"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
           "200": {
             "description": "OK"
@@ -2733,7 +1975,26 @@
             "description": "不存在"
           }
         },
-        "summary": "批量导入（scheme://user:pass@host:port 备注）"
+        "summary": "批量导入（scheme://user:pass@host:port 备注）",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "text": {
+                    "type": "string",
+                    "description": "每行一条：scheme://user:pass@host:port 备注"
+                  }
+                },
+                "required": [
+                  "text"
+                ]
+              }
+            }
+          }
+        }
       }
     },
     "/proxies/{id}": {
@@ -2776,540 +2037,103 @@
         "summary": "删除代理（引用它的窗口 proxyId 置空）"
       },
       "put": {
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "参数错误"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "鉴权失败"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "不存在"
+          }
+        },
+        "summary": "更新代理",
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/Proxy"
               }
             }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
           }
-        },
-        "summary": "更新代理"
+        }
       }
     },
     "/proxies/{id}/check": {
       "post": {
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "参数错误"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "鉴权失败"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "不存在"
+          }
+        },
+        "summary": "走出代理查出口 IP/归属地/时区",
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "properties": {},
-                "type": "object"
+                "type": "object",
+                "properties": {}
               }
             }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
           }
-        },
-        "summary": "走出代理查出口 IP/归属地/时区"
-      }
-    },
-    "/runs": {
-      "get": {
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "运行历史（?scriptId=&windowId=；logs=1 才带日志）"
-      }
-    },
-    "/runs/{id}": {
-      "get": {
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "读运行记录（含完整日志）"
-      }
-    },
-    "/runs/{id}/cancel": {
-      "post": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "properties": {},
-                "type": "object"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "取消运行"
-      }
-    },
-    "/runs/{id}/logs": {
-      "get": {
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "增量日志 ?after=<seq> → {logs,next,status}"
-      }
-    },
-    "/scripts": {
-      "get": {
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "列出脚本"
-      },
-      "post": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/Script"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "新建脚本 {name,description,steps,onError}"
-      }
-    },
-    "/scripts/{id}": {
-      "delete": {
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "删脚本"
-      },
-      "get": {
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "读脚本"
-      },
-      "put": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/Script"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "覆盖更新脚本"
-      }
-    },
-    "/scripts/{id}/run": {
-      "post": {
-        "description": "动作：navigate/click/type/wait/eval/screenshot/assert；onError=stop|continue。执行在 goroutine，日志走 GET /runs/{id}/logs 轮询。",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ScriptRun"
-              }
-            }
-          },
-          "description": "202 立即返回 run 列表；日志走 GET /runs/{id}/logs 轮询。",
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "在多个环境上跑脚本 {windowIds:[...]}（202 立即返回 run 列表）"
+        }
       }
     },
     "/settings": {
@@ -3354,268 +2178,48 @@
       },
       "put": {
         "description": "patch 语义：只改传了的键。startPort 接受 1..65535，越界回 400；store 里被手改成越界值时，启动链路按 launcher.DefaultStartPort(9300) 兜底而不是失败。",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "参数错误"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "鉴权失败"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "不存在"
+          }
+        },
+        "summary": "写设置（apiKey 不可改）",
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/Settings"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "写设置（apiKey 不可改）"
-      }
-    },
-    "/sync": {
-      "get": {
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "读多窗口同步配置"
-      },
-      "put": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SyncSwitches"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "写多窗口同步配置（patch 语义）"
-      }
-    },
-    "/sync/start": {
-      "post": {
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "cdp_unavailable / window_not_running"
-          },
-          "502": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "CDP 连接或注入失败"
-          }
-        },
-        "summary": "启动 1 主 N 从输入同步（CDP 事件录制 + Input.dispatch* 广播）",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "masterId": {
-                    "type": "string",
-                    "description": "主窗口 id（运行中，非零 CDP）"
-                  },
-                  "slaveIds": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    },
-                    "description": "从窗口 id 列表（至少一个，主窗口会被剔除）"
-                  },
-                  "opts": {
-                    "type": "object",
-                    "additionalProperties": true,
-                    "description": "{scale, forwardClick, forwardWheel, forwardKey}"
-                  }
-                },
-                "required": [
-                  "masterId",
-                  "slaveIds"
-                ]
-              }
-            }
-          }
-        }
-      }
-    },
-    "/sync/status": {
-      "get": {
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          }
-        },
-        "summary": "读多窗口同步运行时状态（主从、转发计数、最近错误）"
-      }
-    },
-    "/sync/stop": {
-      "post": {
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          }
-        },
-        "summary": "停止多窗口同步（幂等）",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/JSONObject"
               }
             }
           }
@@ -3664,17 +2268,6 @@
     },
     "/updates/check": {
       "post": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "properties": {},
-                "type": "object"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
           "200": {
             "description": "OK"
@@ -3710,7 +2303,18 @@
             "description": "不存在"
           }
         },
-        "summary": "同 GET /updates（重新扫一次）"
+        "summary": "同 GET /updates（重新扫一次）",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {}
+              }
+            }
+          }
+        }
       }
     },
     "/windows": {
@@ -3788,17 +2392,6 @@
         "summary": "列出环境（支持 status / q 过滤）"
       },
       "post": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/WindowCreate"
-              }
-            }
-          },
-          "description": "建环境（count>1 即批量）。响应见 ?shape= 说明。",
-          "required": true
-        },
         "responses": {
           "200": {
             "description": "OK"
@@ -3834,22 +2427,73 @@
             "description": "不存在"
           }
         },
-        "summary": "创建环境（count 支持批量）"
+        "summary": "创建环境（count 支持批量）",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WindowCreate"
+              }
+            }
+          },
+          "description": "建环境（count>1 即批量）。响应见 ?shape= 说明。"
+        }
       }
     },
     "/windows/arrange": {
       "post": {
         "description": "通过每个窗口自己的 CDP 调 Browser.getWindowForTarget + Browser.setWindowBounds；网格公式 w=floor((W-gap*(cols+1))/cols)、x=gap+col*(w+gap)。headless 窗口同样支持；无可排窗口时返回 200 + ok:false。",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "参数错误"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "鉴权失败"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "不存在"
+          }
+        },
+        "summary": "把运行中的环境窗口按 N 列网格排开 {columns,gap,display,windowIds}",
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/Arrange"
               }
             }
-          },
-          "required": true
-        },
+          }
+        }
+      }
+    },
+    "/windows/batch-create": {
+      "post": {
         "responses": {
           "200": {
             "description": "OK"
@@ -3885,12 +2529,9 @@
             "description": "不存在"
           }
         },
-        "summary": "把运行中的环境窗口按 N 列网格排开 {columns,gap,display,windowIds}"
-      }
-    },
-    "/windows/batch-create": {
-      "post": {
+        "summary": "批量创建",
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -3898,45 +2539,8 @@
               }
             }
           },
-          "description": "同 POST /windows，语义上是批量入口。",
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "批量创建"
+          "description": "同 POST /windows，语义上是批量入口。"
+        }
       }
     },
     "/windows/stop-all": {
@@ -4077,17 +2681,6 @@
         "summary": "读单个环境"
       },
       "put": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/JSONObject"
-              }
-            }
-          },
-          "description": "局部更新，白名单字段与创建同一份（applyPatch）。",
-          "required": true
-        },
         "responses": {
           "200": {
             "description": "OK"
@@ -4123,7 +2716,18 @@
             "description": "不存在"
           }
         },
-        "summary": "局部更新（白名单字段）"
+        "summary": "局部更新（白名单字段）",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JSONObject"
+              }
+            }
+          },
+          "description": "局部更新，白名单字段与创建同一份（applyPatch）。"
+        }
       }
     },
     "/windows/{id}/accounts": {
@@ -4208,16 +2812,6 @@
     },
     "/windows/{id}/close": {
       "post": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/JSONObject"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
           "200": {
             "description": "OK"
@@ -4253,7 +2847,17 @@
             "description": "不存在"
           }
         },
-        "summary": "关闭实例（SIGTERM→5s→SIGKILL）"
+        "summary": "关闭实例（SIGTERM→5s→SIGKILL）",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JSONObject"
+              }
+            }
+          }
+        }
       }
     },
     "/windows/{id}/export": {
@@ -4284,26 +2888,6 @@
     "/windows/{id}/import": {
       "post": {
         "description": "接受 Content-Type: application/gzip 原始 body，或 JSON {\"path\":\"<本机绝对路径>\"}。本机版没有云端同步；*SyncSwitch 的语义 = 该类型是否进入 export/import 包。类型: bookmarks,history,tabs,cookies,passwords,indexeddb,storage,session。",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "properties": {
-                  "path": {
-                    "description": "本机绝对路径",
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "path"
-                ],
-                "type": "object"
-              }
-            }
-          },
-          "description": "也接受 application/gzip 原始 body。",
-          "required": true
-        },
         "responses": {
           "200": {
             "description": "OK"
@@ -4339,57 +2923,77 @@
             "description": "不存在"
           }
         },
-        "summary": "导入 tar.gz 到 profile（开关关闭的类型会被跳过）"
+        "summary": "导入 tar.gz 到 profile（开关关闭的类型会被跳过）",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "description": "本机绝对路径"
+                  }
+                },
+                "required": [
+                  "path"
+                ]
+              }
+            }
+          },
+          "description": "也接受 application/gzip 原始 body。"
+        }
       }
     },
     "/windows/{id}/open": {
       "post": {
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "参数错误"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "鉴权失败"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "不存在"
+          }
+        },
+        "summary": "启动内核实例",
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/JSONObject"
               }
             }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
           }
-        },
-        "summary": "启动内核实例"
+        }
       }
     },
     "/windows/{id}/position": {
@@ -4491,68 +3095,57 @@
     },
     "/windows/{id}/regenerate": {
       "post": {
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "参数错误"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "鉴权失败"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "不存在"
+          }
+        },
+        "summary": "换 seed 重新生成指纹",
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/JSONObject"
               }
             }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
           }
-        },
-        "summary": "换 seed 重新生成指纹"
+        }
       }
     },
     "/windows/{id}/risk-check": {
       "post": {
         "description": "与 open 走同一段逻辑：首次采样只打基线不报风险；探测失败不改状态。",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "properties": {},
-                "type": "object"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
           "200": {
             "description": "OK"
@@ -4588,7 +3181,18 @@
             "description": "不存在"
           }
         },
-        "summary": "立即检测一次出口归属地（验收/手动重检）"
+        "summary": "立即检测一次出口归属地（验收/手动重检）",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {}
+              }
+            }
+          }
+        }
       }
     },
     "/windows/{id}/risk-events": {
@@ -4823,527 +3427,6 @@
           }
         },
         "summary": "启动→CDP 读回→期望 vs 实际比对"
-      }
-    },
-    "/workspaces": {
-      "get": {
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "列出工作空间（含各空间环境/代理/成员数）"
-      },
-      "post": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/Workspace"
-              }
-            }
-          },
-          "description": "只吃 name；额度与 owner 成员自动补。",
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "新建工作空间（自动补额度 + owner 成员）"
-      }
-    },
-    "/workspaces/current": {
-      "get": {
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "当前请求落在哪个工作空间 / 什么角色 / 有哪些权限"
-      }
-    },
-    "/workspaces/{id}": {
-      "delete": {
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "删工作空间（记录迁回 default，不删数据）"
-      },
-      "get": {
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "读工作空间"
-      },
-      "put": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/Workspace"
-              }
-            }
-          },
-          "description": "只改名字，id 不可变。",
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "改名（id 不可变）"
-      }
-    },
-    "/workspaces/{id}/members": {
-      "get": {
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "列成员"
-      },
-      "post": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/Member"
-              }
-            }
-          },
-          "description": "字段是 name + role（没有 userId —— 本机版成员就是名字）。",
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "加成员（role: owner|admin|operator|viewer）"
-      }
-    },
-    "/workspaces/{id}/members/{mid}": {
-      "delete": {
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "删成员（最后一个 owner 不可删）"
-      },
-      "put": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/Member"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "改成员名字/角色"
-      }
-    },
-    "/workspaces/{id}/quota": {
-      "get": {
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "读额度（used 现算）"
-      },
-      "put": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/Quota"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "参数错误"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "鉴权失败"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "不存在"
-          }
-        },
-        "summary": "改额度（maxWindows / maxProxies）"
       }
     }
   },

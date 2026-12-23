@@ -136,6 +136,7 @@ curl -H "Authorization: Bearer $API_KEY" http://127.0.0.1:52800/windows
 | [`app/ui/DESIGN.md`](app/ui/DESIGN.md) | `devtool` 视觉系统与数值契约 |
 | [`app/desktop-tauri/README.md`](app/desktop-tauri/README.md) | Tauri v2 极薄桌面壳说明 |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | 演进路线图与预编译内核选型分析 |
+| [`docs/fury-design-notes.md`](docs/fury-design-notes.md) | 同类开源架构调研笔记与后续演进取舍 |
 | [`docs/desktop-shell-and-release-plan.md`](docs/desktop-shell-and-release-plan.md) | 桌面壳轻量化与三端自动发包设计 |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | 贡献指南、`pre-commit` 钩子与 CI 门禁 |
 

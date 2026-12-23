@@ -1,6 +1,6 @@
 # Whorl 环境管理器 · 前端（`app/ui`）
 
-Whorl 的单机多环境管理控制台。纯静态 HTML / CSS / 原生 ES Module，**零构建、无 CDN、离网可跑**，可由 Electron 桌面壳加载，也可直接通过 Rust 后端托管（`whorl serve --ui app/ui`）或任意本地静态服务器打开。
+Whorl 的单机多环境管理控制台。纯静态 HTML / CSS / 原生 ES Module，**零构建、无 CDN、离网可跑**，可由 Tauri v2 桌面壳加载，也可直接通过 Rust 后端托管（`whorl serve --ui app/ui`）或任意本地静态服务器打开。
 
 ---
 
@@ -27,7 +27,7 @@ python3 -m http.server 8099
 # 浏览器访问 http://127.0.0.1:8099/index.html?mock=1
 ```
 
-> `index.html` 使用原生 ES Module，直接双击 `file://` 会被浏览器 CORS 拦截，必须经 HTTP 或 Electron 加载。
+> `index.html` 使用原生 ES Module，直接双击 `file://` 会被浏览器 CORS 拦截，必须经 HTTP 或桌面壳加载。
 
 ---
 
@@ -40,7 +40,7 @@ python3 -m http.server 8099
 | 无参数（自动） | 优先请求 `http://127.0.0.1:52800`；仅在网络不可达时回落离线演示，后端返回明确 HTTP 4xx/5xx（如零 CDP 下的 `409 cdp_unavailable`）直接上抛错误，绝不假成功 |
 | 设置页「数据模式」 | 同上三档，持久化到 `localStorage` |
 
-后端 API 契约位于 [`app/core-rs`](../core-rs/ARCHITECTURE.md)（94 条路由 / 67 条 OpenAPI paths），所有业务接口通过 `Authorization: Bearer <api-key>` 鉴权。
+后端 API 契约位于 [`app/core-rs`](../core-rs/ARCHITECTURE.md)（62 条路由 / 47 条 OpenAPI paths），所有业务接口通过 `Authorization: Bearer <api-key>` 鉴权。
 
 ---
 
@@ -48,7 +48,7 @@ python3 -m http.server 8099
 
 | 路由 | 视图说明 |
 |---|---|
-| `#/windows` | 窗口管理：搜索/分组/状态筛选、表格与卡片双视图、批量操作、导入/导出、启停与指纹验证 |
+| `#/windows` | 窗口管理：搜索/分组/状态筛选、表格与卡片双视图、批量操作、Stealth/Daily 徽标、出口 IP/时区一键对齐校验、导入/导出、启停与指纹验证 |
 | `#/windows/new` | 新建环境抽屉（保存后回到列表） |
 | `#/windows/:id` | 编辑环境（支持按 id / 序号 / 名称定位） |
 | `#/proxies` | 代理中心：统计卡、列表、添加、批量导入解析、连通性单条/批量检测 |
@@ -109,5 +109,5 @@ http://jp_user:jppw@192.0.2.204:9000 示例-日本东京\`));
 
 - 视觉体系遵循 [`DESIGN.md`](DESIGN.md) 的 `devtool` 规范（纯黑底、1px 网格、等宽读数、6 色槽 + 单一染色 `#a3cfff`、0/4/999 三档圆角）。
 - 离线 mock 模式下写操作只改内存，刷新即还原。
-- 系统目录选择与原生桌面窗口控制需在 Electron 桌面壳内运行，纯浏览器模式仅展示提示。
+- 系统目录选择与原生桌面窗口控制需在 Tauri v2 桌面壳内运行，纯浏览器模式仅展示提示。
 - 浅色主题尚未提供变量表，当前设置页保持深色主题。

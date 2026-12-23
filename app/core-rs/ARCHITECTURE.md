@@ -12,13 +12,13 @@
 | **单二进制产物** | `whorl-cli` 编译产出唯一二进制 `whorl`（Windows 为 `whorl.exe`），集成本机 HTTP API、静态 UI 托管、CLI 管理、指纹验证与内建测试辅助子命令。发布产物不跟踪进 Git，走 GitHub Releases 或本地构建。 |
 | **加密存储格式** | `<home>/main-store.json` + `<home>/main-store.key`：AES-256-GCM 信封 `{iv, authTag, data}`（base64，12 B nonce，16 B tag）；Windows 使用 DPAPI 保护主密钥、Unix 使用 `0600` 权限；加载顺序 `main-store.json` → `.previous` → 空库；跨进程读写由 `<home>/main-store.json.lock` 排它锁串行化。 |
 | **HTTP API 契约** | 默认监听 `127.0.0.1:52800`，**62 条路由**（`/health` 免鉴权，其余强制 `Authorization: Bearer <api-key>`），`GET /openapi.json` 覆盖 **47 条路径**（真源位于 `whorl-server/src/router.rs`）。 |
-| **CLI 与磁盘布局** | 提供 `serve` / `apikey` / `list` / `create` / `open` / `close` / `verify` / `check` / `explain` / `fingerprint` / `inject` / `kernel` / `detectprobe` / `fpcanvas` / `mailmock` 等子命令；运行时数据位于 `<home>/{runtime.json,sessions/,profiles/<id>/,extensions/}`。 |
+| **CLI 与磁盘布局** | 提供 `serve` / `apikey` / `list` / `create` / `open` / `close` / `verify` / `check` / `explain` / `fingerprint` / `inject` / `kernel` / `detectprobe` / `fpcanvas` / `version` 等子命令；运行时数据位于 `<home>/{runtime.json,sessions/,profiles/<id>/,extensions/}`。 |
 | **确定性指纹派生** | `whorl-fpgen` 采用 `splitmix64`（`wrapping_mul`）从整型 seed 确定性派生全套基础指纹；同一 seed 在任意平台产出完全一致的基准配置，与会话级抖动严格解耦。 |
 | **零 CDP 安全默认** | 生产启动默认 `port=0`、无 `--remote-debugging-port` / `--enable-automation` / `--no-sandbox`；通过 `whorl-extctl` + MV3 `sw.js` provenance 握手做 fail-closed 启动校验；CDP 能力仅在显式 `--debug-cdp` 时启用。 |
 
 ---
 
-## 2. 19-Crate 工作区一览
+## 2. 17-Crate 工作区一览
 
 | Crate | 职责 |
 |---|---|
@@ -101,4 +101,4 @@ cargo test --manifest-path app/core-rs/Cargo.toml --workspace --no-fail-fast --l
 cargo build --manifest-path app/core-rs/Cargo.toml --locked --release --bin whorl
 ```
 
-> 依赖真实 Chromium 150 内核、外网下载（Chrome Web Store / 代理检测）或已启动 `--debug-cdp` 端口的集成用例标记为 `#[ignore]`，默认离线单测自动跳过；配置本地 `vendor/` 内核后可按需运行单条 `--ignored` 用例。
+> 依赖真实 `aliasmode-chromium 159` 内核、外网下载（Chrome Web Store / 代理检测）或已启动 `--debug-cdp` 端口的集成用例标记为 `#[ignore]`，默认离线单测自动跳过；配置本地内核后可按需运行单条 `--ignored` 用例。

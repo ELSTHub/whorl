@@ -1,33 +1,37 @@
 # Whorl · 快速上手入口
 
-> **Whorl** 是一个开源（`AGPL-3.0-only`）、零云端依赖的浏览器环境与指纹隔离工作台：
-> **Rust 单二进制后端（`app/core-rs`，19 个 crate） + 零构建原生 ESM 前端（`app/ui`） + Tauri v2 极薄原生壳（`app/desktop-tauri`，与旧 `app/desktop` Electron 壳过渡并存）**。
+> **Whorl** 是一个开源（`AGPL-3.0-only`）、零云端依赖的个人双模式指纹浏览器工作台：
+> **Rust 单二进制后端（`app/core-rs`，17 个 crate） + 零构建原生 ESM 前端（`app/ui`，8 视图） + Tauri v2 极薄原生桌面壳（`app/desktop-tauri`）**。
 >
-> - **默认安全口径**：生产**零 CDP**（不分配调试端口）+ 全平台**默认无头**（有头/调试端口均显式 opt-in）。
-> - **演进路线**：面向日常主力（Daily）、养号防关联（Stealth）、AI Agent 与爬虫（Agent/Crawler）的统一演进，详见 [`docs/ROADMAP.md`](docs/ROADMAP.md)。
+> - **双模式**：`Stealth`（`aliasmode-chromium 159.0.8154.34`，默认零 CDP + 无头）与 `Daily`（宿主机官方 Chrome/Edge，零注入）。
+> - **历史归档**：精简前完整版保留在分支 `origin/archive/full-v1`。
 
 ---
 
 ## 30 秒上手
 
-### Windows (PowerShell 7)
+### 方式一：安装包（推荐）
+
+从 GitHub Releases 下载最新 `v0.0.0-YYYYMMDD.<hash>` tag 对应安装包：
+- Windows：`Whorl_<ver>_x64-setup.exe`
+- macOS：`Whorl_<ver>_aarch64.dmg` / `x64.dmg`（未签名首次执行 `xattr -cr /Applications/Whorl.app`）
+- Linux：`Whorl_<ver>_amd64.AppImage` / `.deb`
+
+### 方式二：源码启动
 
 ```powershell
-# 1. 编译 Rust 后端（MSRV 1.88，首次 release 构建约 2 分钟）
+# Windows (PowerShell 7)
 cargo build --manifest-path app\core-rs\Cargo.toml --locked --release --bin whorl
-
-# 2. 启动（需先按 SETUP.md 放入 vendor 内核，或运行 whorl kernel install）
-.\start.ps1 -Mode web     # 后端 API + 托管静态前端
-.\start.ps1               # Electron 桌面壳
-.\stop.ps1                # 停止全部本机进程
+.\app\core-rs\target\release\whorl.exe kernel install 159.0.8154.34
+.\start.ps1 -Mode web
+.\stop.ps1
 ```
 
-### Linux / macOS
-
 ```bash
+# Linux / macOS
 cargo build --manifest-path app/core-rs/Cargo.toml --locked --release --bin whorl
-./start.sh --web          # 后端 API + 静态前端
-./start.sh                # Electron 桌面壳（无 DISPLAY 自动拉起 Xvfb）
+./app/core-rs/target/release/whorl kernel install 159.0.8154.34
+./start.sh --web
 ./stop.sh
 ```
 
@@ -37,33 +41,31 @@ cargo build --manifest-path app/core-rs/Cargo.toml --locked --release --bin whor
 
 | 文档 | 内容 |
 |---|---|
-| [`README.md`](README.md) | 项目主文档：核心架构、快速上手、安全与隐私模型、当前状态与已知限制 |
-| [`docs/ROADMAP.md`](docs/ROADMAP.md) | **演进路线图与内核选型**：三位一体定位、内核选型策略、已修复清单与四阶段里程碑 |
-| [`SETUP.md`](SETUP.md) | 本地环境搭建：Rust 工具链、Electron 运行时、内核获取与校验、Windows 打包安装 |
-| [`STATUS.md`](STATUS.md) | 当前 Rust 开源基线的工程状态摘要、CI 门禁与待办事项 |
-| [`WINDOWS-PORT.md`](WINDOWS-PORT.md) | Windows 平台适配记录、已知平台差距与复现命令 |
-| [`app/core-rs/ARCHITECTURE.md`](app/core-rs/ARCHITECTURE.md) | Rust 19-crate 架构契约、依赖方向与加密存储规范 |
-| [`native/README.md`](native/README.md) | 面向 Chromium 官方源码的 C++ Native 补丁源包（`0001..0006`）与构建步骤 |
-| [`CONTRIBUTING.md`](CONTRIBUTING.md) | 开源贡献指南、本地必跑门禁与 PR 规范 |
+| [`README.md`](README.md) | 项目主文档：双模式定位、架构、安装与安全模型 |
+| [`SETUP.md`](SETUP.md) | 环境搭建、`aliasmode-chromium 159` 获取校验、指纹验证与探针 |
+| [`STATUS.md`](STATUS.md) | 当前工程基线、CI 策略、已完成能力与未闭合项 |
+| [`WINDOWS-PORT.md`](WINDOWS-PORT.md) | Windows 适配记录与实测结果 |
+| [`app/core-rs/ARCHITECTURE.md`](app/core-rs/ARCHITECTURE.md) | Rust 17-crate 架构契约、62 路由与加密存储 |
+| [`app/ui/README.md`](app/ui/README.md) | 零构建原生 ESM 控制台（8 视图）说明 |
+| [`app/desktop-tauri/README.md`](app/desktop-tauri/README.md) | Tauri v2 极薄原生壳与打包说明 |
+| [`docs/ROADMAP.md`](docs/ROADMAP.md) | 内核选型实测与演进路线图 |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | 贡献指南、本地必跑门禁与 PR 规范 |
 
 ---
 
 ## 架构一览
 
 ```text
-Tauri v2 桌面壳 (app/desktop-tauri) / 旧 Electron 壳 (app/desktop, 过渡中) / 浏览器直接访问
+Tauri v2 桌面壳 (app/desktop-tauri)  /  浏览器直接访问
           │
           ▼
-原生 ESM 前端 (app/ui, 15 路由)
+原生 ESM 前端 (app/ui, 8 视图 + 出口 IP/时区一键对齐)
           │ HTTP + Bearer API Key (127.0.0.1:52800)
           ▼
-Rust 后端 (app/core-rs, 19 crates, 99 routes, AES-256-GCM + DPAPI + 跨进程文件锁)
-          │ 双层参数翻译 (whorl-kernel: core / compat)
+Rust 后端 (app/core-rs, 17 crates, 62 路由, AES-256-GCM + DPAPI + 跨进程文件锁)
+          │ KernelFlavor 路由与双层参数翻译 (whorl-kernel)
           ▼
-本地 Chromium 内核进程 (默认零 CDP + 默认无头；计划由 adryfish 150 切至 aliasmode-chromium 159 / camoucat 159 / 本机 Chrome)
-          │ 生产零 CDP: MV3 扩展 document_start + SW provenance 握手 + whorl-extctl
-          ▼
-JS 注入层 (whorl-inject) / 冻结备用 Native Patch 源包 (native/patches)
+aliasmode-chromium 159.0.8154.34 (Stealth, 零 CDP native 握手) / 宿主机 Chrome 或 Edge (Daily, 零注入)
 ```
 
 ---
@@ -71,21 +73,22 @@ JS 注入层 (whorl-inject) / 冻结备用 Native Patch 源包 (native/patches)
 ## 本地自检与门禁
 
 ```powershell
-# Rust 格式化 + 零警告 Clippy + 全量单测（无需内核与外网）
 cargo fmt --manifest-path app/core-rs/Cargo.toml --all -- --check
 cargo clippy --manifest-path app/core-rs/Cargo.toml --workspace --all-targets --locked -- -D warnings
 cargo test --manifest-path app/core-rs/Cargo.toml --workspace --no-fail-fast --locked
-
-# Node 零 CDP 回归 + Native 补丁自测 + 开源卫生检查
-node app/desktop/tools/test-cdp-defaults.js
-node native/verify-patches.mjs --selftest
+cargo fmt --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --all -- --check
+cargo clippy --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --all-targets --locked -- -D warnings
+cargo test --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --locked
 node scripts/check-repo-hygiene.mjs
 ```
 
-需要验证真实内核读回时（须已配置 `vendor/` 内核）：
+验证真实内核落地与第三方站点判读：
 
 ```powershell
-.\app\core-rs\target\release\whorl.exe verify 1        # 自动以临时 debug-CDP 启动并逐项读回比对
-```
+# 内部自洽读回（基于 --fingerprint-explain 的 NativePersona，自动起临时 debug-CDP 并关闭）
+.\app\core-rs\target\release\whorl.exe verify 1
 
-> **提示**：`verify` 只验证“期望配置是否真实落到页面上”，不等价于外部检测站结论；外部检测套件（`whorl-detectprobe sites`）采集说明与已知基线差距见 [`SETUP.md`](SETUP.md) 与 [`WINDOWS-PORT.md`](WINDOWS-PORT.md)。本地采集的原始 JSON 证据默认写入被 Git 忽略的 `app/evidence/detectprobe/` 目录。
+# 第三方检测站五站实跑（需显式 debug-CDP，结果写入被 Git 忽略的 app/evidence/detectprobe/）
+cargo build --manifest-path app\core-rs\Cargo.toml -p whorl-detectprobe
+pwsh -NoProfile -File .\scripts\detectprobe-baseline.ps1 -Help
+```

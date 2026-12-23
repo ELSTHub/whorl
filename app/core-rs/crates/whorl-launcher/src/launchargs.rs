@@ -227,11 +227,25 @@ pub fn plan_launch(
 
     // 先解析内核路径：flavor 来自路径/`kernel.json`/`WHORL_KERNEL_FLAVOR`，
     // 后面的 args/env 与注入扩展与否都依赖它。
-    let bin = opts
-        .bin
-        .clone()
-        .unwrap_or_else(crate::kernelpath::resolve_kernel);
-    let flavor = kernel::detect_flavor_from_path(&bin);
+    let daily = w.is_daily();
+    let explicit_bin = opts.bin.clone().filter(|b| !b.as_os_str().is_empty());
+    let bin = explicit_bin.unwrap_or_else(|| {
+        if daily {
+            crate::kernelpath::find_stock_browser()
+        } else {
+            crate::kernelpath::resolve_kernel()
+        }
+    });
+    if daily && bin.as_os_str().is_empty() {
+        return Err(LauncherError::Other(
+            crate::kernelpath::stock_browser_missing_help(),
+        ));
+    }
+    let flavor = if daily {
+        kernel::KernelFlavor::Stock
+    } else {
+        kernel::detect_flavor_from_path(&bin)
+    };
     let fingerprint_noise = noise_opt_in();
     let stock = flavor == kernel::KernelFlavor::Stock;
 
@@ -714,6 +728,55 @@ mod tests {
         assert!(plan.ext_dir.as_os_str().is_empty());
         assert!(plan.extensions.is_empty());
         assert!(plan.user_extension_dirs.is_empty());
+    }
+
+    #[test]
+    fn daily_profile_mode_forces_stock_and_zero_injection() {
+        let home = tempfile::tempdir().unwrap();
+        let mut w = win("daily");
+        w.profile_mode = "daily".to_string();
+        let pd = profile_dir(home.path(), &w.id);
+        write_ext(&pd.join(DIR_INJECT_EXT));
+        let bin = home
+            .path()
+            .join("Google")
+            .join("Chrome")
+            .join("Application")
+            .join("chrome.exe");
+        let plan = plan_launch(
+            home.path(),
+            &w,
+            &LaunchOpts {
+                bin: Some(bin),
+                headless: true,
+                ..LaunchOpts::default()
+            },
+        )
+        .unwrap();
+        assert!(!plan.args.iter().any(|a| a.contains("fingerprint")));
+        assert!(!plan.args.iter().any(|a| a.contains("disable-spoofing")));
+        assert!(!plan.args.iter().any(|a| a.starts_with("--load-extension=")));
+        assert!(plan.ext_dir.as_os_str().is_empty());
+        assert!(plan.extensions.is_empty());
+        assert!(plan.user_extension_dirs.is_empty());
+        // 空 profileMode / stealth 仍走指纹内核（默认行为不回归）。
+        let mut stealth = win("stealth");
+        stealth.profile_mode = String::new();
+        let plan2 = plan_launch(
+            home.path(),
+            &stealth,
+            &LaunchOpts {
+                bin: Some(
+                    home.path()
+                        .join("aliasmode-chromium-159.0.8154.34-windows-x64")
+                        .join("chrome.exe"),
+                ),
+                headless: true,
+                ..LaunchOpts::default()
+            },
+        )
+        .unwrap();
+        assert!(plan2.args.iter().any(|a| a.starts_with("--fingerprint=")));
     }
 
     #[test]

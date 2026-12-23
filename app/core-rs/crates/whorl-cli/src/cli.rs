@@ -613,6 +613,9 @@ pub struct ExplainArgs {
         value_parser = BoolishValueParser::new()
     )]
     pub live: bool,
+    /// 内核 flavor（aliasmode-chromium / adryfish / stock）或内核二进制路径
+    #[arg(long, default_value = "")]
+    pub flavor: String,
     #[arg(value_name = "ARGS")]
     pub rest: Vec<String>,
 }

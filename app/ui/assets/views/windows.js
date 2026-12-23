@@ -321,6 +321,13 @@ export async function renderWindows(root, ctx) {
       role="status" aria-label="${esc(fallbackTip)}">${icon('shield-alert', 16)}${esc(fallbackText)}</span>`;
   }
 
+  /* profileModeTag：Daily 档（系统 Chrome/Edge，零注入）低调标注；stealth 默认不占位。 */
+  function profileModeTag(w) {
+    if (String(w.profileMode || '').toLowerCase() !== 'daily') return '';
+    const tip = 'Daily 档：系统 Chrome / Edge 原生启动，不加载注入扩展、不输出 --fingerprint*';
+    return ` <span class="tag tag--plain" title="${esc(tip)}">Daily</span>`;
+  }
+
   /* riskTag 渲染"出口国家变过"的警示（/windows 的 risk 字段，无风险时后端不给）。
    *
    * 为什么只读不加请求：列表一次拉全量，悬停/点击再打接口会在几百行里打出几百个请求；
@@ -483,7 +490,7 @@ export async function renderWindows(root, ctx) {
                 <td class="c-seq num">${String(w.seq).padStart(2, '0')}</td>
                 <td class="c-name">
                   <div class="cell-name">
-                    <span class="cell-name__t">${esc(w.name)}${w.status === 'error' ? ` <span class="tag tag--accent">${icon('alert-triangle', 16)}风险</span>` : ''}</span>
+                    <span class="cell-name__t">${esc(w.name)}${w.status === 'error' ? ` <span class="tag tag--accent">${icon('alert-triangle', 16)}风险</span>` : ''}${profileModeTag(w)}</span>
                     <span class="cell-name__r">${esc(w.remark || '无备注')}</span>
                   </div>
                 </td>
@@ -545,7 +552,7 @@ export async function renderWindows(root, ctx) {
         <dl class="card__meta">
           <dt>分组</dt><dd>${esc(w.group ? w.group.name : '未分组')}</dd>
           <dt>系统</dt><dd>${esc(w.osVersion)}</dd>
-          <dt>内核</dt><dd>${esc(w.coreVersion)}</dd>
+          <dt>内核</dt><dd>${esc(w.coreVersion)}${String(w.profileMode || '').toLowerCase() === 'daily' ? ' · Daily' : ''}</dd>
           <dt>代理</dt><dd>${w.proxy ? esc(w.proxy.flag + ' ' + (w.proxy.exitIp || w.proxy.host) + ' · ' + w.proxy.country) : '直连'}</dd>
           <dt>指纹</dt><dd>${esc(((w.brand || '').trim() || 'Chrome') + ' · ' + (w.osType === 'macos' ? 'MacIntel' : w.osType === 'linux' ? 'Linux' : 'Win32'))}</dd>
           <dt>最后</dt><dd>${esc(fmtTime(w.lastOpenAt))}</dd>

@@ -136,6 +136,14 @@ pub mod webrtc {
     pub const REAL: &str = "webRtcReal";
 }
 
+/// 运行档位。
+pub mod profile_mode {
+    /// 默认：养号防关联（原生指纹内核）。
+    pub const STEALTH: &str = "stealth";
+    /// 日常主力：系统 Chrome / Edge，零注入。
+    pub const DAILY: &str = "daily";
+}
+
 /// 操作系统类型。
 pub mod os_type {
     /// Windows。
@@ -382,6 +390,14 @@ impl Window {
     /// 写开关（Go `SetAutoTimezone`）。
     pub fn set_auto_timezone(&mut self, on: bool) {
         self.auto_timezone_from_proxy = Some(on);
+    }
+
+    /// 是否 Daily 档（`profileMode` 忽略大小写为 `daily`；空串 = stealth）。
+    #[must_use]
+    pub fn is_daily(&self) -> bool {
+        self.profile_mode
+            .trim()
+            .eq_ignore_ascii_case(profile_mode::DAILY)
     }
 }
 

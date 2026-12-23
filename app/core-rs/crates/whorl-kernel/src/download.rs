@@ -1309,10 +1309,8 @@ pub fn install(opt: &InstallOptions) -> Result<InstallResult, KernelError> {
         };
         write_kernel_meta(&target, &meta)?;
         if cfg!(target_os = "macos") {
-            eprintln!(
-                "[kernel] macOS 内核为 ad-hoc 签名：首次运行前请执行 `xattr -cr {}` 清除隔离属性",
-                target.display()
-            );
+            #[cfg(target_os = "macos")]
+            clear_macos_quarantine(&target);
         }
 
         Ok(InstallResult {
@@ -1343,6 +1341,79 @@ pub fn install(opt: &InstallOptions) -> Result<InstallResult, KernelError> {
     })();
     let _ = fs::remove_dir_all(&shell);
     result
+}
+
+/// macOS：安装后的目录里若有 `.app` bundle（如 `Chromium.app`），尽力跑一次
+/// `xattr -cr <app>` 清隔离属性。失败只告警，绝不让安装失败。
+#[cfg(target_os = "macos")]
+fn clear_macos_quarantine(dir: &Path) {
+    let Some(app) = find_app_bundle(dir, 2) else {
+        return;
+    };
+    match Command::new("xattr")
+        .arg("-cr")
+        .arg(&app)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+    {
+        Ok(out) if out.status.success() => {
+            tracing::info!(target: "kernel", app = %app.display(), "已清除 macOS 隔离属性（xattr -cr）");
+        }
+        Ok(out) => {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            eprintln!(
+                "[kernel] xattr -cr {} 失败（不影响安装）: {}",
+                app.display(),
+                stderr.trim()
+            );
+            tracing::warn!(
+                target: "kernel",
+                app = %app.display(),
+                code = out.status.code().unwrap_or(-1),
+                stderr = %stderr.trim(),
+                "xattr -cr 失败（不影响安装；首次运行前请手工执行）"
+            );
+        }
+        Err(e) => {
+            eprintln!(
+                "[kernel] 无法执行 xattr -cr {}（不影响安装）: {e}",
+                app.display()
+            );
+            tracing::warn!(
+                target: "kernel",
+                app = %app.display(),
+                error = %e,
+                "无法执行 xattr -cr（不影响安装；首次运行前请手工执行）"
+            );
+        }
+    }
+}
+
+/// 在 `dir` 下最多递归 `depth` 层寻找 `.app` 目录。
+#[cfg(target_os = "macos")]
+fn find_app_bundle(dir: &Path, depth: usize) -> Option<PathBuf> {
+    let rd = fs::read_dir(dir).ok()?;
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() && p.extension().is_some_and(|x| x == "app") {
+            return Some(p);
+        }
+    }
+    if depth == 0 {
+        return None;
+    }
+    let rd = fs::read_dir(dir).ok()?;
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir()
+            && let Some(found) = find_app_bundle(&p, depth - 1)
+        {
+            return Some(found);
+        }
+    }
+    None
 }
 
 /// 原子写 `kernel.json`（先临时文件再 rename，避免半截 JSON）。

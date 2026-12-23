@@ -6,6 +6,7 @@
 mod anchor;
 pub mod args;
 pub mod download;
+pub mod explain;
 mod manifest;
 mod screenleak;
 mod version;
@@ -16,10 +17,11 @@ pub use anchor::{
 pub use args::{
     Arg, DEFAULT_DISABLE_FEATURES, FONT_ENV_KEYS, LOCALE_ENV_KEYS, PROXY_FEATURE_DROPS, args,
     args_compat, args_core, clamp_device_memory, dedupe, desktop_pointer_blink_settings, env,
-    explain, explain_all, extension_load_list, flag, host_resolver_rules, is_abs_path,
-    is_positional, kernel_supports, kw, locale_to_accept_language, merge_blink_features,
-    merge_blink_settings, override_env, platform_name, proxy_active, proxy_url, split_arg,
-    touch_pointer_blink_settings_laptop, touch_pointer_blink_settings_tablet,
+    explain, explain_all, explain_all_for, explain_for, extension_load_list, flag,
+    host_resolver_rules, is_abs_path, is_positional, kernel_supports, kw,
+    locale_to_accept_language, merge_blink_features, merge_blink_settings, override_env,
+    platform_name, proxy_active, proxy_url, split_arg, touch_pointer_blink_settings_laptop,
+    touch_pointer_blink_settings_tablet,
 };
 pub use download::{
     Cancel, FetchOptions, InstallOptions, InstallResult, Integrity, KernelError, KernelMeta,
@@ -27,6 +29,7 @@ pub use download::{
     extract_tar_zst, extract_zip, fetch, file_sha256, install, integrity_of, normalize_sha256,
     verify_file, version_from_meta, write_kernel_meta,
 };
+pub use explain::{NativePersona, parse_fingerprint_explain, query_native_persona};
 pub use manifest::{
     ENV_KERNEL_MANIFEST, Entry, KernelManifest, MACOS_EXEC_CANDIDATES, PLATFORM_LINUX,
     PLATFORM_MACOS, PLATFORM_WINDOWS, TARGET_LINUX_X64, TARGET_MACOS_ARM64, TARGET_MACOS_X64,

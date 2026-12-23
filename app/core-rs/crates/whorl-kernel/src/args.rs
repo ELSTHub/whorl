@@ -663,6 +663,7 @@ fn args_stock(p: &Window, proxy: Option<&Proxy>, o: &Opts) -> Vec<String> {
     let use_proxy = proxy.is_some();
     let mut stock_opts = o.clone();
     stock_opts.extension_dir = std::path::PathBuf::new();
+    stock_opts.user_extension_dirs = Vec::new();
     let a = common_args(p, proxy, &stock_opts, use_proxy);
     dedupe(&a)
 }
@@ -760,6 +761,27 @@ fn find_note(name: &str) -> &'static str {
     }
 }
 
+/// aliasmode-chromium 159 的 C++ 原生 persona 开关说明（与 `args_aliasmode` 一一对应）。
+fn find_note_aliasmode(name: &str) -> &'static str {
+    macro_rules! notes {
+        ($($n:literal => $v:literal),* $(,)?) => {
+            $(if name == $n { return $v; })*
+            find_note(name)
+        };
+    }
+    notes! {
+        "fingerprint-locale" => "原生 persona 语言：写 navigator.language / languages 与 Accept-Language（aliasmode 不认 --lang）",
+        "fingerprint-timezone" => "原生 persona 时区：写 Intl 与 Date（aliasmode 的真实参数，不是 --timezone）",
+        "fingerprint-device-memory" => "原生 persona 设备内存（GB，1..32）：navigator.deviceMemory",
+        "fingerprint-screen-width" => "原生 persona 屏幕宽（>= 窗口宽才下发）：写 screen.width 与 CSS 媒体查询",
+        "fingerprint-screen-height" => "原生 persona 屏幕高（>= 窗口高才下发）：写 screen.height / availHeight",
+        "fingerprint-webrtc-udp" => "WebRTC UDP 策略：block 关闭非代理 UDP 候选，直连真实网络模式不输出",
+        "fingerprint-noise" => "仅存在性开关：出现即开启 Canvas/Audio/Rects 噪声，绝不输出 =true/=false 形式",
+        "fingerprint-explain" => "打印原生 persona 生效明细（platform/gpu/locale/screen/limitations），只读查询不启动浏览器",
+        "headless" => "无头模式（--headless=new）；生产默认零 CDP，headful 下 outerWidth/innerWidth 才是真实窗口值",
+    }
+}
+
 fn is_live_anywhere(name: &str) -> bool {
     matches!(
         name,
@@ -806,6 +828,22 @@ fn is_live_anywhere(name: &str) -> bool {
     )
 }
 
+/// aliasmode-chromium 里实测生效的开关（含原生 persona 专属参数）。
+fn is_live_aliasmode(name: &str) -> bool {
+    matches!(
+        name,
+        "fingerprint-locale"
+            | "fingerprint-timezone"
+            | "fingerprint-device-memory"
+            | "fingerprint-screen-width"
+            | "fingerprint-screen-height"
+            | "fingerprint-webrtc-udp"
+            | "fingerprint-noise"
+            | "fingerprint-explain"
+            | "headless"
+    ) || is_live_anywhere(name)
+}
+
 fn is_live_on(platform: &str, name: &str) -> bool {
     if name == "ozone-override-screen-size" {
         return platform == crate::manifest::PLATFORM_LINUX;
@@ -813,25 +851,48 @@ fn is_live_on(platform: &str, name: &str) -> bool {
     is_live_anywhere(name)
 }
 
-/// 返回每条参数的中文说明（顺序与 `args_core` 输出一致）。
+fn is_live_for(flavor: crate::KernelFlavor, platform: &str, name: &str) -> bool {
+    match flavor {
+        crate::KernelFlavor::AliasModeChromium => is_live_aliasmode(name),
+        crate::KernelFlavor::Adryfish | crate::KernelFlavor::Stock => is_live_on(platform, name),
+    }
+}
+
+/// 返回每条参数的中文说明（顺序与参数输出一致）；按 flavor 区分语义。
+///
+/// `explain` 等价于 `explain_for(KernelFlavor::Adryfish, args)`，保持旧内核兼容。
 #[must_use]
-pub fn explain(args: &[String]) -> Vec<Arg> {
+pub fn explain_for(flavor: crate::KernelFlavor, args: &[String]) -> Vec<Arg> {
+    let platform = crate::manifest::platform();
     args.iter()
         .map(|s| {
             let (name, value) = split_arg(s);
             Arg {
                 name: name.to_string(),
                 value: value.to_string(),
-                note: find_note(name).to_string(),
-                live: is_live_on(crate::manifest::platform(), name),
+                note: note_for(flavor, name).to_string(),
+                live: is_live_for(flavor, platform, name),
             }
         })
         .collect()
 }
 
-/// 返回 core/compat 全量 flag 的说明表（按 flag 名排序）。
+fn note_for(flavor: crate::KernelFlavor, name: &str) -> &'static str {
+    match flavor {
+        crate::KernelFlavor::AliasModeChromium => find_note_aliasmode(name),
+        crate::KernelFlavor::Adryfish | crate::KernelFlavor::Stock => find_note(name),
+    }
+}
+
+/// 返回每条参数的中文说明（顺序与 `args_core` 输出一致）。
 #[must_use]
-pub fn explain_all() -> Vec<Arg> {
+pub fn explain(args: &[String]) -> Vec<Arg> {
+    explain_for(crate::KernelFlavor::Adryfish, args)
+}
+
+/// 返回 core/compat 全量 flag 的说明表（按 flag 名排序）；按 flavor 区分语义。
+#[must_use]
+pub fn explain_all_for(flavor: crate::KernelFlavor) -> Vec<Arg> {
     const NAMES: [&str; 59] = [
         "fingerprint",
         "fingerprint-platform",
@@ -893,7 +954,16 @@ pub fn explain_all() -> Vec<Arg> {
         "no-first-run",
         "no-default-browser-check",
     ];
+    const ALIASMODE_EXTRAS: [&str; 3] = [
+        "fingerprint-locale",
+        "fingerprint-webrtc-udp",
+        "fingerprint-explain",
+    ];
+    let platform = crate::manifest::platform();
     let mut names: Vec<&str> = NAMES.to_vec();
+    if flavor == crate::KernelFlavor::AliasModeChromium {
+        names.extend(ALIASMODE_EXTRAS);
+    }
     names.sort_unstable();
     names.dedup();
     names
@@ -901,10 +971,16 @@ pub fn explain_all() -> Vec<Arg> {
         .map(|n| Arg {
             name: n.to_string(),
             value: String::new(),
-            note: find_note(n).to_string(),
-            live: is_live_on(crate::manifest::platform(), n),
+            note: note_for(flavor, n).to_string(),
+            live: is_live_for(flavor, platform, n),
         })
         .collect()
+}
+
+/// 返回 core/compat 全量 flag 的说明表（按 flag 名排序，Adryfish 语义）。
+#[must_use]
+pub fn explain_all() -> Vec<Arg> {
+    explain_all_for(crate::KernelFlavor::Adryfish)
 }
 
 fn or_default(s: &str, d: &str) -> String {

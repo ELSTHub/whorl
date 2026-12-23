@@ -367,6 +367,15 @@ pub struct Actual {
     pub values: serde_json::Map<String, Value>,
     /// 各探针错误。
     pub errors: std::collections::BTreeMap<String, String>,
+    /// 启动时的内核 argv（原生 flavor 比对用；Adryfish 不填）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub launched_args: Vec<String>,
+    /// 内核 `--fingerprint-explain` 解析结果（AliasModeChromium 且查询成功时存在）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_persona: Option<whorl_kernel::NativePersona>,
+    /// `#[serde(skip)]` 的内存标记：本会话是 Stock / Daily 原生会话（非 AliasMode）。
+    #[serde(skip)]
+    pub stock_native: bool,
 }
 
 impl Actual {
@@ -638,22 +647,63 @@ pub fn check_port_owner(port: i64, pid: i64) -> Result<(), LauncherError> {
 pub async fn verify_session(s: &crate::Session) -> Result<Actual, LauncherError> {
     let _unlock = crate::targetlock::target_lock(&s.window_id).await;
     check_port_owner(i64::from(s.port), i64::from(s.pid))?;
-    match s.cdp() {
+    let native_session = matches!(s.inject_via(), "native");
+    let mut act = match s.cdp() {
         Some(c) => {
-            if matches!(s.inject_via(), "native") {
-                verify_native_with_client(&c).await
+            if native_session {
+                verify_native_with_client(&c).await?
             } else {
-                verify_with_client(&c, s.script()).await
+                verify_with_client(&c, s.script()).await?
             }
         }
         // 无复用连接：走按端口读回，但**不能再拿一次锁** —— window_id 为空时
         // 它与外层已持有的 "" 锁是同一把，重入即永久挂起。
         None => {
-            if matches!(s.inject_via(), "native") {
-                verify_port_locked_native(i64::from(s.port)).await
+            if native_session {
+                verify_port_locked_native(i64::from(s.port)).await?
             } else {
-                verify_port_locked(i64::from(s.port)).await
+                verify_port_locked(i64::from(s.port)).await?
             }
+        }
+    };
+    if native_session {
+        attach_native_context(s, &mut act).await;
+    }
+    Ok(act)
+}
+
+/// 给原生 flavor 的读回挂上启动 argv 与 `--fingerprint-explain`（仅 AliasModeChromium）。
+async fn attach_native_context(s: &crate::Session, act: &mut Actual) {
+    let bin = s.kernel_bin();
+    let flavor = if bin.as_os_str().is_empty() {
+        whorl_kernel::KernelFlavor::Stock
+    } else {
+        whorl_kernel::detect_flavor_from_path(bin)
+    };
+    if flavor != whorl_kernel::KernelFlavor::AliasModeChromium {
+        // Stock / Daily：同样走原生比对（参数 + 宿主平台），但无需查 explain。
+        act.stock_native = true;
+        return;
+    }
+    act.launched_args = s.args().to_vec();
+    let fp_args: Vec<String> = s
+        .args()
+        .iter()
+        .filter(|a| a.starts_with("--fingerprint"))
+        .cloned()
+        .collect();
+    let bin_owned = bin.to_path_buf();
+    let res = tokio::task::spawn_blocking(move || {
+        whorl_kernel::query_native_persona(&bin_owned, &fp_args)
+    })
+    .await;
+    match res {
+        Ok(Ok(p)) => act.native_persona = Some(p),
+        Ok(Err(e)) => {
+            tracing::debug!(target: "verify", error = %e, "内核 --fingerprint-explain 查询失败（按 argv 比对）");
+        }
+        Err(e) => {
+            tracing::debug!(target: "verify", error = %e, "内核 --fingerprint-explain 任务失败（按 argv 比对）");
         }
     }
 }
@@ -1405,6 +1455,13 @@ pub fn parse_gmt_from_date_string(s: &str) -> Option<i64> {
 /// 把实际值与期望值逐项比对，可带代理出口时区（Go `CompareWithProxy`）。
 #[must_use]
 pub fn compare_with_proxy(w: &Window, fp: &Fingerprint, act: &Actual, proxy_tz: &str) -> Vec<Row> {
+    // 原生 flavor（AliasModeChromium / Stock / Daily）由 attach_native_context 打上标记：
+    // 真源改为启动参数 + --fingerprint-explain；Adryfish 从不标记，行为不变。
+    let is_native =
+        !act.launched_args.is_empty() || act.native_persona.is_some() || act.stock_native;
+    if is_native {
+        return compare_native_with_proxy(w, fp, act, proxy_tz);
+    }
     let mut rows: Vec<Row> = Vec::with_capacity(60);
     let tz_name = if w.timezone.is_empty() {
         fp.timezone.clone()
@@ -1780,6 +1837,571 @@ pub fn compare_with_proxy(w: &Window, fp: &Fingerprint, act: &Actual, proxy_tz: 
     rows
 }
 
+fn arg_value<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    let prefix = format!("--{name}=");
+    args.iter()
+        .find_map(|a| a.strip_prefix(&prefix))
+        .or_else(|| args.iter().any(|a| a == &format!("--{name}")).then_some(""))
+}
+
+fn valid_version(s: &str) -> bool {
+    let t = s.trim();
+    !t.is_empty()
+        && t.split('.')
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+        && t.contains('.')
+}
+
+fn parse_brands(raw: &str) -> Vec<whorl_fpgen::BrandVersion> {
+    serde_json::from_str(raw).unwrap_or_default()
+}
+
+/// 从 persona 的 `webgpu` / `gpu_identity` 串里抽 GPU 型号关键字（如 `3060` / `M1` / `Radeon`）。
+fn persona_gpu_token(hint: &str) -> String {
+    let parts: Vec<&str> = hint
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect();
+    for p in &parts {
+        if p.chars().any(|c| c.is_ascii_digit()) && p.len() <= 8 {
+            return p.to_string();
+        }
+    }
+    for p in &parts {
+        if p.len() >= 4 {
+            return p.to_string();
+        }
+    }
+    parts.first().map_or(hint, |s| *s).to_string()
+}
+
+/// 原生 WebGL 匹配 persona：整体子串命中，或型号关键字命中（`webgpu` 字段常含后端描述，不完全等于 UNMASKED_RENDERER）。
+fn webgl_matches_persona(hint: &str, vendor: &str, renderer: &str) -> bool {
+    if renderer.is_empty() {
+        return false;
+    }
+    if renderer.contains(hint) || vendor.contains(hint) {
+        return true;
+    }
+    let token = persona_gpu_token(hint);
+    let token_l = token.to_ascii_lowercase();
+    let rl = renderer.to_ascii_lowercase();
+    if token_l.chars().any(|c| c.is_ascii_digit()) {
+        return rl.contains(&token_l);
+    }
+    // 非数字型号词只在同时提到厂商时才算命中，避免泛词误配。
+    let vendor_hit = ["nvidia", "amd", "intel", "apple", "radeon", "geforce"]
+        .iter()
+        .any(|v| hint.to_ascii_lowercase().contains(v) && rl.contains(v));
+    vendor_hit || renderer.contains(&token)
+}
+
+/// AliasModeChromium / Stock / Daily 的比对：真源是启动参数 + `--fingerprint-explain`。
+///
+/// 不复用旧 `fpgen` 的 GPU / 屏幕 / `Not;A=Brand` 期望表，避免与原生 persona 打架。
+#[must_use]
+pub fn compare_native_with_proxy(
+    w: &Window,
+    fp: &Fingerprint,
+    act: &Actual,
+    proxy_tz: &str,
+) -> Vec<Row> {
+    let mut rows: Vec<Row> = Vec::with_capacity(60);
+    let persona = act.native_persona.as_ref();
+    let args = &act.launched_args;
+
+    let tz_name = arg_value(args, "fingerprint-timezone")
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            persona
+                .map(|p| p.locale_timezone.clone())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| {
+            if w.timezone.is_empty() {
+                fp.timezone.clone()
+            } else {
+                w.timezone.clone()
+            }
+        });
+    let exp_tz_res = independent_tz_offset(&tz_name);
+
+    let add = |rows: &mut Vec<Row>, field: &str, e: String, a: String, pass: bool, note: &str| {
+        rows.push(Row {
+            field: field.to_string(),
+            expected: e,
+            actual: a,
+            pass,
+            hard: is_hard(field),
+            info: false,
+            note: note.to_string(),
+        });
+    };
+
+    // ---- platform ----
+    let want_platform = arg_value(args, "fingerprint-platform")
+        .filter(|s| !s.is_empty())
+        .map(|p| match p.to_ascii_lowercase().as_str() {
+            "macos" => "MacIntel".to_string(),
+            "linux" => "Linux".to_string(),
+            _ => "Win32".to_string(),
+        })
+        .or_else(|| persona.map(|p| p.navigator_platform().to_string()))
+        .unwrap_or_else(|| {
+            if cfg!(windows) {
+                "Win32".to_string()
+            } else if cfg!(target_os = "macos") {
+                "MacIntel".to_string()
+            } else {
+                "Linux".to_string()
+            }
+        });
+    add(
+        &mut rows,
+        "navigator.platform",
+        want_platform.clone(),
+        act.str_of("platform"),
+        act.str_of("platform") == want_platform,
+        "原生 persona：--fingerprint-platform 对齐宿主 OS",
+    );
+
+    // ---- UA 主版本 ----
+    let major = persona.and_then(whorl_kernel::NativePersona::major_version);
+    let ua = act.str_of("userAgent");
+    let (ua_exp, ua_ok) = match major {
+        Some(m) => {
+            let want = format!("Chrome/{m}.0.0.0");
+            let ok = ua.contains(&want);
+            (want, ok)
+        }
+        None => {
+            let want = "Chrome/<major>.0.0.0";
+            let ok = ua.split("Chrome/").nth(1).is_some_and(|rest| {
+                let tok = rest.split([' ', ')']).next().unwrap_or("");
+                tok.ends_with(".0.0.0")
+                    && tok
+                        .split('.')
+                        .next()
+                        .is_some_and(|n| n.parse::<i64>().is_ok_and(|v| v > 0))
+            });
+            (want.to_string(), ok)
+        }
+    };
+    add(
+        &mut rows,
+        "navigator.userAgent",
+        ua_exp,
+        ua.clone(),
+        ua_ok,
+        "原生 UA 主版本对齐 chrome --fingerprint-explain",
+    );
+
+    // ---- UA-CH brands：不硬编码 GREASE 顺序，只要求含 Google Chrome + Chromium@major ----
+    let got_brands = parse_brands(&act.str_of("uaBrands"));
+    let got_str = brands_string(&got_brands);
+    let brand_major = major.unwrap_or(0);
+    let has = |name: &str| {
+        got_brands.iter().any(|b| {
+            b.brand.eq_ignore_ascii_case(name)
+                && (brand_major == 0 || b.version.trim() == brand_major.to_string())
+        })
+    };
+    let is_edge = ua.contains("Edg/");
+    let brands_ok = (has("Google Chrome") || is_edge && has("Microsoft Edge")) && has("Chromium");
+    let brands_exp = if is_edge {
+        "含 Microsoft Edge 与 Chromium".to_string()
+    } else if brand_major > 0 {
+        format!("含 Google Chrome 与 Chromium @ {brand_major}")
+    } else {
+        "含 Google Chrome 与 Chromium".to_string()
+    };
+    add(
+        &mut rows,
+        "userAgentData.brands",
+        brands_exp,
+        got_str,
+        brands_ok,
+        "原生 UA-CH：品牌集合正确即可，GREASE 品牌名与顺序随 Chrome 版本变化（159 为 Not/A)Brand）",
+    );
+
+    // ---- platformVersion：只要求非空合法版本，不对旧 fpgen 的 13.0.0 ----
+    let pv_got = act.str_of("uaPlatformVersion");
+    add(
+        &mut rows,
+        "userAgentData.platformVersion",
+        "<非空合法版本>".to_string(),
+        pv_got.clone(),
+        valid_version(&pv_got),
+        "原生 UA-CH platformVersion（不再与 fpgen 固定值比较）",
+    );
+
+    // ---- 语言：首项匹配请求 locale，允许浏览器自带尾项（如 en-US,en）----
+    let want_lang = arg_value(args, "fingerprint-locale")
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            persona
+                .map(|p| p.locale_application.clone())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| {
+            if w.language_view.is_empty() {
+                fp.locale.clone()
+            } else {
+                w.language_view.clone()
+            }
+        });
+    let langs = act.languages();
+    let first_lang = langs.first().cloned().unwrap_or_default();
+    let lang_ok = !want_lang.is_empty() && intl_locale_matches(&want_lang, &first_lang);
+    add(
+        &mut rows,
+        "languages",
+        format!("{want_lang}（首项；允许尾随 en-US,en）"),
+        langs.join(","),
+        lang_ok,
+        "原生 --fingerprint-locale：首项对齐请求 locale",
+    );
+
+    // ---- 时区 + DST 偏移 ----
+    let tz_got = act.str_of("timezone");
+    add(
+        &mut rows,
+        "timezone",
+        tz_name.clone(),
+        tz_got.clone(),
+        !tz_name.is_empty() && tz_name == tz_got,
+        "原生 --fingerprint-timezone",
+    );
+    match &exp_tz_res {
+        Err(e) => {
+            rows.push(Row {
+                field: "tzOffset(min)".to_string(),
+                expected: "（时区无法解析）".to_string(),
+                actual: num_str(act.num("tzOffset")),
+                pass: false,
+                hard: true,
+                info: false,
+                note: format!("时区非法，无法给出期望值：{e}"),
+            });
+        }
+        Ok(v) => {
+            add(
+                &mut rows,
+                "tzOffset(min)",
+                itoa(*v),
+                num_str(act.num("tzOffset")),
+                num_str(act.num("tzOffset")) == itoa(*v),
+                "独立路径：chrono-tz",
+            );
+        }
+    }
+    let act_off = act.num("tzOffset");
+    let date_str = act.str_of("dateToString");
+    let parsed_gmt = parse_gmt_from_date_string(&date_str);
+    if exp_tz_res.is_ok()
+        && let Some(str_off) = parsed_gmt.filter(|_| !act_off.is_nan())
+    {
+        rows.push(Row {
+            field: "时区自洽(offset vs Date.toString)".to_string(),
+            expected: itoa(act_off as i64),
+            actual: itoa(str_off),
+            pass: (act_off as i64) == str_off,
+            hard: true,
+            info: false,
+            note: "GMT 串与 getTimezoneOffset 必须同源".to_string(),
+        });
+    } else if exp_tz_res.is_ok() {
+        rows.push(Row {
+            field: "时区自洽(offset vs Date.toString)".to_string(),
+            expected: "GMT 串可解析且与 offset 一致".to_string(),
+            actual: "读不到".to_string(),
+            pass: false,
+            hard: true,
+            info: false,
+            note: format!("Date.toString()={}", trunc_str(&date_str, 60)),
+        });
+    }
+    if exp_tz_res.is_ok() {
+        let jan = Utc.with_ymd_and_hms(2026, 1, 15, 12, 0, 0).single();
+        let jul = Utc.with_ymd_and_hms(2026, 7, 15, 12, 0, 0).single();
+        let jan_exp = jan
+            .and_then(|t| independent_tz_offset_at(&tz_name, t).ok())
+            .unwrap_or(0);
+        let jul_exp = jul
+            .and_then(|t| independent_tz_offset_at(&tz_name, t).ok())
+            .unwrap_or(0);
+        add(
+            &mut rows,
+            "tzOffset(2026-01)",
+            itoa(jan_exp),
+            num_str(act.num("dateJanOffset")),
+            num_str(act.num("dateJanOffset")) == itoa(jan_exp),
+            "冬季 DST 偏移",
+        );
+        add(
+            &mut rows,
+            "tzOffset(2026-07)",
+            itoa(jul_exp),
+            num_str(act.num("dateJulOffset")),
+            num_str(act.num("dateJulOffset")) == itoa(jul_exp),
+            "夏季 DST 偏移",
+        );
+    }
+
+    // ---- CPU / 内存：启动参数优先，其次 persona ----
+    let want_cpu = arg_value(args, "fingerprint-hardware-concurrency")
+        .and_then(|s| s.parse::<i64>().ok())
+        .or_else(|| persona.map(|p| p.cpu_cores).filter(|v| *v > 0))
+        .unwrap_or(0);
+    let cpu_got = act.num("hardwareConcurrency");
+    if want_cpu > 0 {
+        add(
+            &mut rows,
+            "hardwareConcurrency",
+            itoa(want_cpu),
+            num_str(cpu_got),
+            num_str(cpu_got) == itoa(want_cpu),
+            "原生 --fingerprint-hardware-concurrency",
+        );
+    } else {
+        add(
+            &mut rows,
+            "hardwareConcurrency",
+            "正整数".to_string(),
+            num_str(cpu_got),
+            !cpu_got.is_nan() && cpu_got > 0.0,
+            "未下发 CPU 参数",
+        );
+    }
+    let want_mem = arg_value(args, "fingerprint-device-memory")
+        .and_then(|s| s.parse::<i64>().ok())
+        .or_else(|| persona.map(|p| p.memory_gib).filter(|v| *v > 0))
+        .unwrap_or(0);
+    let mem_got = act.device_memory();
+    if want_mem > 0 {
+        add(
+            &mut rows,
+            "deviceMemory",
+            itoa(want_mem),
+            num_str(mem_got),
+            num_str(mem_got) == itoa(want_mem),
+            "原生 --fingerprint-device-memory",
+        );
+    } else {
+        add(
+            &mut rows,
+            "deviceMemory",
+            "正整数".to_string(),
+            num_str(mem_got),
+            !mem_got.is_nan() && mem_got > 0.0,
+            "未下发内存参数",
+        );
+    }
+
+    // ---- 屏幕：显式参数优先；否则只验正数且自洽 ----
+    let sw_got = act.num("screenWidth");
+    let sh_got = act.num("screenHeight");
+    let ah_got = act.num("availHeight");
+    let explicit_sw =
+        arg_value(args, "fingerprint-screen-width").and_then(|s| s.parse::<f64>().ok());
+    let explicit_sh =
+        arg_value(args, "fingerprint-screen-height").and_then(|s| s.parse::<f64>().ok());
+    let (sw_exp, sw_ok) = match explicit_sw {
+        Some(v) => (itoa(v as i64), sw_got == v),
+        None => ("正整数".to_string(), !sw_got.is_nan() && sw_got > 0.0),
+    };
+    add(
+        &mut rows,
+        "screen.width",
+        sw_exp,
+        num_str(sw_got),
+        sw_ok,
+        "原生 --fingerprint-screen-width（未显式配置时不与 fpgen 比较）",
+    );
+    let (sh_exp, sh_ok) = match explicit_sh {
+        Some(v) => (itoa(v as i64), sh_got == v),
+        None => ("正整数".to_string(), !sh_got.is_nan() && sh_got > 0.0),
+    };
+    add(
+        &mut rows,
+        "screen.height",
+        sh_exp,
+        num_str(sh_got),
+        sh_ok,
+        "原生 --fingerprint-screen-height",
+    );
+    add(
+        &mut rows,
+        "screen.availHeight",
+        "正数且 ≤ screen.height".to_string(),
+        num_str(ah_got),
+        !ah_got.is_nan() && ah_got > 0.0 && !sh_got.is_nan() && ah_got <= sh_got,
+        "任务栏差值自洽即可",
+    );
+
+    // ---- WebGL：persona.webgpu 子串 ----
+    let gv = act.str_of("gpuVendor");
+    let gr = act.str_of("gpuRenderer");
+    match persona.map(|p| p.webgl_hint()).filter(|s| !s.is_empty()) {
+        Some(hint) => {
+            let key = persona_gpu_token(hint);
+            add(
+                &mut rows,
+                "WebGL renderer",
+                format!("匹配 persona {hint:?}"),
+                gr.clone(),
+                webgl_matches_persona(hint, &gv, &gr),
+                &format!(
+                    "真源：--fingerprint-explain 的 webgpu / gpu_identity（关键片段 {key:?}）"
+                ),
+            );
+        }
+        None => {
+            add(
+                &mut rows,
+                "WebGL renderer",
+                "非空".to_string(),
+                gr.clone(),
+                !gr.is_empty(),
+                "无 persona 信息时只验可读",
+            );
+        }
+    }
+    add(
+        &mut rows,
+        "WebGL vendor",
+        "非空".to_string(),
+        gv.clone(),
+        !gv.is_empty(),
+        "原生 WebGL 读回",
+    );
+
+    // ---- 字体：原生模式不依赖 JS 字体表，只留信息行 ----
+    rows.push(info_row(
+        "fonts.check↔可渲染零矛盾(全候选)",
+        "skipped（原生 persona 无 JS 字体表）".to_string(),
+        true,
+        "原生 flavor 不注入字体表，旧 0/0 判据不适用",
+    ));
+    rows.push(info_row(
+        "空白页 FontFaceSet 为空",
+        format!(
+            "{}/{}/{}",
+            num_str(act.num("fontBlankSize")),
+            num_str(act.num("fontBlankEnum")),
+            num_str(act.num("fontBlankIter"))
+        ),
+        true,
+        "仅留档（原生字体行为由内核决定）",
+    ));
+    for fam in ["Segoe UI", "Calibri", "Verdana", "Menlo", "PingFang SC"] {
+        rows.push(info_row(
+            &format!("fonts.check↔可渲染({fam})"),
+            "skipped（原生字体）".to_string(),
+            true,
+            "原生 flavor 不依赖 JS 字体表",
+        ));
+    }
+
+    // ---- 其余保持原判据 ----
+    let webdriver_ok = act.get("webdriver").and_then(Value::as_bool) == Some(false);
+    rows.push(Row {
+        field: "navigator.webdriver".to_string(),
+        expected: "false".to_string(),
+        actual: bool_str(act.get("webdriver")),
+        pass: webdriver_ok,
+        hard: false,
+        info: false,
+        note: "原生 persona 不启用自动化标记".to_string(),
+    });
+    let inj = act.get("injected");
+    let native_val = act.get("nativePersona").and_then(Value::as_bool);
+    let stock_ok = native_val.is_none() && act.stock_native;
+    let inj_ok = inj.and_then(Value::as_bool) == Some(true) || native_val == Some(true) || stock_ok;
+    rows.push(Row {
+        field: "注入脚本 已注入标记".to_string(),
+        expected: "true".to_string(),
+        actual: if native_val == Some(true) || stock_ok {
+            "native".to_string()
+        } else {
+            bool_str(inj)
+        },
+        pass: inj_ok,
+        hard: false,
+        info: false,
+        note: "native 表示 C++ 原生 persona（无 JS 补丁）".to_string(),
+    });
+
+    let ch = act.num("canvasHash");
+    let ch2 = act.num("canvasHash2");
+    let ch3 = act.num("canvasHash3");
+    rows.push(Row {
+        field: "canvas hash".to_string(),
+        expected: "非 0 整数".to_string(),
+        actual: num_str(ch),
+        pass: !ch.is_nan() && ch != 0.0,
+        hard: false,
+        info: false,
+        note: "读不到通常意味着 canvas 路径异常".to_string(),
+    });
+    let same_rect = !ch.is_nan() && ch == ch2 && ch2 == ch3;
+    rows.push(Row {
+        field: "canvas 矩形连读一致(fillRect)".to_string(),
+        expected: "同会话内恒定".to_string(),
+        actual: same_rect.to_string(),
+        pass: same_rect,
+        hard: false,
+        info: false,
+        note: "同会话内 canvas 读回必须稳定".to_string(),
+    });
+    let th = act.num("canvasTextHash");
+    let th2 = act.num("canvasTextHash2");
+    let th3 = act.num("canvasTextHash3");
+    let same_text = !th.is_nan() && th == th2 && th2 == th3;
+    rows.push(Row {
+        field: "canvas 文字连读一致(fillText)".to_string(),
+        expected: "同会话内恒定".to_string(),
+        actual: same_text.to_string(),
+        pass: same_text,
+        hard: false,
+        info: false,
+        note: "文字 canvas 同会话稳定".to_string(),
+    });
+    let mw = act.num("measureTextWidth");
+    rows.push(Row {
+        field: "measureText.width".to_string(),
+        expected: "非 0 且带小数".to_string(),
+        actual: num_str(mw),
+        pass: !mw.is_nan() && mw != 0.0 && mw != mw.trunc(),
+        hard: false,
+        info: false,
+        note: "原生字体度量可读且保留亚像素精度".to_string(),
+    });
+    let rt = act.num("rectTop");
+    rows.push(Row {
+        field: "getBoundingClientRect().top".to_string(),
+        expected: "17（透传）".to_string(),
+        actual: num_str(rt),
+        pass: !rt.is_nan() && rt == 17.0,
+        hard: false,
+        info: false,
+        note: "rects 只透传不抖动".to_string(),
+    });
+    let loc_got = act.str_of("locale");
+    rows.push(info_row(
+        "Intl locale",
+        loc_got,
+        true,
+        "原生 persona 区域设置（仅留档）",
+    ));
+    if let Some(r) = proxy_timezone_row(w, &tz_name, proxy_tz) {
+        rows.push(r);
+    }
+    rows
+}
+
 /// 统计硬指标结果：(pass, total)（Go `CountHard`）。
 #[must_use]
 pub fn count_hard(rows: &[Row]) -> (usize, usize) {
@@ -1881,6 +2503,128 @@ mod tests {
             info: false,
             note: String::new(),
         }
+    }
+
+    #[test]
+    fn native_compare_uses_launched_args_and_persona_not_fpgen() {
+        let mut w = a12_window();
+        w.language_view = "fr-FR".to_string();
+        w.timezone = "Europe/Paris".to_string();
+        let persona = whorl_kernel::NativePersona {
+            chromium: "159.0.8154.34".to_string(),
+            platform_persona: "windows".to_string(),
+            host_platform: "Windows 11".to_string(),
+            seed: 880303,
+            gpu_identity: "ANGLE (NVIDIA RTX 3060)".to_string(),
+            webgpu: "NVIDIA RTX 3060".to_string(),
+            cpu_cores: 8,
+            memory_gib: 8,
+            panel: "1920x1080".to_string(),
+            locale_application: "fr-FR".to_string(),
+            locale_timezone: "Europe/Paris".to_string(),
+            screen_width: 1920,
+            screen_height: 1080,
+            limitations: Vec::new(),
+        };
+        let args = vec![
+            "--fingerprint-locale=fr-FR".to_string(),
+            "--fingerprint-timezone=Europe/Paris".to_string(),
+            "--fingerprint-hardware-concurrency=8".to_string(),
+            "--fingerprint-device-memory=8".to_string(),
+            "--fingerprint-screen-width=1920".to_string(),
+            "--fingerprint-screen-height=1080".to_string(),
+        ];
+        let mut act = a12_actual(&w);
+        act.values
+            .insert("platform".into(), Value::String("Win32".into()));
+        act.values
+            .insert("timezone".into(), Value::String("Europe/Paris".into()));
+        act.values.insert(
+            "languages".into(),
+            Value::String(r#"["fr-FR","en-US","en"]"#.into()),
+        );
+        act.values.insert("screenWidth".into(), Value::from(1920.0));
+        act.values
+            .insert("screenHeight".into(), Value::from(1080.0));
+        act.values.insert("availHeight".into(), Value::from(1040.0));
+        act.values.insert(
+            "gpuRenderer".into(),
+            Value::String("ANGLE (NVIDIA RTX 3060 D3D11)".into()),
+        );
+        act.values
+            .insert("uaPlatformVersion".into(), Value::String("13.0.0".into()));
+        act.values.insert(
+            "uaBrands".into(),
+            Value::String(r#"[{"brand":"Not/A)Brand","version":"99"},{"brand":"Google Chrome","version":"159"},{"brand":"Chromium","version":"159"}]"#.into()),
+        );
+        act.values.insert("nativePersona".into(), Value::Bool(true));
+        act.native_persona = Some(persona);
+        act.launched_args = args;
+        let fp = must_fp(&w);
+        let rows = compare(&w, &fp, &act);
+        for f in [
+            "navigator.platform",
+            "navigator.userAgent",
+            "userAgentData.platformVersion",
+            "userAgentData.brands",
+            "languages",
+            "timezone",
+            "hardwareConcurrency",
+            "deviceMemory",
+            "screen.width",
+            "screen.height",
+            "screen.availHeight",
+            "WebGL renderer",
+            "navigator.webdriver",
+        ] {
+            let r = row_of(&rows, f);
+            assert!(r.pass, "{f} 应通过: {r:?}");
+        }
+        for f in [
+            "fonts.check↔可渲染零矛盾(全候选)",
+            "空白页 FontFaceSet 为空",
+        ] {
+            let r = row_of(&rows, f);
+            assert!(r.info && r.pass, "{f} 应为 info: {r:?}");
+        }
+        // 未显式配置屏幕时只验正数与自洽，不再与 fpgen 的 2560x1440 打架。
+        act.launched_args
+            .retain(|a| !a.starts_with("--fingerprint-screen-"));
+        act.values.insert("screenWidth".into(), Value::from(1366.0));
+        act.values.insert("screenHeight".into(), Value::from(768.0));
+        act.values.insert("availHeight".into(), Value::from(728.0));
+        let rows = compare(&w, &fp, &act);
+        assert!(row_of(&rows, "screen.width").pass);
+        assert!(row_of(&rows, "screen.height").pass);
+        assert!(row_of(&rows, "screen.availHeight").pass);
+    }
+
+    #[test]
+    fn native_compare_fails_wrong_platform_brands_and_locale() {
+        let w = a12_window();
+        let persona = whorl_kernel::NativePersona {
+            chromium: "159.0.8154.34".to_string(),
+            platform_persona: "macos".to_string(),
+            cpu_cores: 8,
+            memory_gib: 8,
+            ..Default::default()
+        };
+        let mut act = a12_actual(&w);
+        act.values
+            .insert("platform".into(), Value::String("Win32".into()));
+        act.values.insert(
+            "uaBrands".into(),
+            Value::String(r#"[{"brand":"Chromium","version":"159"}]"#.into()),
+        );
+        act.values
+            .insert("languages".into(), Value::String(r#"["en-US"]"#.into()));
+        act.values.insert("nativePersona".into(), Value::Bool(true));
+        act.native_persona = Some(persona);
+        act.launched_args = vec!["--fingerprint-locale=fr-FR".to_string()];
+        let rows = compare(&w, &must_fp(&w), &act);
+        assert!(!row_of(&rows, "navigator.platform").pass);
+        assert!(!row_of(&rows, "userAgentData.brands").pass);
+        assert!(!row_of(&rows, "languages").pass);
     }
 
     #[test]
@@ -2000,6 +2744,7 @@ mod tests {
             proxy_auth: None,
             ext_ctl: None,
             proxy_bridge: None,
+            kernel_bin: std::path::PathBuf::new(),
             done_tx: std::sync::Arc::new(done_tx),
         };
         let err = verify_session(&s).await.unwrap_err();
@@ -2132,6 +2877,9 @@ mod tests {
         Actual {
             values: v,
             errors: Default::default(),
+            launched_args: Vec::new(),
+            native_persona: None,
+            stock_native: false,
         }
     }
 

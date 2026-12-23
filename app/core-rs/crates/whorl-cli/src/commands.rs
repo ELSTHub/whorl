@@ -392,7 +392,7 @@ pub async fn cmd_fingerprint(args: &FingerprintArgs) -> Result<()> {
     };
     let route = res.kernel_route();
     let (start_port, _) = port_range_for(a.st.settings().start_port);
-    let opts = Opts {
+    let mut opts = Opts {
         user_data_dir: std::path::Path::new(&a.home)
             .join(whorl_launcher::DIR_PROFILES)
             .join(&w.id),
@@ -401,16 +401,40 @@ pub async fn cmd_fingerprint(args: &FingerprintArgs) -> Result<()> {
         route: Some(route),
         ..Opts::default()
     };
+    let flavor = if w.is_daily() {
+        whorl_kernel::KernelFlavor::Stock
+    } else if a.kernel.is_empty() {
+        whorl_kernel::KernelFlavor::default()
+    } else {
+        whorl_kernel::detect_flavor_from_path(std::path::Path::new(&a.kernel))
+    };
+    opts.flavor = flavor;
     let core = whorl_kernel::args(&w, px.as_ref(), Mode::Core, &opts);
     let compat = whorl_kernel::args(&w, px.as_ref(), Mode::Compat, &opts);
     let mut no_route_opts = opts.clone();
     no_route_opts.route = None;
     let core_no_proxy = whorl_kernel::args(&w, None, Mode::Core, &no_route_opts);
     let env = whorl_kernel::env(&w, &opts);
+    let native_persona = if flavor == whorl_kernel::KernelFlavor::AliasModeChromium
+        && !a.kernel.is_empty()
+        && std::path::Path::new(&a.kernel).is_file()
+    {
+        let fp_args: Vec<String> = core
+            .iter()
+            .filter(|x| x.starts_with("--fingerprint"))
+            .cloned()
+            .collect();
+        whorl_kernel::query_native_persona(std::path::Path::new(&a.kernel), &fp_args).ok()
+    } else {
+        None
+    };
     let result = if args.json {
         let mut payload = serde_json::Map::new();
         payload.insert("argsCompat".to_string(), serde_json::to_value(&compat)?);
         payload.insert("argsCore".to_string(), serde_json::to_value(&core)?);
+        if let Some(p) = &native_persona {
+            payload.insert("nativePersona".to_string(), serde_json::to_value(p)?);
+        }
         payload.insert(
             "argsNoProxy".to_string(),
             serde_json::to_value(&core_no_proxy)?,
@@ -476,7 +500,7 @@ pub async fn cmd_fingerprint(args: &FingerprintArgs) -> Result<()> {
             let _ = writeln!(text, "  {s}");
         }
         let _ = writeln!(text, "\n=== 参数说明（core 模式，标注是否实测生效）===");
-        for arg in whorl_kernel::explain(&core) {
+        for arg in whorl_kernel::explain_for(flavor, &core) {
             let mark = if arg.live {
                 "✓ 生效"
             } else {
@@ -489,6 +513,49 @@ pub async fn cmd_fingerprint(args: &FingerprintArgs) -> Result<()> {
                 format!("{}={}", arg.name, arg.value)
             };
             let _ = writeln!(text, "  {:<42} {}  {}", label, mark, arg.note);
+        }
+        if let Some(p) = &native_persona {
+            let _ = writeln!(text, "\n=== 原生 persona（--fingerprint-explain）===");
+            if !p.chromium.is_empty() {
+                let _ = writeln!(text, "  chromium      {}", p.chromium);
+            }
+            if !p.platform_persona.is_empty() {
+                let _ = writeln!(
+                    text,
+                    "  平台          {}（宿主 {}）",
+                    p.platform_persona, p.host_platform
+                );
+            }
+            if p.seed != 0 {
+                let _ = writeln!(text, "  seed          {}", p.seed);
+            }
+            if !p.webgl_hint().is_empty() {
+                let _ = writeln!(text, "  GPU           {}", p.webgl_hint());
+            }
+            if p.cpu_cores > 0 || p.memory_gib > 0 {
+                let _ = writeln!(
+                    text,
+                    "  CPU / 内存    {} 核 / {} GiB",
+                    p.cpu_cores, p.memory_gib
+                );
+            }
+            if p.screen_width > 0 {
+                let _ = writeln!(
+                    text,
+                    "  屏幕          {}x{}",
+                    p.screen_width, p.screen_height
+                );
+            }
+            if !p.locale_application.is_empty() || !p.locale_timezone.is_empty() {
+                let _ = writeln!(
+                    text,
+                    "  语言 / 时区   {} / {}",
+                    p.locale_application, p.locale_timezone
+                );
+            }
+            if !p.limitations.is_empty() {
+                let _ = writeln!(text, "  限制          {}", p.limitations.join("；"));
+            }
         }
         let _ = writeln!(text, "\n=== 环境变量 ===");
         for e in &env {
@@ -519,7 +586,19 @@ pub fn cmd_inject(args: &InjectArgs) -> Result<()> {
 
 /// `explain`：kernel.ExplainAll 按 Name 排序，`--live` 只留生效项。
 pub fn cmd_explain(args: &ExplainArgs) -> Result<()> {
-    let mut all = whorl_kernel::explain_all();
+    let flavor = if args.flavor.trim().is_empty() {
+        whorl_kernel::KernelFlavor::Adryfish
+    } else {
+        let probe = std::path::Path::new(&args.flavor);
+        if probe.exists() {
+            whorl_kernel::detect_flavor_from_path(probe)
+        } else {
+            args.flavor
+                .parse::<whorl_kernel::KernelFlavor>()
+                .map_err(|e| anyhow!("{e}"))?
+        }
+    };
+    let mut all = whorl_kernel::explain_all_for(flavor);
     all.sort_by(|a, b| a.name.cmp(&b.name));
     println!("{:<38} {:<12} 说明", "flag", "状态");
     println!("{:-<120}", "");
@@ -983,6 +1062,17 @@ pub async fn cmd_open(args: &OpenArgs) -> Result<()> {
                 "  pid={}  端口={}  注入=扩展(document_start)",
                 sess.pid, sess.port
             );
+            println!("  关闭: whorl close {}", w.id);
+            return Ok(());
+        }
+        if sess.injection_mode == "native" {
+            let line = if w.is_daily() {
+                "Daily 原生模式（零注入 · 系统 Chrome/Edge）"
+            } else {
+                "原生 persona 生效（无 JS monkey-patch）"
+            };
+            println!("\n后台运行中（{line}，本进程退出后继续有效）。");
+            println!("  pid={}  端口={}  注入=native", sess.pid, sess.port);
             println!("  关闭: whorl close {}", w.id);
             return Ok(());
         }

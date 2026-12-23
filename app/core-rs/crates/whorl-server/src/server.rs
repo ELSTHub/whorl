@@ -248,6 +248,7 @@ pub fn apply_patch(w: &mut Window, in_map: &Map<String, Value>) {
     }
     set_str(in_map, "brand", &mut w.brand);
     set_str(in_map, "brandVersion", &mut w.brand_version);
+    set_str(in_map, "profileMode", &mut w.profile_mode);
     if ua_inputs_in(in_map).1 && !w.user_agent_manual {
         w.user_agent = whorl_fpgen::derive_user_agent(&w.os_type, &w.brand, &w.brand_version);
     }
@@ -337,7 +338,7 @@ pub fn apply_patch(w: &mut Window, in_map: &Map<String, Value>) {
 }
 
 /// Go `launchFieldNames`：会影响内核启动参数的字段。
-pub const LAUNCH_FIELD_NAMES: [&str; 51] = [
+pub const LAUNCH_FIELD_NAMES: [&str; 52] = [
     "osType",
     "osVersion",
     "platformVersion",
@@ -389,6 +390,7 @@ pub const LAUNCH_FIELD_NAMES: [&str; 51] = [
     "startupCacheCleanSwitch",
     "startupCookieCleanSwitch",
     "startupStorageCleanSwitch",
+    "profileMode",
 ];
 
 /// Go `launchAffectingFields`：按"字段是否出现在补丁里"判定，排序后返回。

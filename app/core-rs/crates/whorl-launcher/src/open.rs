@@ -162,6 +162,8 @@ pub struct OpenOptions {
     pub no_sandbox: bool,
     /// 显式允许 --enable-unsafe-swiftshader（无 GPU 测试机）。生产默认 false。
     pub swiftshader: bool,
+    /// Daily 档显式指定系统浏览器路径；None 时走 [`crate::kernelpath::find_stock_browser`]。
+    pub stock_browser: Option<PathBuf>,
 }
 
 impl Default for OpenOptions {
@@ -186,6 +188,7 @@ impl Default for OpenOptions {
             debug_cdp: false,
             no_sandbox: false,
             swiftshader: false,
+            stock_browser: None,
         }
     }
 }
@@ -323,6 +326,9 @@ pub struct Session {
     /// 生产零 CDP 路径的本地代理认证桥（带凭据的 http 上游才起；调试路径为 None）。
     #[serde(skip)]
     pub(crate) proxy_bridge: Option<Arc<whorl_proxybridge::Bridge>>,
+    /// 实际启动的内核二进制（Daily 档是系统 Chrome/Edge；verify 查询 native persona 用）。
+    #[serde(skip)]
+    pub(crate) kernel_bin: PathBuf,
 }
 
 impl std::fmt::Debug for Session {
@@ -377,6 +383,16 @@ impl Session {
     #[must_use]
     pub fn ext_dir(&self) -> &str {
         &self.ext_dir
+    }
+    /// 内核 argv。
+    #[must_use]
+    pub fn args(&self) -> &[String] {
+        &self.args
+    }
+    /// 实际启动的内核二进制路径（Daily 档为系统 Chrome/Edge）。
+    #[must_use]
+    pub fn kernel_bin(&self) -> &Path {
+        &self.kernel_bin
     }
     /// 代理认证计数：(enable, required, answered, ignoredServer)。
     #[must_use]
@@ -785,7 +801,24 @@ impl Manager {
                 "headful 模式需要 DISPLAY（可用 xvfb-run，或改用 headless）".to_string(),
             ));
         }
-        let kp = &self.inner.kernel_path;
+        let daily = w.is_daily();
+        let effective_kernel = if daily {
+            let c = cfg
+                .stock_browser
+                .clone()
+                .unwrap_or_else(crate::kernelpath::find_stock_browser);
+            if c.as_os_str().is_empty() || !c.is_file() {
+                return Err(LauncherError::Other(format!(
+                    "{}\n（候选路径: {}）",
+                    crate::kernelpath::stock_browser_missing_help(),
+                    c.display()
+                )));
+            }
+            c
+        } else {
+            self.inner.kernel_path.clone()
+        };
+        let kp = &effective_kernel;
         if kp.as_os_str().is_empty() {
             return Err(LauncherError::Other(
                 crate::kernelpath::kernel_search_help_with_home(&self.inner.home),
@@ -834,9 +867,13 @@ impl Manager {
         let log_path_s = paths::join(&[&log_dir, &format!("{}.log", crate::safe_name(&w.id))]);
 
         let fp = deps::fpgen::from_window(w);
-        let flavor = deps::kernel::detect_flavor_from_path(&self.inner.kernel_path);
-        let native_flavor = flavor == deps::kernel::KernelFlavor::AliasModeChromium;
-        let stock_flavor = flavor == deps::kernel::KernelFlavor::Stock;
+        let flavor = if daily {
+            deps::kernel::KernelFlavor::Stock
+        } else {
+            deps::kernel::detect_flavor_from_path(&self.inner.kernel_path)
+        };
+        let native_flavor = !daily && flavor == deps::kernel::KernelFlavor::AliasModeChromium;
+        let stock_flavor = daily || flavor == deps::kernel::KernelFlavor::Stock;
         let script = if stock_flavor || native_flavor {
             String::new()
         } else if !cfg.inject_script.is_empty() {
@@ -870,9 +907,12 @@ impl Manager {
             tracing::info!(target: "inject", "[inject] 窗口 {}: 已清理陈旧注入扩展残留", w.id);
         }
 
-        crate::prefs::sync_profile_prefs(&profile_dir_s, w);
-        let clean_res = crate::cleanup::startup_clean(&profile_dir_s, w)?;
-        crate::cleanup::log_clean_result(&w.id, w, &clean_res);
+        // Daily（系统 Chrome/Edge）：不改写 Preferences、不做启动清理，数据目录保持原样。
+        if !daily {
+            crate::prefs::sync_profile_prefs(&profile_dir_s, w);
+            let clean_res = crate::cleanup::startup_clean(&profile_dir_s, w)?;
+            crate::cleanup::log_clean_result(&w.id, w, &clean_res);
+        }
 
         let mut ext_dir = String::new();
         // 生产零 CDP 路径：扩展是唯一注入通道，必须带控制面（bridge.js 直接 fetch 本机 extctl）。
@@ -1055,7 +1095,7 @@ impl Manager {
                 route: launch_route,
                 font_shield,
                 bound_extensions: bound_dyn,
-                bin: Some(self.inner.kernel_path.clone()),
+                bin: Some(effective_kernel.clone()),
                 debug_cdp: cfg.debug_cdp,
                 no_sandbox: cfg.no_sandbox,
                 swiftshader: cfg.swiftshader,
@@ -1064,8 +1104,11 @@ impl Manager {
         )?;
         ext_dir = plan.ext_dir.to_string_lossy().into_owned();
         let args = plan.args.clone();
+        if daily {
+            tracing::info!(target: "launcher", "[open] 窗口 {}: Daily 档使用系统浏览器 {}", w.id, effective_kernel.display());
+        }
         let spec = ChildSpec::new(
-            self.inner.kernel_path.to_string_lossy().into_owned(),
+            effective_kernel.to_string_lossy().into_owned(),
             args.clone(),
         )
         .env(spawn_env(&host_env(), &plan.env))
@@ -1120,6 +1163,7 @@ impl Manager {
             proxy_auth: None,
             ext_ctl: ext_ctl.clone(),
             proxy_bridge: proxy_bridge.clone(),
+            kernel_bin: effective_kernel.clone(),
             done_tx: Arc::new(done_tx),
         };
         let guard_arc = Arc::new(AsyncMutex::new(guard));
@@ -1160,7 +1204,7 @@ impl Manager {
             s.browser = v.user_agent.clone();
         } else {
             // 生产零 CDP：版本读内核元数据（kernel.json / 目录名），不运行 --version。
-            s.version = crate::zerocdp::zero_cdp_version(&self.inner.kernel_path);
+            s.version = crate::zerocdp::zero_cdp_version(&effective_kernel);
         }
 
         let mut pa_warn: Option<String> = None;
@@ -1708,6 +1752,7 @@ impl Manager {
                 proxy_auth: None,
                 ext_ctl: None,
                 proxy_bridge: None,
+                kernel_bin: self.inner.kernel_path.clone(),
                 done_tx: Arc::new(done_tx),
             };
             if let Ok(mut map) = self.inner.sessions.lock() {
@@ -1732,8 +1777,9 @@ impl Manager {
             Err(e) => return Err(fail(format!("连 CDP 失败: {}", error_text(&e)))),
         };
         let rflavor = deps::kernel::detect_flavor_from_path(&self.inner.kernel_path);
-        let rnative = rflavor == deps::kernel::KernelFlavor::AliasModeChromium;
-        let rstock = rflavor == deps::kernel::KernelFlavor::Stock;
+        let rstock = rflavor == deps::kernel::KernelFlavor::Stock
+            || rec.args.iter().all(|a| !a.starts_with("--fingerprint"));
+        let rnative = !rstock && rflavor == deps::kernel::KernelFlavor::AliasModeChromium;
         if !rnative
             && !rstock
             && let Err(e) = inject_into(&c, script).await
@@ -1792,6 +1838,7 @@ impl Manager {
             proxy_auth: None,
             ext_ctl: None,
             proxy_bridge: None,
+            kernel_bin: PathBuf::new(),
             done_tx: Arc::new(done_tx),
         };
         if let Ok(mut map) = self.inner.sessions.lock() {
@@ -2427,6 +2474,23 @@ mod tests {
         assert_eq!(zero_cdp_ready_decision(&rep), Ok(()));
     }
 
+    #[tokio::test]
+    async fn daily_open_missing_stock_browser_returns_actionable_error() {
+        let d = tempfile::tempdir().unwrap();
+        let m = Manager::new(d.path(), d.path().join("kernel-that-does-not-exist.exe"));
+        let mut w = whorl_model::defaults::default_window_fingerprint("windows");
+        w.name = "daily".to_string();
+        w.id = "win_daily_no_stock".to_string();
+        w.profile_mode = "daily".to_string();
+        let opts = OpenOptions {
+            stock_browser: Some(d.path().join("missing-chrome.exe")),
+            ..OpenOptions::default()
+        };
+        let err = m.open(&w, None, opts).await.unwrap_err().to_string();
+        assert!(err.contains("WHORL_STOCK_BROWSER"), "{err}");
+        assert!(err.contains("Chrome"), "{err}");
+    }
+
     #[test]
     fn port_range_defaults_and_clamps() {
         assert_eq!(port_range_for(9400), (9400, 9499));
@@ -2434,6 +2498,31 @@ mod tests {
         assert_eq!(port_range_for(-5), (9300, 9399));
         assert_eq!(port_range_for(70000), (9300, 9399));
         assert_eq!(port_range_for(65500), (65500, 65535));
+    }
+
+    #[test]
+    fn daily_profile_mode_plan_leaves_prefs_untouched_in_plan() {
+        let d = tempfile::tempdir().unwrap();
+        let mut w = whorl_model::defaults::default_window_fingerprint("windows");
+        w.name = "daily".to_string();
+        w.id = "win_daily".to_string();
+        w.profile_mode = "daily".to_string();
+        let stock = d.path().join("chrome.exe");
+        std::fs::write(&stock, b"x").unwrap();
+        let m = Manager::new(d.path(), d.path().join("no-kernel"));
+        let plan = m
+            .plan_launch(
+                &w,
+                &crate::LaunchOpts {
+                    bin: Some(stock.clone()),
+                    headless: true,
+                    ..crate::LaunchOpts::default()
+                },
+            )
+            .expect("plan");
+        assert_eq!(plan.bin, stock);
+        assert!(plan.args.iter().all(|a| !a.contains("--fingerprint")));
+        assert!(plan.extensions.is_empty());
     }
 
     /// 起核登记的三态：没起过 → None；仍在飞 → None（不归调用方管）；
@@ -2663,6 +2752,7 @@ mod tests {
             proxy_auth: None,
             ext_ctl: None,
             proxy_bridge: None,
+            kernel_bin: PathBuf::new(),
             done_tx: Arc::new(done_tx),
         };
         crate::runtime::put_runtime(h, &rec("w_destroy", i64::from(pid))).unwrap();
@@ -2697,6 +2787,7 @@ mod tests {
             proxy_auth: None,
             ext_ctl: None,
             proxy_bridge: None,
+            kernel_bin: PathBuf::new(),
             done_tx: Arc::new(done_tx),
         }
     }

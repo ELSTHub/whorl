@@ -5,8 +5,8 @@ use std::path::Path;
 use whorl_kernel::{
     ENV_KERNEL_FLAVOR, Entry, KernelFlavor, KernelMeta, Opts, PLATFORM_LINUX, PLATFORM_MACOS,
     PLATFORM_WINDOWS, TARGET_LINUX_X64, TARGET_MACOS_ARM64, TARGET_MACOS_X64, TARGET_WINDOWS_X64,
-    args, detect_flavor_from_path, detect_flavor_with_env, download, entries_for, manifest_entries,
-    select_entry_for_target,
+    args, detect_flavor_from_path, detect_flavor_with_env, download, entries_for, explain,
+    explain_all, explain_all_for, explain_for, manifest_entries, select_entry_for_target,
 };
 use whorl_model::{Proxy, Window};
 
@@ -289,6 +289,59 @@ fn aliasmode_webrtc_udp_block_and_never_direct() {
         },
     );
     assert!(!a.iter().any(|x| x.starts_with("--fingerprint-webrtc-udp=")));
+}
+
+#[test]
+fn explain_is_flavor_aware_and_preserves_legacy() {
+    let flags = [
+        "--fingerprint-locale=fr-FR",
+        "--fingerprint-timezone=Europe/Paris",
+        "--fingerprint-device-memory=8",
+        "--fingerprint-screen-width=1920",
+        "--fingerprint-screen-height=1080",
+        "--fingerprint-webrtc-udp=block",
+        "--fingerprint-noise",
+        "--fingerprint-explain",
+        "--headless=new",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect::<Vec<_>>();
+    let native = explain_for(KernelFlavor::AliasModeChromium, &flags);
+    for row in &native {
+        assert!(row.live, "aliasmode 应生效: {row:?}");
+        assert_ne!(row.note, "标准 Chromium 开关");
+    }
+    assert!(native.iter().all(|r| !r.note.contains("无效")));
+    // 旧 Adryfish 说明逐字保持不变。
+    let legacy = explain(&flags);
+    assert_eq!(legacy, explain_for(KernelFlavor::Adryfish, &flags));
+    assert!(
+        !legacy
+            .iter()
+            .find(|r| r.name == "fingerprint-locale")
+            .unwrap()
+            .live
+    );
+    // explain_all_for(aliasmode) 也把原生开关标 live。
+    let all = explain_all_for(KernelFlavor::AliasModeChromium);
+    for name in [
+        "fingerprint-locale",
+        "fingerprint-timezone",
+        "fingerprint-device-memory",
+        "fingerprint-screen-width",
+        "fingerprint-screen-height",
+        "fingerprint-webrtc-udp",
+        "fingerprint-noise",
+        "fingerprint-explain",
+        "headless",
+    ] {
+        assert!(
+            all.iter().find(|r| r.name == name).is_some_and(|r| r.live),
+            "{name}"
+        );
+    }
+    assert_eq!(explain_all().len(), 59);
 }
 
 #[test]

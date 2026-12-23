@@ -151,6 +151,97 @@ pub fn vendor_dirs_from(starts: &[String]) -> Vec<String> {
     out
 }
 
+/// 环境变量：显式指定 Daily 档要用的系统 Chrome / Edge。
+pub const ENV_STOCK_BROWSER: &str = "WHORL_STOCK_BROWSER";
+
+/// 找系统 Chrome / Edge（Daily 档）：`WHORL_STOCK_BROWSER` 优先，其次各平台标准安装路径。
+///
+/// 找不到返回空路径。
+#[must_use]
+pub fn find_stock_browser() -> PathBuf {
+    find_stock_browser_with(&env_get())
+}
+
+/// [`find_stock_browser`] 的可注入版本（按编译平台选候选表，env 全部经 `getenv` 读取）。
+#[must_use]
+pub fn find_stock_browser_with(getenv: GetEnv<'_>) -> PathBuf {
+    let explicit = getenv(ENV_STOCK_BROWSER).trim().to_string();
+    if !explicit.is_empty() && is_file(&explicit) {
+        return PathBuf::from(abs_path(&explicit));
+    }
+    for cand in stock_browser_candidates(getenv, kernel::platform()) {
+        if is_file(&cand) {
+            return PathBuf::from(abs_path(&cand));
+        }
+    }
+    PathBuf::new()
+}
+
+/// 指定平台上的标准 Chrome / Edge 安装路径（Windows 用环境变量拼目录，Linux 走 `PATH`）。
+#[must_use]
+pub fn stock_browser_candidates(getenv: GetEnv<'_>, platform: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if platform == kernel::PLATFORM_WINDOWS {
+        let rels = [
+            r"Google\Chrome\Application\chrome.exe",
+            r"Microsoft\Edge\Application\msedge.exe",
+        ];
+        for key in ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"] {
+            let base = getenv(key).trim().to_string();
+            if base.is_empty() {
+                continue;
+            }
+            for rel in rels {
+                out.push(paths::join(&[&base, rel]));
+            }
+        }
+        return out;
+    }
+    if platform == kernel::PLATFORM_MACOS {
+        return vec![
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".to_string(),
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge".to_string(),
+        ];
+    }
+    let path_var = getenv("PATH");
+    for name in [
+        "google-chrome",
+        "google-chrome-stable",
+        "microsoft-edge",
+        "chromium",
+        "chromium-browser",
+    ] {
+        if let Some(p) = find_in_path(&path_var, name) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// 在 `PATH`（`;` 或 `:` 分隔）里找可执行文件；返回第一个命中的绝对路径。
+fn find_in_path(path_var: &str, name: &str) -> Option<String> {
+    for dir in path_var.split([';', ':']) {
+        let dir = dir.trim();
+        if dir.is_empty() {
+            continue;
+        }
+        let cand = paths::join(&[dir, name]);
+        if is_file(&cand) {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+/// 找不到系统浏览器时的可操作错误文案。
+#[must_use]
+pub fn stock_browser_missing_help() -> String {
+    format!(
+        "Daily 档需要本机已安装官方 Chrome 或 Edge，或设置 {ENV_STOCK_BROWSER}=/绝对路径/chrome。\n\
+         已搜索：\n  - Windows: %PROGRAMFILES% / %PROGRAMFILES(X86)% / %LOCALAPPDATA% 下的 Chrome、Edge\n  - macOS: /Applications/Google Chrome.app、/Applications/Microsoft Edge.app\n  - Linux: PATH 里的 google-chrome / google-chrome-stable / microsoft-edge / chromium / chromium-browser"
+    )
+}
+
 /// 找内核可执行文件；找不到返回空路径（见文件头）。
 #[must_use]
 pub fn resolve_kernel() -> PathBuf {
@@ -865,6 +956,82 @@ mod tests {
                     "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
                 )
         );
+    }
+
+    #[test]
+    fn stock_browser_env_and_platform_candidates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("my-chrome");
+        std::fs::write(&bin, b"x").unwrap();
+        let b = bin.to_string_lossy().into_owned();
+        let env = getenv_of(&[(ENV_STOCK_BROWSER, b.clone())]);
+        let got = find_stock_browser_with(&env);
+        assert!(
+            got.is_file(),
+            "显式 WHORL_STOCK_BROWSER 文件应命中: {got:?}"
+        );
+        assert_eq!(
+            std::fs::canonicalize(&got).unwrap(),
+            std::fs::canonicalize(&b).unwrap()
+        );
+
+        // Windows 候选：按 PROGRAMFILES / PROGRAMFILES(X86) / LOCALAPPDATA 拼路径。
+        let root = tmp.path().join("pf");
+        let chrome = root
+            .join("Google")
+            .join("Chrome")
+            .join("Application")
+            .join("chrome.exe");
+        std::fs::create_dir_all(chrome.parent().unwrap()).unwrap();
+        std::fs::write(&chrome, b"x").unwrap();
+        let env = getenv_of(&[("PROGRAMFILES", root.to_string_lossy().into_owned())]);
+        let cands = stock_browser_candidates(&env, kernel::PLATFORM_WINDOWS);
+        assert!(
+            cands.iter().any(|c| c
+                .replace('\\', "/")
+                .ends_with("Google/Chrome/Application/chrome.exe")),
+            "{cands:?}"
+        );
+        // 模拟 Windows 目录布局：find_stock_browser_with 返回第一个命中的文件（仅在本机 Windows 验证 is_file 分支）。
+        #[cfg(windows)]
+        {
+            let pf = tmp.path().join("pf");
+            let cand = pf
+                .join("Microsoft")
+                .join("Edge")
+                .join("Application")
+                .join("msedge.exe");
+            std::fs::create_dir_all(cand.parent().unwrap()).unwrap();
+            std::fs::write(&cand, b"x").unwrap();
+            let env = getenv_of(&[
+                ("PROGRAMFILES", pf.to_string_lossy().into_owned()),
+                ("PROGRAMFILES(X86)", "".to_string()),
+                ("LOCALAPPDATA", "".to_string()),
+            ]);
+            // Chrome 排在 Edge 之前：先命中 Chrome，删掉 Chrome 后回落到 Edge。
+            let found = find_stock_browser_with(&env);
+            assert_eq!(
+                std::fs::canonicalize(&found).unwrap(),
+                std::fs::canonicalize(&chrome).unwrap()
+            );
+            std::fs::remove_file(&chrome).unwrap();
+            let found_edge = find_stock_browser_with(&env);
+            assert_eq!(
+                std::fs::canonicalize(&found_edge).unwrap(),
+                std::fs::canonicalize(&cand).unwrap()
+            );
+        }
+        let mac = stock_browser_candidates(&getenv_none, kernel::PLATFORM_MACOS);
+        assert!(
+            mac.iter()
+                .any(|c| c.ends_with("Google Chrome.app/Contents/MacOS/Google Chrome"))
+        );
+        assert!(
+            mac.iter()
+                .any(|c| c.ends_with("Microsoft Edge.app/Contents/MacOS/Microsoft Edge"))
+        );
+        let linux = stock_browser_candidates(&getenv_none, kernel::PLATFORM_LINUX);
+        assert!(linux.is_empty() || linux.len() <= 5);
     }
 
     #[test]

@@ -4,6 +4,7 @@
 //! 以及 `openmode.go`（档位解析与回落）、`portguard.go`（端口归属闸门）。
 //! 运行时能力走 [`crate::runtime::WindowRuntime`]（默认实现 `LauncherRuntime` → `whorl-launcher`）。
 
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use axum::extract::{Request, State};
@@ -793,7 +794,12 @@ pub async fn args_window(State(app): State<SharedApp>, req: Request) -> Response
         }
     };
     let core = plan.args;
-    let explain = whorl_kernel::explain(&core);
+    let plan_flavor = if win.is_daily() {
+        whorl_kernel::KernelFlavor::Stock
+    } else {
+        whorl_kernel::detect_flavor_from_path(Path::new(&app.kernel_path))
+    };
+    let explain = whorl_kernel::explain_for(plan_flavor, &core);
     let proxy_v = match &px {
         Some(p) => json!(p),
         None => Value::Null,

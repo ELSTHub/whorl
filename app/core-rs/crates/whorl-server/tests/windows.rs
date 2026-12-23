@@ -1182,3 +1182,42 @@ async fn placeholder_routes_are_501_with_envelope() {
     assert!(r.err_msg().contains(&entry), "{}", r.err_msg());
     assert_eq!(r.header("x-whorl-not-implemented"), "1");
 }
+
+#[tokio::test]
+async fn profile_mode_roundtrips_and_validates() {
+    let s = new_test_server();
+    // 缺省 profileMode：stealth（空串兼容旧 store）。
+    let r = do_req(
+        &s,
+        "POST",
+        "/windows",
+        &s.key,
+        Some(json!({"name": "sm", "profileMode": "daily"})),
+    )
+    .await;
+    assert_eq!(r.code(), 201, "{}", r.raw);
+    assert_eq!(r.json["profileMode"], "daily");
+    let id = r.json["id"].as_str().unwrap().to_string();
+    let got = do_req(&s, "GET", &format!("/windows/{id}"), &s.key, None).await;
+    assert_eq!(got.json["profileMode"], "daily");
+    // PUT 改回 stealth 与非法值。
+    let r = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"profileMode": "stealth"})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["profileMode"], "stealth");
+    let r = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"profileMode": "nope"})),
+    )
+    .await;
+    assert_eq!(r.code(), 400, "{}", r.raw);
+}

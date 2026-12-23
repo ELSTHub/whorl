@@ -24,7 +24,7 @@
 # Offline bundle naming:
 #   CLI slim package + kernel:     whorl-offline-<ver>-<artifact>.<zip|tar.gz>
 #   Desktop slim package + kernel: whorl-offline-desktop-<ver>-<artifact>.<zip|tar.gz>
-#       Windows zip: portable zip (Whorl.exe + whorl.exe + LICENSE + README) + vendor/
+#       Windows zip: portable zip (Whorl.exe + whorl-<target-triple>.exe + LICENSE + README) + vendor/
 #       macOS tar.gz: Whorl_<ver>_<arch>.dmg / .app.tar.gz + vendor/
 #       Linux tar.gz: Whorl_<ver>_amd64.AppImage / .deb + vendor/
 #   Kernel archives are downloaded, SHA256-checked, then extracted into <package>/vendor/.
@@ -637,10 +637,24 @@ jobs:
           $stage = Join-Path 'stage' $portableName
           if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          $sidecarName = "whorl-$($env:TARGET).exe"
           Copy-Item -LiteralPath $exe -Destination (Join-Path $stage 'Whorl.exe') -Force
-          Copy-Item -LiteralPath "app/desktop-tauri/src-tauri/binaries/whorl-$($env:TARGET).exe" -Destination (Join-Path $stage 'whorl.exe') -Force
+          Copy-Item -LiteralPath "app/desktop-tauri/src-tauri/binaries/whorl-$($env:TARGET).exe" -Destination (Join-Path $stage $sidecarName) -Force
           Copy-Item -LiteralPath 'LICENSE' -Destination (Join-Path $stage 'LICENSE') -Force
           Copy-Item -LiteralPath 'README.md' -Destination (Join-Path $stage 'README.md') -Force
+          $shellPath = Join-Path $stage 'Whorl.exe'
+          $sidecarPath = Join-Path $stage $sidecarName
+          if (-not (Test-Path -LiteralPath $shellPath)) { throw "portable stage missing Whorl.exe: $shellPath" }
+          if (-not (Test-Path -LiteralPath $sidecarPath)) { throw "portable stage missing sidecar $sidecarName`: $sidecarPath" }
+          $shellInfo = Get-Item -LiteralPath $shellPath
+          $sidecarInfo = Get-Item -LiteralPath $sidecarPath
+          if ($shellInfo.Length -le 0 -or $sidecarInfo.Length -le 0) {
+            throw "portable stage has empty file: Whorl.exe=$($shellInfo.Length) $sidecarName=$($sidecarInfo.Length)"
+          }
+          if ($shellInfo.Length -eq $sidecarInfo.Length) {
+            throw "portable stage Whorl.exe and $sidecarName have identical length $($shellInfo.Length): sidecar likely overwrote shell"
+          }
+          Get-ChildItem -Path $stage | Select-Object Name, Length | Format-Table -AutoSize | Out-String | Write-Host
           Compress-Archive -Path $stage -DestinationPath "dist/$portableName.zip" -Force
           Get-ChildItem -Path 'dist' | Select-Object Name, Length
 

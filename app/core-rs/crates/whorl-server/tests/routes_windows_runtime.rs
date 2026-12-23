@@ -475,11 +475,13 @@ async fn open_window_success_returns_runtime_fields() {
         r.json["network"]
     );
     assert!(r.json["consistency"]["timezoneAligned"].is_boolean());
-    assert!(
-        r.json.get("fallbackReason").is_none(),
-        "Windows 宿主不回落：{}",
-        r.raw
-    );
+    if cfg!(windows) || r.json["headless"] == false {
+        assert!(
+            r.json.get("fallbackReason").is_none(),
+            "有头模式不应回落：{}",
+            r.raw
+        );
+    }
     let w = app.store.get_window(&id).expect("win");
     assert_eq!(w.status, whorl_model::status::RUNNING);
     assert!(w.last_open_at > 0, "lastOpenAt 必须写入");

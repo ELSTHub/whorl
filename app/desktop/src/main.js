@@ -167,30 +167,7 @@ const DISPLAY_BOOT = (() => {
 })();
 if (DISPLAY_BOOT.display) process.env.DISPLAY = DISPLAY_BOOT.display;
 
-// ------------------------------------------------------- userData 迁移 ---
-/* 这一段必须在**任何** `app.getPath('userData')` 调用之前执行 —— 包括 :1xx 的
- * `WHORL_USER_DATA` 分支之后的 logs 路径（logPath）、以及 whenReady 里的那几处。
- *
- * 原因（这是本轮修掉的实质 bug）：`app.getPath('userData')` 本身**会创建目录**。
- * 旧实现先用它算目标路径、再 `existsSync(target)`，于是判断恒为真、迁移 0 次执行。
- * 现在只碰纯字符串路径：`app.getPath('appData')`（`~/.config` /
- * `~/Library/Application Support` / `%APPDATA%`，平台目录本身不因取路径而新建）、
- * 拼 `<appData>/whorl-desktop` 和旧名候选，先 existsSync 判、再 renameSync 搬，
- * 搬完才让后续代码走 `app.getPath('userData')`（那时 Electron 看到目录已存在，
- * 只是解析路径，不会再造一个空目录把迁移结果顶掉）。
- *
- * 完整语义在 ./userdata-migrate.js（纯函数，tools/test-userdata-migrate.js 单测）。
- */
-const { migrateUserData } = require('./userdata-migrate');
-
-const USERDATA_MIGRATION = process.env.WHORL_USER_DATA
-  ? { migrated: false, reason: 'pinned-by-env' } // 目录是人给的，不猜
-  : migrateUserData({
-    appData: app.getPath('appData'),
-    log: (line) => console.log(`[whorl] ${line}`),
-  });
-
-// --------------------------------------------------------------- logging ---
+// ----------------------------------------------------------- userData ---
 // isolated profiles (smoke tests, portable installs) may pin the data dir
 if (process.env.WHORL_USER_DATA) {
   try {
@@ -198,6 +175,8 @@ if (process.env.WHORL_USER_DATA) {
     app.setPath('userData', path.resolve(process.env.WHORL_USER_DATA));
   } catch { /* keep the platform default */ }
 }
+
+// --------------------------------------------------------------- logging ---
 
 let logStream = null;
 function logPath() {
@@ -1012,7 +991,7 @@ if (!gotLock) {
   });
 
   app.whenReady().then(async () => {
-    log(`app ready: ${JSON.stringify(versions())} userData=${app.getPath('userData')} migration=${JSON.stringify(USERDATA_MIGRATION)}`);
+    log(`app ready: ${JSON.stringify(versions())} userData=${app.getPath('userData')}`);
     log(`display: ${DISPLAY_BOOT.display || '(none)'} owned=${DISPLAY_BOOT.owned} xvfbPid=${DISPLAY_BOOT.pid || '-'}`);
     log(`cdp endpoint: http://127.0.0.1:${CDP_PORT}${process.env.WHORL_CDP_PORT_FALLBACK ? ` (preferred ${process.env.WHORL_CDP_PORT_FALLBACK.split('->')[0]} was busy)` : ''}`);
     fs.mkdirSync(path.join(app.getPath('userData'), 'logs'), { recursive: true });

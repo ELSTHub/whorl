@@ -177,7 +177,7 @@ const UNIVERSAL_SECRET_PATTERNS = [
   { name: 'google-api-key', re: /\bAIza[0-9A-Za-z_-]{35}\b/ },
   { name: 'slack-token', re: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/ },
   { name: 'openai-or-stripe-secret', re: /\b(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9]{20,})\b/ },
-  { name: 'whorl-api-key', re: /\b(?:whorl|whorl)_[0-9a-f]{24,}\b/i },
+  { name: 'whorl-api-key', re: /\bwhorl_[0-9a-f]{24,}\b/i },
 ];
 
 // Credentialed proxy URLs pointing at non-local / non-RFC-5737 / non-example hosts

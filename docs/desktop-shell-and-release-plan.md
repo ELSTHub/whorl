@@ -5,7 +5,7 @@
 > 当前基线：`app/core-rs`（19-crate Rust 工作区，MSRV 1.88 / edition 2024）+ `app/ui`（零构建原生 ESM 前端）+ `app/desktop`（Electron 壳，约 5,500 行 JS）+ `vendor/`（Chromium 150 内核，~477 MB）。
 
 > **当前实施进度基线（已合入 `main`）**：
-> - **阶段 1（5/5 已完成）**：`46432ea` + `937eb62` — OS 窗口排布/定位、`1 主 N 从` 同步控制器、批量停止、`userdata` 迁移与三端标准目录/便携模式已全部下沉至 `app/core-rs`（路由 94 → 99），`proxy-auth.js` 解耦，`app/ui/assets/host.js` 统一宿主桥接契约。
+> - **阶段 1（5/5 已完成）**：`46432ea` + `937eb62` — OS 窗口排布/定位、`1 主 N 从` 同步控制器、批量停止、三端标准目录/便携模式已全部下沉至 `app/core-rs`（路由 94 → 99），`proxy-auth.js` 解耦，`app/ui/assets/host.js` 统一宿主桥接契约。
 > - **阶段 2（4/4 已完成）**：`937eb62` + `0d10002` — 补齐 `whorl-proc` macOS 原生 `sysctl`/`libproc`、`whorl-kernel` 跨平台 `kernel-manifest.json`（含路径穿越校验与示例模板 [docs/kernel-manifest.example.json](kernel-manifest.example.json)）、三端 CI（Windows / Linux / `macos-latest`，run `51262367705` 全绿）与四目标 CLI 瘦包发包流水线（run `51262378765` 5/5 全绿）。
 > - **阶段 3（3/4 已完成）**：`98d7d07` — 独立 Tauri v2 极薄原生壳 `app/desktop-tauri` 落地（Sidecar 进程组解耦守护、原生托盘、单实例锁、次级控制窗、Updater 预留、Whorl 图标集、27 项单测全过），`whorl serve` 支持精确 `--allow-origin` / `WHORL_ALLOW_ORIGINS`，前端 `app/ui/assets/onboarding.js` 首次启动内核引导与自动握手打通；CI/Release 官方 Actions 已升至 `v7`/`v8` 消警。
 > - **待推进**：阶段 3 第 4 项（三端实机 WebView / WebKitGTK 15 视图与体积/内存验收）→ 阶段 4（`ci.yml` 与 `release.yml` 接入 `app/desktop-tauri` 与 `tauri-apps/tauri-action` 产出全平台安装器 + `latest.json`、归档旧 Windows 手工脚本、正式下线 `app/desktop` Electron 壳）。
@@ -82,7 +82,7 @@
 | `main.js` | 1,246 | **Tauri 接管（极简重写）** | 仅保留应用启动、主窗口创建、单实例锁（`tauri-plugin-single-instance`）、优雅退出 |
 | `tray.js` | 93 | **Tauri 接管** | 使用 Tauri v2 原生 `TrayIconBuilder` 实现托盘图标与菜单 |
 | `updater.js` | 205 | **Tauri 接管** | 改用 `tauri-plugin-updater` 对接 `latest.json`（含签名校验） |
-| `userdata-migrate.js` | 89 | **下沉 `core-rs`** | 启动时由 `whorl` 核心按统一目录规范执行一次性旧数据目录探测与迁移 |
+| `userdata-migrate.js` | 89 | **已移除** | 不再保留旧目录探测与迁移；统一使用 `whorl-store` 的标准数据目录与 `whorl.portable` 便携模式 |
 | `platform.js` | 122 | **废弃** | Rust 原生 `#[cfg(target_os)]` 与 `std::env::consts` 替代 |
 | `preload.js` | 189 | **废弃 / 极简替换** | 业务全部走 HTTP API；若需少量宿主能力（选目录、读版本号、重启更新），通过 Tauri `invoke` 暴露极小桥接层 |
 | `control.js` | 58 | **合并入 `app/ui`** | 独立控制悬浮窗按需复用 Tauri 次级 WebviewWindow 加载 `app/ui` 子路由 |
@@ -154,7 +154,7 @@ Tauri v2 在三端分别使用 **WebView2 (Windows)**、**WKWebView (macOS)**、
 - [x] 将 `win32-window.js` + `windows.js` OS 原生窗口枚举/排布能力下沉至 `whorl-proc`，并在 `whorl-server` 的 `POST /windows/arrange` 中补齐零 CDP 时的 OS 原生排布回退。
 - [x] 将 `sync.js` 下沉至 `whorl-server`，提供 `/sync/start`、`/sync/stop`、`/sync/status` API，`app/ui/assets/views/sync.js` 改为直调 HTTP API（零 CDP 窗口返回 409 `cdp_unavailable`）。
 - [x] 拆分 `env-control.js` 中的状态与批量控制逻辑回 `whorl-server`，梳理极简宿主桥接契约以替代零散的 `window.whorl.*` 调用。
-- [x] 将 `userdata-migrate.js` 与三端标准数据目录 / `whorl.portable` 便携模式探测下沉为 `whorl-store` / `whorl` 启动逻辑。
+- [x] 将三端标准数据目录 / `whorl.portable` 便携模式探测下沉为 `whorl-store` / `whorl` 启动逻辑；旧目录迁移已移除。
 - **验收门禁**：现有 Electron 壳与 Web 模式全量功能通过回归；`app/desktop/src/` 不再包含业务路由与 CDP 协议逻辑。
 
 ### 阶段 2：三端核心 CI + 内核解耦 + CLI 瘦包先发
@@ -190,4 +190,4 @@ Tauri v2 在三端分别使用 **WebView2 (Windows)**、**WKWebView (macOS)**、
 | **Linux WebKitGTK 渲染或接口差异** | `app/ui` 局部样式错位或特定 API 报错 | 阶段 3 在 Ubuntu 实机/容器重点回归 15 个视图；前端严禁使用 Chrome 独占 API；保留 `--web` 浏览器兜底入口。 |
 | **macOS 未公证被 Gatekeeper 拦截** | 首次打开提示“已损坏/无法验证开发者” | 正式面向公众发版前接入 Apple Developer ID + `notarytool` 公证；内测期在 Release Notes 注明 `xattr -cr` 说明。 |
 | **Sidecar 孤儿进程或端口冲突** | 壳异常退出后残留 `whorl` 占住 52800 端口，或关壳误杀运行中的环境窗口 | 进程生命周期分层：`whorl-launcher` 拉起的 Chromium 环境窗口独立于壳的 Job Object（Windows 使用 `CREATE_BREAKAWAY_FROM_JOB` / Unix 独立进程组），避免关壳连坐误杀；壳仅通过健康检查与单实例锁管理 `whorl serve`，退出时由用户策略决定“隐藏托盘 / 停止后端”。 |
-| **旧版 Electron 用户升级丢数据** | 路径变更导致既有 Profile/账号不可见 | 阶段 1 下沉 `userdata-migrate`，新壳首次启动自动检测旧版目录并提示无损迁移或原地接管。 |
+| **旧版目录不再自动接管** | 旧品牌目录中的 Profile/账号不会被自动发现 | 手动将 `profiles/` 与账号配置导入新数据目录，或在首次启动时用 `--home` 指向原目录。 |

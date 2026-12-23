@@ -32,13 +32,9 @@ pub fn kernel_exec_name() -> &'static str {
     kernel::exec_name()
 }
 
-/// 读新名 `WHORL_<suffix>`，为空则退回旧名 `legacy`。
-fn env_or_legacy(getenv: GetEnv<'_>, suffix: &str, legacy: &str) -> String {
-    let v = getenv(&format!("WHORL_{suffix}"));
-    if !v.trim().is_empty() {
-        return v.trim().to_string();
-    }
-    getenv(legacy).trim().to_string()
+/// 读 `WHORL_<suffix>`。
+fn env_var(getenv: GetEnv<'_>, suffix: &str) -> String {
+    getenv(&format!("WHORL_{suffix}")).trim().to_string()
 }
 
 /// 返回项目根目录（best effort，绝不返回空串）：同时存在 `start.sh` 与 `app/core-rs/Cargo.toml` 的目录。
@@ -113,7 +109,7 @@ pub fn ancestors(start: &str) -> Vec<String> {
     out
 }
 
-/// 数据目录：`WHORL_HOME`（旧名 `WHORL_HOME` 兜底）> `<项目根>/data`。
+/// 数据目录：`WHORL_HOME` > `<项目根>/data`。
 #[must_use]
 pub fn default_home() -> String {
     default_home_with(&env_get(), &search_starts())
@@ -122,7 +118,7 @@ pub fn default_home() -> String {
 /// [`default_home`] 的可注入版本。
 #[must_use]
 pub fn default_home_with(getenv: GetEnv<'_>, starts: &[String]) -> String {
-    let v = env_or_legacy(getenv, "HOME", crate::LEGACY_ENV_HOME);
+    let v = env_var(getenv, "HOME");
     if !v.is_empty() {
         return v;
     }
@@ -185,13 +181,13 @@ fn kernel_from_vendor_ignoring_env(_getenv: GetEnv<'_>, starts: &[String]) -> St
     kernel_from_vendor(starts)
 }
 
-/// `WHORL_KERNEL` / `WHORL_KERNEL_DIR`（旧名兜底）。`WHORL_KERNEL` 指目录时**静默跳过**。
+/// `WHORL_KERNEL` / `WHORL_KERNEL_DIR`。`WHORL_KERNEL` 指目录时**静默跳过**。
 fn kernel_from_explicit_env(getenv: GetEnv<'_>, _starts: &[String]) -> String {
-    let v = env_or_legacy(getenv, "KERNEL", crate::LEGACY_ENV_KERNEL);
+    let v = env_var(getenv, "KERNEL");
     if !v.is_empty() && is_file(&v) {
         return abs_path(&v);
     }
-    let d = env_or_legacy(getenv, "KERNEL_DIR", crate::LEGACY_ENV_KERNEL_DIR);
+    let d = env_var(getenv, "KERNEL_DIR");
     if !d.is_empty() {
         let p = chrome_in(&d);
         if !p.is_empty() {
@@ -550,42 +546,34 @@ mod tests {
         );
     }
 
-    /// Go TestResolveKernelLegacyEnvStillWins：新名为空时旧名照旧生效；两个都设时新名赢。
+    /// `WHORL_KERNEL`、`WHORL_KERNEL_DIR`、`WHORL_HOME` 各自生效。
     #[test]
-    fn legacy_env_still_wins() {
+    fn explicit_home_and_named_envs_work() {
         let tmp = tempfile::tempdir().unwrap();
         let starts = vec![tmp.path().to_string_lossy().into_owned()];
-        let legacy = fake_kernel(&tmp.path().join("legacy").to_string_lossy());
-        let getenv = getenv_of(&[(crate::LEGACY_ENV_KERNEL, legacy.clone())]);
+        let explicit = fake_kernel(&tmp.path().join("explicit-kernel").to_string_lossy());
+        let getenv = getenv_of(&[(crate::ENV_KERNEL, explicit.clone())]);
         assert_eq!(
             resolve_kernel_with(&getenv, &starts),
-            PathBuf::from(&legacy)
+            PathBuf::from(&explicit)
         );
 
         let dir = tmp.path().join("k");
         let want = fake_kernel(&dir.join("k-150.0.7871.186").to_string_lossy());
-        let getenv = getenv_of(&[(
-            crate::LEGACY_ENV_KERNEL_DIR,
-            dir.to_string_lossy().into_owned(),
-        )]);
+        let getenv = getenv_of(&[(crate::ENV_KERNEL_DIR, dir.to_string_lossy().into_owned())]);
         assert_eq!(resolve_kernel_with(&getenv, &starts), PathBuf::from(&want));
 
         let home = tmp.path().join("home");
-        let getenv = getenv_of(&[(crate::LEGACY_ENV_HOME, home.to_string_lossy().into_owned())]);
+        let getenv = getenv_of(&[(crate::ENV_HOME, home.to_string_lossy().into_owned())]);
         assert_eq!(default_home_with(&getenv, &starts), home.to_string_lossy());
 
-        let win = fake_kernel(&tmp.path().join("new").to_string_lossy());
-        let lose = fake_kernel(&tmp.path().join("old").to_string_lossy());
         let getenv = getenv_of(&[
-            (crate::ENV_KERNEL, win.clone()),
-            (crate::LEGACY_ENV_KERNEL, lose.clone()),
+            (crate::ENV_KERNEL, explicit.clone()),
             (crate::ENV_HOME, "/h/new".to_string()),
-            (crate::LEGACY_ENV_HOME, "/h/old".to_string()),
         ]);
         assert_eq!(
             resolve_kernel_with(&getenv, &starts),
-            PathBuf::from(&win),
-            "旧名是 {lose}"
+            PathBuf::from(&explicit)
         );
         assert_eq!(default_home_with(&getenv, &starts), "/h/new");
     }

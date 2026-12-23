@@ -60,7 +60,7 @@ pub enum Mode {
     /// 只输出实测生效的 flag。
     #[default]
     Core,
-    /// 原样复刻 Whorl 的 buildOptions。
+    /// 兼容模式 buildOptions。
     Compat,
 }
 

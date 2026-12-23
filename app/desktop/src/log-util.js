@@ -30,14 +30,12 @@ function redact(line) {
   // key=value secrets
   s = s.replace(/([?&](?:password|passwd|pwd|token|apikey|api_key|access_token|secret)=)([^&\s]+)/gi, '$1***');
   s = s.replace(/("(?:password|passwd|pwd|token|apiKey|api_key|secret|authorization)"\s*:\s*")([^"]*)"/gi, '$1***"');
-  // bare keys printed by the CLI: `api-key  whorl_<48 hex>` / `api-key: whorl_…`
-  // 前缀同时认 whorl_（新）与 whorl_（改名前的旧 key，老机器还在用），
-  // 只认新名会让旧 key 明文落进日志。
+  // bare keys printed by the CLI: `api-key  whorl_<48 hex>`
   // keep the scheme prefix + last 4 so log correlation still works, drop the rest
-  s = s.replace(/\b(api[-_ ]?key)(\s*[:=]?\s+)((?:whorl|whorl|nb|sk)_[A-Za-z0-9_-]{8,})/gi,
+  s = s.replace(/\b(api[-_ ]?key)(\s*[:=]?\s+)((?:whorl|sk)_[A-Za-z0-9_-]{8,})/gi,
     (m, label, sep, key) => `${label}${sep}${key.slice(0, 8)}***${key.slice(-4)}`);
   // any remaining bare key literal (e.g. `key=whorl_…`, or a stray echo)
-  s = s.replace(/\b(?:e?whorl|whorl|nb|sk)_[A-Za-z0-9]{32,}/g, (k) => `${k.slice(0, 8)}***${k.slice(-4)}`);
+  s = s.replace(/\bwhorl_[A-Za-z0-9]{32,}/g, (k) => `${k.slice(0, 8)}***${k.slice(-4)}`);
   return s;
 }
 

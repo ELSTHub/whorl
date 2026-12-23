@@ -291,7 +291,7 @@ export const extensions = [
 export const settings = {
   theme: 'dark',
   ipCheckService: 'https://ip-api.com/json',
-  cacheDir: '/Volumes/Data/whorl/browser-cache',
+  cacheDir: '/Volumes/Data/Whorl/browser-cache',
   cleanCycle: 7,
   diskLimit: 40,
   memoryLimit: 3072,

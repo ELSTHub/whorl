@@ -170,13 +170,7 @@ pub fn redact_log_line(line: &str, known_key: Option<&str>) -> String {
     let mut i = 0;
     while i < bytes.len() {
         let rest = &text[i..];
-        let prefix = if rest.starts_with("whorl_") {
-            Some(6)
-        } else if rest.starts_with("whorl_") {
-            Some(4)
-        } else {
-            None
-        };
+        let prefix = rest.starts_with("whorl_").then_some(6);
         if let Some(len) = prefix {
             let hex_start = i + len;
             let mut j = hex_start;
@@ -754,15 +748,6 @@ mod tests {
     fn redaction_masks_short_suffix_tokens_too() {
         let safe = redact_log_line("Bearer whorl_abcdef12", None);
         assert_eq!(safe, "Bearer whorl_<redacted>");
-    }
-
-    #[test]
-    fn redaction_masks_whorl_prefix() {
-        let token = format!("whorl_{}", "00ff1234abcd");
-        let safe = redact_log_line(&format!("key={token} done"), None);
-        assert_eq!(safe, "key=whorl_<redacted> done");
-        assert!(!safe.contains(&token));
-        assert!(!safe.contains("00ff1234abcd"));
     }
 
     #[test]

@@ -7,7 +7,7 @@ use axum::body::Body;
 use axum::http::Method;
 use common::{TestServer, do_h, do_req, new_test_server, send, send_raw};
 use serde_json::{Value, json};
-use whorl_store::{KEY_PREFIX, KEY_PREFIX_LEGACY};
+use whorl_store::KEY_PREFIX;
 
 #[tokio::test]
 async fn test_auth() {
@@ -250,40 +250,22 @@ fn auth_case(s: &TestServer, cur: &str, tok: Option<&str>) -> u16 {
 }
 
 #[tokio::test]
-async fn test_api_key_legacy_prefix_still_valid() {
-    // Go TestAPIKeyLegacyPrefixStillValid：api-key 前缀改名兼容锁（走真实 HTTP）。
+async fn test_api_key_requires_exact_prefix_and_body() {
     let s = new_test_server();
-    assert!(s.key.starts_with(KEY_PREFIX), "新签发 key 应带 whorl_ 前缀");
+    assert!(s.key.starts_with(KEY_PREFIX), "签发 key 应带 whorl_ 前缀");
     let body = s.key.trim_start_matches(KEY_PREFIX).to_string();
-    let legacy_tok = format!("{KEY_PREFIX_LEGACY}{body}");
-    let legacy_cur = format!("{KEY_PREFIX_LEGACY}{body}");
-    let cases: [(&str, &str, Option<&str>, u16); 7] = [
-        ("新 key + 新 token", &s.key, Some(&s.key), 200),
-        ("新 key + 旧前缀 token", &s.key, Some(&legacy_tok), 200),
-        ("旧 key + 旧 token", &legacy_cur, Some(&legacy_tok), 200),
-        ("旧 key + 新前缀 token", &legacy_cur, Some(&s.key), 200),
-        (
-            "主体不同",
-            &s.key,
-            Some(&format!("{KEY_PREFIX}deadbeef")),
-            401,
-        ),
-        ("无前缀 token", &s.key, Some(&body), 401),
-        ("空 token", &s.key, None, 401),
+    let wrong_prefix = format!("xwhorl_{body}");
+    let cases: [(&str, Option<&str>, u16); 4] = [
+        ("正确 key", Some(&s.key), 200),
+        ("错误前缀", Some(&wrong_prefix), 401),
+        ("缺少前缀", Some(&body), 401),
+        ("空 token", None, 401),
     ];
-    let original = s.key.clone();
-    for (name, cur, tok, want) in cases {
-        s.app.set_key(cur);
-        // 探针用 GET /settings（本轮已实现；/apiKey 仍是 501 占位）。
+    for (name, tok, want) in cases {
         let r = send(&s.router, Method::GET, "/settings", tok, &[], None).await;
         assert_eq!(r.code(), want, "{name}: body={}", r.raw);
-        // 纯函数口径与 HTTP 结果一致。
-        assert_eq!(auth_case(&s, cur, tok), want, "{name}");
+        assert_eq!(auth_case(&s, &s.key, tok), want, "{name}");
     }
-    s.app.set_key(&original);
-    // 还原后原 key 仍可用。
-    let r = do_req(&s, "GET", "/settings", &original, None).await;
-    assert_eq!(r.code(), 200);
 }
 
 #[tokio::test]

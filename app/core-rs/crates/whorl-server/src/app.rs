@@ -8,7 +8,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use whorl_model::workspace::role;
 use whorl_model::{has_permission, in_workspace, valid_role, workspace_of};
-use whorl_store::{KEY_PREFIX, KEY_PREFIX_LEGACY, Store};
+use whorl_store::{KEY_PREFIX, Store};
 
 use crate::error::{AppError, codes};
 use crate::runtime::{InjectionLostList, LauncherRuntime, VerifyLocks, WindowRuntime, record_of};
@@ -247,23 +247,9 @@ pub fn role_header_env_enabled(raw: Option<&str>) -> bool {
 /// 共享句柄。
 pub type SharedApp = Arc<App>;
 
-/// Go `apiKeyMatches`：按主体比对，兼容 `whorl_` / `whorl_` 两种前缀。
+/// 按完整字符串比对 api-key。
 pub fn api_key_matches(cur: &str, tok: &str) -> bool {
-    if tok == cur {
-        return true;
-    }
-    if let Some(cb) = cur.strip_prefix(KEY_PREFIX) {
-        if let Some(tb) = tok.strip_prefix(KEY_PREFIX_LEGACY) {
-            return tb == cb;
-        }
-        return false;
-    }
-    if let Some(cb) = cur.strip_prefix(KEY_PREFIX_LEGACY)
-        && let Some(tb) = tok.strip_prefix(KEY_PREFIX)
-    {
-        return tb == cb;
-    }
-    false
+    tok == cur
 }
 
 // ---- 中间件 ----
@@ -495,14 +481,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn api_key_prefix_compat() {
+    fn api_key_requires_exact_match() {
         let body = "00112233445566778899aabbccddeeff0011223344556677";
         let new_key = format!("{KEY_PREFIX}{body}");
-        let old_key = format!("{KEY_PREFIX_LEGACY}{body}");
         assert!(api_key_matches(&new_key, &new_key));
-        assert!(api_key_matches(&new_key, &old_key));
-        assert!(api_key_matches(&old_key, &old_key));
-        assert!(api_key_matches(&old_key, &new_key));
+        assert!(!api_key_matches(&new_key, body));
+        assert!(!api_key_matches(
+            &new_key,
+            &format!("{KEY_PREFIX}{body}extra")
+        ));
         assert!(!api_key_matches(&new_key, &format!("{KEY_PREFIX}deadbeef")));
         assert!(!api_key_matches(&new_key, body));
         assert!(!api_key_matches(&new_key, ""));

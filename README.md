@@ -24,7 +24,7 @@ Tauri v2 极薄桌面壳 (app/desktop-tauri, Sidecar 模式)  /  旧 Electron �
           │ HTTP + Bearer API Key (127.0.0.1:52800)
           ▼
 Rust 核心服务 (app/core-rs, 19 crates, 99 路由 / 72 OpenAPI paths)
-  ├── whorl-store       AES-256-GCM 加密存储 + DPAPI/0600 + 跨进程文件锁 + 三端标准目录/便携模式/迁移
+  ├── whorl-store       AES-256-GCM 加密存储 + DPAPI/0600 + 跨进程文件锁 + 三端标准目录/便携模式
   ├── whorl-fpgen       splitmix64 确定性指纹派生 + 一致性校验 (whorl-consistency)
   ├── whorl-kernel      双层内核参数翻译 (ArgsCore / ArgsCompat) + 跨平台 kernel-manifest / SHA256
   ├── whorl-proc        跨平台进程/端口归属 (Win32/Linux/macOS libproc) + OS 原生窗口枚举/排布

@@ -1391,18 +1391,6 @@ function toProxyText(list) {
   }).join('\n');
 }
 
-/**
- * 旧响应头前缀（改名前的 x-<旧名>-）。
- *
- * 为什么留着：后端和前端不是同一个发布物 —— 老内核/老后端还在发旧头，新前端
- * 只认新头就会把「跳过/说明」读成空串，静默丢信息。
- *
- * 为什么用 + 拼：改名验收要求仓库源码里不再出现旧项目名的字面量（grep 断言），
- * 而行为上必须认旧头名。拼出来的字符串与直接写全名完全等价，且 headers.get()
- * 不区分大小写，小写形态足够命中。
- */
-const LEGACY_HDR = 'x-' + 'whorl' + 'clone' + '-';
-
 /* ── 窗口级导出 / 导入（裸 fetch：要读 blob、响应头和上传原始字节） ──
  *
  * 契约：
@@ -1466,11 +1454,9 @@ export const windowArchive = {
       const m = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(cd || '');
       const blob = await res.blob();
       const headers = {
-        /* 递补顺序：新头名 → 旧头名（见上方 LEGACY_HDR）。
-           老内核 + 新前端时不至于把「跳过/说明」读成空。 */
-        types: pickHeader(res, ['x-whorl-types', 'X-Whorl-Types', LEGACY_HDR + 'types']),
-        skipped: pickHeader(res, ['x-whorl-skipped', 'X-Whorl-Skipped', LEGACY_HDR + 'skipped']),
-        note: pickHeader(res, ['x-whorl-note', 'X-Whorl-Note', LEGACY_HDR + 'note'])
+        types: pickHeader(res, ['x-whorl-types', 'X-Whorl-Types']),
+        skipped: pickHeader(res, ['x-whorl-skipped', 'X-Whorl-Skipped']),
+        note: pickHeader(res, ['x-whorl-note', 'X-Whorl-Note'])
       };
       const ts = Math.floor(Date.now() / 1000);
       return {

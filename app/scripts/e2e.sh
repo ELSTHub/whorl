@@ -93,7 +93,7 @@ KEY="$("$CORE/target/release/whorl" apikey --home "$HOME_DIR")"
 # 用进程替换而不是管道：管道下 $! 是末尾 sed 的 pid，cleanup 杀 sed 不会带走 serve；
 # 进程替换下 $! 仍是 serve 自己，sed 会在其 stdout 关闭后自行退出。
 nice -n 15 "$CORE/target/release/whorl" serve --port "$PORT" --home "$HOME_DIR" \
-  > >(sed -u -E 's/(whorl|whorl)_[0-9a-f]{40,}/\1_****/g' >"$SERVE_LOG") 2>&1 &
+  > >(sed -u -E 's/(whorl)_[0-9a-f]{40,}/\1_****/g' >"$SERVE_LOG") 2>&1 &
 SERVER_PID=$!
 
 for i in $(seq 1 100); do

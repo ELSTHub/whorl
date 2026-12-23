@@ -22,27 +22,9 @@ pub fn boot_with_home(home_override: Option<&str>) -> Result<AppCtx> {
     let input = whorl_store::paths::current_resolve_input(explicit.map(std::path::Path::new));
     let resolved = whorl_store::paths::resolve_data_dir(&input);
     let home = resolved.path.to_string_lossy().into_owned();
-    if explicit.is_none() && resolved.source == whorl_store::paths::DataDirSource::Standard {
-        let outcome = whorl_store::paths::migrate_legacy_for_data_dir(
-            &resolved.path,
-            input.app_data.as_deref(),
-        );
-        if outcome.migrated {
-            eprintln!(
-                "数据目录迁移: {} -> {}",
-                outcome
-                    .from
-                    .as_deref()
-                    .map_or_else(String::new, |p| p.to_string_lossy().into_owned()),
-                outcome.to.to_string_lossy()
-            );
-        } else if let Some(err) = outcome.error {
-            eprintln!("数据目录迁移失败（继续用新目录启动）: {err}");
-        }
-    }
     let env_home = home.clone();
     let getenv = |k: &str| -> String {
-        if k == whorl_launcher::ENV_HOME || k == whorl_launcher::LEGACY_ENV_HOME {
+        if k == whorl_launcher::ENV_HOME {
             env_home.clone()
         } else {
             std::env::var_os(k)

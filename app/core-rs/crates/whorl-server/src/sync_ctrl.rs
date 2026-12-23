@@ -65,8 +65,7 @@ pub const RECORDER_SOURCE: &str = r#"(() => {
 })()"#;
 
 /// 主窗口清理时执行的表达式：停用录制脚本的全局回调。
-const CLEANUP_SOURCE: &str =
-    "(() => { window.__whorlSyncInstalled = false; window.__whorlSyncEmit = null; return true; })()";
+const CLEANUP_SOURCE: &str = "(() => { window.__whorlSyncInstalled = false; window.__whorlSyncEmit = null; return true; })()";
 
 /// 读取视口宽高的表达式（主 / 从窗口共用）。
 const GEOMETRY_SOURCE: &str = "({w: document.documentElement.clientWidth || window.innerWidth, h: document.documentElement.clientHeight || window.innerHeight})";

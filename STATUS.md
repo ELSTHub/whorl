@@ -14,7 +14,7 @@
 | **前端控制台** | 零构建原生 ESM（[`app/ui/README.md`](app/ui/README.md)，15 条视图路由、`host.js` 统一宿主桥接、`onboarding.js` 首次内核引导，支持 Tauri / Electron / 纯 Web） |
 | **桌面壳** | **Tauri v2 极薄原生壳**（[`app/desktop-tauri/README.md`](app/desktop-tauri/README.md)，独立 Rust 工程、27 项单测通过，过渡期与旧 [`app/desktop`](app/desktop/README.md) Electron 壳并存，见 [`docs/desktop-shell-and-release-plan.md`](docs/desktop-shell-and-release-plan.md)） |
 | **默认运行口径** | 生产**零 CDP**（`port=0`，`whorl-extctl` + MV3 SW provenance 握手 fail-closed）+ 全平台**默认无头**（`--debug-cdp` / `--headful` 均显式 opt-in） |
-| **持久化与并发** | AES-256-GCM 加密存储 + Windows DPAPI / Unix `0600` 密钥保护 + 跨进程排它文件锁 + 三端标准数据目录 / `whorl.portable` 便携模式 / 旧后端目录安全迁移 |
+| **持久化与并发** | AES-256-GCM 加密存储 + Windows DPAPI / Unix `0600` 密钥保护 + 跨进程排它文件锁 + 三端标准数据目录 / `whorl.portable` 便携模式 |
 | **Native 补丁源包** | [`native/patches/0001..0006`](native/README.md)（面向 Chromium `150.0.7871.186`），已通过文本级 `git apply --check` 与验证器自测，**尚未编译为二进制** |
 | **自动化分发** | [`.github/workflows/release.yml`](.github/workflows/release.yml) 已验证四目标独立 CLI 瘦包（`windows-x64` / `macos-arm64` / `macos-x64` / `linux-x64` + `SHA256SUMS.txt`）与跨平台 [`docs/kernel-manifest.example.json`](docs/kernel-manifest.example.json)；桌面安装器（NSIS/DMG/AppImage/DEB）待阶段 4 接入 |
 
@@ -50,7 +50,7 @@ GitHub Actions 工作流（[`.github/workflows/ci.yml`](.github/workflows/ci.yml
 - **零预置节点与脱敏**：移除运行时内置中转节点目录，`default_network_state` 不包含任何默认代理地址或凭据；前端示例全面迁移至 RFC 5737 / RFC 2606 保留地址。
 - **前端与桌面壳一致性**：后端返回明确 HTTP 4xx/5xx（如 `409 cdp_unavailable`）时前端不再误回落 mock；各视图接入过期异步回调守卫；OpenAPI 视图实时渲染 `/openapi.json`；删除工作空间迁回 `default` 自动兜底配额上限；桌面壳 Windows 端口探测与 `vendor/` 内核目录扫描跨平台化。
 - **桌面壳轻量化与三端发包基础设施（阶段 1 ~ 3 主体落地）**：
-  - 原先散落在 Electron 壳内的 OS 窗口排布/定位、`1 主 N 从` 同步控制器、批量停止、数据目录解析与旧目录安全迁移均已下沉至 `app/core-rs`（路由由 94 条增至 99 条），`app/ui` 经 `host.js` 统一桥接并内置首次启动内核引导 `onboarding.js`；
+  - 原先散落在 Electron 壳内的 OS 窗口排布/定位、`1 主 N 从` 同步控制器、批量停止、数据目录解析均已下沉至 `app/core-rs`（路由由 94 条增至 99 条），`app/ui` 经 `host.js` 统一桥接并内置首次启动内核引导 `onboarding.js`；
   - `whorl-proc` 补齐 macOS 原生 `sysctl`/`libproc` 进程与端口归属，`whorl-kernel` 支持跨平台 `kernel-manifest.json`（四目标、`.tar.gz`、macOS `.app` 入口、路径穿越防线与 SHA256 校验）；
   - 独立 Tauri v2 极薄原生壳 `app/desktop-tauri` 已落地（Sidecar 进程组解耦守护、原生托盘、单实例锁、次级控制窗、Updater 预留、27 项单测通过），`whorl serve` 支持精确 `--allow-origin` / `WHORL_ALLOW_ORIGINS`（严格拒 `*`）；
   - 三端 CI（Windows / Linux / macOS）与四目标 Release CLI 瘦包流水线干跑均已实测全绿。

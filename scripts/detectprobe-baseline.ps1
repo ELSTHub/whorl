@@ -37,7 +37,7 @@ detectprobe-baseline.ps1 —— 采集第三方检测站原始 JSON（仅限显�
                   （相对仓库根；显式相对路径相对当前目录）。拒绝覆盖已有文件。
   -Port           运行中窗口的 CDP 端口（1..65535）。与 -Window 二选一。
   -Window         whorl 数据目录 runtime.json 里的窗口 id；脚本读取 sessions[窗口].port。
-  -Home           可选，whorl 数据目录；默认 WHORL_HOME、旧名 WHORL_HOME、仓库 data\。
+  -Home           可选，whorl 数据目录；默认 WHORL_HOME、仓库 data\。
   -Help           显示本帮助并退出 0，不探测端口、不运行检测。
 
 前提——debug-CDP 是显式 opt-in:
@@ -211,8 +211,6 @@ try {
     } elseif ($Window -ne '') {
         if (-not [string]::IsNullOrWhiteSpace($DataHome)) {
             $homeDir = $DataHome
-        } elseif (-not [string]::IsNullOrWhiteSpace($env:WHORL_HOME)) {
-            $homeDir = $env:WHORL_HOME
         } elseif (-not [string]::IsNullOrWhiteSpace($env:WHORL_HOME)) {
             $homeDir = $env:WHORL_HOME
         } else {

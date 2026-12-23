@@ -262,7 +262,10 @@ fn dir_lock_is_exclusive_and_lock_path_is_sibling_on_windows() {
     let lock = DirLock::acquire(&dir).unwrap();
     #[cfg(windows)]
     {
-        assert_eq!(lock.lock_path(), parent.path().join("whorl-inject-ext.lock"));
+        assert_eq!(
+            lock.lock_path(),
+            parent.path().join("whorl-inject-ext.lock")
+        );
         assert!(lock.lock_path().exists());
         assert!(!dir.join(".lock").exists(), "目录内容必须干净");
     }

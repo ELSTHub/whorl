@@ -14,10 +14,7 @@ fn run_in(home: &Path, args: &[&str]) -> Output {
     Command::new(bin())
         .args(args)
         .env("WHORL_HOME", home)
-        .env_remove("WHORL_HOME")
         .env_remove("WHORL_KERNEL_DIR")
-        .env_remove("WHORL_KERNEL_DIR")
-        .env_remove("WHORL_KERNEL")
         .output()
         .expect("启动 whorl 二进制失败")
 }
@@ -49,7 +46,6 @@ fn run_in_without_kernel(home: &Path, args: &[&str]) -> Output {
         .env("WHORL_HOME", home)
         .env("WHORL_KERNEL", home.join("definitely-missing-kernel.exe"))
         .env("WHORL_KERNEL_DIR", home.join("missing-kernel-dir"))
-        .env_remove("WHORL_HOME")
         .output()
         .expect("启动 whorl 二进制失败")
 }
@@ -140,7 +136,6 @@ fn kernel_path_honours_env_file() {
         .args(["kernel", "path"])
         .env("WHORL_HOME", tmp.path())
         .env("WHORL_KERNEL", &fake)
-        .env_remove("WHORL_HOME")
         .output()
         .unwrap();
     assert!(o.status.success(), "stderr={}", stderr(&o));
@@ -480,7 +475,6 @@ fn check_prints_all_sections_and_returns_match() {
         .env("WHORL_HOME", home)
         .env("WHORL_KERNEL", home.join("definitely-missing-kernel.exe"))
         .env("WHORL_KERNEL_DIR", home.join("missing-kernel-dir"))
-        .env_remove("WHORL_HOME")
         .output()
         .unwrap();
     let out = stdout(&o);

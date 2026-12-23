@@ -56,10 +56,8 @@ pub const FILE_KEY: &str = "main-store.key";
 /// Windows DPAPI 保护后的密钥文件名。
 #[cfg(windows)]
 pub const FILE_KEY_DPAPI: &str = "main-store.key.dpapi";
-/// 新签发 api-key 的前缀。
+/// api-key 前缀。
 pub const KEY_PREFIX: &str = "whorl_";
-/// 老 api-key 前缀（校验侧兼容）。
-pub const KEY_PREFIX_LEGACY: &str = "whorl_";
 
 const NONCE_BYTES: usize = 12;
 const TAG_BYTES: usize = 16;

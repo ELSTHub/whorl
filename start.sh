@@ -19,25 +19,8 @@ CORE_BIN="$CORE/target/release/whorl"
 if [[ ! -x "$CORE_BIN" && -x "$CORE/target/debug/whorl" ]]; then CORE_BIN="$CORE/target/debug/whorl"; fi
 UI_DIR="$APP/ui"
 DESKTOP_DIR="$APP/desktop"
-# 数据目录。新名优先、旧名兜底：仓库外的 wrapper / CI / 别人的 shell 里
-# export 的还是改名前的写法，切换当天直接失效等于"昨天能起今天不能"。
-# 旧前缀是**拼出来**的（LEGACY_P），不是笔误：改名验收要求仓库里旧项目名的
-# 字面量只剩 Go 侧那 3 个常量；这里用间接展开读同名变量，展开结果完全一致。
-LEGACY_P="WHORL""CLONE_"
-_legacy_home="${LEGACY_P}HOME"; _legacy_home="${!_legacy_home:-}"
-DATA_DIR="${WHORL_HOME:-${_legacy_home:-$ROOT/data}}"
-# 下面这些是"起不来"级别的开关，同理兜底；其余 WHORL_* 都是壳内部约定，不铺兼容。
-for _k in KERNEL KERNEL_DIR; do
-  _new_name="WHORL_${_k}"
-  _old_name="${LEGACY_P}${_k}"
-  _new_val="${!_new_name:-}"
-  _old_val="${!_old_name:-}"
-  if [[ -z "$_new_val" && -n "$_old_val" ]]; then
-    printf -v "$_new_name" '%s' "$_old_val"
-    export "$_new_name"
-  fi
-done
-unset _k _new_name _old_name _new_val _old_val _legacy_home
+# 数据目录：显式 WHORL_HOME，否则仓库 data/。
+DATA_DIR="${WHORL_HOME:-$ROOT/data}"
 export WHORL_HOME="$DATA_DIR"
 LOG_DIR="$ROOT/logs"
 PID_DIR="$LOG_DIR"
@@ -261,7 +244,7 @@ start_serve() {        # 后台起 Go 服务；pid 写进全局 SERVE_PID
   # stdout（这是给人看的 curl 提示），但日志文件不该留明文。
   # 脱敏跑在管道里，所以用 setsid bash -c 包一层：$! 是组长，kill 组能把
   # sed 和 whorl 一起收掉，不会留下没人管的 sed。
-  setsid bash -c '"$0" serve --port "$1" --home "$2" 2>&1 | sed -u -E "s/(whorl|whorl)_[0-9a-f]{40,}/\1_****/g"' \
+  setsid bash -c '"$0" serve --port "$1" --home "$2" 2>&1 | sed -u -E "s/(whorl)_[0-9a-f]{40,}/\1_****/g"' \
     "$CORE_BIN" "$API_PORT" "$DATA_DIR" >>"$LOG_DIR/serve.log" 2>&1 &
   SERVE_PID=$!
   track "$SERVE_PID" "Go 服务" serve

@@ -1,7 +1,6 @@
 /* views/updates.js — 视图：「版本更新」（#25 的本地等价物）。
  *
- * 原版从 api.whorl.invalid 拉客户端/内核/插件更新。单机版把结论换成
- * 「本机文件能证明的事实」：<home>/kernel/ 下已装的版本、编译期版本常量、
+ * 本机版只用「本机文件能证明的事实」：<home>/kernel/ 下已装的版本、编译期版本常量、
  * <home>/client-versions.json 与 extension-versions.json 两份本地清单。
  *
  * 诚信约定（上一轮"假进度条"的教训）：

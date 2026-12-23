@@ -9,7 +9,7 @@ set -uo pipefail
 ROOT="${WHORL_ROOT:-$(pwd)}"
 P=$ROOT/app/probe4/tool/acc4probe
 API=http://127.0.0.1:52900
-KEY=$(grep -oE 'Bearer (whorl_|whorl_)[0-9a-f]+' $ROOT/logs/acc4/serve-52900.log | head -1 | awk '{print $2}')
+KEY=$(grep -oE 'Bearer whorl_[0-9a-f]+' $ROOT/logs/acc4/serve-52900.log | head -1 | awk '{print $2}')
 api(){ curl -s -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' "$@"; }
 J='JSON.stringify({whorl:!!(window.__fpv1__&&window.__fpv1__.applied),canvas:(function(){var c=document.createElement("canvas");c.width=220;c.height=64;var x=c.getContext("2d");x.fillStyle="#f60";x.fillRect(0,0,220,64);x.fillStyle="#069";x.fillRect(11,7,83,31);var d=x.getImageData(0,0,220,64).data,h=0x811c9dc5;for(var i=0;i<d.length;i++){h^=d[i];h=Math.imul(h,0x01000193)>>>0;}return h.toString(16)})(),screen:[screen.width,screen.height],href:location.href})'
 

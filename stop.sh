@@ -90,12 +90,7 @@ if [[ -x "$CORE_BIN" ]]; then
   KBIN="$("$CORE_BIN" kernel path 2>/dev/null | tail -1 || true)"
   [[ -n "$KBIN" ]] && KERNEL_DIRS+=("$(dirname "$KBIN")")
 fi
-# 旧前缀拼出来（理由同 start.sh）：变量名与直接写全名等价，间接展开读值。
-LEGACY_P="WHORL""CLONE_"
-_legacy_name="${LEGACY_P}HOME"
-_leghome="${!_legacy_name:-}"
-KHOME="${WHORL_HOME:-${_leghome:-$ROOT/data}}"
-unset _legacy_name _leghome
+KHOME="${WHORL_HOME:-$ROOT/data}"
 shopt -s nullglob
 for d in "$KHOME"/kernel/*; do [[ -d "$d" ]] && KERNEL_DIRS+=("$d"); done
 shopt -u nullglob

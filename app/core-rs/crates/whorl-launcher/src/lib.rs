@@ -72,13 +72,6 @@ pub const ENV_KERNEL_DIR: &str = "WHORL_KERNEL_DIR";
 /// 数据目录。
 pub const ENV_HOME: &str = "WHORL_HOME";
 
-/// 改名前的旧名字面量：新名为空时兜底读一次。
-pub const LEGACY_ENV_HOME: &str = "WHORL_HOME";
-/// 旧名：内核可执行文件。
-pub const LEGACY_ENV_KERNEL: &str = "WHORL_KERNEL";
-/// 旧名：内核目录。
-pub const LEGACY_ENV_KERNEL_DIR: &str = "WHORL_KERNEL_DIR";
-
 /// launcher 的错误类型（本 crate 唯一错误枚举）。
 #[derive(Debug, thiserror::Error)]
 pub enum LauncherError {

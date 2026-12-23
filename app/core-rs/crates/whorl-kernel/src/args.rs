@@ -31,7 +31,7 @@ impl std::fmt::Display for Arg {
     }
 }
 
-/// Whorl 默认 `--disable-features` 全表，原文照抄。
+/// `--disable-features` 兼容全表。
 pub const DEFAULT_DISABLE_FEATURES: [&str; 16] = [
     "AvoidUnnecessaryBeforeUnloadCheckSync",
     "BoundaryEventDispatchTracksNodeRemoval",
@@ -458,7 +458,7 @@ pub fn args_core(p: &Window, proxy: Option<&Proxy>, o: &Opts) -> Vec<String> {
     dedupe(&a)
 }
 
-/// 原样复刻 Whorl 的 buildOptions（含实际不生效的 flag）（Go `ArgsCompat`）。
+/// 兼容模式 buildOptions（含实际不生效的 flag）（Go `ArgsCompat`）。
 #[must_use]
 pub fn args_compat(p: &Window, proxy: Option<&Proxy>, o: &Opts) -> Vec<String> {
     let use_proxy = proxy.is_some();

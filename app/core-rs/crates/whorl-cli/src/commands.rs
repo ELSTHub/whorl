@@ -780,7 +780,7 @@ pub async fn cmd_mailmock(args: &MailmockArgs) -> Result<i32> {
     Ok(0)
 }
 
-/// Go `cmd/fpcanvas/main.go` 的 `const expr`：逐字照抄，别改（跨环境对比靠它）。
+/// 固定测试表达式：不要改（跨环境对比靠它）。
 const FPCANVAS_EXPR: &str = r#"(function(){
   var c=document.createElement('canvas');c.width=280;c.height=60;
   var x=c.getContext('2d');

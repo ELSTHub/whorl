@@ -15,8 +15,8 @@ use whorl_model::{
     run_status, status, touch_device, webrtc,
 };
 use whorl_store::{
-    Data, FILE_KEY, FILE_PREVIOUS, FILE_STORE, KEY_PREFIX, KEY_PREFIX_LEGACY, MailConfig, Store,
-    StoreError, filter_groups, filter_proxies, filter_windows,
+    Data, FILE_KEY, FILE_PREVIOUS, FILE_STORE, KEY_PREFIX, MailConfig, Store, StoreError,
+    filter_groups, filter_proxies, filter_windows,
 };
 
 fn open(dir: &TempDir) -> Store {
@@ -1103,8 +1103,7 @@ fn api_key_lifecycle() {
             .chars()
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
     );
-    // 前缀常量与 Go 一致。
-    assert_eq!((KEY_PREFIX, KEY_PREFIX_LEGACY), ("whorl_", "whorl_"));
+    assert_eq!(KEY_PREFIX, "whorl_");
 
     s.touch_api_key(424242).expect("touch");
     assert_eq!(s.settings().api_key_last_used_at, 424242);
@@ -1117,12 +1116,12 @@ fn api_key_lifecycle() {
     assert_eq!(d.settings.api_key, k2);
     assert_eq!(d.settings.api_key_last_used_at, 0, "reset 清零 lastUsed");
     assert_eq!(s.api_key(), k2, "旧句柄下一次读看到新 key");
-    // legacy 前缀的旧 key 原样保留（校验侧双前缀，store 不改写）。
+    // 已保存的自定义 key 原样保留，store 不改写。
     s2.patch_settings(|st| st.api_key = "whorl_custom0123".to_string())
-        .expect("set legacy");
+        .expect("set custom");
     assert_eq!(s2.api_key(), "whorl_custom0123");
     assert_eq!(
-        s2.ensure_api_key().expect("ensure keeps legacy"),
+        s2.ensure_api_key().expect("ensure keeps custom"),
         "whorl_custom0123"
     );
 }

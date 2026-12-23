@@ -1,7 +1,7 @@
 /* normalize.js — 后端契约 ↔ 前端视图模型 的适配层。
  *
  * 为什么需要这一层：core 的 model 是跟磁盘格式对齐的（status: idle/running/error、
- * proxyId 只是个字符串、代理字段叫 username），而 7 个视图是按 Whorl 原产品的
+ * proxyId 只是个字符串、代理字段叫 username），而 7 个视图最初是按早期静态
  * mock 形态写的（status: running/stopped、直接读 w.proxy.host、代理字段叫 account）。
  * 与其把 7 个视图各改一遍（改漏一处就是一个白屏），不如在请求边界做一次双向翻译。
  *

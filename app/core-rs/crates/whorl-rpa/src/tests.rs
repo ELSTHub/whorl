@@ -243,7 +243,21 @@ async fn runner_cancelled_before_start() {
 
 #[tokio::test]
 async fn runner_cancel_during_dial_returns_cancelled() {
-    let (r, logs) = collector();
+    // 起一个接受 TCP 连接但不回包（模拟慢响应 CDP）的本地监听器，
+    // 避免 Linux 下关闭端口毫秒级 ECONNREFUSED 在发送取消信号前就结束 dial。
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind stalling listener");
+    let stall_port = listener.local_addr().expect("addr").port();
+    let stall_task = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((sock, _)) = listener.accept().await {
+            held.push(sock);
+        }
+    });
+
+    let (mut r, logs) = collector();
+    r.port = i32::from(stall_port);
     let (tx, rx) = watch::channel(false);
     let script = Script {
         name: "c".into(),
@@ -255,6 +269,7 @@ async fn runner_cancel_during_dial_returns_cancelled() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     tx.send(true).expect("cancel");
     let (status, msg) = handle.await.expect("join");
+    stall_task.abort();
     assert_eq!(status, RUN_CANCELLED);
     assert_eq!(msg, "用户取消");
     let logs = logs.lock().expect("logs").clone();

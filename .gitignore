@@ -110,11 +110,12 @@ verify6.log
 !/app/
 /app/**
 !/app/**/
-# Rust 移植（app/core-rs）：源码 / 清单 / Cargo.lock 必须进仓库；构建目录不进。
+# Rust 移植（app/core-rs）：源码 / 清单 / Cargo.lock 必须进仓库；构建目录与本机 .cargo 调优配置不进。
 !/app/**/*.rs
 !/app/**/*.toml
 !/app/**/*.lock
 /app/**/target/
+/app/core-rs/.cargo/
 # Rust 测试夹具：whorl-mail 的 TLS 测试用自签 localhost 证书（tests/fixtures/{cert,key}.der/.pem，
 # 只含 SAN localhost/127.0.0.1）。被 tests/tls_insecure.rs 的 include_bytes! 引用，不进库干净 clone 编不过。
 !/app/core-rs/**/tests/fixtures/**

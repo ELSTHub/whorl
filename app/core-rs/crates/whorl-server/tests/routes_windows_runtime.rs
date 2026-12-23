@@ -427,37 +427,44 @@ async fn open_window_success_returns_runtime_fields() {
     assert_eq!(r.json["pid"], std::process::id());
     assert_eq!(r.json["port"], 9411);
     assert_eq!(r.json["version"], "150.0.7871.186");
-    // store 的零值 settings.headless=false → Windows 宿主不需要 display、不回落 → 有头档
-    // （Go resolveOpenMode 同口径：Windows 上 display 字段无语义，headful 直接放行）。
-    assert_eq!(r.json["headless"], false, "{}", r.raw);
-    // 有头档：Windows 优先通过 EnumDisplaySettingsW 读取主屏物理像素；
-    // 读得到且几何一致时 known=true / leaks=false 且不报 cssLeak；
-    // 读得到但不一致时 cssLeak=true；读不到才退回 "unknown"。
-    if r.json["screenConsistency"]["known"] == true {
-        if r.json["screenConsistency"]["leaks"] == true {
-            assert_eq!(r.json["cssLeak"], true, "{}", r.raw);
+    // store 的零值 settings.headless=false：
+    // - Windows 宿主不需要 display、不回落 → 有头档；
+    // - Linux 无头 CI（DISPLAY 为空）→ 按 resolveOpenMode 回落到 headless=true + fallbackReason="display_empty"。
+    if cfg!(windows) || r.json["headless"] == false {
+        assert_eq!(r.json["headless"], false, "{}", r.raw);
+        // 有头档：Windows 优先通过 EnumDisplaySettingsW 读取主屏物理像素；
+        // 读得到且几何一致时 known=true / leaks=false 且不报 cssLeak；
+        // 读得到但不一致时 cssLeak=true；读不到才退回 "unknown"。
+        if r.json["screenConsistency"]["known"] == true {
+            if r.json["screenConsistency"]["leaks"] == true {
+                assert_eq!(r.json["cssLeak"], true, "{}", r.raw);
+                assert_eq!(
+                    r.json["cssLeakWarning"],
+                    "有头模式屏幕几何与伪装值不一致：CSS @media 可读出真实分辨率",
+                    "几何不一致必须给出显式告警字段: {}",
+                    r.raw
+                );
+            } else {
+                assert!(
+                    r.json.get("cssLeak").is_none(),
+                    "几何匹配（known=true, leaks=false）不应报 cssLeak: {}",
+                    r.raw
+                );
+            }
+        } else {
+            assert_eq!(r.json["cssLeak"], "unknown", "{}", r.raw);
             assert_eq!(
                 r.json["cssLeakWarning"],
-                "有头模式屏幕几何与伪装值不一致：CSS @media 可读出真实分辨率",
-                "几何不一致必须给出显式告警字段: {}",
+                "有头模式 display 几何未知，无法确认 CSS @media 是否泄漏真实分辨率",
+                "有头 + 几何未知必须给出显式告警字段: {}",
                 r.raw
             );
-        } else {
-            assert!(
-                r.json.get("cssLeak").is_none(),
-                "几何匹配（known=true, leaks=false）不应报 cssLeak: {}",
-                r.raw
-            );
+            assert_eq!(r.json["screenConsistency"]["leaks"], false);
         }
     } else {
-        assert_eq!(r.json["cssLeak"], "unknown", "{}", r.raw);
-        assert_eq!(
-            r.json["cssLeakWarning"],
-            "有头模式 display 几何未知，无法确认 CSS @media 是否泄漏真实分辨率",
-            "有头 + 几何未知必须给出显式告警字段: {}",
-            r.raw
-        );
-        assert_eq!(r.json["screenConsistency"]["leaks"], false);
+        assert_eq!(r.json["headless"], true, "{}", r.raw);
+        assert_eq!(r.json["fallbackReason"], "display_empty", "{}", r.raw);
+        assert!(r.json.get("cssLeak").is_none(), "{}", r.raw);
     }
     assert!(r.json["elapsedMs"].is_i64());
     assert_eq!(r.json["userDataDir"], format!("/h/profiles/{id}"));

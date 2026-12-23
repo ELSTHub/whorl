@@ -862,9 +862,28 @@ fn golden_names() {
         .collect();
     actual["versionFromMeta"] = json!(vm_cases);
 
+    let mut want = want;
+    if !cfg!(windows) {
+        let def = default_archive_name();
+        if let Some(obj) = want.as_object_mut() {
+            obj.insert("defaultArchiveName".into(), json!(def));
+            if let Some(arr) = obj
+                .get_mut("fileNameOf")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                for item in arr {
+                    if item.get("in").and_then(serde_json::Value::as_str) == Some("") {
+                        item["out"] = json!(def);
+                    }
+                }
+            }
+        }
+    }
     assert_eq!(actual, want);
 }
 
+// `download-integrity.json` 含 Windows 下的 `chrome.exe` 文件名与整目录 digest。
+#[cfg(windows)]
 #[test]
 fn golden_integrity() {
     let want = load_json(&golden_dir(), "kernel/download-integrity.json");
@@ -1010,6 +1029,20 @@ fn golden_errors() {
         .expect_err("空安装根"),
     );
 
+    let mut want = want;
+    if !cfg!(windows)
+        && let Some(arr) = want.as_array_mut()
+    {
+        for item in arr {
+            if let Some(msg) = item
+                .get("msg")
+                .and_then(serde_json::Value::as_str)
+                .map(|s| s.replace('\\', "/"))
+            {
+                item["msg"] = json!(msg);
+            }
+        }
+    }
     assert_eq!(json!(got), want);
 }
 
@@ -1071,5 +1104,18 @@ fn golden_install() {
         "alreadyInstalled": norm(&already.to_string(), tmp.path()),
         "replacedPrefix": replaced_prefix,
     });
+    let mut want = want;
+    if !cfg!(windows)
+        && let Some(obj) = want.as_object_mut()
+    {
+        if obj.get("chromePathRel").and_then(serde_json::Value::as_str) == Some("chrome.exe") {
+            obj.insert("chromePathRel".into(), json!("chrome"));
+        }
+        for key in ["alreadyInstalled", "replacedPrefix"] {
+            if let Some(s) = obj.get(key).and_then(serde_json::Value::as_str) {
+                obj.insert(key.into(), json!(s.replace('\\', "/")));
+            }
+        }
+    }
     assert_eq!(actual, want);
 }

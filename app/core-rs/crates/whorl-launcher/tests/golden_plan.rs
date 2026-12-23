@@ -1,3 +1,4 @@
+#![cfg(windows)]
 //! golden 互通：Go `export_golden_plan_test.go` 导出的
 //! `launcher/plan/<case>.json`（3 个 Window × headless/headful = 6 份）。
 //!

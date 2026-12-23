@@ -122,3 +122,15 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# 本机调试构建优化：只保留行号表，去掉完整 DWARF，并关闭增量缓存。
+# 原因：whorl-server 的 15 个集成测试各自链接一个 ~180 MB PDB 的测试二进制，
+# 默认 debug 下 target/debug 曾膨胀到 117 GiB；incremental 另占 ~30 GiB 且每次
+# 小改都重写大量查询缓存。line-tables-only 仍能给出 panic 回溯的文件/行号。
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+[profile.test]
+debug = "line-tables-only"
+incremental = false

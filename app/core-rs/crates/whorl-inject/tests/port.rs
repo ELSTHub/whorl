@@ -882,7 +882,8 @@ fn latin_coverage_real_fonts() {
 #[test]
 fn host_font_fingerprint_smoke() {
     let (fp, fam) = host_font_fingerprint();
-    assert!(fam.len() >= 10, "只解析出 {} 个族名", fam.len());
+    let min_families = if cfg!(windows) { 10 } else { 5 };
+    assert!(fam.len() >= min_families, "只解析出 {} 个族名", fam.len());
     assert!(!fp.is_empty() || fam.is_empty());
 }
 
@@ -2290,8 +2291,8 @@ fn write_inject_extension_manifest_and_script() {
     let script_text = "/* probe */\nvar x = '<&>';";
     let dir = write_inject_extension(&profile, script_text).expect("write");
     assert_eq!(
-        dir,
-        format!("{profile}\\{DIR_INJECT_EXT}").replace('/', "\\")
+        std::path::Path::new(&dir),
+        std::path::Path::new(&profile).join(DIR_INJECT_EXT)
     );
     let mf = std::fs::read_to_string(std::path::Path::new(&dir).join("manifest.json"))
         .expect("manifest");

@@ -2649,7 +2649,7 @@ mod tests {
         } else {
             ("sleep", vec!["60".to_string()])
         };
-        let guard = ChildGuard::spawn(ChildSpec::new(program, args), Duration::from_secs(1))
+        let mut guard = ChildGuard::spawn(ChildSpec::new(program, args), Duration::from_secs(1))
             .await
             .expect("spawn helper");
         let pid = guard.pid().expect("pid");
@@ -2668,6 +2668,11 @@ mod tests {
             .await
             .expect("窗口确实被关掉了，不该报未在运行");
         assert!(crate::runtime::get_runtime(h, "w_disk").is_none());
+        // Linux 上子进程被外部 kill 后会短暂停留在 zombie 状态，需由父进程（本测试）reap 后 kill(pid, 0) 才返回 ESRCH。
+        assert!(
+            guard.wait_timeout(Duration::from_secs(2)).await,
+            "子进程应已被 close 杀掉并退出"
+        );
         assert!(!deps::proc_::is_alive(pid), "进程树应已被杀");
     }
 

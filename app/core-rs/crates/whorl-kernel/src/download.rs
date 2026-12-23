@@ -789,6 +789,8 @@ fn single_top_dir(dir: &Path, parent_abs: &Path) -> Result<PathBuf, KernelError>
             files.push(name);
         }
     }
+    dirs.sort();
+    files.sort();
     if dirs.len() == 1 && files.is_empty() {
         let top = dir.join(&dirs[0]);
         if !within_dir(parent_abs, &top) {

@@ -301,14 +301,14 @@ fn explain_and_kernel_flags() {
     match parsed(&[
         "kernel",
         "install",
-        "150.0.7871.186",
+        "159.0.8154.34",
         "--root",
         "D:/k",
         "--force",
     ]) {
         Command::Kernel(k) => match k.command {
             Some(KernelCommand::Install(a)) => {
-                assert_eq!(a.version, ["150.0.7871.186"]);
+                assert_eq!(a.version, ["159.0.8154.34"]);
                 assert_eq!(a.root, "D:/k");
                 assert!(a.force);
             }
@@ -316,18 +316,12 @@ fn explain_and_kernel_flags() {
         },
         other => panic!("{other:?}"),
     }
-    match parsed(&[
-        "kernel",
-        "install",
-        "150.0.7871.186",
-        "-force",
-        "-root=D:/k",
-    ]) {
+    match parsed(&["kernel", "install", "159.0.8154.34", "-force", "-root=D:/k"]) {
         Command::Kernel(k) => match k.command {
             Some(KernelCommand::Install(a)) => {
                 assert!(a.force);
                 assert_eq!(a.root, "D:/k");
-                assert_eq!(a.version, ["150.0.7871.186"]);
+                assert_eq!(a.version, ["159.0.8154.34"]);
             }
             other => panic!("{other:?}"),
         },

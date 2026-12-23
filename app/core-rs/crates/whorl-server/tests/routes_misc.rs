@@ -338,8 +338,8 @@ async fn updates_shape_and_local_manifests() {
         assert_eq!(items[0]["current"], "0.1.0");
         assert_eq!(items[0]["source"], "binary");
         assert_eq!(
-            items[1]["current"], "150.0.0.0",
-            "空库且内核不存在 → 150.0.0.0"
+            items[1]["current"], "159.0.0.0",
+            "空库且内核不存在 → 159.0.0.0"
         );
         assert_eq!(items[1]["source"], "kernel-dir");
         assert_eq!(items[2]["current"], "1.0");
@@ -366,7 +366,7 @@ async fn updates_shape_and_local_manifests() {
     // 更高版本的内核目录（必须带非空 chrome 才算已装）。
     let kdir = home
         .join("kernel")
-        .join("ungoogled-chromium-151.0.8000.10-1-x86_64_linux");
+        .join("aliasmode-chromium-160.0.8000.10-linux-x64");
     std::fs::create_dir_all(&kdir).unwrap();
     std::fs::write(kdir.join("chrome"), b"fake").unwrap();
 
@@ -380,10 +380,10 @@ async fn updates_shape_and_local_manifests() {
     assert_eq!(c["source"], "local-manifest");
     assert!(c["notes"].as_str().unwrap().contains("手工清单"));
     let k = &items[1];
-    assert_eq!(k["available"], "151.0.8000.10");
+    assert_eq!(k["available"], "160.0.8000.10");
     assert_eq!(k["downloaded"], true, "已装在磁盘上 = 可直接切过去");
     assert_eq!(k["updateReady"], true);
-    assert!(k["notes"].as_str().unwrap().contains("已装 151.0.8000.10"));
+    assert!(k["notes"].as_str().unwrap().contains("已装 160.0.8000.10"));
     let e = &items[2];
     assert_eq!(e["available"], "2.5");
     assert_eq!(e["downloaded"], false);
@@ -408,8 +408,8 @@ async fn kernel_versions_rows_and_features() {
     let r = call(&s, "GET", "/kernel/versions", None).await;
     assert_eq!(r.code(), 200, "{}", r.raw);
     assert_eq!(r.json["current"]["path"], "/x/chrome");
-    assert_eq!(r.json["current"]["version"], "150.0.0.0");
-    assert_eq!(r.json["current"]["major"], 150);
+    assert_eq!(r.json["current"]["version"], "159.0.0.0");
+    assert_eq!(r.json["current"]["major"], 159);
     assert_eq!(r.json["current"]["type"], "chrome");
     let rows = r.json["items"].as_array().unwrap();
     assert_eq!(
@@ -517,7 +517,7 @@ async fn kernel_integrity_empty_path_compute_and_cache() {
     std::fs::write(kdir.path().join("locales").join("zh.pak"), b"pak").unwrap();
     std::fs::write(
         kdir.path().join("kernel.json"),
-        br#"{"version":"150.0.7871.186"}"#,
+        br#"{"version":"159.0.8154.34"}"#,
     )
     .unwrap();
     let store = whorl_store::Store::open(dir.path()).unwrap();
@@ -536,15 +536,18 @@ async fn kernel_integrity_empty_path_compute_and_cache() {
     .await;
     assert_eq!(r.code(), 200, "{}", r.raw);
     assert_eq!(r.json["ok"], true);
-    assert_eq!(r.json["version"], "150.0.7871.186");
+    assert_eq!(r.json["version"], "159.0.8154.34");
     assert_eq!(r.json["files"], 3);
-    assert_eq!(r.json["sizeBytes"], 12 + 3 + 28);
+    assert_eq!(
+        r.json["sizeBytes"],
+        12 + 3 + br#"{"version":"159.0.8154.34"}"#.len() as i64
+    );
     // 期望摘要口径的独立复算。
     use sha2::{Digest, Sha256};
     let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
     let h_exe = hex(&Sha256::digest(b"binary-bytes"));
     let h_pak = hex(&Sha256::digest(b"pak"));
-    let h_meta = hex(&Sha256::digest(br#"{"version":"150.0.7871.186"}"#));
+    let h_meta = hex(&Sha256::digest(br#"{"version":"159.0.8154.34"}"#));
     let mut total = Sha256::new();
     total.update(format!("{h_exe}  {exe}\n").as_bytes());
     total.update(format!("{h_meta}  kernel.json\n").as_bytes());
@@ -575,7 +578,7 @@ async fn kernel_download_validation_and_status_errors() {
         &s,
         "POST",
         "/kernel/download",
-        Some(json!({"version": "150.0.7871.186", "nope": 1})),
+        Some(json!({"version": "159.0.8154.34", "nope": 1})),
     )
     .await;
     assert_eq!(r.code(), 400);
@@ -591,7 +594,7 @@ async fn kernel_download_validation_and_status_errors() {
 #[tokio::test]
 async fn kernel_jobs_dedup_view_and_eviction() {
     // 直接驱动 job 表：add 同版本去重、view 字段、终态淘汰（真下载走 #[ignore] 网络用例）。
-    let ver = "150.0.7871.186";
+    let ver = "159.0.8154.34";
     let (j1, created1) = whorl_server::kernel_jobs::add_job(
         ver,
         "https://example.invalid/a.zip",
@@ -635,7 +638,7 @@ async fn kernel_download_live_dedup_and_progress() {
         &s,
         "POST",
         "/kernel/download",
-        Some(json!({"version": "150.0.7871.186"})),
+        Some(json!({"version": "159.0.8154.34"})),
     )
     .await;
     assert_eq!(r.code(), 202, "{}", r.raw);
@@ -646,7 +649,7 @@ async fn kernel_download_live_dedup_and_progress() {
         &s,
         "POST",
         "/kernel/download",
-        Some(json!({"version": "150.0.7871.186"})),
+        Some(json!({"version": "159.0.8154.34"})),
     )
     .await;
     assert_eq!(r2.code(), 202);

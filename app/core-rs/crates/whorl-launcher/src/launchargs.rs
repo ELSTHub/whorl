@@ -225,6 +225,16 @@ pub fn plan_launch(
 ) -> Result<LaunchPlan, LauncherError> {
     let profile_dir = profile_dir(home, &w.id);
 
+    // 先解析内核路径：flavor 来自路径/`kernel.json`/`WHORL_KERNEL_FLAVOR`，
+    // 后面的 args/env 与注入扩展与否都依赖它。
+    let bin = opts
+        .bin
+        .clone()
+        .unwrap_or_else(crate::kernelpath::resolve_kernel);
+    let flavor = kernel::detect_flavor_from_path(&bin);
+    let fingerprint_noise = noise_opt_in();
+    let stock = flavor == kernel::KernelFlavor::Stock;
+
     let script = if opts.script.is_empty() {
         // Go `PlanLaunch` 里 `buildScript(w, fpgen.FromWindow(w), "")`：出口 IP 是空串。
         build_script(w, &deps::fpgen::from_window(w), "")
@@ -233,7 +243,11 @@ pub fn plan_launch(
     };
 
     let mut ext_dir = opts.ext_dir.clone().unwrap_or_default();
-    if ext_dir.as_os_str().is_empty() && !opts.no_extension {
+    if stock {
+        // Stock（官方 Chrome/Edge）：不注入 Whorl 扩展，不带任何指纹 JS。
+        ext_dir = PathBuf::new();
+    }
+    if ext_dir.as_os_str().is_empty() && !opts.no_extension && !stock {
         // 只在磁盘上确实有可读 manifest 时才认这个目录：否则 /args 会宣称
         // 一个真实启动不会带的参数（内核遇到不存在的扩展目录会丢弃整个列表）。
         let cand = profile_dir.join(DIR_INJECT_EXT);
@@ -244,7 +258,7 @@ pub fn plan_launch(
 
     let user_ext_dirs = user_ext_dirs(home, w, opts.bound_extensions);
 
-    let kopts = kernel::Opts {
+    let mut kopts = kernel::Opts {
         user_data_dir: profile_dir.clone(),
         port: opts.port,
         headless: opts.headless,
@@ -262,13 +276,15 @@ pub fn plan_launch(
         legacy_baseline: opts.legacy_baseline,
         ..kernel::Opts::default()
     };
+    kopts.flavor = flavor;
+    kopts.fingerprint_noise = fingerprint_noise;
     let env = kernel::env(w, &kopts);
     let args = kernel::args(w, opts.proxy, opts.mode, &kopts);
-    let bin = opts
-        .bin
-        .clone()
-        .unwrap_or_else(crate::kernelpath::resolve_kernel);
-    let extensions = kernel::extension_load_list(&ext_dir, &user_ext_dirs);
+    let extensions = if stock {
+        Vec::new()
+    } else {
+        kernel::extension_load_list(&ext_dir, &user_ext_dirs)
+    };
     let user_data_dir = kopts.user_data_dir.clone();
     Ok(LaunchPlan {
         bin,
@@ -277,11 +293,27 @@ pub fn plan_launch(
         cwd: profile_dir.clone(),
         extensions,
         ext_dir,
-        user_extension_dirs: user_ext_dirs,
+        user_extension_dirs: if stock { Vec::new() } else { user_ext_dirs },
         profile_dir,
         user_data_dir,
         script,
     })
+}
+
+/// `--fingerprint-noise` opt-in：仅当显式设置 `WHORL_KERNEL_NOISE=1/true/on/yes` 才开启。
+///
+/// `Window.fingerprint_noise` 默认 true 是给旧 adryfish compat 层和 JS 注入都用的历史开关；
+/// aliasmode-chromium 的 `--fingerprint-noise` 是**仅存在性**开关（传 `=false` 仍会开启），
+/// 且上游提示跨缩放后噪声可被检测，因此不能对所有既有 profile 默认打开。
+fn noise_opt_in() -> bool {
+    std::env::var("WHORL_KERNEL_NOISE")
+        .map(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "on" | "yes"
+            )
+        })
+        .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -595,6 +627,82 @@ mod tests {
         // --lang 与 --accept-lang 双写，accept-lang 不带 q 权重
         assert!(plan.args.iter().any(|a| a == "--lang=de-DE"));
         assert!(plan.args.iter().any(|a| a == "--accept-lang=de-DE,de"));
+    }
+
+    #[test]
+    fn resolve_bin_first_sets_flavor_and_aliasmode_args() {
+        let home = tempfile::tempdir().unwrap();
+        let w = win("w");
+        let pd = profile_dir(home.path(), &w.id);
+        write_ext(&pd.join(DIR_INJECT_EXT));
+        // 内核路径名字像 aliasmode-chromium → flavor=AliasModeChromium。
+        let bin = home
+            .path()
+            .join("aliasmode-chromium-159.0.8154.34-windows-x64")
+            .join("chrome.exe");
+        let plan = plan_launch(
+            home.path(),
+            &w,
+            &LaunchOpts {
+                bin: Some(bin),
+                headless: true,
+                ..LaunchOpts::default()
+            },
+        )
+        .unwrap();
+        assert!(plan.bin.to_string_lossy().contains("aliasmode-chromium"));
+        assert!(
+            plan.args
+                .iter()
+                .any(|a| a == "--fingerprint-platform=windows")
+        );
+        assert!(
+            plan.args
+                .iter()
+                .any(|a| a.starts_with("--fingerprint-locale="))
+        );
+        assert!(
+            plan.args
+                .iter()
+                .any(|a| a.starts_with("--fingerprint-timezone="))
+        );
+        assert!(!plan.args.iter().any(|a| a.starts_with("--timezone=")));
+        assert!(
+            !plan
+                .args
+                .iter()
+                .any(|a| a.starts_with("--fingerprint-noise"))
+        );
+        assert!(plan.args.iter().any(|a| a.starts_with("--load-extension=")));
+    }
+
+    #[test]
+    fn stock_flavor_skips_inject_extension() {
+        let home = tempfile::tempdir().unwrap();
+        let w = win("w");
+        let pd = profile_dir(home.path(), &w.id);
+        write_ext(&pd.join(DIR_INJECT_EXT));
+        let bin = home
+            .path()
+            .join("ms-playwright")
+            .join("chromium-1200")
+            .join("chrome-win")
+            .join("chrome.exe");
+        let plan = plan_launch(
+            home.path(),
+            &w,
+            &LaunchOpts {
+                bin: Some(bin),
+                headless: true,
+                ..LaunchOpts::default()
+            },
+        )
+        .unwrap();
+        assert!(!plan.args.iter().any(|a| a.contains("fingerprint")));
+        assert!(!plan.args.iter().any(|a| a.starts_with("--load-extension=")));
+        assert!(plan.ext_dir.as_os_str().is_empty());
+        assert!(plan.extensions.is_empty());
+        assert!(plan.user_extension_dirs.is_empty());
     }
 
     #[test]

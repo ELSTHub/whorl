@@ -161,10 +161,10 @@ curl -H "Authorization: Bearer $API_KEY" http://127.0.0.1:52800/openapi.json
 
 更详细的工程状态与阶段里程碑见 [`STATUS.md`](STATUS.md) 与 [`docs/ROADMAP.md`](docs/ROADMAP.md)：
 
-1. **内核二进制未随 Git 分发**：Chromium 150 内核体积超过 GitHub 单文件限制，克隆仓库后需通过 [`SETUP.md`](SETUP.md) 获取，或使用 [`scripts/build-whorl-kernel.ps1`](scripts/build-whorl-kernel.ps1) 自建。
-2. **Native C++ 补丁尚未编入预置二进制**：[`native/patches/0001..0006`](native/README.md) 已完成针对 Chromium `150.0.7871.186` 的文本级 `git apply --check` 验证，但尚未在独立构建机编译产出二进制；当前运行态仍基于 vendor Chromium 150 参数 + MV3 扩展 JS 注入。
+1. **内核二进制未随 Git 分发 & 正在切换多平台预编译方案**：当前代码内置清单（`whorl-kernel/src/manifest.rs`）仍指向 `adryfish/fingerprint-chromium 150`（Linux/Windows，无 macOS），需按 [`SETUP.md`](SETUP.md) 获取。2026-12-23 实测已确认 `adryfish 150` 在无头与有头 Windows 下均复现 canvas 读回 12 s 超时，并验证了可替代的免自编多平台方案 **`aliasmode/aliasmode-chromium 159`**（四平台齐全）+ **`daijro/camoucat 159`**（AI/爬虫 Firefox 第二引擎，含 `linux-arm64`）+ **宿主机官方 Chrome/Edge**（Daily 档）；待通过 `KernelFlavor` 与 `.tar.zst` 解压接入（详见 [`docs/ROADMAP.md`](docs/ROADMAP.md) §二）。
+2. **Native C++ 补丁已冻结为按需备选**：[`native/patches/0001..0006`](native/README.md) 已完成针对 Chromium `150.0.7871.186` 的文本级 `git apply --check` 验证，但尚未编译为二进制；由于主线已决定采用现成预编译多平台内核，自编译路径暂缓推进，当前运行态仍基于 vendor Chromium 150 参数 + MV3 扩展 JS 注入。
 3. **多平台分发与桌面壳过渡期**：Rust 后端与 CI 已在 **Windows / Linux / macOS 三端全绿**，`.github/workflows/release.yml` 已打通四目标独立 CLI 瘦包（`windows-x64` / `macos-arm64` / `macos-x64` / `linux-x64` + `SHA256SUMS.txt`）；新 Tauri v2 极薄壳（`app/desktop-tauri`）已完成骨架与单测，尚待三端实机 WebView 兼容验收、桌面安装器（NSIS/DMG/AppImage/DEB + `latest.json`）接入及旧 Electron 壳正式下线（见 [`docs/desktop-shell-and-release-plan.md`](docs/desktop-shell-and-release-plan.md) 阶段 4）。
-4. **Windows 显式有头 `cssLeak` 与受限页面边界**：Windows 显式开启有头窗口时，原生系统窗口几何可能与声明分辨率不一致（API 会如实返回 `cssLeak`，根治方案为 Roadmap 阶段 3 的 Browser 侧 `GetScreenInfos()` 补丁）；Chrome 特权页（`chrome://`、Web Store、PDF viewer、错误页）不在 MV3 扩展注入范围内。
+4. **Windows 显式有头 `cssLeak` 与受限页面边界**：在当前 `vendor` `adryfish 150` 下，Windows 显式开启有头窗口时原生系统窗口几何可能与声明分辨率不一致（API 会如实返回 `cssLeak`）；2026-12-23 实测确认替代候选 `aliasmode-chromium 159` 可通过 `--fingerprint-screen-*` 在 Windows 有头单屏下原生消除该泄漏（待接入）。Chrome 特权页（`chrome://`、Web Store、PDF viewer、错误页）不在 MV3 扩展注入范围内。
 5. **不宣称「可绕过全部第三方检测站」**：`whorl verify` 是自洽读回检查；第三方检测套件（`whorl-detectprobe sites`）依赖显式 `--debug-cdp`（不等价于生产零 CDP），修复后五站全量基线尚未重采；此外显式指定 Edge 品牌在当前 vendor 内核下仍受 PDF viewer OOPIF 行为影响（随机生成已固定为 Chrome）。
 6. **规划中能力**：Daily 日常主力档、原生 MCP Server（`whorl mcp`）、零 CDP 双向 `extctl` 控制面、代理池自动轮换与健康巡检均在 [`docs/ROADMAP.md`](docs/ROADMAP.md) 路线图中。
 

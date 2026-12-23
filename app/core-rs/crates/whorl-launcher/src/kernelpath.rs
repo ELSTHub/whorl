@@ -197,12 +197,12 @@ fn kernel_from_explicit_env(getenv: GetEnv<'_>, _starts: &[String]) -> String {
     String::new()
 }
 
-/// 在目录里找 chrome：先看目录本身，再看一层子目录（取最高版本）。
+/// 在目录里找 chrome：先看目录本身（含 macOS `.app` bundle 候选），再看一层子目录（取最高版本）。
 #[must_use]
 pub fn chrome_in(dir: &str) -> String {
-    let direct = paths::join(&[dir, kernel_exec_name()]);
-    if is_file(&direct) {
-        return abs_path(&direct);
+    let direct = candidate_exec_in(dir, kernel_exec_name());
+    if !direct.is_empty() {
+        return direct;
     }
     let mut m: Vec<String> = Vec::new();
     if let Ok(rd) = std::fs::read_dir(dir) {
@@ -211,8 +211,8 @@ pub fn chrome_in(dir: &str) -> String {
             if !e.path().is_dir() {
                 continue;
             }
-            let cand = paths::join(&[&sub, kernel_exec_name()]);
-            if is_file(&cand) {
+            let cand = candidate_exec_in(&sub, kernel_exec_name());
+            if !cand.is_empty() {
                 m.push(cand);
             }
         }
@@ -222,6 +222,21 @@ pub fn chrome_in(dir: &str) -> String {
         return String::new();
     }
     pick_highest(&m)
+}
+
+/// 在一个目录里按「主程序名 + macOS `.app` 候选」找可执行文件，返回绝对路径或空串。
+fn candidate_exec_in(dir: &str, exe: &str) -> String {
+    let direct = paths::join(&[dir, exe]);
+    if is_file(&direct) {
+        return abs_path(&direct);
+    }
+    for rel in kernel::MACOS_EXEC_CANDIDATES {
+        let cand = paths::join(&[dir, rel]);
+        if is_file(&cand) {
+            return abs_path(&cand);
+        }
+    }
+    String::new()
 }
 
 /// `<home>/kernel/*/chrome`：运行时安装目录。
@@ -326,6 +341,9 @@ pub fn playwright_layouts(exe: &str) -> Vec<String> {
 pub fn playwright_layouts_for(platform: &str, exe: &str) -> Vec<String> {
     if platform == kernel::PLATFORM_WINDOWS {
         return vec![format!("chromium-*/chrome-win/{exe}")];
+    }
+    if platform == kernel::PLATFORM_MACOS {
+        return vec!["chromium-*/chrome-mac/Chromium.app/Contents/MacOS/Chromium".to_string()];
     }
     vec![
         format!("chromium-*/chrome-linux/{exe}"),
@@ -438,6 +456,12 @@ pub fn kernel_search_help_for(platform: &str, root: &str, home: &str) -> String 
         paths::join(&[root, "vendor", "*", exe]),
         playwright_fallback_help(platform, exe)
     )
+}
+
+/// 说明指定平台上 macOS `.app` bundle 的候选入口（供帮助文案）。
+#[must_use]
+pub fn macos_bundle_help() -> String {
+    kernel::MACOS_EXEC_CANDIDATES.join(" / ")
 }
 
 /// 按平台给主程序名，与 `kernel.ExecName` 同一套事实。
@@ -785,5 +809,70 @@ mod tests {
         // 没有任何仓库标记：退回工作目录（测试进程的 cwd），绝不会是空串
         let r = repo_root_from(&[]);
         assert!(!r.is_empty());
+    }
+
+    #[test]
+    fn chrome_in_finds_macos_app_in_direct_and_one_level_subdirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let direct = tmp
+            .path()
+            .join("aliasmode-chromium-159.0.8154.34-macos-arm64");
+        let app_exec = direct
+            .join("Chromium.app")
+            .join("Contents")
+            .join("MacOS")
+            .join("Chromium");
+        std::fs::create_dir_all(app_exec.parent().unwrap()).unwrap();
+        std::fs::write(&app_exec, b"macho").unwrap();
+        let got = chrome_in(direct.to_str().unwrap());
+        assert!(
+            got.replace('\\', "/")
+                .ends_with("Chromium.app/Contents/MacOS/Chromium"),
+            "direct .app: {got:?}"
+        );
+
+        // 一层子目录里的 .app 也要找到。
+        let root = tmp.path().join("vendor");
+        let nested = root.join("aliasmode-chromium-159.0.8154.34-macos-x64");
+        let nested_exec = nested
+            .join("Chromium.app")
+            .join("Contents")
+            .join("MacOS")
+            .join("Chromium");
+        std::fs::create_dir_all(nested_exec.parent().unwrap()).unwrap();
+        std::fs::write(&nested_exec, b"macho-x64").unwrap();
+        let got2 = chrome_in(root.to_str().unwrap());
+        assert!(
+            got2.replace('\\', "/")
+                .ends_with("Chromium.app/Contents/MacOS/Chromium"),
+            "nested .app: {got2:?}"
+        );
+        // Google Chrome for Testing 也在候选里。
+        let other = tmp.path().join("ct");
+        let gct = other
+            .join("Google Chrome for Testing.app")
+            .join("Contents")
+            .join("MacOS")
+            .join("Google Chrome for Testing");
+        std::fs::create_dir_all(gct.parent().unwrap()).unwrap();
+        std::fs::write(&gct, b"gct").unwrap();
+        assert!(
+            chrome_in(other.to_str().unwrap())
+                .replace('\\', "/")
+                .ends_with(
+                    "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+                )
+        );
+    }
+
+    #[test]
+    fn kernel_search_help_handles_macos_platform() {
+        let help = kernel_search_help_for("macos", "/r", "/h");
+        assert!(help.contains("未找到指纹内核（Chromium）"), "{help}");
+        assert!(
+            help.contains("Chromium.app/Contents/MacOS/Chromium"),
+            "{help}"
+        );
+        assert!(help.contains("aliasmode-chromium-159.0.8154.34"), "{help}");
     }
 }

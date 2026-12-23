@@ -1,5 +1,11 @@
 ## whorl 原生内核补丁工程计划（R3：JS 注入 → 内核 C++）
 
+> **状态更新（2026-12-23，主线已暂缓自编译）**：经本机 Windows x64 对比实测与上游核查，本计划中的自编译路径（Option A）与 `native/patches/0001..0006` 已**冻结为按需备用档案**，不再作为当前主线阻塞项。详见 [`docs/ROADMAP.md`](ROADMAP.md) §二：
+> - **`adryfish/fingerprint-chromium 150.0.7871.186`** 已证实无头与有头 Windows 下带 `--fingerprint`（不关 canvas）均触发 **12 s 读回超时挂起**（上游 open issue `#104` / `#112` / `#114` / `#115`），无 macOS 预编译包（`#113`），且 150 源码至今未公开；
+> - **替代预编译方案 `aliasmode/aliasmode-chromium`（`v159.0.8154.34-aliasmode.1`，GPL-3.0，基于 Apostate 157 补丁）** 实测覆盖四平台（Win x64 / macOS arm64 / macOS x64 / Linux x64 `.tar.zst`）：Windows 无头/有头 Canvas & WebGL `readPixels` 均毫秒级通过且 `subRectDiffs = 0`；Windows 有头 `--fingerprint-screen-*` 原生对齐 `screen`、`outerW/H` 与 `matchMedia(device-width/height)`（消除单屏 `cssLeak`）；opt-in `--fingerprint-noise`（仅存在性触发）跨启动确定且不同种子显著区分；主线程 / iframe / Worker 全一致。禁止跨 OS 伪装（Windows 宿主传 `macos` 会导致 GPU 进程 `error_code=63` 退出）；Linux / macOS 硬反爬 AI 与爬虫搭配 `daijro/camoucat`（MPL-2.0，`v159.0-beta.52`，含 `linux-arm64`），Daily 档直连宿主机官方 Chrome / Edge。
+>
+> 以下为 2026-12-22 原始调研正文，完整保留供历史参考与未来重启自编译时对照。
+
 > 范围：本文件是设计与工程计划，不是已实现补丁。核对时间 2026-12-22。whorl 当前未修改源码；本文所有 whorl 行为来自静态读取 `whorl-kernel/src/args.rs`、`whorl-launcher/src/launchargs.rs`、`whorl-inject/templates/*.js`，所有 vendor 行为来自本机 `chrome.dll` 字符串 / 代码引用扫描与一次 headless CDP 只读探针（命令与读数见 §4、§9）。未伪造行号；Chromium 源码位置用“文件 + 函数名”，已下载的 Chromium 150 tag 源码用于确认函数名存在，不声称验证了补丁能编译通过。
 
 ## 1. 结论先行

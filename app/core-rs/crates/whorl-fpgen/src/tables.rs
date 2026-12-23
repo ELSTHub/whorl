@@ -449,14 +449,14 @@ pub struct BrandTier {
 pub const BRAND_TIERS: [BrandTier; 4] = [
     BrandTier {
         brand: "Chrome",
-        version: "150.0.0.0",
+        version: "159.0.0.0",
         ua_suffix: "",
         weight: 70,
     },
     BrandTier {
         brand: "Edge",
-        version: "150.0.0.0",
-        ua_suffix: " Edg/150.0.0.0",
+        version: "159.0.0.0",
+        ua_suffix: " Edg/159.0.0.0",
         weight: 18,
     },
     BrandTier {

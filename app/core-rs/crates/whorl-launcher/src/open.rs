@@ -834,7 +834,12 @@ impl Manager {
         let log_path_s = paths::join(&[&log_dir, &format!("{}.log", crate::safe_name(&w.id))]);
 
         let fp = deps::fpgen::from_window(w);
-        let script = if !cfg.inject_script.is_empty() {
+        let flavor = deps::kernel::detect_flavor_from_path(&self.inner.kernel_path);
+        let native_flavor = flavor == deps::kernel::KernelFlavor::AliasModeChromium;
+        let stock_flavor = flavor == deps::kernel::KernelFlavor::Stock;
+        let script = if stock_flavor || native_flavor {
+            String::new()
+        } else if !cfg.inject_script.is_empty() {
             cfg.inject_script.clone()
         } else if cfg.proxy_geo.ok {
             whorl_inject::script_for_geo(w, &fp, &cfg.proxy_exit_ip, cfg.proxy_geo)
@@ -872,8 +877,45 @@ impl Manager {
         let mut ext_dir = String::new();
         // 生产零 CDP 路径：扩展是唯一注入通道，必须带控制面（bridge.js 直接 fetch 本机 extctl）。
         let mut ext_ctl: Option<Arc<whorl_extctl::Server>> = None;
-        if !cfg.no_extension {
-            if cfg.debug_cdp {
+        if !cfg.no_extension && !stock_flavor {
+            if native_flavor {
+                // AliasModeChromium：只写薄握手扩展（no-op inject.js + native bridge/sw），
+                // 跳过所有与 C++ 原生 persona 重叠的 JS monkey-patch。
+                if cfg.debug_cdp {
+                    match whorl_inject::write_native_extension(&profile_dir_s) {
+                        Ok(d) => ext_dir = d,
+                        Err(e) => tracing::warn!(
+                            target: "inject",
+                            "[inject] 窗口 {}: 生成 native 握手扩展失败（调试模式不注入 JS）: {e}",
+                            w.id
+                        ),
+                    }
+                } else {
+                    match whorl_extctl::Server::start().await {
+                        Ok(ctl) => match whorl_inject::write_native_handshake_extension(
+                            &profile_dir_s,
+                            &ctl.url(),
+                            ctl.token(),
+                        ) {
+                            Ok(d) => {
+                                ext_dir = d;
+                                ext_ctl = Some(ctl);
+                            }
+                            Err(e) => {
+                                tracing::warn!(
+                                    target: "inject",
+                                    "[inject] 窗口 {}: native 握手扩展写入失败: {e}",
+                                    w.id
+                                );
+                                ctl.close();
+                            }
+                        },
+                        Err(e) => {
+                            tracing::warn!(target: "inject", "[inject] 窗口 {}: extctl 启动失败: {e}", w.id);
+                        }
+                    }
+                }
+            } else if cfg.debug_cdp {
                 match crate::extinject::write_inject_extension(&profile_dir_s, &script) {
                     Ok(d) => ext_dir = d,
                     Err(e) => tracing::warn!(
@@ -1127,19 +1169,22 @@ impl Manager {
             match Client::connect_port(port).await {
                 Ok(cdp) => {
                     s.cdp = Some(cdp.clone());
-                    if !ext_dir.is_empty() {
+                    if !ext_dir.is_empty() && !native_flavor {
                         s.ext_active =
                             crate::extinject::probe_extension_active(&cdp, &script).await;
                         if s.ext_active {
                             tracing::info!(
                                 target: "inject",
-                                "[inject] 窗口 {}: 扩展注入生效（document_start / MAIN world，{}）",
+                                "[inject] 窗口 {}: 扩展注入生效（document_start / MAIN 世界，{}）",
                                 w.id,
                                 ext_dir
                             );
                         }
                     }
-                    if let Err(e) = inject_into(&cdp, &script).await {
+                    if !native_flavor
+                        && !stock_flavor
+                        && let Err(e) = inject_into(&cdp, &script).await
+                    {
                         if s.ext_active {
                             let wmsg =
                                 format!("CDP 注入钩子挂载失败（扩展已生效，主机制不受影响）: {e}");
@@ -1176,7 +1221,31 @@ impl Manager {
                             }
                         }
                     }
-                    if fatal.is_none() {
+                    if fatal.is_none() && stock_flavor {
+                        // Stock（官方 Chrome/Edge）：内核自身就是"原生 persona"，不需要注入。
+                        s.inject_mode = InjectionMode::Native;
+                        s.injection_mode = InjectionMode::Native.as_str().to_string();
+                    }
+                    if fatal.is_none() && native_flavor {
+                        let res = crate::selfcheck::run_native_self_check(&cdp).await;
+                        if res.patched {
+                            s.inject_mode = InjectionMode::Native;
+                            s.injection_mode = InjectionMode::Native.as_str().to_string();
+                            if let Err(werr) =
+                                crate::selfcheck::warm_up_native_about_blank(&cdp).await
+                            {
+                                fatal = Some(LauncherError::InjectionUnavailable(format!(
+                                    "原生 persona 预热失败: {werr}"
+                                )));
+                            }
+                        } else {
+                            fatal = Some(LauncherError::InjectionUnavailable(format!(
+                                "原生气质未就绪: {}",
+                                res.detail
+                            )));
+                        }
+                    }
+                    if fatal.is_none() && !native_flavor && !stock_flavor {
                         let res = run_self_check(&cdp, &script).await;
                         let (mode, derr) =
                             injection_decision(s.ext_active, res.patched, &res.detail);
@@ -1215,53 +1284,70 @@ impl Manager {
             // ---- 生产零 CDP 路径 ----
             // 不连 CDP、不做 CDP 自检；扩展必须通过 extctl 上报 mainApplied=true。
             // 任何环节缺失都是销毁性失败，绝不交出没有补丁的窗口。
-            match (&ext_ctl, ext_dir.is_empty()) {
-                (None, _) | (_, true) => {
-                    fatal = Some(LauncherError::InjectionUnavailable(
-                        "注入不可用，拒绝启动裸指纹浏览器: 生产注入扩展或本地控制通道未建立"
-                            .to_string(),
-                    ));
-                }
-                (Some(ctl), false) => {
-                    match ctl.wait_ready(cfg.ready_timeout).await {
-                        Ok(rep) => match zero_cdp_ready_decision(&rep) {
-                            Ok(()) => {
-                                s.inject_mode = InjectionMode::Extension;
-                                s.injection_mode = InjectionMode::Extension.as_str().to_string();
-                                s.ext_active = true;
-                                tracing::info!(
-                                    target: "inject",
-                                    "[inject] 窗口 {}: 扩展注入生效（生产零 CDP，extctl 上报 mainApplied=true preWebdriver={}）",
-                                    w.id, rep.pre_webdriver
-                                );
-                            }
-                            Err(msg) => {
-                                fatal = Some(LauncherError::InjectionUnavailable(msg));
-                            }
-                        },
-                        Err(e) => {
-                            // 超时/关闭时若已收到扩展的失败上报，或配置的启动页本身就是
-                            // 扩展无法注入的受限页面，把原因和可操作提示写进错误。
-                            let base = format!(
-                                "注入不可用，拒绝启动裸指纹浏览器: 等待注入扩展就绪失败（生产零 CDP 模式）: {e}"
-                            );
-                            let restricted = match ctl.latest() {
-                                Some(r) if !r.main_applied && !r.href.is_empty() => {
-                                    restricted_page_reason(&r.href)
-                                        .map(|reason| (r.href.clone(), reason))
+            if stock_flavor {
+                // Stock（官方 Chrome/Edge）：零扩展注入，直接视为原生。
+                s.inject_mode = InjectionMode::Native;
+                s.injection_mode = InjectionMode::Native.as_str().to_string();
+            } else {
+                match (&ext_ctl, ext_dir.is_empty()) {
+                    (None, _) | (_, true) => {
+                        fatal = Some(LauncherError::InjectionUnavailable(
+                            "注入不可用，拒绝启动裸指纹浏览器: 生产注入扩展或本地控制通道未建立"
+                                .to_string(),
+                        ));
+                    }
+                    (Some(ctl), false) => {
+                        match ctl.wait_ready(cfg.ready_timeout).await {
+                            Ok(rep) => match zero_cdp_ready_decision(&rep) {
+                                Ok(()) => {
+                                    s.inject_mode = if native_flavor {
+                                        InjectionMode::Native
+                                    } else {
+                                        InjectionMode::Extension
+                                    };
+                                    s.injection_mode = s.inject_mode.as_str().to_string();
+                                    s.ext_active = !native_flavor;
+                                    let label = if native_flavor {
+                                        "native 握手生效"
+                                    } else {
+                                        "扩展注入生效"
+                                    };
+                                    tracing::info!(
+                                        target: "inject",
+                                        "[inject] 窗口 {}: {label}（生产零 CDP，extctl 上报 mainApplied=true preWebdriver={}）",
+                                        w.id, rep.pre_webdriver
+                                    );
                                 }
-                                _ => None,
+                                Err(msg) => {
+                                    fatal = Some(LauncherError::InjectionUnavailable(msg));
+                                }
+                            },
+                            Err(e) => {
+                                // 超时/关闭时若已收到扩展的失败上报，或配置的启动页本身就是
+                                // 扩展无法注入的受限页面，把原因和可操作提示写进错误。
+                                let base = format!(
+                                    "注入不可用，拒绝启动裸指纹浏览器: 等待注入扩展就绪失败（生产零 CDP 模式）: {e}"
+                                );
+                                let restricted = match ctl.latest() {
+                                    Some(r) if !r.main_applied && !r.href.is_empty() => {
+                                        restricted_page_reason(&r.href)
+                                            .map(|reason| (r.href.clone(), reason))
+                                    }
+                                    _ => None,
+                                }
+                                .or_else(|| {
+                                    restricted_page_reason(&launch_w.startup_url)
+                                        .map(|reason| (launch_w.startup_url.clone(), reason))
+                                });
+                                fatal = Some(LauncherError::InjectionUnavailable(
+                                    match restricted {
+                                        Some((href, reason)) => format!(
+                                            "{base}（href={href}；启动页属于受限页面：{reason}，扩展无法注入/无法在 MAIN world 验证；请把 startupUrl 改为普通 http/https 启动页，或加 --debug-cdp 走 CDP 注入）"
+                                        ),
+                                        None => base,
+                                    },
+                                ));
                             }
-                            .or_else(|| {
-                                restricted_page_reason(&launch_w.startup_url)
-                                    .map(|reason| (launch_w.startup_url.clone(), reason))
-                            });
-                            fatal = Some(LauncherError::InjectionUnavailable(match restricted {
-                                Some((href, reason)) => format!(
-                                    "{base}（href={href}；启动页属于受限页面：{reason}，扩展无法注入/无法在 MAIN world 验证；请把 startupUrl 改为普通 http/https 启动页，或加 --debug-cdp 走 CDP 注入）"
-                                ),
-                                None => base,
-                            }));
                         }
                     }
                 }
@@ -1585,13 +1671,18 @@ impl Manager {
             // 生产零 CDP 记录：没有调试端口可重挂 CDP。扩展是主注入机制，进程存活期间
             // 已加载的 content script 继续生效；新 serve 无法重建旧 token 的 extctl，
             // 因此直接认领为 extension 模式（记录里的注入结论来自启动时 extctl 实测）。
-            if rec.injection_mode != InjectionMode::Extension.as_str() {
+            let native = rec.injection_mode == InjectionMode::Native.as_str();
+            if rec.injection_mode != InjectionMode::Extension.as_str() && !native {
                 return Err(fail(format!(
-                    "零 CDP 记录的注入模式不是 extension（{:?}），无法认领",
+                    "零 CDP 记录的注入模式不是 extension/native（{:?}），无法认领",
                     rec.injection_mode
                 )));
             }
-            let mode = InjectionMode::Extension;
+            let mode = if native {
+                InjectionMode::Native
+            } else {
+                InjectionMode::Extension
+            };
             let (done_tx, _) = watch::channel(false);
             let s = Session {
                 window_id: rec.window_id.clone(),
@@ -1626,7 +1717,7 @@ impl Manager {
             let mut r2 = rec.clone();
             r2.injection_lost = false;
             let _ = crate::runtime::put_runtime(&self.inner.home, &r2);
-            tracing::info!(target: "launcher", "[reattach] 窗口 {}（pid {}, 零 CDP）已认领，保持扩展注入", rec.window_id, rec.pid);
+            tracing::info!(target: "launcher", "[reattach] 窗口 {}（pid {}, 零 CDP）已认领，保持扩展/原生注入", rec.window_id, rec.pid);
             return Ok(s);
         }
         let port_u16 = u16::try_from(rec.port)
@@ -1640,13 +1731,35 @@ impl Manager {
             Ok(c) => c,
             Err(e) => return Err(fail(format!("连 CDP 失败: {}", error_text(&e)))),
         };
-        if let Err(e) = inject_into(&c, script).await {
+        let rflavor = deps::kernel::detect_flavor_from_path(&self.inner.kernel_path);
+        let rnative = rflavor == deps::kernel::KernelFlavor::AliasModeChromium;
+        let rstock = rflavor == deps::kernel::KernelFlavor::Stock;
+        if !rnative
+            && !rstock
+            && let Err(e) = inject_into(&c, script).await
+        {
             c.close();
             return Err(fail(format!("重新注入失败: {e}")));
         }
-        let res = run_self_check(&c, script).await;
-        let ext_by_args = reattach_ext_active(&rec.args);
-        let (mode, derr) = injection_decision(ext_by_args, res.patched, &res.detail);
+        let (mode, derr) = if rstock || rnative {
+            let res = crate::selfcheck::run_native_self_check(&c).await;
+            if res.patched {
+                (InjectionMode::Native, Ok(()))
+            } else {
+                (
+                    InjectionMode::None,
+                    Err(crate::selfcheck::InjectionUnavailable {
+                        window_id: rec.window_id.clone(),
+                        reason: format!("原生 persona 未就绪: {}", res.detail),
+                        detail: res.detail,
+                    }),
+                )
+            }
+        } else {
+            let res = run_self_check(&c, script).await;
+            let ext_by_args = reattach_ext_active(&rec.args);
+            injection_decision(ext_by_args, res.patched, &res.detail)
+        };
         if let Err(derr) = derr {
             c.close();
             return Err(fail(format!("接管后注入未生效: {}", derr.message())));

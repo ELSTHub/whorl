@@ -413,7 +413,7 @@ async fn test_new_window_defaults_all_sync_on_via_api() {
         w["userAgent"]
             .as_str()
             .unwrap()
-            .contains("Chrome/150.0.0.0 Safari/537.36")
+            .contains("Chrome/159.0.0.0 Safari/537.36")
     );
     assert_eq!(w["status"], "idle");
     assert_eq!(w["coreType"], "chrome");

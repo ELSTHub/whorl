@@ -2,7 +2,7 @@
  "exitIP": "",
  "expected": {
   "Platform": "Win32",
-  "UserAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36",
+  "UserAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
   "CPUCores": 4,
   "DeviceMemory": 8,
   "Languages": [
@@ -37,17 +37,17 @@
   "platform": "Win32",
   "uaPlatform": "Windows",
   "platformVersion": "15.0.0",
-  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36",
+  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
   "brand": "Chrome",
-  "brandVersion": "150.0.0.0",
+  "brandVersion": "159.0.0.0",
   "fullVersionList": [
    {
     "brand": "Chromium",
-    "version": "150.0.7871.186"
+    "version": "159.0.8154.34"
    },
    {
     "brand": "Google Chrome",
-    "version": "150.0.7871.186"
+    "version": "159.0.8154.34"
    }
   ],
   "cpuCores": 4,
@@ -311,9 +311,9 @@
   "ipChangeNoticeSwitch": false,
   "osType": "windows",
   "osVersion": "",
-  "coreVersion": "150.0.7871.186",
+  "coreVersion": "159.0.8154.34",
   "coreType": "chrome",
-  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36",
+  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
   "userAgentManual": false,
   "webRtc": "webRtcProxy",
   "deviceCpu": 4,
@@ -339,6 +339,6 @@
   "portableCookies": true,
   "platformVersion": "15.0.0",
   "brand": "Chrome",
-  "brandVersion": "150.0.0.0"
+  "brandVersion": "159.0.0.0"
  }
 }

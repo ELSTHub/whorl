@@ -883,6 +883,296 @@ pub fn inject_ext_ready(dir: &str) -> bool {
     }
 }
 
+/// AliasModeChromium（aliasmode-chromium）的薄 native 握手注入脚本：**不安装任何 JS
+/// monkey-patch**（Canvas / WebGL / Audio / ClientRects / Screen / MediaDevices / Speech /
+/// Fonts / Geo / navigator.* 全部交给 C++ 原生 persona），只保留一个非空占位，满足
+/// MV3 manifest 与 `inject_ext_ready` 的形状约束。
+pub const NATIVE_INJECT_JS: &str = r#"/* Whorl native handshake: the C++ persona supplies all fingerprint values.
+   This file intentionally installs no JS patches. */
+//# sourceURL=nxsrc-native
+"#;
+
+/// CDP 自检探针（AliasModeChromium）：不依赖脚本标记；只验证原生 persona 已生效且
+/// JS 未被改写（webdriver===false、原生 getter、Function.prototype.toString 原生）。
+pub const NATIVE_READY_PROBE_JS: &str = r#"(function(){try{
+if (typeof navigator === 'undefined' || navigator.webdriver !== false) return false;
+var s = (typeof screen !== 'undefined') ? screen : null;
+if (!s || !(s.width > 0) || !(s.height > 0)) return false;
+var tok = Function.prototype.toString;
+if (tok.call(Function.prototype.toString).indexOf('[native code]') < 0) return false;
+var np = Object.getPrototypeOf(navigator);
+var wd = np ? Object.getOwnPropertyDescriptor(np, 'webdriver') : null;
+if (!wd || typeof wd.get !== 'function' || tok.call(wd.get).indexOf('[native code]') < 0) return false;
+if (!(navigator.platform && navigator.platform.length > 0)) return false;
+if (!(navigator.hardwareConcurrency > 0)) return false;
+return true;
+}catch(e){return false}})()"#;
+
+/// AliasModeChromium 的薄桥接脚本：不发 EXPECT 字段比对（值由 C++ persona 提供，不由
+/// 我们的 seed 派生），只验证 SW 在 MAIN world 读回的可观察值是原生且 webdriver===false。
+pub const INJECT_BRIDGE_NATIVE_TEMPLATE: &str = r#"(function () {
+  'use strict';
+  try {
+    var CTRL_URL = @@NXCTRL@@;
+    var TOKEN = @@NXTOKEN@@;
+    var pre = (typeof navigator !== 'undefined') ? navigator.webdriver : undefined;
+    var settled = false;
+    var startedAt = Date.now();
+    var inFlight = false;
+    var retryTimer = null;
+    var timeoutTimer = null;
+
+    function stopTimers() {
+      if (retryTimer !== null) { try { clearTimeout(retryTimer); } catch (e) {} retryTimer = null; }
+      if (timeoutTimer !== null) { try { clearTimeout(timeoutTimer); } catch (e) {} timeoutTimer = null; }
+    }
+    function numOk(v) { return typeof v === 'number' && isFinite(v) && v > 0; }
+    function strOk(v) { return typeof v === 'string' && v.length > 0; }
+    function validProof(p) {
+      if (!p || typeof p !== 'object' || Array.isArray(p)) return false;
+      if (p.ok !== true) return false;
+      if (p.webdriver !== false) return false;
+      if (!strOk(p.platform) || !strOk(p.userAgent) || !strOk(p.timeZone)) return false;
+      if (!numOk(p.width) || !numOk(p.height) || !numOk(p.availWidth) || !numOk(p.availHeight)) return false;
+      if (!numOk(p.hardwareConcurrency)) return false;
+      if (p.deviceMemory !== undefined && p.deviceMemory !== null && !numOk(p.deviceMemory)) return false;
+      if (p.toStringNative !== true) return false;
+      if (p.webdriverGetterNative !== true) return false;
+      if (p.mediaDevicesNative !== true) return false;
+      return true;
+    }
+    function report(applied) {
+      if (settled) return;
+      settled = true;
+      stopTimers();
+      var rt = (typeof chrome !== 'undefined' && chrome && chrome.runtime) ? chrome.runtime : null;
+      if (!rt || typeof rt.sendMessage !== 'function') return;
+      try {
+        rt.sendMessage({
+          type: 'whorl-report',
+          ctrl: CTRL_URL,
+          token: TOKEN,
+          report: {
+            mainApplied: !!applied,
+            preWebdriver: pre,
+            href: location.href,
+            source: 'sw'
+          }
+        }, function () {
+          try { void rt.lastError; } catch (e) {}
+        });
+      } catch (e) {}
+    }
+    function scheduleRetry() {
+      if (settled || retryTimer !== null) return;
+      if (Date.now() - startedAt >= 2000) { report(false); return; }
+      retryTimer = setTimeout(function () { retryTimer = null; tryVerify(); }, 50);
+    }
+    function tryVerify() {
+      if (settled || inFlight) return;
+      if (Date.now() - startedAt >= 2000) { report(false); return; }
+      var rt = (typeof chrome !== 'undefined' && chrome && chrome.runtime) ? chrome.runtime : null;
+      if (!rt || typeof rt.sendMessage !== 'function') { scheduleRetry(); return; }
+      inFlight = true;
+      try {
+        rt.sendMessage({ type: 'whorl-verify', native: true }, function (resp) {
+          inFlight = false;
+          if (settled) return;
+          var failed = false;
+          try { failed = !!rt.lastError; } catch (e) { failed = true; }
+          if (!failed && resp && resp.ok === true && validProof(resp.value)) {
+            report(true);
+            return;
+          }
+          scheduleRetry();
+        });
+      } catch (e) {
+        inFlight = false;
+        scheduleRetry();
+      }
+    }
+    timeoutTimer = setTimeout(function () { report(false); }, 2000);
+    tryVerify();
+  } catch (e) {}
+})();
+"#;
+
+/// AliasModeChromium 的薄 service worker：用 `chrome.scripting.executeScript` 在请求所在帧
+/// 的 MAIN world 读取原生 persona 可观察值 + 原生形状标志，再把就绪报告 POST 到本机 extctl。
+pub const INJECT_SW_NATIVE_JS: &str = r#"'use strict';
+
+function whorlPostReady(ctrl, token, rep, sendResponse) {
+  if (typeof ctrl !== 'string' || typeof token !== 'string' ||
+      !/^http:\/\/127\.0\.0\.1:\d+$/.test(ctrl)) {
+    sendResponse({ ok: false, error: 'bad-ctrl' });
+    return;
+  }
+  var src = (rep && typeof rep === 'object') ? rep : {};
+  var body = {
+    mainApplied: src.mainApplied === true,
+    preWebdriver: (typeof src.preWebdriver === 'boolean') ? src.preWebdriver : null,
+    href: (typeof src.href === 'string') ? src.href : '',
+    source: 'sw'
+  };
+  try {
+    fetch(ctrl + '/v1/injection/ready', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Whorl-Session': token
+      },
+      body: JSON.stringify(body)
+    }).then(function () {
+      sendResponse({ ok: true });
+    }).catch(function (e) {
+      sendResponse({ ok: false, error: String((e && e.message) || e) });
+    });
+  } catch (e) {
+    sendResponse({ ok: false, error: String((e && e.message) || e) });
+  }
+}
+
+chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
+  if (!msg || typeof msg !== 'object') return;
+  if (sender && sender.id && sender.id !== chrome.runtime.id) return;
+  if (msg.type === 'whorl-report') {
+    whorlPostReady(msg.ctrl, msg.token, msg.report, sendResponse);
+    return true;
+  }
+  if (msg.type !== 'whorl-verify') return;
+  var tabId = sender && sender.tab && sender.tab.id;
+  var frameId = sender && typeof sender.frameId === 'number' ? sender.frameId : 0;
+  if (typeof tabId !== 'number' || tabId < 0 || frameId < 0) {
+    sendResponse({ ok: false, error: 'no-sender-frame' });
+    return;
+  }
+  try {
+    chrome.scripting.executeScript({
+      target: { tabId: tabId, frameIds: [frameId] },
+      world: 'MAIN',
+      func: function whorlReadNativeMain() {
+        try {
+          var nav = (typeof navigator !== 'undefined') ? navigator : null;
+          var scr = (typeof screen !== 'undefined') ? screen : null;
+          var out = {
+            ok: true, webdriver: null, platform: null, width: null, height: null,
+            availWidth: null, availHeight: null, hardwareConcurrency: null,
+            deviceMemory: null, userAgent: null, timeZone: null,
+            toStringNative: false, webdriverGetterNative: false, mediaDevicesNative: false
+          };
+          if (nav) {
+            try { out.webdriver = nav.webdriver; } catch (e) {}
+            try { out.platform = nav.platform; } catch (e) {}
+            try { out.hardwareConcurrency = nav.hardwareConcurrency; } catch (e) {}
+            try { out.deviceMemory = nav.deviceMemory; } catch (e) {}
+            try { out.userAgent = nav.userAgent; } catch (e) {}
+          }
+          if (scr) {
+            try { out.width = scr.width; } catch (e) {}
+            try { out.height = scr.height; } catch (e) {}
+            try { out.availWidth = scr.availWidth; } catch (e) {}
+            try { out.availHeight = scr.availHeight; } catch (e) {}
+          }
+          try { out.timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch (e) {}
+          var strTok = Function.prototype.toString;
+          function whorlIsNative(fn, name) {
+            try {
+              if (typeof fn !== 'function') return false;
+              var txt = strTok.call(fn);
+              if (txt.indexOf('[native code]') < 0) return false;
+              if (name && fn.name !== name) return false;
+              return true;
+            } catch (e) { return false; }
+          }
+          try {
+            out.toStringNative = whorlIsNative(Function.prototype.toString, 'toString');
+          } catch (e) {}
+          try {
+            var np = nav ? Object.getPrototypeOf(nav) : null;
+            var wd = np ? Object.getOwnPropertyDescriptor(np, 'webdriver') : null;
+            out.webdriverGetterNative = !!(wd && typeof wd.get === 'function' &&
+              whorlIsNative(wd.get, 'get webdriver'));
+          } catch (e) {}
+          try {
+            var md = nav && nav.mediaDevices;
+            var mediaOk = true;
+            if (md) {
+              mediaOk = whorlIsNative(md.enumerateDevices, 'enumerateDevices');
+              if (typeof MediaDeviceInfo !== 'undefined' && MediaDeviceInfo.prototype) {
+                var dd = Object.getOwnPropertyDescriptor(MediaDeviceInfo.prototype, 'deviceId');
+                if (dd && dd.get) mediaOk = mediaOk && whorlIsNative(dd.get, 'get deviceId');
+              }
+            }
+            out.mediaDevicesNative = mediaOk;
+          } catch (e) {}
+          return out;
+        } catch (e) {
+          return { ok: false, error: String((e && e.message) || e) };
+        }
+      }
+    }).then(function (results) {
+      if (!Array.isArray(results) || results.length !== 1 || !results[0] ||
+          typeof results[0].result === 'undefined') {
+        sendResponse({ ok: false, error: 'no-main-result' });
+        return;
+      }
+      sendResponse({ ok: true, value: results[0].result });
+    }).catch(function (e) {
+      sendResponse({ ok: false, error: String((e && e.message) || e) });
+    });
+  } catch (e) {
+    sendResponse({ ok: false, error: String((e && e.message) || e) });
+  }
+  return true;
+});
+"#;
+
+/// 写 AliasModeChromium 的薄扩展（无控制面，debug-cdp 路径用）：只放 no-op inject.js，
+/// 不加载任何 JS monkey-patch。
+pub fn write_native_extension(profile_dir: &str) -> Result<String, InjectError> {
+    if profile_dir.is_empty() {
+        return Err(InjectError::EmptyExtInput);
+    }
+    let dir = std::path::Path::new(profile_dir).join(DIR_INJECT_EXT);
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| InjectError::io("扩展注入: 建目录失败", dir.display().to_string(), e))?;
+    write_file_atomic(&dir.join("manifest.json"), INJECT_EXT_MANIFEST.as_bytes())?;
+    write_file_atomic(&dir.join("inject.js"), NATIVE_INJECT_JS.as_bytes())?;
+    for name in ["bridge.js", "sw.js"] {
+        let _ = std::fs::remove_file(dir.join(name));
+    }
+    Ok(dir.to_string_lossy().into_owned())
+}
+
+/// 写 AliasModeChromium 的薄控制面扩展（零 CDP 生产路径）：no-op `inject.js` +
+/// native `bridge.js` + native `sw.js` + 控制 manifest。不写入任何 JS 指纹补丁。
+pub fn write_native_handshake_extension(
+    profile_dir: &str,
+    ctrl_url: &str,
+    token: &str,
+) -> Result<String, InjectError> {
+    if profile_dir.is_empty() {
+        return Err(InjectError::EmptyExtInput);
+    }
+    if ctrl_url.is_empty() || token.is_empty() {
+        return write_native_extension(profile_dir);
+    }
+    let dir = std::path::Path::new(profile_dir).join(DIR_INJECT_EXT);
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| InjectError::io("扩展注入: 建目录失败", dir.display().to_string(), e))?;
+    let bridge = INJECT_BRIDGE_NATIVE_TEMPLATE
+        .replace("@@NXCTRL@@", &json_string(ctrl_url))
+        .replace("@@NXTOKEN@@", &json_string(token));
+    write_file_atomic(&dir.join("inject.js"), NATIVE_INJECT_JS.as_bytes())?;
+    write_file_atomic(&dir.join("bridge.js"), bridge.as_bytes())?;
+    write_file_atomic(&dir.join("sw.js"), INJECT_SW_NATIVE_JS.as_bytes())?;
+    write_file_atomic(
+        &dir.join("manifest.json"),
+        INJECT_EXT_CONTROL_MANIFEST.as_bytes(),
+    )?;
+    Ok(dir.to_string_lossy().into_owned())
+}
+
 #[cfg(test)]
 mod control_tests {
     use super::*;
@@ -1218,6 +1508,80 @@ mod control_tests {
         assert!(out.starts_with("var NS='x';"));
         assert!(out.contains("win[NS]"));
         assert!(js_delimiters_balanced(&out));
+    }
+
+    #[test]
+    fn native_handshake_extension_skips_all_js_monkeypatches() {
+        let d = std::env::temp_dir().join(format!(
+            "whorl-inject-native-{}-{}",
+            std::process::id(),
+            crate::hash::rand_hex6()
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.to_str().unwrap();
+        let dir =
+            write_native_handshake_extension(p, "http://127.0.0.1:45678", "tok-secret").unwrap();
+        let ext = d.join(DIR_INJECT_EXT);
+        assert_eq!(dir, ext.to_string_lossy());
+        assert_eq!(
+            std::fs::read_to_string(ext.join("inject.js")).unwrap(),
+            NATIVE_INJECT_JS
+        );
+        let inject = std::fs::read_to_string(ext.join("inject.js")).unwrap();
+        // 薄 native 脚本里绝不能出现任何叠加型补丁（否则会盖掉 C++ persona / toString）。
+        for forbidden in [
+            "Object.defineProperty",
+            "patchCanvas",
+            "patchWebGL",
+            "patchAudio",
+            "patchClientRects",
+            "patchScreen",
+            "patchMediaDevices",
+            "patchSpeech",
+            "patchFonts",
+            "patchGeo",
+            "patchNavigator",
+            "patchTimezone",
+            "Function.prototype",
+            "navigator.",
+            "enumerateDevices",
+        ] {
+            assert!(
+                !inject.contains(forbidden),
+                "native inject.js 不得含 {forbidden}: {inject}"
+            );
+        }
+        let bridge = std::fs::read_to_string(ext.join("bridge.js")).unwrap();
+        assert!(bridge.contains("validProof"));
+        assert!(bridge.contains("p.webdriver !== false"));
+        assert!(bridge.contains("p.toStringNative !== true"));
+        assert!(bridge.contains("p.webdriverGetterNative !== true"));
+        assert!(bridge.contains("p.mediaDevicesNative !== true"));
+        assert!(!bridge.contains("EXPECT"));
+        assert!(bridge.contains("\"http://127.0.0.1:45678\""));
+        assert!(bridge.contains("\"tok-secret\""));
+        assert!(js_delimiters_balanced(&bridge));
+        let sw = std::fs::read_to_string(ext.join("sw.js")).unwrap();
+        assert!(sw.contains("whorlReadNativeMain"));
+        assert!(sw.contains("toStringNative"));
+        assert!(sw.contains("webdriverGetterNative"));
+        assert!(sw.contains("mediaDevicesNative"));
+        assert!(!sw.contains("out.provenance = {"));
+        assert!(js_delimiters_balanced(&sw));
+        let mf = std::fs::read_to_string(ext.join("manifest.json")).unwrap();
+        assert!(mf.contains("bridge.js"));
+        assert!(mf.contains("sw.js"));
+        assert!(inject_ext_ready(&dir));
+
+        // 无控制面：只写 no-op inject.js，不写 bridge.js/sw.js。
+        let _ = write_native_extension(p).unwrap();
+        assert!(!ext.join("bridge.js").exists());
+        assert!(!ext.join("sw.js").exists());
+        assert_eq!(
+            std::fs::read_to_string(ext.join("inject.js")).unwrap(),
+            NATIVE_INJECT_JS
+        );
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Locate a usable `node` executable for the Node-VM handshake regression.

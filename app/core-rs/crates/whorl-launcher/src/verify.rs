@@ -534,6 +534,59 @@ pub async fn verify_with_client(c: &Client, script: &str) -> Result<Actual, Laun
     Ok(act)
 }
 
+/// 与 [`verify_with_client`] 相同，但用于原生 flavor（AliasModeChromium / Stock）：
+/// 不注入任何 JS，而是记录 `nativePersona`（原生 persona 就绪）；`injected` 行据此判过，
+/// 避免因为"刻意没打 JS 补丁"造成假失败。
+pub async fn verify_native_with_client(c: &Client) -> Result<Actual, LauncherError> {
+    let mut act = verify_with_client(c, "").await?;
+    let (probe_url, stop) = crate::selfcheck::start_probe_server()
+        .await
+        .map_err(|e| LauncherError::Other(format!("起探针服务失败: {e}")))?;
+    let tid = match c
+        .send_with_timeout(
+            None,
+            "Target.createTarget",
+            serde_json::json!({ "url": probe_url }),
+            Duration::from_secs(30),
+        )
+        .await
+    {
+        Ok(v) => v
+            .get("targetId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        Err(_) => {
+            stop.stop();
+            act.values
+                .insert("nativePersona".to_string(), Value::Bool(false));
+            return Ok(act);
+        }
+    };
+    let ready = if let Ok(sid) = c.attach(&tid).await {
+        tokio::time::timeout(
+            Duration::from_secs(4),
+            c.eval_with_timeout(
+                &sid,
+                whorl_inject::NATIVE_READY_PROBE_JS,
+                Duration::from_secs(4),
+            ),
+        )
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    } else {
+        false
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(2), c.close_target(&tid)).await;
+    stop.stop();
+    act.values
+        .insert("nativePersona".to_string(), Value::Bool(ready));
+    Ok(act)
+}
+
 /// 连上已知端口读回一份实际值（Go `Verify(ctx, port)`）。
 ///
 /// # Errors
@@ -586,11 +639,37 @@ pub async fn verify_session(s: &crate::Session) -> Result<Actual, LauncherError>
     let _unlock = crate::targetlock::target_lock(&s.window_id).await;
     check_port_owner(i64::from(s.port), i64::from(s.pid))?;
     match s.cdp() {
-        Some(c) => verify_with_client(&c, s.script()).await,
+        Some(c) => {
+            if matches!(s.inject_via(), "native") {
+                verify_native_with_client(&c).await
+            } else {
+                verify_with_client(&c, s.script()).await
+            }
+        }
         // 无复用连接：走按端口读回，但**不能再拿一次锁** —— window_id 为空时
         // 它与外层已持有的 "" 锁是同一把，重入即永久挂起。
-        None => verify_port_locked(i64::from(s.port)).await,
+        None => {
+            if matches!(s.inject_via(), "native") {
+                verify_port_locked_native(i64::from(s.port)).await
+            } else {
+                verify_port_locked(i64::from(s.port)).await
+            }
+        }
     }
+}
+
+/// 与 [`verify_port_locked`] 相同，但走原生 flavor 读回路径。
+async fn verify_port_locked_native(port: i64) -> Result<Actual, LauncherError> {
+    let port_u16 = u16::try_from(port)
+        .ok()
+        .filter(|p| *p != 0)
+        .ok_or_else(|| LauncherError::Other(format!("端口 {port} 上没有 CDP: 端口无效")))?;
+    let c = Client::connect_port(port_u16)
+        .await
+        .map_err(|e| LauncherError::Other(format!("端口 {port} 上没有 CDP: {e}")))?;
+    let act = verify_native_with_client(&c).await;
+    c.close();
+    act
 }
 
 /// 对一个在跑的窗口做 verify（读回实际值；不负责起/关临时内核）。
@@ -1682,15 +1761,20 @@ pub fn compare_with_proxy(w: &Window, fp: &Fingerprint, act: &Actual, proxy_tz: 
         note: "ClientRects 只透传不抖动（inject.go patchClientRects）；带小数说明有人又加回了亚像素扰动，会被 creepjs 的 rects 恒等式抓住".to_string(),
     });
     let inj = act.get("injected");
-    let inj_ok = inj.and_then(Value::as_bool) == Some(true);
+    let inj_ok = inj.and_then(Value::as_bool) == Some(true)
+        || act.get("nativePersona").and_then(Value::as_bool) == Some(true);
     rows.push(Row {
         field: "注入脚本 已注入标记".to_string(),
         expected: "true".to_string(),
-        actual: bool_str(inj),
+        actual: if act.get("nativePersona").and_then(Value::as_bool) == Some(true) {
+            "native".to_string()
+        } else {
+            bool_str(inj)
+        },
         pass: inj_ok,
         hard: false,
         info: false,
-        note: "false 表示 addScriptToEvaluateOnNewDocument 没生效".to_string(),
+        note: "false 表示 addScriptToEvaluateOnNewDocument 没生效；native 表示 C++ 原生 persona（无 JS 补丁）".to_string(),
     });
     let _ = js_string;
     rows
@@ -1945,7 +2029,7 @@ mod tests {
         w.timezone = "Asia/Tokyo".to_string();
         w.language_view = "ja-JP".to_string();
         w.brand = "Chrome".to_string();
-        w.brand_version = "150.0.0.0".to_string();
+        w.brand_version = "159.0.0.0".to_string();
         w.os_version = "Windows 11 23H2".to_string();
         w.platform_version = "15.0.0".to_string();
         w
@@ -1989,13 +2073,13 @@ mod tests {
         v.insert("platform".into(), s("Win32"));
         v.insert(
             "userAgent".into(),
-            s("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36"),
+            s("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"),
         );
         v.insert("uaPlatform".into(), s("Windows"));
         v.insert("uaPlatformVersion".into(), s("15.0.0"));
         v.insert(
             "uaBrands".into(),
-            s(r#"[{"brand":"Not;A=Brand","version":"8"},{"brand":"Chromium","version":"150"},{"brand":"Google Chrome","version":"150"}]"#),
+            s(r#"[{"brand":"Not;A=Brand","version":"8"},{"brand":"Chromium","version":"159"},{"brand":"Google Chrome","version":"159"}]"#),
         );
         v.insert("hardwareConcurrency".into(), num(8));
         v.insert("deviceMemory".into(), num(8));
@@ -2117,8 +2201,8 @@ mod tests {
     #[test]
     fn brands_chrome_edge_are_hard() {
         for (brand, ver, want_brand) in [
-            ("Chrome", "150.0.0.0", "Google Chrome"),
-            ("Edge", "150.0.0.0", "Microsoft Edge"),
+            ("Chrome", "159.0.0.0", "Google Chrome"),
+            ("Edge", "159.0.0.0", "Microsoft Edge"),
         ] {
             let mut w = a12_window();
             w.brand = brand.to_string();
@@ -2168,7 +2252,7 @@ mod tests {
             act.values.insert(
                 "uaBrands".to_string(),
                 Value::String(
-                    r#"[{"brand":"Not;A=Brand","version":"8"},{"brand":"Chromium","version":"150"}]"#
+                    r#"[{"brand":"Not;A=Brand","version":"8"},{"brand":"Chromium","version":"159"}]"#
                         .to_string(),
                 ),
             );
@@ -2205,7 +2289,7 @@ mod tests {
         act.values.insert(
             "uaBrands".to_string(),
             Value::String(
-                r#"[{"brand":"Not;A=Brand","version":"8"},{"brand":"Chromium","version":"150"}]"#
+                r#"[{"brand":"Not;A=Brand","version":"8"},{"brand":"Chromium","version":"159"}]"#
                     .to_string(),
             ),
         );

@@ -46,12 +46,12 @@
   "defaultArchiveName": "kernel-archive.zip",
   "expectedDigest": [
     {
-      "in": "ungoogled-chromium_150.0.7871.186-1.1_windows_x64",
-      "out": "4d549c326e51ebbabf562fd365eb5380d9d4a81200da2c60f075c688d9a77e03"
+      "in": "aliasmode-chromium-159.0.8154.34-windows-x64",
+      "out": "eb6eb8dc1f11d728f7e4546fefd3433e23e367878c203ab4f2099a41d113b9c3"
     },
     {
-      "in": "ungoogled-chromium-150.0.7871.186-1-x86_64_linux",
-      "out": "48eff860053efd9ad498d51370f0a1f59f983df39c02a72ad2a8682cdead4055"
+      "in": "aliasmode-chromium-159.0.8154.34-linux-x64",
+      "out": "bbc9a86fe2a0632fa79ba898e8834ec75769222c6bb31cee49191e2c3b864982"
     },
     {
       "in": "nope",
@@ -64,8 +64,8 @@
       "out": "9.9.9.9"
     },
     {
-      "in": "ungoogled-chromium_150.0.7871.186-1.1_windows_x64",
-      "out": "150.0.7871.186"
+      "in": "aliasmode-chromium-159.0.8154.34-windows-x64",
+      "out": "159.0.8154.34"
     },
     {
       "in": "kernel-1.2.3.4",

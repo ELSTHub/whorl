@@ -14,7 +14,7 @@ pub fn default_window_fingerprint(os: &str) -> Window {
     let mut w = Window {
         os_type: os.to_string(),
         core_type: core_type::CHROME.to_string(),
-        core_version: "150.0.7871.186".to_string(),
+        core_version: "159.0.8154.34".to_string(),
         status: status::IDLE.to_string(),
         screen_location: screen_location::TOP_LEFT.to_string(),
         window_width: 1280,
@@ -53,21 +53,21 @@ pub fn default_window_fingerprint(os: &str) -> Window {
         ..Window::default()
     };
     if os == os_type::WINDOWS {
-        w.user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36".to_string();
+        w.user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36".to_string();
         w.platform_version = "15.0.0".to_string();
     } else if os == os_type::MACOS {
-        w.user_agent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36".to_string();
+        w.user_agent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36".to_string();
         w.platform_version = "14.5.0".to_string();
         w.window_width = 1440;
         w.window_height = 900;
         w.taskbar_height = 0;
     } else {
-        w.user_agent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36".to_string();
+        w.user_agent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36".to_string();
         w.platform_version = "6.5.0".to_string();
         w.taskbar_height = 0;
     }
     w.brand = "Chrome".to_string();
-    w.brand_version = "150.0.0.0".to_string();
+    w.brand_version = "159.0.0.0".to_string();
     w
 }
 
@@ -88,7 +88,7 @@ pub fn normalize_window_defaults(w: &mut Window) {
         w.timezone = "America/New_York".to_string();
     }
     if w.core_version.is_empty() {
-        w.core_version = "150.0.7871.186".to_string();
+        w.core_version = "159.0.8154.34".to_string();
     }
     if w.link_engine.is_empty() {
         w.link_engine = link_engine::GOOGLE.to_string();

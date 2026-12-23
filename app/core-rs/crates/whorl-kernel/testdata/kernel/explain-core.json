@@ -25,7 +25,7 @@
   },
   {
     "name": "fingerprint-brand-version",
-    "value": "150.0.0.0",
+    "value": "159.0.0.0",
     "note": "品牌版本号，写进 UA 尾部（Edg/x、OPR/x、Vivaldi/x）",
     "live": true
   },

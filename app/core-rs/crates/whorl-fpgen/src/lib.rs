@@ -267,7 +267,7 @@ pub fn derive_brands(brand: &str, brand_version: &str) -> Vec<BrandVersion> {
     if !known {
         t = BRANDS[0];
     }
-    let mut chromium_major = "150".to_string();
+    let mut chromium_major = "159".to_string();
     let v = brand_version.trim();
     if !v.is_empty() && (t.brand == "Chrome" || t.brand == "Edge") {
         chromium_major = match v.find('.') {

@@ -2,7 +2,7 @@
  "exitIP": "",
  "expected": {
   "Platform": "Linux x86_64",
-  "UserAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36",
+  "UserAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
   "CPUCores": 16,
   "DeviceMemory": 8,
   "Languages": [
@@ -37,17 +37,17 @@
   "platform": "Linux x86_64",
   "uaPlatform": "Linux",
   "platformVersion": "6.1.0",
-  "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36",
+  "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
   "brand": "Chrome",
-  "brandVersion": "150.0.0.0",
+  "brandVersion": "159.0.0.0",
   "fullVersionList": [
    {
     "brand": "Chromium",
-    "version": "150.0.7871.186"
+    "version": "159.0.8154.34"
    },
    {
     "brand": "Google Chrome",
-    "version": "150.0.7871.186"
+    "version": "159.0.8154.34"
    }
   ],
   "cpuCores": 16,
@@ -242,9 +242,9 @@
   "ipChangeNoticeSwitch": false,
   "osType": "linux",
   "osVersion": "",
-  "coreVersion": "150.0.7871.186",
+  "coreVersion": "159.0.8154.34",
   "coreType": "chrome",
-  "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36",
+  "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
   "userAgentManual": false,
   "webRtc": "webRtcProxy",
   "deviceCpu": 16,
@@ -270,6 +270,6 @@
   "portableCookies": true,
   "platformVersion": "6.1.0",
   "brand": "Chrome",
-  "brandVersion": "150.0.0.0"
+  "brandVersion": "159.0.0.0"
  }
 }

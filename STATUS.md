@@ -61,8 +61,8 @@ GitHub Actions 工作流（[`.github/workflows/ci.yml`](.github/workflows/ci.yml
 
 完整计划与分阶段拆解见 [`docs/ROADMAP.md`](docs/ROADMAP.md)，平台细节见 [`WINDOWS-PORT.md`](WINDOWS-PORT.md)：
 
-1. **Native Chromium 补丁编译落地**：在独立构建机执行 [`scripts/build-whorl-kernel.ps1`](scripts/build-whorl-kernel.ps1) 编译 `native/patches/0001..0006`，并补齐 Browser 侧 `RenderWidgetHostImpl::GetScreenInfos()`（彻底消除 Windows 有头 `cssLeak`）与隐蔽 CDP 补丁。
-2. **统一内核抽象与三档 Profile**：在 `whorl-kernel` 引入 `KernelFlavor`，实现 `daily` / `stealth` / `agent` 三档运行模型与多内核免重启切换。
+1. **多平台预编译内核切换（取代自编译主线）**：2026-12-23 已实测验证 `aliasmode/aliasmode-chromium 159`（四平台预编译齐全、消除 Windows 有头单屏 `cssLeak`、无 canvas 读回卡死，已确认 `adryfish 150` 无头与有头均超时），主线切换为免自编三引擎方案（`stock` 本机 Chrome/Edge + `aliasmode-chromium 159` + `daijro/camoucat 159`），待落地 `KernelFlavor`、`.tar.zst` 解压、四平台内置清单更新及 Linux/macOS 实测；[`native/patches/0001..0006`](native/README.md) 冻结为按需备选。
+2. **统一内核抽象与三档 Profile**：在 `whorl-kernel` 引入 `KernelFlavor`，实现 `daily`（本机 Chrome/Edge）/ `stealth`（`aliasmode-chromium 159`）/ `agent`（`aliasmode-chromium 159` + 可选 `camoucat 159`）三档运行模型与多内核免重启切换。
 3. **第三方检测闭环**：在显式 `--debug-cdp` 环境下重采修复后五站全量基线并自动附带 `.meta.json` 元数据（本地采集脚本见 `scripts/detectprobe-baseline.ps1`）。
 4. **AI Agent 与爬虫增强**：实现原生 MCP Server（`whorl mcp`）、升级 `whorl-extctl` 为零 CDP 双向控制通道、补齐代理池巡检/轮换与人机协同接管。
 5. **桌面壳切换与分发闭环（阶段 3 尾项 + 阶段 4）**：完成 `app/desktop-tauri` 在 Windows/macOS/Linux 三端的实机 WebView 兼容验收，将 `app/desktop-tauri` 接入 `ci.yml` 与 `release.yml`（`tauri-apps/tauri-action` 产出 NSIS/DMG/AppImage/DEB + `latest.json` + 可选代码签名与离线合集包），并正式下线旧 `app/desktop`（Electron）。

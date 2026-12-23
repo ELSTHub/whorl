@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use whorl_fpgen::{Fingerprint, apply, from_window, generate};
 use whorl_golden::{load_json, testdata_dir};
 use whorl_kernel::{
-    Mode, Opts, Route, args, args_compat, args_core, dedupe, entries, entries_for, env,
-    evaluate_headful_screen, exec_name, expected_physical, explain, explain_all,
+    KernelFlavor, Mode, Opts, Route, args, args_compat, args_core, dedupe, entries, entries_for,
+    env, evaluate_headful_screen, exec_name, expected_physical, explain, explain_all,
     extension_load_list, kernel_supports, lookup, lookup_dir, lookup_for, override_env,
     parse_version, parse_xdpyinfo_dimensions, platform, window_position, window_size,
 };
@@ -264,6 +264,8 @@ fn args_core_compat_and_env_match_go() {
         // 用 legacy_baseline 复现它，同时用默认 Opts 断言生产不再输出自曝 flag。
         let mut opts = c.opts.clone();
         opts.legacy_baseline = true;
+        // 这些 golden 是 adryfish 150 的 compat/core 旧基线快照，显式走 Adryfish。
+        opts.flavor = KernelFlavor::Adryfish;
         let got_core = args_core(&c.window, c.proxy.as_ref(), &opts);
         let got_compat = args_compat(&c.window, c.proxy.as_ref(), &opts);
         assert_eq!(got_core, strs(&want["core"]), "core {}", c.name);
@@ -325,6 +327,7 @@ fn startup_url_is_positional_and_last() {
         debug_cdp: true,
         extra_args: vec!["--app=https://x".into()],
         host_platform: "linux".into(),
+        flavor: KernelFlavor::Adryfish,
         ..Opts::default()
     };
     for mode in [Mode::Core, Mode::Compat] {
@@ -955,18 +958,18 @@ fn manifest_matches_go() {
         assert_eq!(platform(), m["platform"].as_str().unwrap());
         assert_eq!(exec_name(), m["execName"].as_str().unwrap());
         assert_eq!(conv(entries()), m["entries"]);
-        let got_lookup = lookup("150.0.7871.186").map(|e| serde_json::to_value(e).unwrap());
+        let got_lookup = lookup("159.0.8154.34").map(|e| serde_json::to_value(e).unwrap());
         assert_eq!(got_lookup.as_ref(), Some(&m["lookup"]["entry"]));
         assert_eq!(m["lookup"]["ok"].as_bool(), Some(got_lookup.is_some()));
     } else {
         assert_eq!(platform(), "linux");
         assert_eq!(exec_name(), "chrome");
         assert_eq!(conv(entries()), m["linux"]);
-        assert!(lookup("150.0.7871.186").is_some());
+        assert!(lookup("159.0.8154.34").is_some());
     }
-    let got_for = lookup_for("windows", "150.0.7871.186").map(|e| serde_json::to_value(e).unwrap());
+    let got_for = lookup_for("windows", "159.0.8154.34").map(|e| serde_json::to_value(e).unwrap());
     assert_eq!(got_for.as_ref(), Some(&m["lookupFor"]["entry"]));
-    let got_dir = lookup_dir("ungoogled-chromium-150.0.7871.186-1-x86_64_linux")
+    let got_dir = lookup_dir("aliasmode-chromium-159.0.8154.34-linux-x64")
         .map(|e| serde_json::to_value(e).unwrap());
     assert_eq!(got_dir.as_ref(), Some(&m["lookupDir"]["entry"]));
     assert!(lookup("0").is_none());

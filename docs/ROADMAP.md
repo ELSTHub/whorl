@@ -20,16 +20,29 @@ Whorl 的目标不是单一场景的脚本工具，而是通过**同一套单机
 
 ## 二、内核选型策略
 
-### 1. 主力核心：官方 Chromium 稳定 tag + 专利编解码 + Whorl 模块化 Native Patch
+### 1. 主力策略：零自编多平台预编译内核 + `KernelFlavor` 三引擎路由
 
-- **现阶段（过渡期）**：沿用 `adryfish/fingerprint-chromium 150` 预编译二进制，优先在 `whorl-kernel` 引入 `KernelFlavor` 能力声明层，解耦 `--fingerprint-*` 与 `--whorl-patch-*` 两套参数契约。
-- **长期目标（核心护城河）**：直接基于 **官方 Chromium 稳定 tag**（而非全盘继承 `ungoogled-chromium` 的所有隐私改动）自行构建 monolithic 内核，开启 `proprietary_codecs=true` + `ffmpeg_branding="Chrome"`（保证日常主力浏览器的 H.264/AAC 音视频播放与真 Chrome 编解码指纹一致），按需开关 Whorl 的 10~12 个独立 C++ 补丁：
-  - 现有源包 [native/patches/0001..0006](../native/README.md)（数据通道、OfflineAudio、AnalyserNode、MediaDevices、Canvas/WebGL 读回投影、Renderer 侧 Screen）；
-  - 待补核心补丁：Browser 侧 `RenderWidgetHostImpl::GetScreenInfos()`（彻底消除 Windows 有头 `cssLeak`）、反 `Runtime.enable` 侧信道泄漏（隐蔽 CDP）、UA-CH / GPU / Timezone / DirectWrite `FontCache` 白名单。
-- **跟版节奏**：每 2~3 个 Chromium major（约每季度）rebase 并构建一次稳定版；构建使用按需云主机，产物经 GitHub Releases 分发（不随 Git 仓库提交二进制）。
+- **策略调整（2026-12-23 实测确认）**：原计划“基于官方 Chromium 稳定 tag 自建 monolithic 内核并每季度 rebase”维护与编译成本过高（纯自用/开源协作场景回报低），且实测证实当前 `vendor/` 使用的 `adryfish/fingerprint-chromium 150.0.7871.186` 存在严重已知缺陷（**无头与有头均复现 canvas 读回 12 s 超时挂起**，上游 issue `#104` / `#112` / `#114` / `#115` 均未关闭，**无 macOS 包**，150 补丁源码至今未公开）。主线切换为**免自编、可审计的公开预编译多平台内核 + `KernelFlavor` 能力声明层**。
+- **Stealth / Agent 主力引擎：`aliasmode/aliasmode-chromium`（`v159.0.8154.34-aliasmode.1`，GPL-3.0，基于 `heretic-tech/apostate` 157 补丁）**
+  - **四平台预编译齐全**：`windows-x64`（`.zip`）、`macos-arm64`（`.zip`，ad-hoc 签名）、`macos-x64`（`.zip`，ad-hoc 签名）、`linux-x64`（`.tar.zst`），自带 `manifest.json`（含 `Chromium.app/Contents/MacOS/Chromium` 入口与 SHA256），与 `whorl-kernel/src/manifest.rs` 天然对齐。
+  - **2026-12-23 Windows x64 实测对比（vs `adryfish 150`）**：
+    - Canvas `getImageData` / `toDataURL` / `toBlob`：60–66 ms 无卡死/崩溃，子矩形读回差异 `subRectDiffs = 0`（`adryfish 150` 无头与有头均 12 s 超时）；
+    - WebGL `readPixels`（32×32 RGBA）：6–11 ms 稳定无崩溃，Worker 与主线程 GPU / UA-CH / 语言 / 时区全部一致（`workerAgree = true`、`iframeAgree = true`）；
+    - Windows **有头** `--fingerprint-screen-width=1366 --fingerprint-screen-height=768`：`screen`（`1366×768`、`availHeight: 720`）、`outerW/H` 与 `matchMedia(device-width/height)` 原生一致，消除单屏下 Windows 有头 `cssLeak`；
+    - 开启 opt-in `--fingerprint-noise` 后，同种子跨启动哈希完全一致（Canvas `985ec3c6` / WebGL `9d61935c` / Audio44 `9f3d0814` / Audio48 `eb50a68e` / Arial `360.707`），不同种子显著区分且 `subRectDiffs = 0`；
+    - UA-CH 默认输出真实 `Google Chrome 159` + `159.0.8154.34`；`--fingerprint-webrtc-udp=block` 返回 0 个 ICE candidate；Windows 上 H.264 / AAC / HEVC / VP9 / AV1 的 `canPlayType` 与 `MSE` 均为 `probably` / `true`（Linux 编解码能力待单独实测）。
+  - **已知约束与接入注意事项**：
+    - **禁止跨 OS 伪装**：Windows 宿主机传 `--fingerprint-platform=macos` 触发 `GPU process launch failed: error_code=63`；遵循上游建议——Windows / Linux 宿主用 Windows persona，macOS 宿主用 macOS persona；
+    - `--fingerprint-noise` 仅按参数**存在性**生效（传 `=false` 仍会开启），关闭时严禁输出；且上游提示跨缩放对比可检测噪声，默认按需开启；
+    - Windows 多屏环境下有头 `screen.isExtended` 会反映宿主机多屏（实测为 `true`）；Windows 多屏 `--force-device-scale-factor` 存在已知菜单偏移（上游 issue `#12`）；
+    - macOS 包为 ad-hoc 签名（首次需 `xattr -cr`），存在 Widevine EME 差异（上游 issue `#13`）及 `iphey` 字体过滤已知局限；
+    - Linux 归档格式为 **`.tar.zst`**，`whorl-kernel` 解压链路须补齐 zstd 支持。
+- **Daily 日常主力引擎：宿主机官方 Chrome / Edge（`stock` 档）**
+  - 零编译、零下载、完整专利编解码 / Widevine DRM / 硬件加速与官方签名；Whorl 仅负责强 Profile 隔离、独立代理、零扩展注入、不改写 `Preferences` 与快照备份。
+- **自研补丁源包（降级为按需/冻结）**：[native/patches/0001..0006](../native/README.md) 与 `scripts/build-whorl-kernel.ps1` 保留为长期可选档案（不再作为主线阻塞项），仅当公开预编译方案全部停更或出现无法绕开的定制需求时再启用自编译。
 
-### 2. 可选扩展引擎：Camoufox（Firefox / Gecko）
-- 仅作为爬虫池面对极少数死盯 Chromium 特征站点的第二引擎，通过统一的 `KernelFlavor` / Launcher adapter 接入，不替代 Chromium 主线。
+### 2. AI 与爬虫第二引擎：`daijro/camoucat`（原 Camoufox，MPL-2.0）
+- 面向 **Linux（`x86_64` 与 `arm64`）/ macOS（`arm64` 与 `x86_64`）** 的 AI Agent 与硬反爬爬虫站点（截至 `2026-12-23` 最新 `v159.0-beta.52`，附全 6 平台预编译包、`manifest.json` 与 `fonts-bundle-v2.tar.xz`），通过统一的 `KernelFlavor` / Launcher adapter 按环境选型接入（同生态也可关注 `aliasmode/aliasmode-firefox`）。
 
 ---
 
@@ -54,35 +67,32 @@ Whorl 的目标不是单一场景的脚本工具，而是通过**同一套单机
 
 ## 四、未实现功能与分阶段开发计划
 
-### 阶段 1：统一内核抽象与「日常主力」可用化（1~2 周）
-- [ ] **`KernelFlavor` 能力声明与动态多内核管理**：在 `whorl-kernel` 定义内核能力清单（`adryfish` / `whorl-native` / `stock`），让 `coreVersion` 真实参与选核、`KernelSupports` 读取真实内核主版本，支持安装新内核后免重启切换。
+### 阶段 1：统一内核抽象、切换预编译内核与「日常主力」可用化（1~2 周）
+- [ ] **`KernelFlavor` 能力声明与动态多内核管理**：在 `whorl-kernel` 定义内核能力清单（`aliasmode-chromium` / `camoucat` / `stock` / 兼容旧 `adryfish`），补齐 `.tar.zst` 解压支持（Linux 包必需）与 macOS ad-hoc 包首次 `xattr -cr` 引导；将默认内置四平台清单由 `adryfish 150` 迁至 `aliasmode-chromium 159`（`windows-x64` / `macos-arm64` / `macos-x64` / `linux-x64`），支持安装新内核后免重启切换，并约束“宿主 OS 对齐 persona”。
 - [ ] **三档 Profile 模型（`daily` / `stealth` / `agent`）**：
-  - `daily` 档默认有头、不加载注入扩展、不改写 `Preferences`/`Secure Preferences`，避免 Chrome 完整性校验误清个人配置；
+  - `daily` 档默认指向本机官方 Chrome / Edge（`stock`），默认有头、不加载注入扩展、不改写 `Preferences`/`Secure Preferences`，避免完整性校验误清个人配置；
+  - `stealth` 档对接 `aliasmode-chromium 159`（`--fingerprint-noise` 按需 opt-in，仅存在性开关；`--fingerprint-webrtc-udp` / `--fingerprint-locale` / `--fingerprint-timezone` / `--fingerprint-screen-*` 原生直传），退场与原生重叠的 JS 包装；
   - Profile 定期自动快照备份、Chrome 书签/扩展导入、设为系统默认浏览器（桌面壳）。
-- [ ] **检测基线闭环 & JS 暴露面瘦身**：
-  - 按 `app/evidence/detectprobe/README.md` 重采修复后两臂五站全量并让 `detectprobe-baseline.ps1` 自动生成 `.meta.json`；
-  - 按 `docs/native-kernel-patch-plan.md` §4.3 评估并移除与 vendor 原生能力重叠的纯透传 JS 包装（实测 A/B 对比）；
+- [ ] **跨平台与检测基线闭环**：
+  - 在 Linux（含编解码/Canvas/无头 Xvfb）与 macOS（`arm64`、WKWebView、ad-hoc 签名与 Widevine 边界）验证 `aliasmode-chromium 159` 与 `camoucat 159`；
+  - 按 `app/evidence/detectprobe/README.md` 采集新内核五站基线并让 `detectprobe-baseline.ps1` 自动生成 `.meta.json`；
   - 清理或接线 `webGlRandomSwitch` / `fingerprintNoise` 等未消费字段。
 
 ### 阶段 2：AI Agent 与爬虫能力增强（2~3 周）
 - [ ] **原生 MCP Server（`whorl mcp`）**：支持 `stdio` 与 `Streamable HTTP`，补齐 AI 高频原语（A11y Tree / 精简 Markdown 快照、元素 ref 点击/输入、标签页管理、等待条件、Cookie/下载管理）。
 - [ ] **零 CDP 扩展控制面（升级 `whorl-extctl`）**：将 `extctl` + `sw.js` 从启动握手升级为双向轻量控制通道，让填表、导航、DOM 提取、截图在**零 CDP 模式**下直接可执行。
-- [ ] **爬虫池化与代理调度**：
+- [ ] **双引擎爬虫池化与代理调度**：
   - 支持 `ephemeral` 临时会话、预热池、并发上限与 OOM/崩溃自愈；
+  - 面向 Linux（`x86_64` / `arm64`）与 macOS 的硬反爬任务接入 `daijro/camoucat`（Firefox）第二引擎；
   - 代理池定时健康巡检、按地域自动匹配、风控状态码自动轮换；
   - 落实 `ipLocationPauseSwitch` 的真实阻断/暂停语义。
 - [ ] **人机协同接管（Human-in-the-Loop）**：无头 Agent/爬虫遇复杂登录或验证时支持一键拉起有头窗口人工接管，完成后无损交回会话。
 
-### 阶段 3：Native Chromium 内核编译落地（3~6 周）
-- [ ] 在独立构建机跑通 [scripts/build-whorl-kernel.ps1](../scripts/build-whorl-kernel.ps1)（Chromium 稳定 tag + `proprietary_codecs=true` + `ffmpeg_branding="Chrome"`），首次实编并验证 `native/patches/0001..0006`。
-- [ ] 新增核心 C++ 补丁：
-  - Browser 侧 `RenderWidgetHostImpl::GetScreenInfos()`（彻底解决 Windows 有头 `cssLeak`）；
-  - 隐蔽 CDP / 反 `Runtime.enable` 侧信道补丁（服务外部 Playwright / Browser-Use 生态）；
-  - UA-CH / GPU 参数表 / ICU 时区 / DirectWrite `FontCache` 白名单。
-- [ ] `whorl-kernel/src/args.rs` 按 `KernelFlavor` 下发 `--whorl-patch-*`，对应 JS 包装自动退场；重跑五站全量 + 日常多媒体/扩展 + AI 任务三线验收。
+### 阶段 3：可选自编译 Native Chromium 补丁（已冻结 / 按需启用）
+- [ ] *（非当前主线阻塞项）* 仅在 `aliasmode-chromium` / `camoucat` 停更或出现无法绕开的定制需求时重启：跑通 [scripts/build-whorl-kernel.ps1](../scripts/build-whorl-kernel.ps1) 验证 `native/patches/0001..0006`，并按需补齐隐蔽 CDP（反 `Runtime.enable`）等私有补丁。
 
 ### 阶段 4：代码模块化与分发成熟化（持续）
 - [ ] 拆分 `whorl-launcher/src/{open.rs,verify.rs}` 与 `whorl-server/src/routes_misc.rs` 等超大单文件。
 - [ ] 真实公网 IMAP（Gmail/QQ 及 GBK/Shift_JIS 字符集）验证。
 - [ ] 跨环境指纹相似度/防碰撞策略与模板继承。
-- [ ] Windows 代码签名、远程更新源与标准安装包（WiX / NSIS）；按需通过 `KernelFlavor` 扩展 Camoufox 备选引擎。
+- [ ] 完成 Tauri v2 桌面壳三端验收、自动化安装器与可选代码签名/公证（并正式下线旧 Electron 壳）。

@@ -1,7 +1,7 @@
 # Whorl · 快速上手入口
 
 > **Whorl** 是一个开源（`AGPL-3.0-only`）、零云端依赖的浏览器环境与指纹隔离工作台：
-> **Rust 单二进制后端（`app/core-rs`，19 个 crate） + 零构建原生 ESM 前端（`app/ui`） + Electron 桌面壳（`app/desktop`）**。
+> **Rust 单二进制后端（`app/core-rs`，19 个 crate） + 零构建原生 ESM 前端（`app/ui`） + Tauri v2 极薄原生壳（`app/desktop-tauri`，与旧 `app/desktop` Electron 壳过渡并存）**。
 >
 > - **默认安全口径**：生产**零 CDP**（不分配调试端口）+ 全平台**默认无头**（有头/调试端口均显式 opt-in）。
 > - **演进路线**：面向日常主力（Daily）、养号防关联（Stealth）、AI Agent 与爬虫（Agent/Crawler）的统一演进，详见 [`docs/ROADMAP.md`](docs/ROADMAP.md)。
@@ -51,19 +51,19 @@ cargo build --manifest-path app/core-rs/Cargo.toml --locked --release --bin whor
 ## 架构一览
 
 ```text
-Electron 桌面壳 (app/desktop) / 浏览器直接访问
+Tauri v2 桌面壳 (app/desktop-tauri) / 旧 Electron 壳 (app/desktop, 过渡中) / 浏览器直接访问
           │
           ▼
 原生 ESM 前端 (app/ui, 15 路由)
           │ HTTP + Bearer API Key (127.0.0.1:52800)
           ▼
-Rust 后端 (app/core-rs, 19 crates, 94 routes, AES-256-GCM + DPAPI + 跨进程文件锁)
+Rust 后端 (app/core-rs, 19 crates, 99 routes, AES-256-GCM + DPAPI + 跨进程文件锁)
           │ 双层参数翻译 (whorl-kernel: core / compat)
           ▼
-Chromium 150 内核进程 (默认零 CDP + 默认无头；按需显式 --debug-cdp / --headful)
+本地 Chromium 内核进程 (默认零 CDP + 默认无头；计划由 adryfish 150 切至 aliasmode-chromium 159 / camoucat 159 / 本机 Chrome)
           │ 生产零 CDP: MV3 扩展 document_start + SW provenance 握手 + whorl-extctl
           ▼
-JS 注入层 (whorl-inject) / 自编译 Native Patch 源包 (native/patches)
+JS 注入层 (whorl-inject) / 冻结备用 Native Patch 源包 (native/patches)
 ```
 
 ---

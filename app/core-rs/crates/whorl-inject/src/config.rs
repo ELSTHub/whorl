@@ -395,11 +395,11 @@ fn assemble(
     // outer* 与 `--window-size` 同源。
     let (ow, oh) = backend::window_size(w, fp);
     let mut vendor = "Google Inc.".to_string();
-    let mut app_version = "5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36".to_string();
+    let mut app_version = "5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36".to_string();
     if w.os_type == whorl_model::os_type::MACOS {
-        app_version = "5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36".to_string();
+        app_version = "5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36".to_string();
     } else if w.os_type == whorl_model::os_type::LINUX {
-        app_version = "5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36".to_string();
+        app_version = "5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36".to_string();
     }
     if !w.web_gl_switch {
         vendor = String::new();

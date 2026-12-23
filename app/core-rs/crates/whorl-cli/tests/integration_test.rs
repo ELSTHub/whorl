@@ -120,8 +120,8 @@ fn kernel_help_errors_and_manifest_list() {
     assert!(out.starts_with(
         "版本               大小         目录名                                            "
     ));
-    assert!(out.contains("150.0.7871.186"));
-    assert!(out.contains("安装：whorl kernel install 150.0.7871.186"));
+    assert!(out.contains("159.0.8154.34"));
+    assert!(out.contains("安装：whorl kernel install 159.0.8154.34"));
     // 清单行数 = 表头 + 本平台条目 + 空行 + 安装提示。
     let entries = whorl_kernel::entries().len();
     assert_eq!(out.lines().count(), entries + 3);

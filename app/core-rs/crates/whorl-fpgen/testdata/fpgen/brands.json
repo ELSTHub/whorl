@@ -9,17 +9,17 @@
       },
       {
         "brand": "Chromium",
-        "version": "150"
+        "version": "159"
       },
       {
         "brand": "Google Chrome",
-        "version": "150"
+        "version": "159"
       }
     ]
   },
   {
     "brand": "Chrome",
-    "brandVersion": "150.0.0.0",
+    "brandVersion": "159.0.0.0",
     "brands": [
       {
         "brand": "Not;A=Brand",
@@ -27,11 +27,11 @@
       },
       {
         "brand": "Chromium",
-        "version": "150"
+        "version": "159"
       },
       {
         "brand": "Google Chrome",
-        "version": "150"
+        "version": "159"
       }
     ]
   },
@@ -45,11 +45,11 @@
       },
       {
         "brand": "Chromium",
-        "version": "150"
+        "version": "159"
       },
       {
         "brand": "Microsoft Edge",
-        "version": "150"
+        "version": "159"
       }
     ]
   },
@@ -99,7 +99,7 @@
       },
       {
         "brand": "Chromium",
-        "version": "150"
+        "version": "159"
       }
     ]
   },
@@ -113,7 +113,7 @@
       },
       {
         "brand": "Chromium",
-        "version": "150"
+        "version": "159"
       }
     ]
   },
@@ -127,7 +127,7 @@
       },
       {
         "brand": "Chromium",
-        "version": "150"
+        "version": "159"
       }
     ]
   },
@@ -141,7 +141,7 @@
       },
       {
         "brand": "Chromium",
-        "version": "150"
+        "version": "159"
       }
     ]
   },
@@ -155,11 +155,11 @@
       },
       {
         "brand": "Chromium",
-        "version": "150"
+        "version": "159"
       },
       {
         "brand": "Google Chrome",
-        "version": "150"
+        "version": "159"
       }
     ]
   },
@@ -173,11 +173,11 @@
       },
       {
         "brand": "Chromium",
-        "version": "150"
+        "version": "159"
       },
       {
         "brand": "Google Chrome",
-        "version": "150"
+        "version": "159"
       }
     ]
   },

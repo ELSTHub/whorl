@@ -344,7 +344,9 @@ fn sweep_stale_artifacts(root: &Path) {
         };
         for ent in rd.flatten() {
             let name = ent.file_name().to_string_lossy().into_owned();
-            if !name.starts_with(prefix) || (want_file && !name.ends_with(".part")) {
+            // 临时下载文件后缀可能是 `.part` 或 `.part.tar.zst` / `.part.zip`（fetch 保留归档后缀）。
+            let part_like = want_file && (name.ends_with(".part") || name.contains(".part."));
+            if !name.starts_with(prefix) || (want_file && !part_like) {
                 continue;
             }
             let Ok(md) = ent.metadata() else {

@@ -298,8 +298,11 @@ pub fn fetch(opt: &FetchOptions) -> Result<(PathBuf, String), KernelError> {
         total = i64::try_from(cl).unwrap_or(i64::MAX);
     }
 
+    // 临时文件后缀沿用目标归档的后缀：有些 tar 实现靠文件名后缀选解压器，
+    // `.tar.zst` 若被统一改成 `.part` 会丢后缀（解压层按归档名分发，这里保持一致）。
+    let suffix = temp_suffix_for(&file_name_of(&opt.url));
     let (tmp_path, mut tmp) =
-        create_temp(&opt.dest_dir, &format!("{TMP_PREFIX}fetch-"), ".part")
+        create_temp(&opt.dest_dir, &format!("{TMP_PREFIX}fetch-"), &suffix)
             .map_err(|e| KernelError::Other(format!("创建临时文件失败: {}", io_err(&e))))?;
     let result = (|| -> Result<(PathBuf, String), KernelError> {
         let mut h = Sha256::new();
@@ -371,6 +374,21 @@ pub fn fetch(opt: &FetchOptions) -> Result<(PathBuf, String), KernelError> {
     result
 }
 
+/// 临时下载文件的后缀：保留目标归档的完整后缀（如 `.tar.zst`），其他走 `.part`。
+/// `kernel_jobs::sweep_stale_artifacts` 只认 `.part`；保留归档后缀的临时文件不一定被
+/// 清扫，但它们在 fetch 成功/失败时会被 rename / 删除。
+fn temp_suffix_for(name: &str) -> String {
+    let lower = name.to_ascii_lowercase();
+    for ext in [
+        ".tar.zst", ".tar.xz", ".tar.gz", ".tzst", ".txz", ".tgz", ".tar", ".zip",
+    ] {
+        if lower.ends_with(ext) {
+            return format!(".part{ext}");
+        }
+    }
+    ".part".to_string()
+}
+
 /// 从 URL 取归档文件名，取不到就用平台默认归档名。
 #[must_use]
 pub fn file_name_of(raw_url: &str) -> String {
@@ -386,13 +404,13 @@ pub fn file_name_of(raw_url: &str) -> String {
     name.to_string()
 }
 
-/// URL 里取不到文件名时的兜底落盘名，按平台给不同后缀。
+/// URL 里取不到文件名时的兜底落盘名，按平台给不同后缀（macOS/Linux 的 aliasmode 归档是 `.tar.zst`）。
 #[must_use]
 pub fn default_archive_name() -> &'static str {
     if platform() == PLATFORM_WINDOWS {
         "kernel-archive.zip"
     } else {
-        "kernel-archive.tar.xz"
+        "kernel-archive.tar.zst"
     }
 }
 
@@ -440,13 +458,15 @@ pub fn extract_archive_with(
     let lower = archive.to_string_lossy().to_lowercase();
     if lower.ends_with(".zip") {
         extract_zip_with(archive, dest_parent, cancel)
+    } else if lower.ends_with(".tar.zst") || lower.ends_with(".tzst") {
+        extract_tar_zst_with(archive, dest_parent, cancel)
     } else if lower.ends_with(".tar.xz") || lower.ends_with(".txz") || lower.ends_with(".tar") {
         extract_tar_xz_with(archive, dest_parent, cancel)
     } else if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
         extract_tar_gz_with(archive, dest_parent, cancel)
     } else {
         Err(KernelError::Other(format!(
-            "不认识的归档格式（只支持 .zip / .tar.xz / .tar.gz）: {}",
+            "不认识的归档格式（只支持 .zip / .tar.zst / .tar.xz / .tar.gz）: {}",
             go_base(archive)
         )))
     }
@@ -566,6 +586,23 @@ pub fn extract_tar_xz_with(
     extract_tar_with(archive, dest_parent, cancel, "J", ".tar.xz")
 }
 
+/// 用系统 tar 把 `.tar.zst` / `.tzst` 解到 `dest_parent` 下的临时目录（GNU tar `--zstd`）。
+///
+/// aliasmode-chromium 的 linux-x64 预编译包就是 `.tar.zst`；不引新 Cargo 依赖，走系统
+/// tar 自带的 zstd 过滤器（GNU tar ≥ 1.31 / bsdtar ≥ 3.3 均支持 `--zstd`）。
+pub fn extract_tar_zst(archive: &Path, dest_parent: &Path) -> Result<PathBuf, KernelError> {
+    extract_tar_zst_with(archive, dest_parent, None)
+}
+
+/// 同 [`extract_tar_zst`]，带取消标志。
+pub fn extract_tar_zst_with(
+    archive: &Path,
+    dest_parent: &Path,
+    cancel: Option<&Cancel>,
+) -> Result<PathBuf, KernelError> {
+    extract_tar_with(archive, dest_parent, cancel, "--zstd", ".tar.zst")
+}
+
 /// 用系统 tar 把 `.tar.gz` / `.tgz` 解到 `dest_parent` 下的临时目录。
 pub fn extract_tar_gz(archive: &Path, dest_parent: &Path) -> Result<PathBuf, KernelError> {
     extract_tar_gz_with(archive, dest_parent, None)
@@ -580,7 +617,8 @@ pub fn extract_tar_gz_with(
     extract_tar_with(archive, dest_parent, cancel, "z", ".tar.gz")
 }
 
-/// 系统 tar 解包的共用实现：`compress_flag` 是 `-x` 后的压缩后缀字母（`J` = xz，`z` = gzip）。
+/// 系统 tar 解包的共用实现：`compress_flag` 是 `-x` 后的压缩后缀字母（`J` = xz，`z` = gzip），
+/// 或长选项（`--zstd`，此时以 `-xf` 形式调用）。
 ///
 /// 安全口径：`tar --no-same-owner` 默认拒绝成员名以 `/` 开头或含 `..` 的归档（zip slip），
 /// 解包后 [`finish_extract`] 再要求顶层目录唯一且 realpath 未逃逸。
@@ -598,14 +636,17 @@ fn extract_tar_with(
         }
         if let Err(look) = look_path("tar") {
             return Err(KernelError::Other(format!(
-                "解压 {label} 需要系统 tar，但 PATH 里找不到它（{look}）：请安装 tar/liblzma 后重试，或改用 .zip 归档"
+                "解压 {label} 需要系统 tar，但 PATH 里找不到它（{look}）：请安装 tar/liblzma（zstd）后重试，或改用 .zip 归档"
             )));
         }
         let mut cmd = Command::new("tar");
-        cmd.arg("--no-same-owner")
-            .arg(format!("-x{compress_flag}f"))
-            .arg(archive)
-            .arg("-C")
+        cmd.arg("--no-same-owner");
+        if compress_flag.starts_with("--") {
+            cmd.arg(compress_flag).arg("-xf").arg(archive);
+        } else {
+            cmd.arg(format!("-x{compress_flag}f")).arg(archive);
+        }
+        cmd.arg("-C")
             .arg(&tmp_dir)
             .env("LC_ALL", "C")
             .stdin(Stdio::null())
@@ -1057,6 +1098,10 @@ pub struct KernelMeta {
     pub dir_name: String,
     #[serde(default, rename = "url", skip_serializing_if = "String::is_empty")]
     pub url: String,
+    /// 内核 flavor（aliasmode-chromium / adryfish / stock）；安装时按清单条目写入，
+    /// `detect_flavor_from_path` 读取它优先于目录名启发式。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub flavor: String,
 }
 
 /// 执行完整安装。
@@ -1252,6 +1297,7 @@ pub fn install(opt: &InstallOptions) -> Result<InstallResult, KernelError> {
         let _ = fs::remove_dir_all(&dl_dir);
 
         // 5) 写元数据
+        let flavor = crate::manifest_flavor_for(&url, &dir_name).to_string();
         let meta = KernelMeta {
             version: version.clone(),
             sha256: got_sha.clone(),
@@ -1259,8 +1305,15 @@ pub fn install(opt: &InstallOptions) -> Result<InstallResult, KernelError> {
             installed_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
             dir_name: dir_name.clone(),
             url: url.clone(),
+            flavor,
         };
         write_kernel_meta(&target, &meta)?;
+        if cfg!(target_os = "macos") {
+            eprintln!(
+                "[kernel] macOS 内核为 ad-hoc 签名：首次运行前请执行 `xattr -cr {}` 清除隔离属性",
+                target.display()
+            );
+        }
 
         Ok(InstallResult {
             version: version.clone(),

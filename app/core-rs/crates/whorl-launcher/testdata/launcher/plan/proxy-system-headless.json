@@ -47,9 +47,9 @@
       "ipChangeNoticeSwitch": false,
       "osType": "windows",
       "osVersion": "",
-      "coreVersion": "150.0.7871.186",
+      "coreVersion": "159.0.8154.34",
       "coreType": "chrome",
-      "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36",
+      "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
       "userAgentManual": false,
       "webRtc": "webRtcReal",
       "deviceCpu": 12,
@@ -74,7 +74,7 @@
       "portableCookies": true,
       "platformVersion": "15.0.0",
       "brand": "Chrome",
-      "brandVersion": "150.0.0.0"
+      "brandVersion": "159.0.0.0"
     },
     "proxy": {
       "id": "px_golden",
@@ -109,7 +109,7 @@
       "--fingerprint-platform=windows",
       "--fingerprint-platform-version=15.0.0",
       "--fingerprint-brand=Chrome",
-      "--fingerprint-brand-version=150.0.0.0",
+      "--fingerprint-brand-version=159.0.0.0",
       "--fingerprint-hardware-concurrency=12",
       "--fingerprint-memory=8",
       "--lang=de-DE",

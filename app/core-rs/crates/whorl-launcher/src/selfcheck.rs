@@ -20,6 +20,8 @@ pub enum InjectionMode {
     Extension,
     /// 扩展未生效，CDP 兜底实测覆盖。
     Fallback,
+    /// 内核自带的 C++ 原生 persona（aliasmode/stock），不需要 JS 注入扩展。
+    Native,
     /// 两条路都没生效（成功 Open 永远不会返回它）。
     #[default]
     None,
@@ -32,6 +34,7 @@ impl InjectionMode {
         match self {
             Self::Extension => "extension",
             Self::Fallback => "fallback",
+            Self::Native => "native",
             Self::None => "none",
         }
     }
@@ -358,6 +361,85 @@ pub async fn warm_up_about_blank(c: &Client, script: &str) -> Result<(), String>
 #[must_use]
 pub fn reattach_ext_active(args: &[String]) -> bool {
     ext_dir_in_args(args)
+}
+
+/// AliasModeChromium 的 CDP 自检：不注入任何 JS，只验证 C++ 原生 persona 已生效且
+/// `navigator.webdriver === false`、`Function.prototype.toString` 与原生 getter 未被改写。
+pub async fn run_native_self_check(c: &Client) -> SelfCheckResult {
+    let Ok((probe_url, stop)) = start_probe_server().await else {
+        return SelfCheckResult {
+            detail: "起探针服务失败".to_string(),
+            ..SelfCheckResult::default()
+        };
+    };
+    let tid = match c.create_target(&probe_url).await {
+        Ok(t) => t,
+        Err(e) => {
+            stop.stop();
+            return SelfCheckResult {
+                detail: format!("createTarget 失败: {}", error_text(&e)),
+                ..SelfCheckResult::default()
+            };
+        }
+    };
+    let sid = match c.attach(&tid).await {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = c.close_target(&tid).await;
+            stop.stop();
+            return SelfCheckResult {
+                detail: format!("attach 失败: {}", error_text(&e)),
+                ..SelfCheckResult::default()
+            };
+        }
+    };
+    let probe = whorl_inject::NATIVE_READY_PROBE_JS;
+    let deadline = Instant::now() + Duration::from_secs(9);
+    let mut out = SelfCheckResult {
+        detail: "首文档原生 persona 未就绪".to_string(),
+        ..SelfCheckResult::default()
+    };
+    while Instant::now() < deadline {
+        if let Ok(Ok(Value::Bool(true))) =
+            tokio::time::timeout(Duration::from_millis(1500), c.eval(&sid, probe)).await
+        {
+            out = SelfCheckResult {
+                patched: true,
+                detail: "首文档原生 persona 已生效（无 JS monkey-patch）".to_string(),
+            };
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let _ = tokio::time::timeout(Duration::from_secs(2), c.close_target(&tid)).await;
+    stop.stop();
+    out
+}
+
+/// AliasModeChromium 的启动栅栏：新开 about:blank 读到原生 persona 就返回。
+pub async fn warm_up_native_about_blank(c: &Client) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + WARM_UP_BUDGET;
+    let mut last = String::new();
+    let mut attempt = 0usize;
+    loop {
+        if tokio::time::Instant::now() >= deadline {
+            if last.is_empty() {
+                last = "从未读到原生 persona".to_string();
+            }
+            return Err(format!(
+                "预热失败（{WARM_UP_BUDGET:?} 内 about:blank 原生 persona 未就绪）: {last}"
+            ));
+        }
+        match warm_up_once(c, whorl_inject::NATIVE_READY_PROBE_JS, attempt).await {
+            (true, _) => return Ok(()),
+            (false, why) => last = why,
+        }
+        if c.is_closed() {
+            return Err(format!("预热失败: CDP 连接已断（{last}）"));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        attempt += 1;
+    }
 }
 
 #[cfg(test)]

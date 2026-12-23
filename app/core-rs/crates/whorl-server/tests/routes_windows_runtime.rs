@@ -646,7 +646,19 @@ async fn args_window_default_runtime_plans_core_compat_noproxy() {
     );
     assert!(core_s.iter().any(|a| a == "--headless=new"));
     assert!(core_s.iter().any(|a| a.starts_with("--window-size=")));
-    assert!(core_s.iter().any(|a| a.starts_with("--timezone=")));
+    // 默认 flavor 是 aliasmode-chromium：时区走 --fingerprint-timezone，locale 走 --fingerprint-locale。
+    assert!(
+        core_s
+            .iter()
+            .any(|a| a.starts_with("--fingerprint-timezone="))
+            || core_s.iter().any(|a| a.starts_with("--timezone=")),
+        "缺少时区参数: {core_s:?}"
+    );
+    assert!(
+        core_s
+            .iter()
+            .any(|a| a.starts_with("--fingerprint-locale="))
+    );
     assert!(core_s.iter().any(|a| a.starts_with("--user-data-dir=")));
     assert_eq!(r.json["windowId"], id);
     // explain 与 core 一一对应（name/note/live 字段）

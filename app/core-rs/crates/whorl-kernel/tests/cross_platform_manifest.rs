@@ -93,7 +93,7 @@ fn example_manifest_parses_and_covers_all_targets() {
     assert!(!m.updated_at.is_empty());
     assert_eq!(m.entries.len(), 4);
     for t in ALL_TARGETS {
-        let e = select_entry_for_target(&m.entries, Some("150.0.7871.186"), t)
+        let e = select_entry_for_target(&m.entries, Some("159.0.8154.34"), t)
             .unwrap_or_else(|| panic!("missing target {t}"));
         assert_eq!(e.target, t);
         assert!(e.url.starts_with("https://releases.example.com/"));

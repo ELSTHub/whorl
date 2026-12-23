@@ -38,9 +38,9 @@
 ### 2.2 当前已知缺口（如实记录）
 
 - **默认生产口径：零 CDP + 全平台默认无头**：生产默认 `port=0`，不输出 `--remote-debugging-port`。`verify`、RPA、窗口排列、Agent 的 CDP 依赖动作在零 CDP 窗口上返回 `409 cdp_unavailable`（Agent 信封内 `ok:false`），需显式 `--debug-cdp`（桌面壳 `WHORL_DESKTOP_DEBUG_CDP=1`）开启。环境窗口默认无头，有头为会话级 opt-in（`whorl open --headful`、`WHORL_WINDOWS_HEADFUL=1` 或 `--headful-windows`）。
-- **Windows 显式有头 CSS 泄漏未根除**：Windows 上 Chromium 的 `--ozone-override-screen-size` 仅在无头生效；显式有头时原生窗口几何可能泄漏宿主机分辨率（API 会如实返回 `cssLeak: true / "unknown"`）。根治需在 Browser 侧实现 `RenderWidgetHostImpl::GetScreenInfos()` 补丁（见 [`docs/ROADMAP.md`](docs/ROADMAP.md) 阶段 3）。
-- **Windows 无 fontconfig 链路**：Chromium Windows 使用 DirectWrite，不读取 `FONTCONFIG_FILE`；启动器在 Windows 跳过 fontconfig 生成并记日志，字体面由注入层 `document.fonts` 承担（DirectWrite 原生白名单补丁列入 Roadmap 阶段 3）。
-- **Native Chromium 补丁尚未编入预置内核**：[`native/patches/0001..0006`](native/README.md) 与 [`scripts/build-whorl-kernel.ps1`](scripts/build-whorl-kernel.ps1) 已就绪并通过文本级 `git apply --check` 验证（详见 [`native/VERIFY.md`](native/VERIFY.md)），但尚未在独立构建机（需 ≥150 GB 空闲磁盘）编译产出预置二进制；当前运行态仍依赖 vendor Chromium 150 参数 + MV3 扩展 JS 注入。
+- **Windows 显式有头 CSS 泄漏（现有 `adryfish 150` 未解，替代内核已实测通过）**：当前 `vendor/` `adryfish 150` 上 `--ozone-override-screen-size` 仅在无头生效，显式有头时原生窗口几何可能泄漏宿主机分辨率（API 会如实返回 `cssLeak: true / "unknown"`），且 **2026-12-23 实测确认 `adryfish 150` 在无头与有头 Windows 下开启 `--fingerprint` 且不关 canvas 均 12 s 超时挂起**。同日实测替代方案 `aliasmode/aliasmode-chromium 159.0.8154.34` 在 Windows 有头下原生通过 `--fingerprint-screen-width=1366 --fingerprint-screen-height=768`（`screen`、`availHeight: 720`、`outerW/H` 与 `matchMedia` 全部一致）且 canvas/WebGL 无卡死，后续按 [`docs/ROADMAP.md`](docs/ROADMAP.md) 阶段 1 通过 `KernelFlavor` 切换（注意多屏宿主下 `screen.isExtended` 仍为 `true`、上游 issue `#12` 提示多屏 `--force-device-scale-factor` 菜单偏移）。
+- **Windows 无 fontconfig 链路**：Chromium Windows 使用 DirectWrite，不读取 `FONTCONFIG_FILE`；启动器在 Windows 跳过 fontconfig 生成并记日志，当前 `adryfish 150` 路径由注入层 `document.fonts` 承担（切换 `aliasmode-chromium 159` 后由其内置字体包与噪声层接管）。
+- **Native Chromium 补丁已冻结为按需备用**：[`native/patches/0001..0006`](native/README.md) 与 [`scripts/build-whorl-kernel.ps1`](scripts/build-whorl-kernel.ps1) 已就绪并通过文本级 `git apply --check` 验证（详见 [`native/VERIFY.md`](native/VERIFY.md)），但尚未编译为二进制；主线已改选免自编多平台预编译方案（详见 [`docs/ROADMAP.md`](docs/ROADMAP.md) §二）。
 - **MV3 受限页与第三方检测边界**：
   - 生产零 CDP 由 `sw.js`（`chrome.scripting.executeScript` MAIN world 探针 + 8 访问器/7 intrinsic provenance 校验）+ `bridge.js` + `whorl-extctl` 组成 fail-closed 栅栏；Chrome 特权页（`chrome://`、`chrome-extension://`、Chrome Web Store、PDF viewer / 错误页）不在 MV3 扩展注入范围。
   - `whorl-detectprobe sites` 依赖显式 `--debug-cdp`（走旧带标记扩展路径，**不等价于生产零 CDP**）。历史上在本地 `app/evidence/detectprobe/`（被 Git 忽略）采集的 `150.0.7871.186` 对比显示：随机窗口固定为 Chrome 后 `pixelscan.fingerprint` 已由 `Masking detected` 转绿，但显式指定 Edge 品牌仍受 vendor PDF viewer OOPIF 差异影响，且 `location`/`proxy`/`verdict` 取决于出口 IP 与时区；修复后五站全量基线尚未重采，不宣称全绿。
@@ -95,7 +95,7 @@ pwsh -NoProfile -File .\scripts\detectprobe-baseline.ps1 -KernelVersion 150.0.78
 
 ## 五、CI 门禁说明
 
-工作流 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) 同时运行 `windows-latest` 与 `ubuntu-latest`：
+工作流 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) 同时运行 `windows-latest`、`ubuntu-latest` 与 `macos-latest`：
 
 - `cargo fmt --manifest-path app/core-rs/Cargo.toml --all -- --check`
 - `cargo clippy --manifest-path app/core-rs/Cargo.toml --workspace --all-targets --locked -- -D warnings`

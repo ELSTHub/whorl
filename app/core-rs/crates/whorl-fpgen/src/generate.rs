@@ -80,23 +80,23 @@ pub(crate) fn build_ua(fp: &mut Fingerprint, bt: &crate::tables::BrandTier) {
         _ => "Mozilla/5.0 (X11; Linux x86_64)",
     };
     fp.user_agent = format!(
-        "{head} AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36{}",
+        "{head} AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36{}",
         bt.ua_suffix
     );
     fp.full_version_list = vec![
         BrandVersion {
             brand: "Chromium".into(),
-            version: "150.0.7871.186".into(),
+            version: "159.0.8154.34".into(),
         },
         BrandVersion {
             brand: "Google Chrome".into(),
-            version: "150.0.7871.186".into(),
+            version: "159.0.8154.34".into(),
         },
     ];
     match bt.brand {
         "Edge" => fp.full_version_list.push(BrandVersion {
             brand: "Microsoft Edge".into(),
-            version: "150.0.0.0".into(),
+            version: "159.0.0.0".into(),
         }),
         "Opera" => {
             fp.full_version_list = vec![
@@ -106,7 +106,7 @@ pub(crate) fn build_ua(fp: &mut Fingerprint, bt: &crate::tables::BrandTier) {
                 },
                 BrandVersion {
                     brand: "Chromium".into(),
-                    version: "150.0.7871.186".into(),
+                    version: "159.0.8154.34".into(),
                 },
             ];
         }
@@ -118,7 +118,7 @@ pub(crate) fn build_ua(fp: &mut Fingerprint, bt: &crate::tables::BrandTier) {
                 },
                 BrandVersion {
                     brand: "Chromium".into(),
-                    version: "150.0.7871.186".into(),
+                    version: "159.0.8154.34".into(),
                 },
             ];
         }

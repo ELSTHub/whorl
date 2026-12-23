@@ -153,7 +153,12 @@ fn launch_plan_matches_go_golden() {
             route: route_from_go(&req["route"]),
             font_shield: req["fontShield"].as_str().unwrap_or_default().to_string(),
             bound_extensions: None,
-            bin: Some(home.path().join("vendor").join("chrome")),
+            bin: Some(
+                home.path()
+                    .join("vendor")
+                    .join("ungoogled-chromium-159.0.8154.34-1-x86_64_linux")
+                    .join("chrome"),
+            ),
             // golden 是旧基线（含 --enable-automation / --no-sandbox / CDP 端口）快照。
             legacy_baseline: true,
             ..LaunchOpts::default()

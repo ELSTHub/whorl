@@ -376,13 +376,13 @@ fn extract_unknown_suffix_and_missing_archive() {
     let err = extract_archive(&bad, &tmp.path().join("out")).expect_err("未知后缀");
     assert_eq!(
         err.to_string(),
-        "不认识的归档格式（只支持 .zip / .tar.xz / .tar.gz）: bad.rar"
+        "不认识的归档格式（只支持 .zip / .tar.zst / .tar.xz / .tar.gz）: bad.rar"
     );
 
     let err = extract_archive(Path::new(""), Path::new("")).expect_err("空参数");
     assert_eq!(
         err.to_string(),
-        "不认识的归档格式（只支持 .zip / .tar.xz / .tar.gz）: ."
+        "不认识的归档格式（只支持 .zip / .tar.zst / .tar.xz / .tar.gz）: ."
     );
 
     let dir_zip = tmp.path().join("dir.zip");
@@ -624,7 +624,7 @@ fn install_rejects_bad_arguments() {
     );
 
     let e = install(&InstallOptions {
-        version: "150.0.7871.186".into(),
+        version: "159.0.8154.34".into(),
         ..InstallOptions::default()
     })
     .expect_err("空安装根");
@@ -794,6 +794,7 @@ fn write_kernel_meta_is_atomic_and_round_trips() {
         installed_at: "2026-01-02T03:04:05Z".into(),
         dir_name: "kernel-1.2.3.4".into(),
         url: "https://x/y.zip".into(),
+        flavor: "aliasmode-chromium".into(),
     };
     write_kernel_meta(&dir, &meta).expect("write meta");
     let raw = fs::read_to_string(dir.join(KERNEL_MANIFEST_FILE)).expect("read meta");
@@ -890,7 +891,7 @@ fn golden_integrity() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let root = tmp
         .path()
-        .join("ungoogled-chromium_150.0.7871.186-1.1_windows_x64");
+        .join("aliasmode-chromium-159.0.8154.34-windows-x64");
     fs::create_dir_all(&root).expect("mkdir");
     build_tree(&root);
 
@@ -1023,7 +1024,7 @@ fn golden_errors() {
     push(
         "install-empty-root",
         install(&InstallOptions {
-            version: "150.0.7871.186".into(),
+            version: "159.0.8154.34".into(),
             ..InstallOptions::default()
         })
         .expect_err("空安装根"),

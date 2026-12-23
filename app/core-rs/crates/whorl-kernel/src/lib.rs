@@ -24,8 +24,8 @@ pub use args::{
 pub use download::{
     Cancel, FetchOptions, InstallOptions, InstallResult, Integrity, KernelError, KernelMeta,
     ProgressFn, StageFn, expected_digest, extract_archive, extract_tar_gz, extract_tar_xz,
-    extract_zip, fetch, file_sha256, install, integrity_of, normalize_sha256, verify_file,
-    version_from_meta, write_kernel_meta,
+    extract_tar_zst, extract_zip, fetch, file_sha256, install, integrity_of, normalize_sha256,
+    verify_file, version_from_meta, write_kernel_meta,
 };
 pub use manifest::{
     ENV_KERNEL_MANIFEST, Entry, KernelManifest, MACOS_EXEC_CANDIDATES, PLATFORM_LINUX,
@@ -45,14 +45,153 @@ use serde::{Deserialize, Serialize};
 use whorl_fpgen::Fingerprint;
 use whorl_model::Window;
 
-/// Chromium 主版本号，用于内核门控。
-pub const KERNEL_MAJOR_CURRENT: i64 = 150;
+/// Chromium 主版本号，用于内核门控（2026-12 起主线为 aliasmode-chromium 159）。
+pub const KERNEL_MAJOR_CURRENT: i64 = 159;
 /// `--fingerprint-search-engine` 的最低内核主版本。
 pub const MIN_MAJOR_SEARCH_ENGINE: i64 = 144;
 /// `--fingerprint-max-touch-points` 的最低内核主版本。
 pub const MIN_MAJOR_MAX_TOUCH_POINTS: i64 = 144;
 /// `--fingerprint-portable-cookies` 的最低内核主版本。
 pub const MIN_MAJOR_PORTABLE_COOKIES: i64 = 144;
+
+/// 内核风味。`AliasModeChromium` 是当前默认（aliasmode-chromium 159 C++ 原生席位），
+/// `Adryfish` 保留旧 adryfish/fingerprint-chromium 150 兼容路径，`Stock` 用于本机官方
+/// Chrome/Edge（不注入任何指纹 JS，也不输出 `--fingerprint*`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum KernelFlavor {
+    /// aliasmode/aliasmode-chromium（159，C++ 原生 persona）。
+    #[default]
+    #[serde(rename = "aliasmode-chromium")]
+    AliasModeChromium,
+    /// adryfish/fingerprint-chromium（旧 150 兼容路径）。
+    #[serde(rename = "adryfish")]
+    Adryfish,
+    /// 官方/系统 Chrome、Edge（Playwright 或本机浏览器）。
+    #[serde(rename = "stock")]
+    Stock,
+}
+
+impl KernelFlavor {
+    /// 稳定的 serde / kernel.json / 环境变量字符串名。
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AliasModeChromium => "aliasmode-chromium",
+            Self::Adryfish => "adryfish",
+            Self::Stock => "stock",
+        }
+    }
+}
+
+impl std::fmt::Display for KernelFlavor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for KernelFlavor {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "aliasmode-chromium" => Ok(Self::AliasModeChromium),
+            "adryfish" => Ok(Self::Adryfish),
+            "stock" => Ok(Self::Stock),
+            other => Err(format!("未知内核 flavor: {other:?}")),
+        }
+    }
+}
+
+/// 显式覆盖 flavor 的环境变量名。
+pub const ENV_KERNEL_FLAVOR: &str = "WHORL_KERNEL_FLAVOR";
+
+/// 路径/目录名启发式（case-insensitive）。
+fn flavor_from_path_str(path: &str) -> Option<KernelFlavor> {
+    let l = path.replace('\\', "/").to_ascii_lowercase();
+    if l.contains("aliasmode") || l.contains("apostate") {
+        return Some(KernelFlavor::AliasModeChromium);
+    }
+    if l.contains("ungoogled-chromium")
+        || l.contains("adryfish")
+        || l.contains("fingerprint-chromium")
+    {
+        return Some(KernelFlavor::Adryfish);
+    }
+    let playwright = l.contains("chromium-")
+        && (l.contains("chrome-win") || l.contains("chrome-linux") || l.contains("chrome-mac"));
+    if playwright
+        || l.contains("google chrome")
+        || l.contains("msedge")
+        || l.contains("microsoft edge")
+    {
+        return Some(KernelFlavor::Stock);
+    }
+    None
+}
+
+/// 在二进制所在目录及其上方最多 3 级（macOS `.app/Contents/MacOS/Chromium` 的
+/// `kernel.json` 位于 `.app` 的上一级安装目录）查找 `"flavor"`。
+fn flavor_from_kernel_json(bin: &std::path::Path) -> Option<KernelFlavor> {
+    let mut cur = bin.parent();
+    for _ in 0..=3 {
+        let dir = cur?;
+        let p = dir.join("kernel.json");
+        if let Ok(bytes) = std::fs::read(&p)
+            && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes)
+            && let Some(raw) = v.get("flavor").and_then(serde_json::Value::as_str)
+            && let Ok(flavor) = raw.parse::<KernelFlavor>()
+        {
+            return Some(flavor);
+        }
+        cur = dir.parent();
+    }
+    None
+}
+
+/// 用注入的环境读取器识别内核 flavor：`WHORL_KERNEL_FLAVOR`（合法即优先）→
+/// 二进制目录/上三级 `kernel.json` 的 `"flavor"` → 路径/目录名启发式 → 默认
+/// `AliasModeChromium`。
+#[must_use]
+pub fn detect_flavor_with_env<F: Fn(&str) -> String>(
+    bin: &std::path::Path,
+    getenv: F,
+) -> KernelFlavor {
+    let env = getenv(ENV_KERNEL_FLAVOR);
+    if !env.trim().is_empty()
+        && let Ok(f) = env.parse::<KernelFlavor>()
+    {
+        return f;
+    }
+    if let Some(f) = flavor_from_kernel_json(bin) {
+        return f;
+    }
+    if let Some(f) = flavor_from_path_str(&bin.to_string_lossy()) {
+        return f;
+    }
+    KernelFlavor::AliasModeChromium
+}
+
+/// 安装时根据清单 URL / 目录名决定写进 `kernel.json` 的 `"flavor"`。
+/// 没命中任何特征时回落 `AliasModeChromium`（当前主线）。
+#[must_use]
+pub fn manifest_flavor_for(url_or_dir: &str, dir_name: &str) -> KernelFlavor {
+    let probe = format!("{url_or_dir} {dir_name}");
+    // 只看路径字符串本身，不受当前进程 `WHORL_KERNEL_FLAVOR` 影响。
+    if let Some(f) = flavor_from_path_str(&probe) {
+        return f;
+    }
+    KernelFlavor::AliasModeChromium
+}
+
+/// 进程环境版 flavor 识别。
+#[must_use]
+pub fn detect_flavor_from_path(bin: &std::path::Path) -> KernelFlavor {
+    detect_flavor_with_env(bin, |k| {
+        std::env::var(k)
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default()
+    })
+}
 
 /// 参数模式（Go `kernel.Mode`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -117,6 +256,15 @@ pub struct Opts {
     pub extra_args: Vec<String>,
     /// 网络链路结论；None = 旧行为（proxy != nil 才走代理）。
     pub route: Option<Route>,
+    /// 内核 flavor；默认 `AliasModeChromium`。
+    pub flavor: KernelFlavor,
+    /// aliasmode 的 `--fingerprint-noise`（仅存在性开关）。默认 false；
+    /// 只有显式 opt-in（launcher: `WHORL_KERNEL_NOISE=1`）才输出裸 flag。
+    pub fingerprint_noise: bool,
+    /// 显式配置屏幕宽（`<=0` 或小于窗口尺寸时不输出，让内核按 seed 抽取）。
+    pub screen_width: i64,
+    /// 显式配置屏幕高。
+    pub screen_height: i64,
 }
 
 /// `env(w, o)`：进程环境变量（`K=V` 形态，与 Go `[]string` 逐项对应）。

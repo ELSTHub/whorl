@@ -204,7 +204,7 @@ fn default_window_fingerprint_exact_three_os_matrix() {
     let win = default_window_fingerprint(os_type::WINDOWS);
     assert_eq!(
         win.user_agent,
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36"
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
     );
     assert_eq!(win.platform_version, "15.0.0");
     assert_eq!(
@@ -215,7 +215,7 @@ fn default_window_fingerprint_exact_three_os_matrix() {
     let mac = default_window_fingerprint(os_type::MACOS);
     assert_eq!(
         mac.user_agent,
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36"
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
     );
     assert_eq!(mac.platform_version, "14.5.0");
     assert_eq!(
@@ -226,7 +226,7 @@ fn default_window_fingerprint_exact_three_os_matrix() {
     let lin = default_window_fingerprint(os_type::LINUX);
     assert_eq!(
         lin.user_agent,
-        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36"
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
     );
     assert_eq!(lin.platform_version, "6.5.0");
     assert_eq!(
@@ -237,7 +237,7 @@ fn default_window_fingerprint_exact_three_os_matrix() {
     for w in [win, mac, lin] {
         assert_eq!(w.os_type, w.os_type.as_str());
         assert_eq!(w.core_type, core_type::CHROME);
-        assert_eq!(w.core_version, "150.0.7871.186");
+        assert_eq!(w.core_version, "159.0.8154.34");
         assert_eq!(w.status, status::IDLE);
         assert_eq!(w.screen_location, screen_location::TOP_LEFT);
         assert_eq!(w.location_assable, location::ASK);
@@ -258,7 +258,7 @@ fn default_window_fingerprint_exact_three_os_matrix() {
         assert_eq!(w.storage_quota, 10240);
         assert!(w.portable_cookies);
         assert_eq!(w.brand, "Chrome");
-        assert_eq!(w.brand_version, "150.0.0.0");
+        assert_eq!(w.brand_version, "159.0.0.0");
         assert_eq!(w.seed, 0);
         assert!(
             !w.startup_cache_clean_switch
@@ -570,7 +570,7 @@ fn window_normalize_fills_only_empty_fields() {
     assert_eq!(w.status, status::IDLE);
     assert_eq!(w.language_view, "en-US");
     assert_eq!(w.timezone, "America/New_York");
-    assert_eq!(w.core_version, "150.0.7871.186");
+    assert_eq!(w.core_version, "159.0.8154.34");
     assert_eq!(w.link_engine, link_engine::GOOGLE);
     assert_eq!(w.startup_url, "https://www.google.com");
     assert_eq!(w.search_engine, "google");

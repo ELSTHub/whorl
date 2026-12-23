@@ -28,9 +28,11 @@ pub use config::{
 };
 pub use error::{InjectError, XmlError};
 pub use extinject::{
-    DIR_INJECT_EXT, INJECT_BRIDGE_TEMPLATE, INJECT_EXT_CONTROL_MANIFEST, INJECT_EXT_MANIFEST,
-    inject_ext_ready, remove_inject_extension, script_without_marker, write_inject_extension,
-    write_inject_extension_with_control,
+    DIR_INJECT_EXT, INJECT_BRIDGE_NATIVE_TEMPLATE, INJECT_BRIDGE_TEMPLATE,
+    INJECT_EXT_CONTROL_MANIFEST, INJECT_EXT_MANIFEST, INJECT_SW_NATIVE_JS, NATIVE_INJECT_JS,
+    NATIVE_READY_PROBE_JS, inject_ext_ready, remove_inject_extension, script_without_marker,
+    write_inject_extension, write_inject_extension_with_control, write_native_extension,
+    write_native_handshake_extension,
 };
 pub use fcglyph::{latin_coverage, latin_coverage_bytes};
 pub use fchost::{

@@ -568,12 +568,116 @@ fn ensure_font_metrics_coupling(mut args: Vec<String>) -> Vec<String> {
     args
 }
 
-/// 统一入口（Go `Args`）。
+/// aliasmode-chromium 的设备内存合法范围（1..=32 GB）；不沿用旧内核的 8 GB 上限。
+#[must_use]
+pub fn clamp_aliasmode_device_memory(m: i64) -> i64 {
+    m.clamp(1, 32)
+}
+
+/// 宿主 OS 对齐后的 persona：Windows / Linux 宿主必须用 `windows`，macOS 宿主用
+/// `macos`。aliasmode-chromium 在 Windows 上收到 `--fingerprint-platform=macos`
+/// 会直接让 GPU 进程启动失败（`error_code=63`）。
+fn aligned_persona_for(o: &Opts) -> &'static str {
+    if host_platform(o) == crate::manifest::PLATFORM_MACOS {
+        "macos"
+    } else {
+        "windows"
+    }
+}
+
+/// aliasmode-chromium 159 的参数契约（C++ 原生 persona；`--fingerprint-locale` /
+/// `--fingerprint-timezone` / `--fingerprint-device-memory` 是它自己认的名字）。
+fn args_aliasmode(p: &Window, proxy: Option<&Proxy>, o: &Opts) -> Vec<String> {
+    let use_proxy = proxy.is_some();
+    let mut a: Vec<String> = Vec::new();
+    let exp = whorl_fpgen::expected_for(p);
+
+    // 宿主 OS 对齐：忽略调用方声明的跨 OS persona，并在不一致时告警。
+    let persona = aligned_persona_for(o);
+    if platform_name(&p.os_type) != persona {
+        tracing::warn!(
+            target: "kernel",
+            requested = platform_name(&p.os_type),
+            enforced = persona,
+            "aliasmode-chromium: 禁用跨 OS persona（避免 GPU error_code=63），已按宿主 OS 对齐"
+        );
+    }
+
+    a.extend(kw("fingerprint", &seed_of(p).to_string()));
+    a.extend(kw("fingerprint-platform", persona));
+
+    let lang = &exp.locale;
+    if !lang.is_empty() {
+        // aliasmode 认 --fingerprint-locale 写 persona 的语言，--lang / --accept-lang
+        // 对 persona 无效。languages 列表由 locale 派生，这里只传单值 locale。
+        a.extend(kw("fingerprint-locale", lang));
+    }
+    if !exp.timezone.is_empty() {
+        a.extend(kw("fingerprint-timezone", &exp.timezone));
+    }
+    if exp.cpu_cores > 0 {
+        a.extend(kw(
+            "fingerprint-hardware-concurrency",
+            &exp.cpu_cores.to_string(),
+        ));
+    }
+    if exp.device_memory > 0 {
+        a.extend(kw(
+            "fingerprint-device-memory",
+            &clamp_aliasmode_device_memory(exp.device_memory).to_string(),
+        ));
+    }
+
+    // 屏幕尺寸只在显式配置且不小于窗口尺寸时下发；否则让内核按 seed 从 catalogue 抽取。
+    let fp = whorl_fpgen::from_window(p);
+    let (ww, wh) = window_size(p, &fp);
+    if o.screen_width > 0 && o.screen_width >= ww {
+        a.extend(kw("fingerprint-screen-width", &o.screen_width.to_string()));
+    }
+    if o.screen_height > 0 && o.screen_height >= wh {
+        a.extend(kw(
+            "fingerprint-screen-height",
+            &o.screen_height.to_string(),
+        ));
+    }
+
+    // WebRTC UDP：走代理或策略非「真实网络」时一律 block；绝不输出 direct。
+    let real_direct = p.web_rtc == "webRtcReal" && !proxy_active(proxy, o);
+    if !real_direct {
+        a.extend(kw("fingerprint-webrtc-udp", "block"));
+    }
+
+    // 仅存在性开关：true 时输出裸 --fingerprint-noise；false 时完全不出现。
+    // 每次调用都核验：绝不输出 `--fingerprint-noise=false/true` 形式（aliasmode 只认存在性）。
+    if o.fingerprint_noise {
+        a.extend(flag("fingerprint-noise"));
+    }
+
+    a.extend(common_args(p, proxy, o, use_proxy));
+    dedupe(&a)
+}
+
+/// Stock（官方/系统 Chrome、Edge）：不输出任何 `--fingerprint*` / `--disable-spoofing`，
+/// 也不加载 Whorl 注入扩展；保留用户数据目录、代理规则、无头、启动页与额外参数。
+fn args_stock(p: &Window, proxy: Option<&Proxy>, o: &Opts) -> Vec<String> {
+    let use_proxy = proxy.is_some();
+    let mut stock_opts = o.clone();
+    stock_opts.extension_dir = std::path::PathBuf::new();
+    let a = common_args(p, proxy, &stock_opts, use_proxy);
+    dedupe(&a)
+}
+
+/// 统一入口（Go `Args`）：按 `o.flavor` 分发。`Adryfish` 保持旧 core/compat 双层实现；
+/// `AliasModeChromium` / `Stock` 不再区分 core/compat 两套参数。
 #[must_use]
 pub fn args(p: &Window, proxy: Option<&Proxy>, mode: Mode, o: &Opts) -> Vec<String> {
-    match mode {
-        Mode::Compat => args_compat(p, proxy, o),
-        Mode::Core => args_core(p, proxy, o),
+    match o.flavor {
+        crate::KernelFlavor::Adryfish => match mode {
+            Mode::Compat => args_compat(p, proxy, o),
+            Mode::Core => args_core(p, proxy, o),
+        },
+        crate::KernelFlavor::AliasModeChromium => args_aliasmode(p, proxy, o),
+        crate::KernelFlavor::Stock => args_stock(p, proxy, o),
     }
 }
 

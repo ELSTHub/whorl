@@ -4,17 +4,17 @@
   "platform": "MacIntel",
   "uaPlatform": "macOS",
   "platformVersion": "15.0.0",
-  "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36",
+  "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
   "brand": "Chrome",
-  "brandVersion": "150.0.0.0",
+  "brandVersion": "159.0.0.0",
   "fullVersionList": [
     {
       "brand": "Chromium",
-      "version": "150.0.7871.186"
+      "version": "159.0.8154.34"
     },
     {
       "brand": "Google Chrome",
-      "version": "150.0.7871.186"
+      "version": "159.0.8154.34"
     }
   ],
   "cpuCores": 16,

@@ -22,7 +22,7 @@ use crate::state::AppState;
 
 const MAIN_WINDOW_LABEL: &str = "main";
 const TARGET_TRIPLE: &str = env!("WHORL_TARGET_TRIPLE");
-const BACKGROUND: tauri::window::Color = tauri::window::Color(14, 17, 22, 255);
+pub(crate) const BACKGROUND: tauri::window::Color = tauri::window::Color(248, 249, 255, 255);
 
 /// Resolves the sidecar binary from the environment and executable location.
 #[must_use]
@@ -107,6 +107,8 @@ pub fn handle_close_request<R: Runtime>(
 fn spawn_main_window<R: Runtime>(app: &AppHandle<R>, entry: &str) -> tauri::Result<()> {
     let window = WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App(entry.into()))
         .title("Whorl")
+        .decorations(false)
+        .resizable(true)
         .inner_size(1280.0, 820.0)
         .min_inner_size(1024.0, 640.0)
         .background_color(BACKGROUND)
@@ -162,6 +164,11 @@ pub fn run() -> tauri::Result<()> {
             commands::host_versions,
             commands::open_aux_window,
             commands::check_update,
+            commands::window_minimize,
+            commands::window_toggle_maximize,
+            commands::window_is_maximized,
+            commands::window_close,
+            commands::window_start_dragging,
         ])
         .setup(|app| {
             let handle = app.handle().clone();

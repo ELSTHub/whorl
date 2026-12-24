@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_updater::UpdaterExt;
 
+use crate::BACKGROUND;
 use crate::config::ShellConfig;
 use crate::sidecar::ShutdownPolicy;
 use crate::state::AppState;
@@ -271,14 +272,52 @@ fn build_aux_window<R: Runtime>(
         .map_or_else(|| format!("Whorl 控制窗 {label} :{port}"), str::to_string);
     let window = WebviewWindowBuilder::new(app, label, WebviewUrl::App(path.into()))
         .title(window_title)
+        .decorations(false)
+        .resizable(true)
         .inner_size(640.0, 480.0)
         .min_inner_size(420.0, 320.0)
+        .background_color(BACKGROUND)
         .build()
         .map_err(|e| format!("create aux window: {e}"))?;
     Ok(serde_json::json!({
         "label": window.label(),
         "route": normalize_route(route),
     }))
+}
+
+/// `window_minimize` command: minimizes the calling window.
+#[tauri::command]
+pub fn window_minimize(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.minimize().map_err(|e| e.to_string())
+}
+
+/// `window_toggle_maximize` command: toggles maximization and returns the new state.
+#[tauri::command]
+pub fn window_toggle_maximize(window: tauri::WebviewWindow) -> Result<bool, String> {
+    if window.is_maximized().map_err(|e| e.to_string())? {
+        window.unmaximize().map_err(|e| e.to_string())?;
+    } else {
+        window.maximize().map_err(|e| e.to_string())?;
+    }
+    window.is_maximized().map_err(|e| e.to_string())
+}
+
+/// `window_is_maximized` command: reports whether the calling window is maximized.
+#[tauri::command]
+pub fn window_is_maximized(window: tauri::WebviewWindow) -> Result<bool, String> {
+    window.is_maximized().map_err(|e| e.to_string())
+}
+
+/// `window_close` command: requests close so the `CloseRequested` policy runs.
+#[tauri::command]
+pub fn window_close(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.close().map_err(|e| e.to_string())
+}
+
+/// `window_start_dragging` command: starts an OS drag from the custom title bar.
+#[tauri::command]
+pub fn window_start_dragging(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.start_dragging().map_err(|e| e.to_string())
 }
 
 /// `check_update` command: checks the updater endpoint, never failing the caller.

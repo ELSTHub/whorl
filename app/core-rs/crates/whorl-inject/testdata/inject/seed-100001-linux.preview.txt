@@ -1,7 +1,0 @@
-platform=Linux x86_64 ua=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)…
-screen=1280x720@2 avail=1280x693 colorDepth=24
-hwc=16 mem=8 langs=[en-CA en] tz=America/Vancouver(offset=480)
-gpu=Google Inc. (AMD) | ANGLE (AMD, AMD Radeon RX 6600 (radeonsi, navi23, LLVM 17.0.6, DRM 3.5…
-seeds canvas=3309777654 audio=3454171775 rects=2958074842 noise=true webrtc=strip
-fonts=18 speechVoices=4
-storage quota=10240MB usage=512MB

@@ -1,7 +1,7 @@
 //! Window 模型 → Chromium 命令行参数 / 环境变量（Go `internal/kernel`）。
 //!
-//! 双层设计：`core` 只输出实测生效的 flag；`compat` 原样复刻原产品的 buildOptions。
-//! 公开名字与 Go 导出符号对应（snake_case），json 名与 Go tag 一致。
+//! 按 `KernelFlavor` 分发：`AliasModeChromium` 输出 C++ 原生 persona 参数，
+//! `Stock` 输出标准 Chromium 参数；公开名字与 Go 导出符号对应（snake_case），json 名与 Go tag 一致。
 
 mod anchor;
 pub mod args;
@@ -16,12 +16,11 @@ pub use anchor::{
 };
 pub use args::{
     Arg, DEFAULT_DISABLE_FEATURES, FONT_ENV_KEYS, LOCALE_ENV_KEYS, PROXY_FEATURE_DROPS, args,
-    args_compat, args_core, clamp_device_memory, dedupe, desktop_pointer_blink_settings, env,
-    explain, explain_all, explain_all_for, explain_for, extension_load_list, flag,
-    host_resolver_rules, is_abs_path, is_positional, kernel_supports, kw,
-    locale_to_accept_language, merge_blink_features, merge_blink_settings, override_env,
-    platform_name, proxy_active, proxy_url, split_arg, touch_pointer_blink_settings_laptop,
-    touch_pointer_blink_settings_tablet,
+    dedupe, desktop_pointer_blink_settings, env, explain, explain_all, explain_all_for,
+    explain_for, extension_load_list, flag, host_resolver_rules, is_abs_path, is_positional,
+    kernel_supports, kw, locale_to_accept_language, merge_blink_features, merge_blink_settings,
+    override_env, platform_name, proxy_active, proxy_url, split_arg,
+    touch_pointer_blink_settings_laptop, touch_pointer_blink_settings_tablet,
 };
 pub use download::{
     Cancel, FetchOptions, InstallOptions, InstallResult, Integrity, KernelError, KernelMeta,
@@ -48,7 +47,7 @@ use serde::{Deserialize, Serialize};
 use whorl_fpgen::Fingerprint;
 use whorl_model::Window;
 
-/// Chromium 主版本号，用于内核门控（2026-12 起主线为 aliasmode-chromium 159）。
+/// Chromium 主版本号，用于内核门控（主线为 aliasmode-chromium 159）。
 pub const KERNEL_MAJOR_CURRENT: i64 = 159;
 /// `--fingerprint-search-engine` 的最低内核主版本。
 pub const MIN_MAJOR_SEARCH_ENGINE: i64 = 144;
@@ -58,17 +57,13 @@ pub const MIN_MAJOR_MAX_TOUCH_POINTS: i64 = 144;
 pub const MIN_MAJOR_PORTABLE_COOKIES: i64 = 144;
 
 /// 内核风味。`AliasModeChromium` 是当前默认（aliasmode-chromium 159 C++ 原生席位），
-/// `Adryfish` 保留旧 adryfish/fingerprint-chromium 150 兼容路径，`Stock` 用于本机官方
-/// Chrome/Edge（不注入任何指纹 JS，也不输出 `--fingerprint*`）。
+/// `Stock` 用于本机官方 Chrome/Edge（不注入任何指纹扩展，也不输出 `--fingerprint*`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum KernelFlavor {
     /// aliasmode/aliasmode-chromium（159，C++ 原生 persona）。
     #[default]
     #[serde(rename = "aliasmode-chromium")]
     AliasModeChromium,
-    /// adryfish/fingerprint-chromium（旧 150 兼容路径）。
-    #[serde(rename = "adryfish")]
-    Adryfish,
     /// 官方/系统 Chrome、Edge（Playwright 或本机浏览器）。
     #[serde(rename = "stock")]
     Stock,
@@ -80,7 +75,6 @@ impl KernelFlavor {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::AliasModeChromium => "aliasmode-chromium",
-            Self::Adryfish => "adryfish",
             Self::Stock => "stock",
         }
     }
@@ -98,7 +92,6 @@ impl std::str::FromStr for KernelFlavor {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.trim().to_ascii_lowercase().as_str() {
             "aliasmode-chromium" => Ok(Self::AliasModeChromium),
-            "adryfish" => Ok(Self::Adryfish),
             "stock" => Ok(Self::Stock),
             other => Err(format!("未知内核 flavor: {other:?}")),
         }
@@ -113,12 +106,6 @@ fn flavor_from_path_str(path: &str) -> Option<KernelFlavor> {
     let l = path.replace('\\', "/").to_ascii_lowercase();
     if l.contains("aliasmode") || l.contains("apostate") {
         return Some(KernelFlavor::AliasModeChromium);
-    }
-    if l.contains("ungoogled-chromium")
-        || l.contains("adryfish")
-        || l.contains("fingerprint-chromium")
-    {
-        return Some(KernelFlavor::Adryfish);
     }
     let playwright = l.contains("chromium-")
         && (l.contains("chrome-win") || l.contains("chrome-linux") || l.contains("chrome-mac"));
@@ -196,16 +183,6 @@ pub fn detect_flavor_from_path(bin: &std::path::Path) -> KernelFlavor {
     })
 }
 
-/// 参数模式（Go `kernel.Mode`）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Mode {
-    /// 只输出实测生效的 flag。
-    #[default]
-    Core,
-    /// 兼容模式 buildOptions。
-    Compat,
-}
-
 /// 网络链路结论（Go `kernel.Route`）：direct | system | relay。
 ///
 /// json 名与 `whorl-net` 的 `Route`（netroute 输出）一致：`mode` / `proxyServer` / `source` / `noProxy`。
@@ -238,17 +215,12 @@ pub struct Opts {
     pub no_sandbox: bool,
     /// 显式允许 `--enable-unsafe-swiftshader`（仅无 GPU 测试机）。生产默认 false。
     pub swiftshader: bool,
-    /// 复刻旧基线（golden 对照用）：额外输出 --no-sandbox / --enable-automation /
-    /// --enable-unsafe-swiftshader。生产永远 false；这些标志是页面可读的自曝面。
-    pub legacy_baseline: bool,
     /// 是否 `--headless=new`。
     pub headless: bool,
     /// headful 时的 DISPLAY（写进 Env，仅 unix 宿主有意义）。
     pub display: String,
     /// 内核二进制所在宿主（"linux" / "windows"）；空 = 编译目标。
     pub host_platform: String,
-    /// 打开内核自带的 canvas 噪声（默认关）。
-    pub kernel_canvas_noise: bool,
     /// 每环境 fontconfig 配置路径；非空且非 Windows 宿主时写 FONTCONFIG_FILE。
     pub font_config_file: String,
     /// 临时 MV3 注入扩展目录。

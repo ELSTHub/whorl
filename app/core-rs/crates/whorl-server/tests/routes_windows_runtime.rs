@@ -671,9 +671,9 @@ async fn args_window_default_runtime_plans_core_compat_noproxy() {
         env.iter()
             .any(|v| v.as_str().unwrap_or("").starts_with("TZ="))
     );
-    // compat / coreNoProxy 是 Go LaunchPlan 结构体形状
+    // compat / coreNoProxy 保留兼容结构（Args / Env / Opts / Profile / ExtDir）
     for key in ["compat", "coreNoProxy"] {
-        for f in ["Args", "Env", "Opts", "Profile", "ExtDir", "Script"] {
+        for f in ["Args", "Env", "Opts", "Profile", "ExtDir"] {
             assert!(
                 r.json[key].get(f).is_some(),
                 "{key} 缺 {f}: {}",
@@ -681,6 +681,13 @@ async fn args_window_default_runtime_plans_core_compat_noproxy() {
             );
         }
     }
+    assert_eq!(
+        r.json["compat"]["Args"],
+        r.json["core"]
+            .as_array()
+            .map(|a| serde_json::Value::Array(a.clone()))
+            .unwrap_or(Value::Null)
+    );
     assert!(r.json["coreNoProxy"]["Opts"]["Route"].is_null());
     assert_eq!(r.json["coreNoProxy"]["Opts"]["Port"], 9333);
     assert!(r.json["proxy"].is_null());

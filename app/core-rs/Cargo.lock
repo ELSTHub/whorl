@@ -2010,7 +2010,6 @@ dependencies = [
  "whorl-consistency",
  "whorl-detectprobe",
  "whorl-fpgen",
- "whorl-inject",
  "whorl-kernel",
  "whorl-launcher",
  "whorl-model",
@@ -2111,10 +2110,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror",
- "whorl-fpgen",
  "whorl-golden",
- "whorl-kernel",
- "whorl-model",
 ]
 
 [[package]]

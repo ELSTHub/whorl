@@ -201,10 +201,6 @@ pub struct OpenRequest {
     pub start_port: i64,
     /// 网络链路结论（`netroute.Resolution.kernel_route()`）。
     pub route: Option<whorl_kernel::Route>,
-    /// 显式注入脚本；空 = 由 launcher 按指纹现生成。
-    pub script: String,
-    /// 是否下传代理上下文（出口 IP / 经纬度）。`handleOpen` 与 `openAsync` 为 true，verify 临时内核为 false。
-    pub proxy_context: bool,
     /// 显式打开 CDP 调试端口（验收/排障/RPA）。生产默认 false（零 CDP）。
     pub debug_cdp: bool,
 }
@@ -222,8 +218,6 @@ pub struct AdoptRequest {
     pub start_port: i64,
     /// 网络链路结论。
     pub route: Option<whorl_kernel::Route>,
-    /// 认领时重放 / 新建时下发的注入脚本（`inject.ScriptForFor`）。
-    pub script: String,
     /// 显式打开 CDP 调试端口。生产默认 false（零 CDP）。
     pub debug_cdp: bool,
 }
@@ -241,8 +235,6 @@ pub struct PlanRequest {
     pub headless: bool,
     /// 有头时的 display。
     pub display: String,
-    /// core / compat。
-    pub mode: whorl_kernel::Mode,
     /// 网络链路结论。
     pub route: Option<whorl_kernel::Route>,
     /// 显式打开 CDP 调试端口（/args?debug=1 或服务 DebugCDP）。生产默认零 CDP。
@@ -275,8 +267,6 @@ pub struct PlanOpts {
     pub display: String,
     /// 宿主平台（空 = 编译目标）。
     pub host_platform: String,
-    /// 内核自带 canvas 噪声（默认关）。
-    pub kernel_canvas_noise: bool,
     /// fontconfig 配置路径。
     pub font_config_file: String,
     /// 临时 MV3 注入扩展目录。
@@ -310,7 +300,6 @@ impl PlanOpts {
             "Headless": self.headless,
             "Display": self.display,
             "HostPlatform": self.host_platform,
-            "KernelCanvasNoise": self.kernel_canvas_noise,
             "FontConfigFile": self.font_config_file,
             "ExtensionDir": self.extension_dir,
             "UserExtensionDirs": self.user_extension_dirs,
@@ -333,12 +322,10 @@ pub struct PlanView {
     pub profile: String,
     /// 实际采用的注入扩展目录。
     pub ext_dir: String,
-    /// 注入脚本。
-    pub script: String,
 }
 
 impl PlanView {
-    /// Go `json.Marshal(LaunchPlan)` 的字段名形态（compat / coreNoProxy 两栏用）。
+    /// Go `json.Marshal(LaunchPlan)` 的字段名形态（兼容 `compat` / `coreNoProxy` 栏）。
     #[must_use]
     pub fn to_go_json(&self) -> Value {
         json!({
@@ -347,7 +334,6 @@ impl PlanView {
             "Opts": self.opts.to_go_json(),
             "Profile": self.profile,
             "ExtDir": self.ext_dir,
-            "Script": self.script,
         })
     }
 }
@@ -466,7 +452,6 @@ impl LauncherRuntime {
     fn open_options(&self, headless: bool, display: &str, start_port: i64) -> OpenOptions {
         let (ps, pe) = whorl_launcher::open::port_range_for(start_port);
         OpenOptions::default()
-            .with_mode(whorl_kernel::Mode::Core)
             .with_headless(headless)
             .with_display(display)
             .with_port_range(ps, pe)
@@ -492,18 +477,8 @@ impl WindowRuntime for LauncherRuntime {
         Box::pin(async move {
             let mut opts = self
                 .open_options(req.headless, &req.display, req.start_port)
-                .with_mode(whorl_kernel::Mode::Core)
                 .with_debug_cdp(req.debug_cdp);
             opts.route = req.route.clone();
-            if !req.script.is_empty() {
-                opts.inject_script = req.script.clone();
-            }
-            if req.proxy_context {
-                if let Some(px) = &req.proxy {
-                    opts.proxy_exit_ip = px.exit_ip.clone();
-                }
-                opts.proxy_geo = whorl_inject::geo_point_of(req.proxy.as_ref());
-            }
             let s = self
                 .manager
                 .open(&req.window, req.proxy.as_ref(), opts)
@@ -519,14 +494,13 @@ impl WindowRuntime for LauncherRuntime {
         Box::pin(async move {
             let opts = self
                 .open_options(req.headless, "", req.start_port)
-                .with_mode(whorl_kernel::Mode::Core)
                 .with_debug_cdp(req.debug_cdp);
             // route 在 OpenOptions 里留可变字段（builder 未覆盖它）。
             let mut opts = opts;
             opts.route = req.route.clone();
             let (s, own, warn) = self
                 .manager
-                .adopt_or_open(&req.window, req.proxy.as_ref(), &req.script, opts)
+                .adopt_or_open(&req.window, req.proxy.as_ref(), opts)
                 .await?;
             Ok((SessionView::from(&s), RuntimeOwnership::from(own), warn))
         })
@@ -596,9 +570,7 @@ impl WindowRuntime for LauncherRuntime {
             port: req.port,
             headless: req.headless,
             display: req.display.clone(),
-            mode: req.mode,
             extra_args: Vec::new(),
-            script: String::new(),
             no_extension: false,
             ext_dir: None,
             route: req.route.clone(),
@@ -620,7 +592,6 @@ impl WindowRuntime for LauncherRuntime {
                 headless: req.headless,
                 display: req.display.clone(),
                 host_platform: String::new(),
-                kernel_canvas_noise: false,
                 font_config_file: String::new(),
                 extension_dir: plan.ext_dir.to_string_lossy().into_owned(),
                 user_extension_dirs: plan
@@ -633,7 +604,6 @@ impl WindowRuntime for LauncherRuntime {
             },
             profile: plan.profile_dir.to_string_lossy().into_owned(),
             ext_dir: plan.ext_dir.to_string_lossy().into_owned(),
-            script: plan.script,
         })
     }
 }
@@ -988,8 +958,6 @@ async fn auto_open_inner(app: &App, id: &str) {
         display: String::new(),
         start_port: app.store.settings().start_port,
         route: Some(route),
-        script: String::new(),
-        proxy_context: false,
         debug_cdp: app.debug_cdp,
     };
     match app.runtime().open(req).await {

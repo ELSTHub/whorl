@@ -107,27 +107,21 @@
     "args": [
       "--fingerprint=420001",
       "--fingerprint-platform=windows",
-      "--fingerprint-platform-version=15.0.0",
-      "--fingerprint-brand=Chrome",
-      "--fingerprint-brand-version=159.0.0.0",
+      "--fingerprint-locale=de-DE",
+      "--fingerprint-timezone=Europe/Berlin",
       "--fingerprint-hardware-concurrency=12",
-      "--fingerprint-memory=8",
-      "--lang=de-DE",
-      "--accept-lang=de-DE,de",
-      "--timezone=Europe/Berlin",
-      "--disable-spoofing=canvas,font",
-      "--no-sandbox",
-      "--enable-automation",
-      "--enable-unsafe-swiftshader",
+      "--fingerprint-device-memory=8",
+      "--fingerprint-webrtc-udp=block",
+      "--fingerprint-noise",
       "--no-first-run",
       "--no-default-browser-check",
-      "--user-data-dir=\u003cHOME\u003e\\profiles\\win_plan_proxy",
+      "--user-data-dir=<HOME>\\profiles\\win_plan_proxy",
       "--window-size=1264,784",
       "--window-position=0,0",
       "--force-device-scale-factor=1",
       "--enable-blink-features=WebShare",
       "--mute-audio",
-      "--blink-settings=imagesEnabled=false,primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2",
+      "--blink-settings=imagesEnabled=false",
       "--ignore-certificate-errors",
       "--ignore-gpu-blocklist",
       "--proxy-server=socks5://127.0.0.1:1080",
@@ -137,9 +131,7 @@
       "--disable-quic",
       "--disable-non-proxied-udp",
       "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-      "--disable-features=AvoidUnnecessaryBeforeUnloadCheckSync,BoundaryEventDispatchTracksNodeRemoval,DestroyProfileOnBrowserClose,DialMediaRouteProvider,GlobalMediaControls,HttpsUpgrades,LensOverlay,MediaRouter,PaintHolding,ThirdPartyStoragePartitioning,BlockOriginHeaderModificationOnRedirect,Translate,AutoDeElevate,OptimizationHints,msForceBrowserSignIn,msEdgeUpdateLaunchServicesPreferredVersion",
-      "--remote-debugging-port=9344",
-      "--remote-allow-origins=*"
+      "--disable-features=AvoidUnnecessaryBeforeUnloadCheckSync,BoundaryEventDispatchTracksNodeRemoval,DestroyProfileOnBrowserClose,DialMediaRouteProvider,GlobalMediaControls,HttpsUpgrades,LensOverlay,MediaRouter,PaintHolding,ThirdPartyStoragePartitioning,BlockOriginHeaderModificationOnRedirect,Translate,AutoDeElevate,OptimizationHints,msForceBrowserSignIn,msEdgeUpdateLaunchServicesPreferredVersion"
     ],
     "env": [
       "TZ=Europe/Berlin",
@@ -147,10 +139,9 @@
       "LANGUAGE=de-DE",
       "LC_ALL=de-DE"
     ],
-    "profile": "\u003cHOME\u003e\\profiles\\win_plan_proxy",
+    "profile": "<HOME>\\profiles\\win_plan_proxy",
     "extDir": "",
     "userExtensionDirs": [],
-    "loadExtensions": [],
-    "scriptNonEmpty": true
+    "loadExtensions": []
   }
 }

@@ -27,10 +27,10 @@ Tauri v2 极薄桌面壳 (app/desktop-tauri, Sidecar 模式)  /  任意现代浏
 Rust 核心服务 (app/core-rs, 17 crates, 62 路由 / 47 OpenAPI paths)
   ├── whorl-store        AES-256-GCM 加密存储 + DPAPI/0600 + 跨进程文件锁 + 便携模式
   ├── whorl-fpgen        splitmix64 确定性指纹派生 + 一致性校验 (whorl-consistency)
-  ├── whorl-kernel       KernelFlavor 路由 + 双层参数翻译 + 4 平台清单 (.zip / .tar.zst / .app)
+  ├── whorl-kernel       KernelFlavor 路由（AliasModeChromium / Stock）+ 参数翻译 + 4 平台清单 (.zip / .tar.zst / .app)
   ├── whorl-proc         跨平台进程/端口归属 (Win32/Linux/macOS libproc) + OS 原生窗口枚举/排布
   ├── whorl-launcher     进程监管 + 零 CDP 控制面 (whorl-extctl) + explain 驱动 verify
-  ├── whorl-inject       MV3 扩展 document_start 注入 + 极薄 native 零 CDP 握手扩展
+  ├── whorl-inject       极薄 native 零 CDP 握手扩展 + Linux fontconfig 字体屏蔽 (fcshield)
   └── whorl-net / extmgr / proxybridge / detectprobe  代理三模式、扩展管理、转发、检测探针
           │
           ▼

@@ -80,3 +80,22 @@ impl CdpError {
         }
     }
 }
+
+/// 把 CdpError 转成日志字符串（与 Display 一致）。
+#[must_use]
+pub fn error_text(e: &CdpError) -> String {
+    e.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_text_matches_display() {
+        let e = CdpError::NoPage;
+        assert_eq!(error_text(&e), e.to_string());
+        assert_eq!(error_text(&CdpError::SendTimeout), "cdp: Send 等回包超时");
+        assert_eq!(error_text(&CdpError::Closed), "CDP 连接已关闭");
+    }
+}

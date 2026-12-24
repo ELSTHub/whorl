@@ -7,9 +7,6 @@ publish.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-whorl-model = { workspace = true }
-whorl-fpgen = { workspace = true }
-whorl-kernel = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }

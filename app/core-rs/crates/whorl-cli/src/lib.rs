@@ -43,7 +43,6 @@ pub async fn run_main(args: &[String]) -> i32 {
         Command::List(a) => commands::cmd_list(a).map(|()| 0),
         Command::Create(a) => commands::cmd_create(a).map(|()| 0),
         Command::Fingerprint(a) => commands::cmd_fingerprint(a).await.map(|()| 0),
-        Command::Inject(a) => commands::cmd_inject(a).map(|()| 0),
         Command::Check(a) => commands::cmd_check(a).await.map(|()| 0),
         Command::Explain(a) => commands::cmd_explain(a).map(|()| 0),
         Command::Kernel(k) => match &k.command {

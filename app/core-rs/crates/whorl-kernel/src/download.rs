@@ -1098,7 +1098,7 @@ pub struct KernelMeta {
     pub dir_name: String,
     #[serde(default, rename = "url", skip_serializing_if = "String::is_empty")]
     pub url: String,
-    /// 内核 flavor（aliasmode-chromium / adryfish / stock）；安装时按清单条目写入，
+    /// 内核 flavor（aliasmode-chromium / stock）；安装时按清单条目写入，
     /// `detect_flavor_from_path` 读取它优先于目录名启发式。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub flavor: String,

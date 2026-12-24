@@ -506,7 +506,7 @@ fn entry_platform(e: &Entry) -> &str {
 }
 
 /// 内置清单：aliasmode/aliasmode-chromium `v159.0.8154.34-aliasmode.1`（2026-11-29）
-/// 的四平台已验证条目。旧 adryfish 150 不再内置，但安装目录/参数仍由 `KernelFlavor::Adryfish`
+/// 的四平台已验证条目。只内置当前主线清单
 /// 向后兼容。
 #[must_use]
 pub fn manifest_entries() -> Vec<Entry> {

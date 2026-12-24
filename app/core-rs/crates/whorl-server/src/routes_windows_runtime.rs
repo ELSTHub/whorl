@@ -248,8 +248,6 @@ pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response
         display: display.clone(),
         start_port: app.store.settings().start_port,
         route: Some(res.kernel_route()),
-        script: String::new(),
-        proxy_context: true,
         debug_cdp: app.debug_cdp,
     };
     let open_fut = app.runtime().open(oreq);
@@ -787,7 +785,7 @@ pub async fn stop_all_windows(State(app): State<SharedApp>, req: Request) -> Res
 
 // ---- GET /windows/{id}/args ----
 
-/// Go `handleArgs`：打印 core / compat 两套参数 + 无代理对照 + 中文说明。
+/// Go `handleArgs`：打印参数 + 无代理对照 + 中文说明（`compat` 保留为等价结构兼容旧客户端）。
 ///
 /// 与真启动共用 `plan_launch`（`LaunchOpts`），不另拼 `kernel::Opts`。
 pub async fn args_window(State(app): State<SharedApp>, req: Request) -> Response {
@@ -811,7 +809,6 @@ pub async fn args_window(State(app): State<SharedApp>, req: Request) -> Response
         port,
         headless,
         display: String::new(),
-        mode: whorl_kernel::Mode::Core,
         route: Some(route.clone()),
         debug_cdp: app.debug_cdp,
     };
@@ -826,20 +823,15 @@ pub async fn args_window(State(app): State<SharedApp>, req: Request) -> Response
             .into_response();
         }
     };
-    let compat = app.runtime().plan_launch(PlanRequest {
-        mode: whorl_kernel::Mode::Compat,
-        ..core_req.clone()
-    });
-    // 无代理对照：Proxy 与 Route 一起清掉，走的才是纯旧无代理路径。
-    let no_proxy = app.runtime().plan_launch(PlanRequest {
+    let compat_v = plan.to_go_json();
+    // 无代理对照：Proxy 与 Route 一起清掉。
+    let no_proxy_v = match app.runtime().plan_launch(PlanRequest {
         proxy: None,
         route: None,
-        mode: whorl_kernel::Mode::Core,
         ..core_req
-    });
-    let (compat_v, no_proxy_v) = match (compat, no_proxy) {
-        (Ok(c), Ok(n)) => (c.to_go_json(), n.to_go_json()),
-        (Err(e), _) | (_, Err(e)) => {
+    }) {
+        Ok(n) => n.to_go_json(),
+        Err(e) => {
             return AppError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 codes::OPEN_FAILED,
@@ -996,15 +988,12 @@ async fn verify_inner(
         s
     } else if runtime::record_of(app, id).is_some() {
         // 先认领、再新建：有记录但接管不了 → 409，不新建第二个内核去撞 SingletonLock。
-        let exit_ip = px.as_ref().map(|p| p.exit_ip.clone()).unwrap_or_default();
-        let script = whorl_inject::script_for_for(win, &whorl_fpgen::from_window(win), &exit_ip);
         let areq = AdoptRequest {
             window: win.clone(),
             proxy: px.clone(),
             headless: true,
             start_port: app.store.settings().start_port,
             route: Some(route.clone()),
-            script,
             debug_cdp: app.debug_cdp,
         };
         match app.runtime().adopt_or_open(areq).await {
@@ -1032,8 +1021,6 @@ async fn verify_inner(
             display: String::new(),
             start_port: app.store.settings().start_port,
             route: Some(route.clone()),
-            script: String::new(),
-            proxy_context: false,
             debug_cdp: app.debug_cdp,
         };
         match app.runtime().open(oreq).await {
@@ -1187,7 +1174,7 @@ mod tests {
             args: Vec::new(),
             started_at: whorl_model::now_millis(),
             headless: true,
-            injection_mode: "extension".to_string(),
+            injection_mode: "native".to_string(),
         }
     }
 

@@ -1,7 +1,0 @@
-platform=Linux x86_64 ua=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)…
-screen=1440x900@1 avail=1440x873 colorDepth=24
-hwc=8 mem=8 langs=[es-MX es] tz=America/Mexico_City(offset=360)
-gpu=Google Inc. (Intel) | ANGLE (Intel, Mesa Intel(R) UHD Graphics 630 (CFL GT2), OpenGL 4.6)
-seeds canvas=45826898 audio=1588800329 rects=476792437 noise=true webrtc=strip
-fonts=18 speechVoices=4
-storage quota=10240MB usage=716MB

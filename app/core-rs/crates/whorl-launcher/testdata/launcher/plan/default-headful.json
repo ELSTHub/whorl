@@ -90,21 +90,15 @@
     "args": [
       "--fingerprint=880303",
       "--fingerprint-platform=windows",
-      "--fingerprint-platform-version=15.0.0",
-      "--fingerprint-brand=Chrome",
-      "--fingerprint-brand-version=159.0.0.0",
+      "--fingerprint-locale=en-US",
+      "--fingerprint-timezone=America/New_York",
       "--fingerprint-hardware-concurrency=8",
-      "--fingerprint-memory=8",
-      "--lang=en-US",
-      "--accept-lang=en-US,en",
-      "--timezone=America/New_York",
-      "--disable-spoofing=canvas,font",
-      "--no-sandbox",
-      "--enable-automation",
-      "--enable-unsafe-swiftshader",
+      "--fingerprint-device-memory=8",
+      "--fingerprint-webrtc-udp=block",
+      "--fingerprint-noise",
       "--no-first-run",
       "--no-default-browser-check",
-      "--user-data-dir=\u003cHOME\u003e\\profiles\\win_plan_default",
+      "--user-data-dir=<HOME>\\profiles\\win_plan_default",
       "--window-size=1280,800",
       "--window-position=0,0",
       "--force-device-scale-factor=1",
@@ -112,10 +106,7 @@
       "--ignore-gpu-blocklist",
       "--disable-non-proxied-udp",
       "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-      "--disable-features=AvoidUnnecessaryBeforeUnloadCheckSync,BoundaryEventDispatchTracksNodeRemoval,DestroyProfileOnBrowserClose,DialMediaRouteProvider,GlobalMediaControls,HttpsUpgrades,LensOverlay,MediaRouter,PaintHolding,ThirdPartyStoragePartitioning,BlockOriginHeaderModificationOnRedirect,Translate,AutoDeElevate,OptimizationHints,msForceBrowserSignIn,msEdgeUpdateLaunchServicesPreferredVersion",
-      "--remote-debugging-port=9300",
-      "--remote-allow-origins=*",
-      "--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2"
+      "--disable-features=AvoidUnnecessaryBeforeUnloadCheckSync,BoundaryEventDispatchTracksNodeRemoval,DestroyProfileOnBrowserClose,DialMediaRouteProvider,GlobalMediaControls,HttpsUpgrades,LensOverlay,MediaRouter,PaintHolding,ThirdPartyStoragePartitioning,BlockOriginHeaderModificationOnRedirect,Translate,AutoDeElevate,OptimizationHints,msForceBrowserSignIn,msEdgeUpdateLaunchServicesPreferredVersion"
     ],
     "env": [
       "TZ=America/New_York",
@@ -123,10 +114,9 @@
       "LANGUAGE=en-US",
       "LC_ALL=en-US"
     ],
-    "profile": "\u003cHOME\u003e\\profiles\\win_plan_default",
+    "profile": "<HOME>\\profiles\\win_plan_default",
     "extDir": "",
     "userExtensionDirs": [],
-    "loadExtensions": [],
-    "scriptNonEmpty": true
+    "loadExtensions": []
   }
 }

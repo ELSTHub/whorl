@@ -1,5 +1,5 @@
 //! 二进制级集成测试：用真实 `whorl` 可执行文件 + 独立临时 WHORL_HOME 跑各子命令。
-//! 不依赖真实内核或网络；apikey/list/create/fingerprint/inject/explain/kernel list/detectprobe 全覆盖。
+//! 不依赖真实内核或网络；apikey/list/create/fingerprint/explain/kernel list/detectprobe 全覆盖。
 
 use std::path::Path;
 use std::process::{Command, Output};
@@ -250,7 +250,6 @@ fn create_list_fingerprint_roundtrip() {
     assert_eq!(by_id["window"]["id"], id1);
     assert_eq!(by_prefix["window"]["id"], id1);
     for k in [
-        "argsCompat",
         "argsCore",
         "argsNoProxy",
         "env",
@@ -278,8 +277,8 @@ fn create_list_fingerprint_roundtrip() {
     assert!(fp_text.starts_with(&format!(
         "=== 环境 {id1}（#1 alpha 1）===\n\n种子          424242\n"
     )));
-    assert!(fp_text.contains("=== ArgsCore（"));
-    assert!(fp_text.contains("=== 参数说明（core 模式，标注是否实测生效）===\n"));
+    assert!(fp_text.contains("=== 启动参数（"));
+    assert!(fp_text.contains("=== 参数说明（标注是否实测生效）===\n"));
     assert!(fp_text.contains("=== 环境变量 ===\n"));
     assert!(fp_text.contains("=== 网络链路 ===\n"));
     assert!(fp_text.contains("  fingerprint=424242"));
@@ -388,7 +387,7 @@ fn create_human_and_manual_fields_drive_fingerprint() {
 }
 
 #[test]
-fn inject_preview_and_script_streams() {
+fn inject_subcommand_is_removed() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path();
     assert!(
@@ -396,42 +395,15 @@ fn inject_preview_and_script_streams() {
             .status
             .success()
     );
-    let o = run_in(home, &["inject", "1", "--preview"]);
-    assert!(o.status.success());
-    let preview = stdout(&o);
-    assert!(
-        preview.starts_with("platform=Win32 ua=Mozilla/5.0 "),
-        "preview={preview}"
-    );
-    assert!(!preview.contains("//# sourceURL="));
-    assert!(stderr(&o).is_empty());
-    let o = run_in(home, &["inject", "1"]);
-    assert!(o.status.success());
-    let script = stdout(&o);
-    let err = stderr(&o);
-    assert!(!script.starts_with("platform="));
-    assert!(script.len() > 100_000, "脚本长度 {}", script.len());
-    assert!(
-        script.starts_with("(function nxInject() {"),
-        "脚本头形状不符"
-    );
-    assert!(
-        script.contains("\"platform\":\"Win32\""),
-        "脚本配置缺 platform"
-    );
-    assert!(script.contains("\"canvasSeed\":"), "脚本缺 canvasSeed");
-    assert!(
-        !script.contains("\"seed\":42"),
-        "Go 脚本配置无 seed 键（种子体现在派生字段）"
-    );
-    assert!(script.contains("//# sourceURL="));
-    assert_eq!(
-        err, preview,
-        "非 preview 模式摘要走 stderr 且与 preview 相同"
-    );
-    let o = run_in(home, &["inject", "nope"]);
-    assert_eq!(o.status.code(), Some(1));
-    assert_eq!(stderr(&o), "错误: 找不到窗口 \"nope\"\n");
+    for argv in [
+        &["inject", "1"][..],
+        &["inject", "1", "--preview"][..],
+        &["open", "--compat", "1"][..],
+    ] {
+        let o = run_in(home, argv);
+        assert_eq!(o.status.code(), Some(2), "argv={argv:?}");
+        assert!(stdout(&o).is_empty(), "argv={argv:?}");
+    }
 }
 
 #[test]
@@ -444,11 +416,11 @@ fn explain_table_and_live_filter() {
     assert!(all.starts_with("flag                                   状态           说明\n"));
     assert!(all.contains("------------------------------------------------------------------------------------------------------------------------\n"));
     assert!(all.contains("--accept-lang                          ✓ 生效        "));
-    assert!(all.contains("✗ compat-only"));
+    assert!(all.contains("--fingerprint-locale"));
     assert!(all.ends_with(&format!("\n共 {} 条\n", whorl_kernel::explain_all().len())));
     let o = run_in(home, &["explain", "--live"]);
     let live = stdout(&o);
-    assert!(!live.contains("✗ compat-only"));
+    assert!(!live.contains("✗ 非本 flavor"));
     let all_n: usize = all
         .lines()
         .find_map(|l| l.strip_prefix("共 "))
@@ -463,7 +435,15 @@ fn explain_table_and_live_filter() {
         .unwrap()
         .parse()
         .unwrap();
-    assert!(live_n > 0 && live_n < all_n, "live={live_n} all={all_n}");
+    assert!(live_n > 0 && live_n <= all_n, "live={live_n} all={all_n}");
+    let o = run_in(home, &["explain", "--flavor", "stock"]);
+    assert!(o.status.success());
+    let stock = stdout(&o);
+    assert!(stock.contains("--user-data-dir"));
+    assert!(!stock.contains("--fingerprint-locale"));
+    let o = run_in(home, &["explain", "--flavor", "adryfish"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("未知内核 flavor"));
 }
 
 #[test]

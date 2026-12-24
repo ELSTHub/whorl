@@ -5,16 +5,16 @@ use std::io::Write as _;
 
 use anyhow::{Result, anyhow};
 use whorl_fpgen::Fingerprint;
-use whorl_kernel::{Mode, Opts};
+use whorl_kernel::Opts;
 use whorl_model::Window;
 
 use crate::app::{
-    boot, boot_with_home, build_script_for_window, first_n, go_float_g, go_string_slice,
-    port_range_for, proxy_of, resolve_window, screen_of, short_sha, trunc_display,
+    boot, boot_with_home, first_n, go_float_g, go_string_slice, port_range_for, proxy_of,
+    resolve_window, screen_of, short_sha, trunc_display,
 };
 use crate::cli::{
-    ApikeyArgs, CheckArgs, CreateArgs, ExplainArgs, FingerprintArgs, FpcanvasArgs, InjectArgs,
-    KernelCommand, KernelInstallArgs, ListArgs, OpenArgs, VerifyArgs,
+    ApikeyArgs, CheckArgs, CreateArgs, ExplainArgs, FingerprintArgs, FpcanvasArgs, KernelCommand,
+    KernelInstallArgs, ListArgs, OpenArgs, VerifyArgs,
 };
 use crate::verify;
 
@@ -410,11 +410,10 @@ pub async fn cmd_fingerprint(args: &FingerprintArgs) -> Result<()> {
     };
     opts.flavor = flavor;
     opts.fingerprint_noise = whorl_launcher::resolve_fingerprint_noise(w.fingerprint_noise);
-    let core = whorl_kernel::args(&w, px.as_ref(), Mode::Core, &opts);
-    let compat = whorl_kernel::args(&w, px.as_ref(), Mode::Compat, &opts);
+    let core = whorl_kernel::args(&w, px.as_ref(), &opts);
     let mut no_route_opts = opts.clone();
     no_route_opts.route = None;
-    let core_no_proxy = whorl_kernel::args(&w, None, Mode::Core, &no_route_opts);
+    let core_no_proxy = whorl_kernel::args(&w, None, &no_route_opts);
     let env = whorl_kernel::env(&w, &opts);
     let native_persona = if flavor == whorl_kernel::KernelFlavor::AliasModeChromium
         && !a.kernel.is_empty()
@@ -431,7 +430,6 @@ pub async fn cmd_fingerprint(args: &FingerprintArgs) -> Result<()> {
     };
     let result = if args.json {
         let mut payload = serde_json::Map::new();
-        payload.insert("argsCompat".to_string(), serde_json::to_value(&compat)?);
         payload.insert("argsCore".to_string(), serde_json::to_value(&core)?);
         if let Some(p) = &native_persona {
             payload.insert("nativePersona".to_string(), serde_json::to_value(p)?);
@@ -476,11 +474,7 @@ pub async fn cmd_fingerprint(args: &FingerprintArgs) -> Result<()> {
         print_fingerprint(&mut text, &w, &fp)?;
         text.push(b'\n');
         // 后续各节继续写入同一内存缓冲，最后一次性输出。
-        let _ = writeln!(
-            text,
-            "=== ArgsCore（{} 条，只含实测生效的 flag）===",
-            core.len()
-        );
+        let _ = writeln!(text, "=== 启动参数（{} 条）===", core.len());
         for s in &core {
             let _ = writeln!(text, "  {s}");
         }
@@ -492,20 +486,12 @@ pub async fn cmd_fingerprint(args: &FingerprintArgs) -> Result<()> {
         for s in &core_no_proxy {
             let _ = writeln!(text, "  {s}");
         }
-        let _ = write!(
-            text,
-            "\n=== ArgsCompat（{} 条，原产品 buildOptions 原样输出）===\n",
-            compat.len()
-        );
-        for s in &compat {
-            let _ = writeln!(text, "  {s}");
-        }
-        let _ = writeln!(text, "\n=== 参数说明（core 模式，标注是否实测生效）===");
+        let _ = writeln!(text, "\n=== 参数说明（标注是否实测生效）===");
         for arg in whorl_kernel::explain_for(flavor, &core) {
             let mark = if arg.live {
                 "✓ 生效"
             } else {
-                "✗ 不生效/compat"
+                "✗ 未标记生效"
             };
             // Go kernel.Arg.String() 的形态是 `name=value`（无 `--`），与 Display 不同。
             let label = if arg.value.is_empty() {
@@ -570,25 +556,10 @@ pub async fn cmd_fingerprint(args: &FingerprintArgs) -> Result<()> {
     result
 }
 
-/// `inject`：脚本走 stdout，摘要走 stderr，`--preview` 只打摘要。
-pub fn cmd_inject(args: &InjectArgs) -> Result<()> {
-    let a = boot()?;
-    let w = resolve_window(&a.st, args.query.first().map(String::as_str).unwrap_or(""))?;
-    let fp = whorl_fpgen::from_window(&w);
-    let preview = whorl_inject::preview(&w, &fp);
-    if args.preview {
-        print!("{preview}");
-        return Ok(());
-    }
-    eprint!("{preview}");
-    println!("{}", whorl_inject::script_for(&w, &fp, ""));
-    Ok(())
-}
-
 /// `explain`：kernel.ExplainAll 按 Name 排序，`--live` 只留生效项。
 pub fn cmd_explain(args: &ExplainArgs) -> Result<()> {
     let flavor = if args.flavor.trim().is_empty() {
-        whorl_kernel::KernelFlavor::Adryfish
+        whorl_kernel::KernelFlavor::AliasModeChromium
     } else {
         let probe = std::path::Path::new(&args.flavor);
         if probe.exists() {
@@ -611,7 +582,7 @@ pub fn cmd_explain(args: &ExplainArgs) -> Result<()> {
         let mark = if a.live {
             "✓ 生效"
         } else {
-            "✗ compat-only"
+            "✗ 非本 flavor"
         };
         println!("{:<38} {:<12} {}", format!("--{}", a.name), mark, a.note);
         n += 1;
@@ -733,7 +704,7 @@ pub async fn cmd_check(_args: &CheckArgs) -> Result<()> {
     println!("\n依赖:");
     match crate::app::look_path("node") {
         Some(p) => ok("node", &p.to_string_lossy()),
-        None => warn("node", "未找到（inject 脚本语法检查需要它）"),
+        None => warn("node", "未找到（JS 语法检查工具需要它）"),
     }
     #[cfg(windows)]
     ok(
@@ -992,15 +963,10 @@ async fn cmd_kernel_install(args: &KernelInstallArgs) -> Result<()> {
     Ok(())
 }
 
-/// `open`：真实接 whorl_launcher::Manager::open（核心/兼容模式、超时、端口段、路由、代理出口 IP）。
+/// `open`：真实接 whorl_launcher::Manager::open（超时、端口段、路由、代理出口 IP）。
 pub async fn cmd_open(args: &OpenArgs) -> Result<()> {
     let a = boot()?;
     let w = resolve_window(&a.st, args.query.first().map(String::as_str).unwrap_or(""))?;
-    let mode = if args.compat {
-        Mode::Compat
-    } else {
-        Mode::Core
-    };
     let px = proxy_of(&a.st, &w);
     let st_net = a.st.network_state();
     let reg = whorl_net::default_registry();
@@ -1013,7 +979,6 @@ pub async fn cmd_open(args: &OpenArgs) -> Result<()> {
     }
     let (start, end) = port_range_for(a.st.settings().start_port);
     let mut opts = whorl_launcher::OpenOptions::default()
-        .with_mode(mode)
         .with_headless(!args.headful)
         .with_ready_timeout(args.timeout.as_std().unwrap_or(std::time::Duration::ZERO))
         .with_port_range(start, end);
@@ -1023,9 +988,6 @@ pub async fn cmd_open(args: &OpenArgs) -> Result<()> {
     opts.route = Some(res.kernel_route());
     if !args.display.is_empty() && !cfg!(windows) {
         opts = opts.with_display(args.display.clone());
-    }
-    if let Some(p) = px.as_ref() {
-        opts.proxy_exit_ip = p.exit_ip.clone();
     }
     println!("启动中…  窗口={} 系统={} 种子={}", w.id, w.os_type, w.seed);
     let start_time = std::time::Instant::now();
@@ -1179,7 +1141,6 @@ pub async fn cmd_verify(args: &VerifyArgs) -> Result<i32> {
         w.id, w.seq, w.name, w.seed
     ));
     progress(&format!("（{VERIFY_DEBUG_MODE_NOTICE}）\n"));
-    let script = build_script_for_window(&w, px.as_ref());
     let (start, end) = port_range_for(a.st.settings().start_port);
     let timeout_ns = args.timeout.nanos();
     let timeout = if timeout_ns <= 0 {
@@ -1195,7 +1156,7 @@ pub async fn cmd_verify(args: &VerifyArgs) -> Result<i32> {
         .with_port_range(start, end);
     let mgr = crate::app::manager(&a);
     let open_start = std::time::Instant::now();
-    let open_future = mgr.adopt_or_open(&w, px.as_ref(), &script, opts);
+    let open_future = mgr.adopt_or_open(&w, px.as_ref(), opts);
     let (sess, own, open_warn) = tokio::time::timeout(timeout, open_future)
         .await
         .map_err(|_| anyhow!("启动超时（{}）", crate::app::go_duration_ms(timeout)))?
@@ -1317,11 +1278,6 @@ pub async fn cmd_serve(args: &crate::cli::ServeArgs) -> Result<()> {
             let _ = mgr.close(&r.window_id).await;
         }
     }
-    let windows_by_id: std::collections::HashMap<String, Window> =
-        a.st.list_windows()
-            .into_iter()
-            .map(|w| (w.id.clone(), w))
-            .collect();
     let env_origins = std::env::var("WHORL_ALLOW_ORIGINS").ok();
     let allowed_origins =
         crate::cli::resolve_allowed_origins(&args.allow_origin, env_origins.as_deref())
@@ -1338,7 +1294,6 @@ pub async fn cmd_serve(args: &crate::cli::ServeArgs) -> Result<()> {
     // 接管上一个 serve 遗留的存活窗口（后台执行，不阻塞监听）。
     let reattach_mgr = mgr.clone();
     let reattach_home = a.home.clone();
-    let reattach_store = a.st.clone();
     let reattach_app = app.clone();
     tokio::spawn(async move {
         let start = std::time::Instant::now();
@@ -1349,13 +1304,9 @@ pub async fn cmd_serve(args: &crate::cli::ServeArgs) -> Result<()> {
             if !whorl_launcher::runtime::pid_alive(rec.pid) {
                 continue;
             }
-            let script = match windows_by_id.get(&rec.window_id) {
-                Some(w) => build_script_for_window(w, proxy_of(&reattach_store, w).as_ref()),
-                None => String::new(),
-            };
             let wid = rec.window_id.clone();
             let backup = rec.clone();
-            match reattach_mgr.reattach(rec, &script).await {
+            match reattach_mgr.reattach(rec).await {
                 Ok(_) => ok_list.push(wid),
                 Err(e) => {
                     let reason = e.to_string();

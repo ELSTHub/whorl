@@ -1,12 +1,12 @@
-//! Chromium 命令行参数（Go `args.go`）：core / compat 双层 + 共用启动基线。
+//! Chromium 命令行参数：AliasModeChromium 原生 persona 参数、Stock 标准参数与共用启动基线。
 
 use serde::{Deserialize, Serialize};
 use whorl_model::{Proxy, Window};
 
+use crate::Opts;
 use crate::anchor::{
     format_pair, go_format_float, go_round, screen_for_launch, window_position, window_size,
 };
-use crate::{Mode, Opts};
 
 /// 一条参数 + 它的中文说明（Go `kernel.Arg`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,7 +31,7 @@ impl std::fmt::Display for Arg {
     }
 }
 
-/// `--disable-features` 兼容全表。
+/// 默认禁用的 Chromium feature 表。
 pub const DEFAULT_DISABLE_FEATURES: [&str; 16] = [
     "AvoidUnnecessaryBeforeUnloadCheckSync",
     "BoundaryEventDispatchTracksNodeRemoval",
@@ -250,19 +250,15 @@ pub fn merge_blink_features(args: &mut Vec<String>, feature: &str) {
     args.push(format!("--enable-blink-features={feature}"));
 }
 
-/// core/compat 共用的启动基线（Go `commonArgs`）。
+/// 两种 flavor 共用的启动基线。
 fn common_args(p: &Window, proxy: Option<&Proxy>, o: &Opts, use_proxy: bool) -> Vec<String> {
     // 生产默认不输出 --no-sandbox / --enable-automation / --enable-unsafe-swiftshader：
-    // 这些都是页面或对手侧可直接读到的自动化/降级信号。仅显式 opt-in 或 golden 对照开启。
+    // 这些都是页面或对手侧可直接读到的自动化/降级信号。仅显式 opt-in 开启。
     let mut a: Vec<String> = Vec::new();
-    if o.legacy_baseline || o.no_sandbox {
+    if o.no_sandbox {
         a.push("--no-sandbox".into());
     }
-    if o.legacy_baseline {
-        // 仅 golden 对照；生产没有 opt-in 通道会输出 enable-automation。
-        a.push("--enable-automation".into());
-    }
-    if o.legacy_baseline || o.swiftshader {
+    if o.swiftshader {
         a.push("--enable-unsafe-swiftshader".into());
     }
     a.push("--no-first-run".into());
@@ -370,19 +366,13 @@ fn common_args(p: &Window, proxy: Option<&Proxy>, o: &Opts, use_proxy: bool) -> 
         a.extend(kw("disable-extensions-except", &list));
     }
 
-    // production option: debug_cdp 为 false 时不输出调试端口。golden 对照组（legacy_baseline）
-    // 仍按旧行为输出端口以保持 fixtures 可比对。
+    // 仅 debug_cdp 为 true 时输出调试端口，且只允许本机 origin。
     if o.debug_cdp && o.port > 0 {
         a.extend(kw("remote-debugging-port", &o.port.to_string()));
         a.extend(kw(
             "remote-allow-origins",
             &format!("http://127.0.0.1:{}", o.port),
         ));
-    } else if o.legacy_baseline {
-        if o.port > 0 {
-            a.extend(kw("remote-debugging-port", &o.port.to_string()));
-        }
-        a.extend(kw("remote-allow-origins", "*"));
     }
 
     // 位置参数（启动页 URL）最后追加、不带任何前缀。
@@ -395,177 +385,6 @@ fn common_args(p: &Window, proxy: Option<&Proxy>, o: &Opts, use_proxy: bool) -> 
 
 fn seed_of(p: &Window) -> i64 {
     if p.seed == 0 { 10000 } else { p.seed }
-}
-
-/// `clamp_device_memory`：`--fingerprint-memory` 的值，上限 8。
-#[must_use]
-pub fn clamp_device_memory(m: i64) -> i64 {
-    if m > 8 {
-        return 8;
-    }
-    if m < 0 {
-        return 0;
-    }
-    m
-}
-
-/// 只输出实测生效的 flag（+ 启动基线）（Go `ArgsCore`）。
-#[must_use]
-pub fn args_core(p: &Window, proxy: Option<&Proxy>, o: &Opts) -> Vec<String> {
-    let use_proxy = proxy.is_some();
-    let mut a: Vec<String> = Vec::new();
-    let exp = whorl_fpgen::expected_for(p);
-
-    a.extend(kw("fingerprint", &seed_of(p).to_string()));
-    a.extend(kw("fingerprint-platform", platform_name(&p.os_type)));
-    a.extend(kw("fingerprint-platform-version", &exp.platform_version));
-    a.extend(kw("fingerprint-brand", &p.brand));
-    a.extend(kw("fingerprint-brand-version", &p.brand_version));
-    if exp.cpu_cores > 0 {
-        a.extend(kw(
-            "fingerprint-hardware-concurrency",
-            &exp.cpu_cores.to_string(),
-        ));
-    }
-    let mem = clamp_device_memory(exp.device_memory);
-    if mem > 0 {
-        a.extend(kw("fingerprint-memory", &mem.to_string()));
-    }
-
-    let lang = &exp.locale;
-    let accept = locale_to_accept_language(lang);
-    a.extend(kw("lang", lang));
-    a.extend(kw("accept-lang", &accept));
-    a.extend(kw("timezone", &exp.timezone));
-
-    if !o.kernel_canvas_noise {
-        a.extend(kw("disable-spoofing", "canvas,font"));
-    }
-
-    a.extend(common_args(p, proxy, o, use_proxy));
-
-    if p.os_type == "windows" && exp.max_touch_points > 0 {
-        let fp = whorl_fpgen::from_window(p);
-        if whorl_fpgen::touch_device_of(p, &fp) == "tablet" {
-            merge_blink_settings(&mut a, touch_pointer_blink_settings_tablet);
-        } else {
-            merge_blink_settings(&mut a, touch_pointer_blink_settings_laptop);
-        }
-    }
-    if exp.max_touch_points == 0 && (p.os_type == "windows" || p.os_type == "macos") {
-        merge_blink_settings(&mut a, desktop_pointer_blink_settings);
-    }
-    dedupe(&a)
-}
-
-/// 兼容模式 buildOptions（含实际不生效的 flag）（Go `ArgsCompat`）。
-#[must_use]
-pub fn args_compat(p: &Window, proxy: Option<&Proxy>, o: &Opts) -> Vec<String> {
-    let use_proxy = proxy.is_some();
-    let mut a: Vec<String> = Vec::new();
-    let exp = whorl_fpgen::expected_for(p);
-
-    a.extend(kw("fingerprint", &seed_of(p).to_string()));
-    a.extend(kw("fingerprint-platform", platform_name(&p.os_type)));
-    if !p.web_gl_switch {
-        a.extend(flag("disable-webgl"));
-    } else {
-        a.extend(kw("fingerprint-gpu-renderer", &p.web_gl_version));
-    }
-    a.extend(kw(
-        "fingerprint-hardware-concurrency",
-        &exp.cpu_cores.to_string(),
-    ));
-    a.extend(kw(
-        "fingerprint-device-memory",
-        &clamp_device_memory(exp.device_memory).to_string(),
-    ));
-    a.extend(kw("fingerprint-brand", &p.brand));
-    a.extend(kw("fingerprint-brand-version", &p.brand_version));
-    a.extend(kw("fingerprint-platform-version", &exp.platform_version));
-
-    let quota = if p.storage_quota == 0 {
-        10240
-    } else {
-        p.storage_quota
-    };
-    a.extend(kw("fingerprint-storage-quota", &quota.to_string()));
-    if p.taskbar_height > 0 {
-        a.extend(kw(
-            "fingerprint-taskbar-height",
-            &p.taskbar_height.to_string(),
-        ));
-    }
-    if p.web_rtc == "webRtcProxy" && use_proxy {
-        a.extend(kw("fingerprint-webrtc-ip", "auto"));
-    }
-    a.extend(kw(
-        "fingerprint-noise",
-        if p.fingerprint_noise { "true" } else { "false" },
-    ));
-
-    if p.portable_cookies {
-        a.extend(flag("fingerprint-portable-cookies"));
-    }
-    a.extend(flag("fingerprint-allow-3p-cookies"));
-
-    if p.os_type == "windows"
-        && exp.max_touch_points > 0
-        && kernel_supports(
-            &p.core_type,
-            crate::KERNEL_MAJOR_CURRENT,
-            crate::MIN_MAJOR_MAX_TOUCH_POINTS,
-        )
-    {
-        a.extend(kw(
-            "fingerprint-max-touch-points",
-            &exp.max_touch_points.to_string(),
-        ));
-    }
-    if !p.search_engine.is_empty()
-        && kernel_supports(
-            &p.core_type,
-            crate::KERNEL_MAJOR_CURRENT,
-            crate::MIN_MAJOR_SEARCH_ENGINE,
-        )
-    {
-        a.extend(kw("fingerprint-search-engine", &p.search_engine));
-    }
-
-    let lang = &exp.locale;
-    let accept = locale_to_accept_language(lang);
-    a.extend(kw("lang", lang));
-    a.extend(kw("fingerprint-locale", lang));
-    a.extend(kw("accept-lang", &accept));
-    a.extend(kw("fingerprint-timezone", &exp.timezone));
-    a.extend(kw("timezone", &exp.timezone));
-
-    if p.os_type == "windows" {
-        a.extend(flag("fingerprint-windows-font-metrics"));
-    }
-
-    a.extend(common_args(p, proxy, o, use_proxy));
-    ensure_font_metrics_coupling(dedupe(&a))
-}
-
-fn ensure_font_metrics_coupling(mut args: Vec<String>) -> Vec<String> {
-    if !args
-        .iter()
-        .any(|s| s == "--fingerprint-windows-font-metrics")
-    {
-        return args;
-    }
-    for s in args.iter_mut() {
-        if let Some(rest) = s.strip_prefix("--disable-features=") {
-            if rest.split(',').any(|f| f == "MediaRouter") {
-                return args;
-            }
-            let owned = format!("{s},MediaRouter");
-            *s = owned;
-            return args;
-        }
-    }
-    args
 }
 
 /// aliasmode-chromium 的设备内存合法范围（1..=32 GB）；不沿用旧内核的 8 GB 上限。
@@ -668,15 +487,10 @@ fn args_stock(p: &Window, proxy: Option<&Proxy>, o: &Opts) -> Vec<String> {
     dedupe(&a)
 }
 
-/// 统一入口（Go `Args`）：按 `o.flavor` 分发。`Adryfish` 保持旧 core/compat 双层实现；
-/// `AliasModeChromium` / `Stock` 不再区分 core/compat 两套参数。
+/// 统一入口：按 `o.flavor` 分发到 `AliasModeChromium` 或 `Stock` 参数生成。
 #[must_use]
-pub fn args(p: &Window, proxy: Option<&Proxy>, mode: Mode, o: &Opts) -> Vec<String> {
+pub fn args(p: &Window, proxy: Option<&Proxy>, o: &Opts) -> Vec<String> {
     match o.flavor {
-        crate::KernelFlavor::Adryfish => match mode {
-            Mode::Compat => args_compat(p, proxy, o),
-            Mode::Core => args_core(p, proxy, o),
-        },
         crate::KernelFlavor::AliasModeChromium => args_aliasmode(p, proxy, o),
         crate::KernelFlavor::Stock => args_stock(p, proxy, o),
     }
@@ -699,65 +513,43 @@ fn find_note(name: &str) -> &'static str {
         };
     }
     notes! {
-        "fingerprint" => "总种子。不传则内核大部分伪装不生效；所有子维度由它派生",
-        "fingerprint-platform" => "平台伪装：windows|macos|linux，同时改 navigator.platform / UA / UA-CH",
-        "fingerprint-platform-version" => "UA-CH 的 platformVersion（Win10=10.0.0，Win11=13/15.0.0）",
-        "fingerprint-brand" => "浏览器品牌，改 UA 尾部与 userAgentData.brands",
-        "fingerprint-brand-version" => "品牌版本号，写进 UA 尾部（Edg/x、OPR/x、Vivaldi/x）",
-        "fingerprint-hardware-concurrency" => "navigator.hardwareConcurrency",
-        "fingerprint-memory" => "navigator.deviceMemory（注意：不是 --fingerprint-device-memory）",
-        "fingerprint-device-memory" => "兼容名，当前内核不认识，静默忽略 → core 层改用 --fingerprint-memory",
-        "fingerprint-gpu-renderer" => "Chrome 144 已删除该 switch，传了无效 → 改由 JS 注入覆盖 UNMASKED_RENDERER",
-        "fingerprint-gpu-vendor" => "Chrome 144 已删除，无效",
-        "disable-gpu-fingerprint" => "Chrome 144 已删除，改用 --disable-spoofing=gpu",
-        "fingerprint-timezone" => "从未存在（真实 flag 是 --timezone），传了无效",
-        "fingerprint-webrtc-ip" => "从未存在，WebRTC 泄漏靠内核默认策略 + JS 注入兜底",
-        "fingerprint-screen-width" => "switch 名存在但未接线，实测无效 → 屏幕尺寸改由 --ozone-override-screen-size 从内核侧接管",
-        "fingerprint-screen-height" => "同上，无效",
-        "fingerprint-device-scale-factor" => "未接线，DPR 用 --force-device-scale-factor",
-        "ozone-override-screen-size" => "内核侧覆盖物理屏幕尺寸（物理像素 = DIP×DPR）；唯一能同时改 screen.* 与 CSS @media device-width 的开关",
-        "force-device-scale-factor" => "内核侧设备像素比；与 ozone 屏幕尺寸配对，保证 screen.width 与 device-width 查询同一个数",
-        "fingerprint-storage-quota" => "storage.estimate() 配额，默认 10240（10GB）；未实测，compat-only",
-        "fingerprint-taskbar-height" => "screen.height 与 availHeight 的差值来源；未实测，compat-only",
-        "fingerprint-noise" => "Canvas/Audio/Rects 抖动总开关，布尔字符串；未实测，compat-only",
-        "fingerprint-portable-cookies" => "跨内核 Cookie 可移植；未实测，compat-only",
-        "fingerprint-allow-3p-cookies" => "固定允许第三方 Cookie，配合禁用 ThirdPartyStoragePartitioning",
-        "fingerprint-max-touch-points" => "触控点数；未实测，compat-only（core 层不输出，注入层设 0）",
-        "fingerprint-search-engine" => "默认搜索引擎；未实测，compat-only",
-        "fingerprint-windows-font-metrics" => "Windows 字体度量修正；开启时内核要求 disable-features 里必须含 MediaRouter",
-        "disable-spoofing" => "选择性关闭伪装：font,audio,canvas,clientrects,gpu（Chrome 144+ 新写法）",
-        "lang" => "浏览器 UI 语言，必须与 --accept-lang 双写，否则 navigator.languages 与 HTTP 头不一致",
-        "accept-lang" => "Accept-Language 与 navigator.languages 的来源",
-        "timezone" => "IANA 时区，改 Intl 与 Date（真实 flag 名，注意不是 --fingerprint-timezone）",
-        "proxy-server" => "代理地址 scheme://host:port；不支持 in-URL 认证，用户名密码走 CDP 407 拦截",
-        "no-proxy-server" => "显式禁用一切代理（含系统代理）：direct 模式与 relay 无节点时的兜底，内核不再读环境变量与系统设置",
-        "disable-non-proxied-udp" => "WebRTC 只走代理 UDP，内核默认行为，显式保留",
+        "fingerprint" => "总种子：派生 GPU / 屏幕 / canvas 等子维度",
+        "fingerprint-platform" => "persona 平台：windows|macos（按宿主 OS 对齐，禁止跨 OS 伪装）",
+        "fingerprint-hardware-concurrency" => "navigator.hardwareConcurrency（原生 persona CPU 核数）",
+        "fingerprint-noise" => "仅存在性开关：出现即开启 Canvas/Audio/Rects 噪声（非裸参数形式无效）",
+        "ozone-override-screen-size" => "Linux 无头下覆盖物理屏幕尺寸（物理像素 = DIP×DPR）",
+        "force-device-scale-factor" => "设备像素比；与屏幕尺寸配对保持 CSS 媒体查询一致",
+        "disable-non-proxied-udp" => "WebRTC 只走代理 UDP（非代理 UDP 禁用）",
         "disable-quic" => "走代理时禁用 QUIC/HTTP3（UDP 会绕过 --proxy-server 的 TCP 隧道）",
-        "force-webrtc-ip-handling-policy" => "WebRTC IP 策略：disable_non_proxied_udp，只允许经代理的 UDP；与旧 --disable-non-proxied-udp 并存，直连模式不新增限制",
+        "force-webrtc-ip-handling-policy" => "WebRTC IP 策略：disable_non_proxied_udp，禁止非代理 UDP 直连",
         "dns-over-https-mode" => "走代理时必须设为 off，否则 DoH 绕过代理解析域名",
         "test-type" => "配合代理时加，抑制部分企业策略与首启弹窗",
         "host-resolver-rules" => "MAP * ~NOTFOUND 让所有非代理解析失败，堵 DNS 泄漏",
         "user-data-dir" => "每个环境独立的数据目录，Cookie/缓存天然隔离",
-        "window-size" => "窗口内容区尺寸（含边框差异，最终以 JS 注入的 innerWidth 为准）",
-        "window-position" => "窗口起始坐标，由 screenLocation 七向锚点 + 屏幕/任务栏尺寸计算",
-        "remote-debugging-port" => "CDP 端口，用于注入脚本与 verify 读回",
-        "remote-allow-origins" => "允许任意 Origin 连 CDP（本机调试必需）",
-        "no-sandbox" => "root/容器下必需，否则渲染进程起不来",
-        "enable-automation" => "原产品保留的基线；反检测靠内核 patch，删了也不代表过关",
-        "enable-unsafe-swiftshader" => "无 GPU 时用 SwiftShader 软渲染，保证 WebGL 可用",
+        "window-size" => "窗口外框尺寸",
+        "window-position" => "窗口起始坐标，由 screenLocation 锚点计算",
+        "remote-debugging-port" => "CDP 调试端口（仅显式 --debug-cdp 时输出）",
+        "remote-allow-origins" => "允许的本机 CDP WebSocket Origin（仅 --debug-cdp 输出）",
+        "no-sandbox" => "关闭 Chromium 沙箱（仅显式 --no-sandbox 应急）",
+        "enable-unsafe-swiftshader" => "无 GPU 时用 SwiftShader 软渲染（仅显式 opt-in）",
         "disable-features" => "统一关掉会干扰指纹一致性或暴露自动化特征的 feature 集",
-        "load-extension" => "加载本环境的临时注入扩展（document_start 主世界注入，不依赖 CDP 连接）",
-        "disable-extensions-except" => "只允许上面的注入扩展，关掉 profile 里其它扩展（否则 chrome.runtime/plugins 形状会变）",
-        "ignore-gpu-blocklist" => "忽略 GPU 黑名单，保证无 GPU 环境下 WebGL 仍可用（否则 GPU 指纹直接缺失）",
+        "load-extension" => "加载本环境的临时 MV3 扩展目录",
+        "disable-extensions-except" => "只允许上面的临时扩展，关掉 profile 里其它扩展",
+        "ignore-gpu-blocklist" => "忽略 GPU 黑名单，保证无 GPU 环境下 WebGL 可用",
         "mute-audio" => "关闭音频输出时用，避免无声环境成为特征",
         "blink-settings" => "按需改 Blink 行为（如 pictureSwitch=false 时关图片加载）",
-        "enable-blink-features" => "开一个 Blink runtime feature（当前只用于 WebShare：声称 windows/macos 时才开，真 Linux Chrome 没有 share）",
+        "enable-blink-features" => "开启 Blink runtime feature（如 WebShare）",
         "ignore-certificate-errors" => "忽略 TLS 错误（deviceTlsErrorIgnoreSwitch）",
-        "disable-webgl" => "关闭 WebGL 时用这个替代 gpu-renderer，避免参数冲突",
+        "disable-webgl" => "关闭 WebGL",
         "headless" => "无头模式；headful 下 outerWidth/innerWidth 才是真实窗口值",
         "disable-dev-shm-usage" => "容器里 /dev/shm 太小会导致渲染进程崩溃",
         "no-first-run" => "跳过首启向导",
         "no-default-browser-check" => "跳过默认浏览器检查",
+        "lang" => "浏览器 UI 语言",
+        "accept-lang" => "Accept-Language 与 navigator.languages",
+        "timezone" => "IANA 时区（标准 Chromium 参数）",
+        "proxy-server" => "代理地址 scheme://host:port",
+        "no-proxy-server" => "显式禁用一切代理（含系统代理）",
     }
 }
 
@@ -854,13 +646,13 @@ fn is_live_on(platform: &str, name: &str) -> bool {
 fn is_live_for(flavor: crate::KernelFlavor, platform: &str, name: &str) -> bool {
     match flavor {
         crate::KernelFlavor::AliasModeChromium => is_live_aliasmode(name),
-        crate::KernelFlavor::Adryfish | crate::KernelFlavor::Stock => is_live_on(platform, name),
+        crate::KernelFlavor::Stock => is_live_on(platform, name),
     }
 }
 
 /// 返回每条参数的中文说明（顺序与参数输出一致）；按 flavor 区分语义。
 ///
-/// `explain` 等价于 `explain_for(KernelFlavor::Adryfish, args)`，保持旧内核兼容。
+/// `explain` 等价于 `explain_for(KernelFlavor::AliasModeChromium, args)`。
 #[must_use]
 pub fn explain_for(flavor: crate::KernelFlavor, args: &[String]) -> Vec<Arg> {
     let platform = crate::manifest::platform();
@@ -880,50 +672,25 @@ pub fn explain_for(flavor: crate::KernelFlavor, args: &[String]) -> Vec<Arg> {
 fn note_for(flavor: crate::KernelFlavor, name: &str) -> &'static str {
     match flavor {
         crate::KernelFlavor::AliasModeChromium => find_note_aliasmode(name),
-        crate::KernelFlavor::Adryfish | crate::KernelFlavor::Stock => find_note(name),
+        crate::KernelFlavor::Stock => find_note(name),
     }
 }
 
-/// 返回每条参数的中文说明（顺序与 `args_core` 输出一致）。
+/// 返回每条参数的中文说明（顺序与输入一致，默认 AliasModeChromium 语义）。
 #[must_use]
 pub fn explain(args: &[String]) -> Vec<Arg> {
-    explain_for(crate::KernelFlavor::Adryfish, args)
+    explain_for(crate::KernelFlavor::AliasModeChromium, args)
 }
 
-/// 返回 core/compat 全量 flag 的说明表（按 flag 名排序）；按 flavor 区分语义。
+/// 返回全量 flag 的说明表（按 flag 名排序）；按 flavor 区分语义。
 #[must_use]
 pub fn explain_all_for(flavor: crate::KernelFlavor) -> Vec<Arg> {
-    const NAMES: [&str; 59] = [
+    const COMMON_NAMES: [&str; 38] = [
         "fingerprint",
         "fingerprint-platform",
-        "fingerprint-platform-version",
-        "fingerprint-brand",
-        "fingerprint-brand-version",
-        "fingerprint-hardware-concurrency",
-        "fingerprint-memory",
-        "fingerprint-device-memory",
-        "fingerprint-gpu-renderer",
-        "fingerprint-gpu-vendor",
-        "disable-gpu-fingerprint",
-        "fingerprint-timezone",
-        "fingerprint-webrtc-ip",
-        "fingerprint-screen-width",
-        "fingerprint-screen-height",
-        "fingerprint-device-scale-factor",
+        "fingerprint-noise",
         "ozone-override-screen-size",
         "force-device-scale-factor",
-        "fingerprint-storage-quota",
-        "fingerprint-taskbar-height",
-        "fingerprint-noise",
-        "fingerprint-portable-cookies",
-        "fingerprint-allow-3p-cookies",
-        "fingerprint-max-touch-points",
-        "fingerprint-search-engine",
-        "fingerprint-windows-font-metrics",
-        "disable-spoofing",
-        "lang",
-        "accept-lang",
-        "timezone",
         "proxy-server",
         "no-proxy-server",
         "disable-non-proxied-udp",
@@ -938,7 +705,6 @@ pub fn explain_all_for(flavor: crate::KernelFlavor) -> Vec<Arg> {
         "remote-debugging-port",
         "remote-allow-origins",
         "no-sandbox",
-        "enable-automation",
         "enable-unsafe-swiftshader",
         "disable-features",
         "load-extension",
@@ -953,16 +719,26 @@ pub fn explain_all_for(flavor: crate::KernelFlavor) -> Vec<Arg> {
         "disable-dev-shm-usage",
         "no-first-run",
         "no-default-browser-check",
+        "lang",
+        "accept-lang",
+        "timezone",
+        "fingerprint-platform-version",
+        "fingerprint-brand",
     ];
-    const ALIASMODE_EXTRAS: [&str; 3] = [
+    const ALIASMODE_NAMES: [&str; 8] = [
         "fingerprint-locale",
+        "fingerprint-timezone",
+        "fingerprint-device-memory",
+        "fingerprint-screen-width",
+        "fingerprint-screen-height",
         "fingerprint-webrtc-udp",
         "fingerprint-explain",
+        "fingerprint-hardware-concurrency",
     ];
     let platform = crate::manifest::platform();
-    let mut names: Vec<&str> = NAMES.to_vec();
+    let mut names: Vec<&str> = COMMON_NAMES.to_vec();
     if flavor == crate::KernelFlavor::AliasModeChromium {
-        names.extend(ALIASMODE_EXTRAS);
+        names.extend(ALIASMODE_NAMES);
     }
     names.sort_unstable();
     names.dedup();
@@ -977,10 +753,10 @@ pub fn explain_all_for(flavor: crate::KernelFlavor) -> Vec<Arg> {
         .collect()
 }
 
-/// 返回 core/compat 全量 flag 的说明表（按 flag 名排序，Adryfish 语义）。
+/// 返回全量 flag 的说明表（按 flag 名排序，默认 AliasModeChromium 语义）。
 #[must_use]
 pub fn explain_all() -> Vec<Arg> {
-    explain_all_for(crate::KernelFlavor::Adryfish)
+    explain_all_for(crate::KernelFlavor::AliasModeChromium)
 }
 
 fn or_default(s: &str, d: &str) -> String {

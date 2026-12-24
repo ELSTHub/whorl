@@ -1,4 +1,4 @@
-//! 命令行语法：14 个顶层名字、Go 别名与 stdlib flag 兼容的预处理。
+//! 命令行语法：顶层子命令、别名与 stdlib flag 兼容的预处理。
 
 use std::str::FromStr;
 use std::time::Duration;
@@ -25,9 +25,8 @@ pub fn usage() -> String {
   open <id> --detach   后台运行（立即返回；注入由扩展维持，进程退出后仍有效）
                        flag 可写在 id 前或后：open --detach <id> 同样有效
   close <id>           关闭实例
-  fingerprint <id>     打印指纹与两套参数
+  fingerprint <id>     打印指纹与启动参数
   check                自检（内核/目录/CDP/依赖）
-  inject <id>          打印注入脚本
   verify <id>          启动→读回→比对→关闭
                        [--json] 输出纯 JSON（stdout），进度/提示走 stderr
                        flag 可写在 id 前或后：verify --json <id> 同样有效
@@ -80,12 +79,10 @@ const KNOWN_FLAGS: &[&str] = &[
     "proxy",
     "remark",
     "headful",
-    "compat",
     "display",
     "timeout",
     "detach",
     "all",
-    "preview",
     "keep",
     "live",
     "root",
@@ -242,8 +239,6 @@ pub enum Command {
     Verify(VerifyArgs),
     #[command(name = "fingerprint")]
     Fingerprint(FingerprintArgs),
-    #[command(name = "inject")]
-    Inject(InjectArgs),
     #[command(name = "check")]
     Check(CheckArgs),
     #[command(name = "explain")]
@@ -469,17 +464,6 @@ pub struct OpenArgs {
         value_parser = BoolishValueParser::new()
     )]
     pub headful: bool,
-    /// 用 compat 参数模式（复刻原产品输出）
-    #[arg(
-        long,
-        action = ArgAction::Set,
-        num_args = 0..=1,
-        default_missing_value = "true",
-        default_value = "false",
-        require_equals = true,
-        value_parser = BoolishValueParser::new()
-    )]
-    pub compat: bool,
     /// X11 的 DISPLAY，如 :99（仅 Linux 有效；Windows 忽略）
     #[arg(long, default_value = "")]
     pub display: String,
@@ -578,23 +562,6 @@ pub struct FingerprintArgs {
 }
 
 #[derive(Args, Debug)]
-pub struct InjectArgs {
-    /// 只打印摘要，不输出脚本
-    #[arg(
-        long,
-        action = ArgAction::Set,
-        num_args = 0..=1,
-        default_missing_value = "true",
-        default_value = "false",
-        require_equals = true,
-        value_parser = BoolishValueParser::new()
-    )]
-    pub preview: bool,
-    #[arg(value_name = "ID")]
-    pub query: Vec<String>,
-}
-
-#[derive(Args, Debug)]
 pub struct CheckArgs {
     #[arg(value_name = "ARGS")]
     pub rest: Vec<String>,
@@ -613,7 +580,7 @@ pub struct ExplainArgs {
         value_parser = BoolishValueParser::new()
     )]
     pub live: bool,
-    /// 内核 flavor（aliasmode-chromium / adryfish / stock）或内核二进制路径
+    /// 内核 flavor（aliasmode-chromium / stock）或内核二进制路径
     #[arg(long, default_value = "")]
     pub flavor: String,
     #[arg(value_name = "ARGS")]
@@ -755,7 +722,6 @@ pub fn parse_cli(args: &[String]) -> Parsed {
         "close",
         "verify",
         "fingerprint",
-        "inject",
         "check",
         "explain",
         "kernel",

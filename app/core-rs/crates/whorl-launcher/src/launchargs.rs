@@ -3,16 +3,14 @@
 //! `Open()` 与 `/args` 端点都只走这里，谁都不许再自己拼 `kernel.Opts`——两边各自拼参数
 //! 就一定会漂移，漂移的后果是"验收工具看不见真实启动参数"。
 //!
-//! 顺带收了 Go `extinject.go` 里被 `PlanLaunch` 用到的两个纯函数：
-//! `usablePluginDirs`（用户插件目录过滤）与 `injectExtReady`（profile 里到底有没有扩展）。
-//! 写扩展（`WriteInjectExtension`）与探活（`probeExtensionActive`）在第二轮。
+//! 另含用户插件目录过滤（`usable_plugin_dirs`）与扩展就绪检查（`inject_ext_ready`）。
 
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use whorl_model::Window;
 
-use crate::deps::{self, kernel};
+use crate::deps::kernel;
 use crate::{DIR_INJECT_EXT, DIR_PLUGINS, DIR_PROFILES, LauncherError, safe_name};
 
 /// "环境 id → 用户扩展目录列表"的解析钩子类型。
@@ -31,12 +29,8 @@ pub struct LaunchOpts<'a> {
     pub headless: bool,
     /// headful 时的 DISPLAY（写进 Env，仅 unix 宿主有意义）。
     pub display: String,
-    /// core / compat。
-    pub mode: kernel::Mode,
     /// 追加在最后的额外参数。
     pub extra_args: Vec<String>,
-    /// 注入脚本；空则按窗口指纹现生成（第二轮接 whorl-inject）。
-    pub script: String,
     /// 关掉注入扩展（排障 / 对照实验）。
     pub no_extension: bool,
     /// 已写好的扩展目录；空则按 profile 现状推导。
@@ -55,8 +49,6 @@ pub struct LaunchOpts<'a> {
     pub no_sandbox: bool,
     /// 显式允许 --enable-unsafe-swiftshader（无 GPU 测试机）。
     pub swiftshader: bool,
-    /// golden 对照：复刻旧基线（automation/no-sandbox/端口）。
-    pub legacy_baseline: bool,
 }
 
 impl std::fmt::Debug for LaunchOpts<'_> {
@@ -66,9 +58,7 @@ impl std::fmt::Debug for LaunchOpts<'_> {
             .field("port", &self.port)
             .field("headless", &self.headless)
             .field("display", &self.display)
-            .field("mode", &self.mode)
             .field("extra_args", &self.extra_args)
-            .field("script_len", &self.script.len())
             .field("no_extension", &self.no_extension)
             .field("ext_dir", &self.ext_dir)
             .field("route", &self.route)
@@ -100,22 +90,12 @@ pub struct LaunchPlan {
     pub profile_dir: PathBuf,
     /// `--user-data-dir`（与 profile_dir 相同）。
     pub user_data_dir: PathBuf,
-    /// 本次注入脚本。
-    pub script: String,
 }
 
 /// 某个窗口的数据目录（与 Open 同源）：`<home>/profiles/<safeName(windowID)>`。
 #[must_use]
 pub fn profile_dir(home: &Path, window_id: &str) -> PathBuf {
     home.join(DIR_PROFILES).join(safe_name(window_id))
-}
-
-/// Go `buildScript` 的间接调用点：`inject.ScriptFor(w, fpgen.FromWindow(w), exitIP)`。
-///
-/// 注意：脚本里有每次随机生成的 `markerKey` / `sourceTag` / 会话盐（`canvasRandomSwitch` 时），
-/// 所以它不参与 golden 的逐项比对（golden 里 `script` 字段被剥掉，见 `tests/golden_plan.rs`）。
-fn build_script(w: &Window, fp: &deps::fpgen::Fingerprint, exit_ip: &str) -> String {
-    whorl_inject::script_for(w, fp, exit_ip)
 }
 
 /// 判断"这个 profile 里到底有没有扩展"的轻量检查（Go `injectExtReady`）。
@@ -249,13 +229,6 @@ pub fn plan_launch(
     let fingerprint_noise = resolve_fingerprint_noise(w.fingerprint_noise);
     let stock = flavor == kernel::KernelFlavor::Stock;
 
-    let script = if opts.script.is_empty() {
-        // Go `PlanLaunch` 里 `buildScript(w, fpgen.FromWindow(w), "")`：出口 IP 是空串。
-        build_script(w, &deps::fpgen::from_window(w), "")
-    } else {
-        opts.script.clone()
-    };
-
     let mut ext_dir = opts.ext_dir.clone().unwrap_or_default();
     if stock {
         // Stock（官方 Chrome/Edge）：不注入 Whorl 扩展，不带任何指纹 JS。
@@ -287,13 +260,12 @@ pub fn plan_launch(
         debug_cdp: opts.debug_cdp,
         no_sandbox: opts.no_sandbox,
         swiftshader: opts.swiftshader,
-        legacy_baseline: opts.legacy_baseline,
         ..kernel::Opts::default()
     };
     kopts.flavor = flavor;
     kopts.fingerprint_noise = fingerprint_noise;
     let env = kernel::env(w, &kopts);
-    let args = kernel::args(w, opts.proxy, opts.mode, &kopts);
+    let args = kernel::args(w, opts.proxy, &kopts);
     let extensions = if stock {
         Vec::new()
     } else {
@@ -310,7 +282,6 @@ pub fn plan_launch(
         user_extension_dirs: if stock { Vec::new() } else { user_ext_dirs },
         profile_dir,
         user_data_dir,
-        script,
     })
 }
 
@@ -618,10 +589,9 @@ mod tests {
         w.language_view = "de-DE".to_string();
         w.timezone = "Europe/Berlin".to_string();
         let opts = LaunchOpts {
-            // 显式指向 legacy adryfish 路径，避免 CI 无 vendor/ 时落到 AliasModeChromium。
             bin: Some(
                 home.path()
-                    .join("ungoogled-chromium_150.0.7871.186-1.1_windows_x64")
+                    .join("aliasmode-chromium-159.0.8154.34-windows-x64")
                     .join("chrome.exe"),
             ),
             display: ":99".to_string(),
@@ -653,9 +623,8 @@ mod tests {
             );
             assert!(plan.env.iter().any(|e| e == "FONTCONFIG_PATH=/etc/fonts"));
         }
-        // --lang 与 --accept-lang 双写，accept-lang 不带 q 权重
-        assert!(plan.args.iter().any(|a| a == "--lang=de-DE"));
-        assert!(plan.args.iter().any(|a| a == "--accept-lang=de-DE,de"));
+        // aliasmode 用 --fingerprint-locale 写 persona 语言
+        assert!(plan.args.iter().any(|a| a == "--fingerprint-locale=de-DE"));
     }
 
     #[test]

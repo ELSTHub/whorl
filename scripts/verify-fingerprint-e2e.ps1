@@ -59,7 +59,7 @@ verify-fingerprint-e2e.ps1 — Whorl L1 离线真内核指纹回归套件（零�
   -Whorl <path>        whorl.exe 路径（默认 target\release 后 target\debug）
   -Detectprobe <path>  whorl-detectprobe.exe 路径（默认 target\release 后 target\debug）
   -Kernel <path>       chrome.exe 路径（默认按 WHORL_KERNEL -> data\kernel\aliasmode-*
-                       -> vendor\aliasmode-* -> vendor\ungoogled-chromium_* 自动查找）
+                       -> vendor\aliasmode-* 自动查找）
   -Mode <quick|full>   quick = L1.1/L1.2/L1.3/L1.6；full = 全部含跨重启稳定与跨窗口隔离（默认 full）
   -OutDir <dir>        证据输出目录（默认 app\evidence\fingerprint-e2e）
   -OpenTimeoutSec <n>  开窗超时秒数（默认 45）
@@ -126,9 +126,7 @@ function Resolve-KernelPath([string]$Explicit) {
     }
     $searchDirs = @(
         @{ Base = (Join-Path $script:Repo 'data\kernel'); Filter = 'aliasmode-chromium*' },
-        @{ Base = (Join-Path $script:Repo 'vendor'); Filter = 'aliasmode-chromium*' },
-        @{ Base = (Join-Path $script:Repo 'data\kernel'); Filter = 'ungoogled-chromium_*' },
-        @{ Base = (Join-Path $script:Repo 'vendor'); Filter = 'ungoogled-chromium_*' }
+        @{ Base = (Join-Path $script:Repo 'vendor'); Filter = 'aliasmode-chromium*' }
     )
     foreach ($s in $searchDirs) {
         if (-not (Test-Path -LiteralPath $s.Base -PathType Container)) { continue }
@@ -155,7 +153,6 @@ function Get-ExeVersion([string]$Path) {
 function Get-KernelFlavor([string]$KernelPath, [string]$KernelVer) {
     $l = $KernelPath.ToLowerInvariant()
     if ($l -like '*aliasmode*' -or $l -like '*apostate*') { return 'aliasmode-chromium' }
-    if ($l -like '*ungoogled-chromium*' -or $l -like '*adryfish*' -or $l -like '*fingerprint-chromium*') { return 'adryfish' }
     if ($KernelVer -match '^159\.') { return 'aliasmode-chromium' }
     return 'unknown'
 }

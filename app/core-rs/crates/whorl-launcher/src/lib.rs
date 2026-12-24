@@ -11,7 +11,7 @@
 //! - [`openmode`]：`resolveOpenMode`
 //! - [`graceful`]：关闭顺序（CDP Browser.close → 超时强杀）
 //!
-//! 第二轮：Open 主流程、verify、adopt、selfcheck、extinject、proxyauth、markerprobe。
+//! 第二轮：Open 主流程、verify、adopt、selfcheck、extinject、proxyauth。
 //!
 //! 与 Go 的对应关系：每个模块头标注了源文件；逻辑、常量、字符串（错误消息、日志键、
 //! 路径名）逐字对应，不"顺手改进"行为。
@@ -24,7 +24,6 @@ pub mod extinject;
 pub mod graceful;
 pub mod kernelpath;
 pub mod launchargs;
-pub mod markerprobe;
 pub mod open;
 pub mod openmode;
 pub(crate) mod paths;

@@ -342,13 +342,6 @@ pub fn screen_of(w: &Window) -> String {
     )
 }
 
-/// 注入脚本生成（与 Go `buildScriptForWindow` 同源）。
-#[must_use]
-pub fn build_script_for_window(w: &Window, p: Option<&Proxy>) -> String {
-    let exit_ip = p.map_or("", |p| p.exit_ip.as_str());
-    whorl_inject::script_for_for(w, &whorl_fpgen::from_window(w), exit_ip)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

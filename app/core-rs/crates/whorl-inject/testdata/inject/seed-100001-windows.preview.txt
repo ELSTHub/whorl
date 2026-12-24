@@ -1,7 +1,0 @@
-platform=Win32 ua=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, l…
-screen=1280x720@2 avail=1280x680 colorDepth=24
-hwc=16 mem=8 langs=[en-CA en] tz=America/Vancouver(offset=480)
-gpu=Google Inc. (NVIDIA) | ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Laptop GPU (0x000028E0) Direct3…
-seeds canvas=3309777654 audio=3454171775 rects=2958074842 noise=true webrtc=strip
-fonts=45 speechVoices=9
-storage quota=10240MB usage=512MB

@@ -45,9 +45,11 @@ GitHub Actions 工作流（[`.github/workflows/ci.yml`](.github/workflows/ci.yml
 
 ## 3. 近期已完成能力
 
+- **移除旧版 JS 指纹注入与 `Adryfish` 内核兼容层**：删除 `whorl inject` 子命令、`whorl open --compat`、旧 monkey-patch 模板与 CDP 暂停点注入器（`whorl-cdp` `inject`/`probe`）；`KernelFlavor` 仅保留 `AliasModeChromium`（默认）与 `Stock`；保留 Linux `fcshield` 字体屏蔽与主线极薄 native 零 CDP 握手扩展及退出痕迹清理。
+
 - **精简个人基线（`561f4b0`）**：移除 `whorl-mail`、`whorl-rpa`、Electron `app/desktop/`、`probe/`、`native/` 及 7 个非核心视图，净减 34,920 行，完整版归档至 `origin/archive/full-v1`。
 - **迁移 `aliasmode-chromium 159.0.8154.34` 与 `Daily` 档（`54065be`、`65f2125`）**：
-  - 支持 `.tar.zst` 解压、macOS `.app` 自动发现与安装后 best-effort `xattr -cr`、`KernelFlavor` 区分 `AliasModeChromium` / `Adryfish` / `Stock`；
+  - 支持 `.tar.zst` 解压、macOS `.app` 自动发现与安装后 best-effort `xattr -cr`、`KernelFlavor` 区分 `AliasModeChromium` / `Stock`（旧 `Adryfish` 与 `whorl inject` JS 注入兼容层已移除）；
   - `whorl verify` 改为解析内核真实 `--fingerprint-explain` 输出（`NativePersona`，含 bytes→GiB 转换），Windows 实测 `10/10` 硬指标通过、零 CDP `open --detach` 419 ms；
   - 新增向后兼容 `Window.profileMode`（`stealth` / `daily`），UI 支持新建/编辑切换与列表标识。
 - **出口 IP / 时区一键对齐校验（`58719c8`）**：
@@ -63,7 +65,7 @@ GitHub Actions 工作流（[`.github/workflows/ci.yml`](.github/workflows/ci.yml
 - **Windows 平台原生适配**（均已下沉至 `app/core-rs`，替代已移除的 Electron `app/desktop` 与 `scripts/build-win.ps1` / `win-install.ps1`）：
   - `whorl-proc` 提供 Win32 Job Object 进程树管理、跨进程排它锁（`LockFileEx`）、`EnumDisplaySettingsW` 主屏物理像素几何探测 `primary_display_geometry()`（读不到才回落 `cssLeak: "unknown"`）与 detach 子进程 `StdInheritGuard`；`whorl-server` 的 `routes_windows_runtime.rs` 接入 `cssLeak` 判定。
   - `whorl-store` 使用 AES-256-GCM + Windows DPAPI 密钥保护及 `main-store.json.lock` 跨进程排它锁；`whorl-launcher` 提供 `runtime.json` 跨进程文件锁、Windows 有头不要求 `DISPLAY`、`--debug-cdp` 显式开关（零 CDP 会话的 CDP 依赖动作返回 `409 cdp_unavailable`），以及无拉丁字形图标字体（`MS Outlook`、`Segoe Fluent Icons`、`Segoe MDL2 Assets`）单列归类避免误报。
-  - Windows 字体走 DirectWrite（不读取 `FONTCONFIG_FILE`，启动器在 Windows 跳过 fontconfig 生成），`whorl-inject` 探测 `%WINDIR%\Fonts`；`Stealth` 默认零 CDP + 默认无头，有头为会话级 opt-in（`whorl open --headful` 或 `WHORL_WINDOWS_HEADFUL=1`）。
+  - Windows 字体走 DirectWrite（不读取 `FONTCONFIG_FILE`），`whorl-inject` 的 `fcshield` 面向 Linux fontconfig 藏字体并探测宿主字体文件；`Stealth` 默认零 CDP + 默认无头，有头为会话级 opt-in（`whorl open --headful` 或 `WHORL_WINDOWS_HEADFUL=1`）。
   - Windows 常用验证：`.\start.ps1 -Mode web` / `.\stop.ps1`、`.\app\core-rs\target\release\whorl.exe open <窗口id> --debug-cdp --detach`、[`scripts/detectprobe-baseline.ps1`](scripts/detectprobe-baseline.ps1)；安装与打包统一走 GitHub Releases 的 NSIS `.exe` / `portable.zip`，不再使用 HKCU 安装脚本。
 
 ---

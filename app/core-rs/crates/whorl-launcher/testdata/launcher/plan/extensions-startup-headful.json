@@ -97,21 +97,14 @@
     "args": [
       "--fingerprint=1796571029070",
       "--fingerprint-platform=windows",
-      "--fingerprint-platform-version=15.0.0",
-      "--fingerprint-brand=Chrome",
-      "--fingerprint-brand-version=159.0.0.0",
+      "--fingerprint-locale=ja-JP",
+      "--fingerprint-timezone=Asia/Tokyo",
       "--fingerprint-hardware-concurrency=8",
-      "--fingerprint-memory=8",
-      "--lang=ja-JP",
-      "--accept-lang=ja-JP,ja",
-      "--timezone=Asia/Tokyo",
-      "--disable-spoofing=canvas,font",
-      "--no-sandbox",
-      "--enable-automation",
-      "--enable-unsafe-swiftshader",
+      "--fingerprint-device-memory=8",
+      "--fingerprint-webrtc-udp=block",
       "--no-first-run",
       "--no-default-browser-check",
-      "--user-data-dir=\u003cHOME\u003e\\profiles\\win_plan_ext",
+      "--user-data-dir=<HOME>\\profiles\\win_plan_ext",
       "--window-size=1024,768",
       "--window-position=0,0",
       "--force-device-scale-factor=1",
@@ -120,14 +113,11 @@
       "--disable-non-proxied-udp",
       "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
       "--disable-features=AvoidUnnecessaryBeforeUnloadCheckSync,BoundaryEventDispatchTracksNodeRemoval,DestroyProfileOnBrowserClose,DialMediaRouteProvider,GlobalMediaControls,HttpsUpgrades,LensOverlay,MediaRouter,PaintHolding,ThirdPartyStoragePartitioning,BlockOriginHeaderModificationOnRedirect,Translate,AutoDeElevate,OptimizationHints,msForceBrowserSignIn,msEdgeUpdateLaunchServicesPreferredVersion",
-      "--load-extension=\u003cHOME\u003e\\profiles\\win_plan_ext\\whorl-inject-ext,\u003cHOME\u003e\\plugins\\ext-alpha,\u003cHOME\u003e\\plugins\\ext-beta",
-      "--disable-extensions-except=\u003cHOME\u003e\\profiles\\win_plan_ext\\whorl-inject-ext,\u003cHOME\u003e\\plugins\\ext-alpha,\u003cHOME\u003e\\plugins\\ext-beta",
-      "--remote-debugging-port=9350",
-      "--remote-allow-origins=*",
+      "--load-extension=<HOME>\\profiles\\win_plan_ext\\whorl-inject-ext,<HOME>\\plugins\\ext-alpha,<HOME>\\plugins\\ext-beta",
+      "--disable-extensions-except=<HOME>\\profiles\\win_plan_ext\\whorl-inject-ext,<HOME>\\plugins\\ext-alpha,<HOME>\\plugins\\ext-beta",
       "https://example.com/start?a=1&b=2",
       "--app=https://example.com/app",
-      "--start-maximized",
-      "--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2"
+      "--start-maximized"
     ],
     "env": [
       "TZ=Asia/Tokyo",
@@ -135,17 +125,16 @@
       "LANGUAGE=ja-JP",
       "LC_ALL=ja-JP"
     ],
-    "profile": "\u003cHOME\u003e\\profiles\\win_plan_ext",
-    "extDir": "\u003cHOME\u003e\\profiles\\win_plan_ext\\whorl-inject-ext",
+    "profile": "<HOME>\\profiles\\win_plan_ext",
+    "extDir": "<HOME>\\profiles\\win_plan_ext\\whorl-inject-ext",
     "userExtensionDirs": [
-      "\u003cHOME\u003e\\plugins\\ext-alpha",
-      "\u003cHOME\u003e\\plugins\\ext-beta"
+      "<HOME>\\plugins\\ext-alpha",
+      "<HOME>\\plugins\\ext-beta"
     ],
     "loadExtensions": [
-      "\u003cHOME\u003e\\profiles\\win_plan_ext\\whorl-inject-ext",
-      "\u003cHOME\u003e\\plugins\\ext-alpha",
-      "\u003cHOME\u003e\\plugins\\ext-beta"
-    ],
-    "scriptNonEmpty": true
+      "<HOME>\\profiles\\win_plan_ext\\whorl-inject-ext",
+      "<HOME>\\plugins\\ext-alpha",
+      "<HOME>\\plugins\\ext-beta"
+    ]
   }
 }

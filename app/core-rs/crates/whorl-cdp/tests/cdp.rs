@@ -10,10 +10,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 use whorl_cdp::{
-    CdpError, CdpEvent, Client, HTTP_TIMEOUT, MARKER_DISCOVERY_JS, PROBE_TARGET_TITLE, READ_LIMIT,
-    SEND_TIMEOUT, VERSION_BODY_LIMIT, VersionInfo, arm_auto_attach, attach_handler,
-    fallback_inject_current_doc, http_json_list, http_json_version, inject_deadline_for,
-    inject_session, js_string, marker_hint_of, ws_url, ws_url_port,
+    CdpError, CdpEvent, Client, HTTP_TIMEOUT, PROBE_TARGET_TITLE, READ_LIMIT, SEND_TIMEOUT,
+    VERSION_BODY_LIMIT, VersionInfo, error_text, http_json_list, http_json_version, ws_url,
+    ws_url_port,
 };
 
 struct PrefixedStream {
@@ -305,10 +304,6 @@ impl Fake {
         }
         m
     }
-}
-
-fn script_with_marker() -> String {
-    "(function(){var CFG={\"markerKey\":\"_nx0123456789ab\"};Object.defineProperty(window,CFG.markerKey,{value:{applied:true}});})();".to_string()
 }
 
 #[tokio::test]
@@ -673,293 +668,6 @@ async fn send_with_timeout_expires_and_late_reply_is_dropped() {
 }
 
 #[tokio::test]
-async fn claim_fallback_once_and_release() {
-    let fake = Fake::start().await;
-    let c = Client::connect(&fake.url).await.unwrap();
-    assert!(!c.claim_fallback(""));
-    assert!(c.claim_fallback("T_SPA"));
-    assert!(!c.claim_fallback("T_SPA"));
-    assert_eq!(c.fallback_count(), 1);
-    c.release_fallback("T_SPA");
-    assert_eq!(c.fallback_count(), 0);
-    assert!(c.claim_fallback("T_SPA"));
-    c.release_fallback("");
-    assert_eq!(c.fallback_count(), 1);
-}
-
-#[tokio::test]
-async fn inject_session_releases_without_reply_and_orders_commands() {
-    let fake = Fake::start_with(&[], &["Runtime.runIfWaitingForDebugger"]).await;
-    let c = Client::connect_with_send_timeout(&fake.url, Duration::from_secs(5))
-        .await
-        .unwrap();
-    let script = script_with_marker();
-    let start = tokio::time::Instant::now();
-    inject_session(&c, "SID_PAUSED", "page", &script, true, "T_PAUSED").await;
-    assert!(
-        start.elapsed() < Duration::from_secs(1),
-        "inject_session 等回包了: {:?}",
-        start.elapsed()
-    );
-    let wait = fake
-        .wait_calls(
-            "Page.addScriptToEvaluateOnNewDocument",
-            1,
-            Duration::from_secs(2),
-        )
-        .await;
-    assert!(!wait.is_empty());
-    tokio::time::sleep(Duration::from_millis(30)).await;
-    let calls = fake.calls.lock().unwrap().clone();
-    let order: Vec<String> = calls
-        .iter()
-        .filter(|x| x.get("sessionId").and_then(Value::as_str) == Some("SID_PAUSED"))
-        .map(|x| x["method"].as_str().unwrap().to_string())
-        .collect();
-    let pos = |m: &str| order.iter().position(|n| n == m).unwrap_or(usize::MAX);
-    assert!(
-        pos("Page.enable") < pos("Runtime.runIfWaitingForDebugger"),
-        "{order:?}"
-    );
-    assert!(pos("Page.addScriptToEvaluateOnNewDocument") < pos("Runtime.runIfWaitingForDebugger"));
-    assert!(pos("Runtime.evaluate") < pos("Runtime.runIfWaitingForDebugger"));
-    let adds = fake.calls_of("Page.addScriptToEvaluateOnNewDocument");
-    assert_eq!(adds[0]["params"]["source"], script.as_str());
-    let ev = fake
-        .calls_of("Runtime.evaluate")
-        .into_iter()
-        .find(|x| x["params"]["silent"] == true)
-        .expect("首文档 evaluate 应带 silent:true");
-    assert_eq!(ev["params"]["silent"], true);
-    assert_eq!(ev["params"]["returnByValue"], false);
-    assert_eq!(ev["params"]["awaitPromise"], false);
-    assert!(!fake.calls_of("Target.setAutoAttach").is_empty());
-}
-
-#[tokio::test]
-async fn inject_session_releases_even_when_closed() {
-    let fake = Fake::start().await;
-    let c = Client::connect(&fake.url).await.unwrap();
-    c.close();
-    let start = tokio::time::Instant::now();
-    inject_session(&c, "SID_DEAD", "page", "x", true, "T_DEAD").await;
-    assert!(start.elapsed() < Duration::from_secs(3));
-}
-
-#[tokio::test]
-async fn inject_session_covers_types() {
-    for (typ, want_enable, want_eval) in [
-        ("page", true, true),
-        ("iframe", true, true),
-        ("worker", false, true),
-        ("service_worker", false, true),
-        ("other", false, false),
-    ] {
-        let fake = Fake::start().await;
-        let c = Client::connect(&fake.url).await.unwrap();
-        inject_session(&c, "SID", typ, "window.__x=1;", true, "T").await;
-        let _ = fake
-            .wait_calls("Runtime.runIfWaitingForDebugger", 1, Duration::from_secs(2))
-            .await;
-        tokio::time::sleep(Duration::from_millis(30)).await;
-        assert_eq!(
-            !fake.calls_of("Page.enable").is_empty(),
-            want_enable,
-            "{typ} Page.enable"
-        );
-        assert_eq!(
-            !fake.calls_of("Runtime.evaluate").is_empty(),
-            want_eval,
-            "{typ} Runtime.evaluate"
-        );
-        if typ == "page" || typ == "iframe" {
-            assert!(
-                !fake.calls_of("Target.setAutoAttach").is_empty(),
-                "{typ} 应挂会话级 autoAttach"
-            );
-        }
-        if typ == "worker" || typ == "service_worker" {
-            assert!(
-                !fake.calls_of("Runtime.enable").is_empty(),
-                "{typ} 应发 Runtime.enable"
-            );
-        }
-    }
-}
-
-#[tokio::test]
-async fn inject_deadlines_match_go() {
-    assert_eq!(inject_deadline_for("page"), Duration::from_secs(3));
-    assert_eq!(inject_deadline_for("iframe"), Duration::from_millis(1500));
-    assert_eq!(inject_deadline_for("worker"), Duration::from_secs(2));
-    assert_eq!(
-        inject_deadline_for("service_worker"),
-        Duration::from_secs(2)
-    );
-    assert_eq!(inject_deadline_for("shared_worker"), Duration::from_secs(2));
-    assert_eq!(inject_deadline_for("worklet"), Duration::from_secs(2));
-    assert_eq!(inject_deadline_for("webview"), Duration::from_secs(3));
-    assert_eq!(
-        inject_deadline_for("background_page"),
-        Duration::from_secs(3)
-    );
-    assert_eq!(inject_deadline_for("app"), Duration::from_secs(3));
-    assert_eq!(inject_deadline_for("other"), Duration::from_secs(3));
-}
-
-#[tokio::test]
-async fn arm_auto_attach_only_for_owners() {
-    let fake = Fake::start().await;
-    let c = Client::connect(&fake.url).await.unwrap();
-    for (typ, want) in [
-        ("page", true),
-        ("iframe", true),
-        ("webview", true),
-        ("background_page", true),
-        ("worker", false),
-    ] {
-        let before = fake.calls_of("Target.setAutoAttach").len();
-        arm_auto_attach(&c, "S1", typ).await;
-        tokio::time::sleep(Duration::from_millis(10)).await;
-        let got = fake.calls_of("Target.setAutoAttach").len();
-        assert_eq!(got > before, want, "{typ}");
-    }
-}
-
-#[tokio::test]
-async fn attach_handler_injects_new_target_and_arms_children() {
-    let fake = Fake::start().await;
-    let c = Client::connect(&fake.url).await.unwrap();
-    let script = script_with_marker();
-    attach_handler(&c, &script);
-    fake.push(
-        "Target.attachedToTarget",
-        "",
-        json!({
-            "sessionId": "NEW_PAGE",
-            "targetInfo": { "targetId": "T9", "type": "page", "url": "http://x/" },
-            "waitingForDebugger": true
-        }),
-    )
-    .await;
-    let adds = fake
-        .wait_calls(
-            "Page.addScriptToEvaluateOnNewDocument",
-            1,
-            Duration::from_secs(2),
-        )
-        .await;
-    assert_eq!(adds[0]["sessionId"], "NEW_PAGE");
-    assert_eq!(adds[0]["params"]["source"], script.as_str());
-    let armed = fake
-        .wait_calls("Target.setAutoAttach", 1, Duration::from_secs(2))
-        .await;
-    assert!(armed.iter().any(|x| x["sessionId"] == "NEW_PAGE"));
-}
-
-#[tokio::test]
-async fn fallback_triggers_when_unpatched_and_skips_when_patched() {
-    let fake = Fake::start().await;
-    let c = Client::connect(&fake.url).await.unwrap();
-    fake.set_result(
-        "Runtime.evaluate",
-        json!({ "result": { "type": "boolean", "value": false } }),
-    );
-    fake.set_result(
-        "Page.getNavigationHistory",
-        json!({ "currentIndex": 0, "entries": [
-        { "id": 1, "url": "http://example.test/page", "transitionType": "typed" }
-    ] }),
-    );
-    let script = script_with_marker();
-    fallback_inject_current_doc(&c, "S_NEW", "page", &script, "_nx0123456789ab", "T_NEW").await;
-    let navs = fake.calls_of("Page.navigate");
-    let urls: Vec<&str> = navs
-        .iter()
-        .filter_map(|n| n["params"]["url"].as_str())
-        .collect();
-    assert_eq!(urls, vec!["about:blank", "http://example.test/page"]);
-    let before = fake.calls_of("Page.navigate").len();
-    fallback_inject_current_doc(&c, "S_NEW", "page", &script, "_nx0123456789ab", "T_NEW").await;
-    assert_eq!(fake.calls_of("Page.navigate").len(), before);
-
-    let fake2 = Fake::start().await;
-    let c2 = Client::connect(&fake2.url).await.unwrap();
-    fake2.set_result(
-        "Runtime.evaluate",
-        json!({ "result": { "type": "boolean", "value": true } }),
-    );
-    fallback_inject_current_doc(&c2, "S_OK", "page", &script, "_nx0123456789ab", "T_OK").await;
-    assert!(fake2.calls_of("Page.navigate").is_empty());
-    assert_eq!(c2.fallback_count(), 0);
-
-    let fake3 = Fake::start().await;
-    let c3 = Client::connect(&fake3.url).await.unwrap();
-    fake3.set_result(
-        "Runtime.evaluate",
-        json!({ "result": { "type": "boolean", "value": false } }),
-    );
-    fake3.set_result(
-        "Page.getNavigationHistory",
-        json!({ "currentIndex": 0, "entries": [ { "id": 1, "url": "about:blank" } ] }),
-    );
-    fallback_inject_current_doc(
-        &c3,
-        "S_BLANK",
-        "page",
-        &script,
-        "_nx0123456789ab",
-        "T_BLANK",
-    )
-    .await;
-    assert!(fake3.calls_of("Page.navigate").is_empty());
-    let evals = fake3.calls_of("Runtime.evaluate");
-    assert!(
-        evals
-            .iter()
-            .any(|e| e["params"]["expression"].as_str() == Some(script.as_str()))
-    );
-}
-
-#[tokio::test]
-async fn fallback_skips_internal_urls() {
-    let fake = Fake::start().await;
-    let c = Client::connect(&fake.url).await.unwrap();
-    fake.set_result(
-        "Runtime.evaluate",
-        json!({ "result": { "type": "boolean", "value": false } }),
-    );
-    fake.set_result(
-        "Page.getNavigationHistory",
-        json!({ "currentIndex": 0, "entries": [ { "id": 1, "url": "chrome://settings" } ] }),
-    );
-    fallback_inject_current_doc(&c, "S", "page", "x", "", "T").await;
-    assert!(fake.calls_of("Page.navigate").is_empty());
-    assert_eq!(c.fallback_count(), 0, "未真正兜底应归还名额");
-}
-
-#[tokio::test]
-async fn marker_hint_and_js_string() {
-    assert_eq!(marker_hint_of(""), "");
-    assert_eq!(
-        marker_hint_of("window.__fpv1__={applied:true};"),
-        "__fpv1__"
-    );
-    let s = r#"var CFG={"markerKey":"_nx0123456789ab"};"#;
-    assert_eq!(marker_hint_of(s), "_nx0123456789ab");
-    assert_eq!(
-        marker_hint_of(r#"var CFG={"markerKey":"bad space"};"#),
-        "__fpv1__"
-    );
-    assert_eq!(js_string("_nx01"), "'_nx01'");
-    assert_eq!(js_string("a'b\\c\nd\re\x01"), r"'a\'b\\c\nd\re'");
-    assert!(
-        MARKER_DISCOVERY_JS
-            .starts_with("(function(){try{var ks=Object.getOwnPropertyNames(window)")
-    );
-}
-
-#[tokio::test]
 async fn ws_url_port_parses_like_go() {
     assert_eq!(
         ws_url_port("ws://127.0.0.1:9300/devtools/browser/abc"),
@@ -1006,6 +714,7 @@ async fn http_endpoints_work_and_no_cdp_error_text() {
         .await
         .expect_err("空闲端口上 HTTP 请求应失败");
     assert!(e.to_string().starts_with("HTTP 请求失败: "), "{e:?}");
+    assert_eq!(error_text(&e), e.to_string());
     assert_eq!(SEND_TIMEOUT, Duration::from_secs(30));
     assert_eq!(HTTP_TIMEOUT, Duration::from_secs(3));
     assert_eq!(READ_LIMIT, 64 << 20);
@@ -1140,31 +849,6 @@ async fn close_releases_socket_and_blocks_writes() {
         Err(CdpError::Closed)
     ));
     c.close();
-}
-
-#[tokio::test]
-async fn attach_handler_does_not_keep_connection_alive() {
-    let fake = Fake::start().await;
-    let script = script_with_marker();
-    let c = Client::connect(&fake.url).await.unwrap();
-    attach_handler(&c, &script);
-    let id = c.instance_id();
-    assert!(whorl_cdp::inject::attach_handler_registered_id(id));
-    drop(c);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-    while (whorl_cdp::inject::attach_handler_registered_id(id) || fake.closed_count() == 0)
-        && tokio::time::Instant::now() < deadline
-    {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(
-        !whorl_cdp::inject::attach_handler_registered_id(id),
-        "handler 任务泄漏：仍挂在注册表里"
-    );
-    assert!(
-        fake.closed_count() >= 1,
-        "handler 持强引用 → Client::drop 永不触发关闭，socket 泄漏"
-    );
 }
 
 #[tokio::test]

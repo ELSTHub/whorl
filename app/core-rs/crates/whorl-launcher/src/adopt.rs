@@ -28,20 +28,15 @@ impl Manager {
         &self,
         w: &Window,
         p: Option<&Proxy>,
-        script: &str,
         opts: OpenOptions,
     ) -> Result<(Session, RecordOwnership, Option<String>), LauncherError> {
-        match self.adopt_existing(w, script).await {
+        match self.adopt_existing(w).await {
             Ok(Some(s)) => {
                 let pid = s.pid;
                 return Ok((s, RecordOwnership { owned: false, pid }, None));
             }
             Ok(None) => {}
             Err(e) => return Err(e),
-        }
-        let mut opts = opts;
-        if !script.is_empty() {
-            opts.inject_script = script.to_string();
         }
         let s = self.open(w, p, opts).await?;
         let own = RecordOwnership {
@@ -61,8 +56,7 @@ pub async fn adopt_or_open(
     m: &Manager,
     w: &Window,
     p: Option<&Proxy>,
-    script: &str,
     opts: OpenOptions,
 ) -> Result<(Session, RecordOwnership, Option<String>), LauncherError> {
-    m.adopt_or_open(w, p, script, opts).await
+    m.adopt_or_open(w, p, opts).await
 }

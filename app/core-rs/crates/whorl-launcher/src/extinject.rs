@@ -1,32 +1,10 @@
-//! 注入扩展写入/探活（Go `extinject.go`）。
-//! 写扩展复用 `whorl-inject` 的原子写；目录级跨进程锁用 `whorl-proc::DirLock`。
+//! 扩展就绪检查与退出/陈旧痕迹清理（Go `extinject.go` 的清理部分）。
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use whorl_cdp::{Client, applied_probe_js, error_text, marker_hint_of};
-
-/// `WriteInjectExtension(profileDir, script)`：加目录锁后写 manifest.json + inject.js。
-pub fn write_inject_extension(profile_dir: &str, script: &str) -> Result<String, String> {
-    if profile_dir.is_empty() || script.is_empty() {
-        return Err("扩展注入: profile 目录或脚本为空".to_string());
-    }
-    let dir = std::path::Path::new(profile_dir).join(crate::DIR_INJECT_EXT);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("扩展注入: 建目录失败: {e}"))?;
-    let lock = match whorl_proc::DirLock::acquire(&dir) {
-        Ok(l) => Some(l),
-        Err(e) => {
-            tracing::warn!(target: "inject", error = %e, "[inject] 扩展目录加锁失败（继续写，rename 仍原子）");
-            None
-        }
-    };
-    let out = whorl_inject::write_inject_extension(profile_dir, script).map_err(|e| e.to_string());
-    drop(lock);
-    out
-}
 
 /// `RemoveInjectExtension(profileDir)`。
 pub fn remove_inject_extension(profile_dir: &str) -> Result<(), String> {
@@ -334,101 +312,49 @@ pub fn inject_extension_version() -> String {
         .unwrap_or_else(|| "1.0".to_string())
 }
 
-async fn probe_once(c: &Client, url: &str, probe: &str, attempt: usize) -> bool {
-    let u = format!("{}?probe={attempt}", url.trim_end_matches('/'));
-    let tid = match tokio::time::timeout(Duration::from_millis(1800), c.create_target(&u)).await {
-        Ok(Ok(t)) if !t.is_empty() => t,
-        _ => return false,
-    };
-    let mut ok = false;
-    if let Ok(Ok(sid)) = tokio::time::timeout(Duration::from_millis(1200), c.attach(&tid)).await {
-        for _ in 0..8 {
-            if let Ok(Ok(Value::Bool(true))) =
-                tokio::time::timeout(Duration::from_millis(700), c.eval(&sid, probe)).await
-            {
-                ok = true;
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    }
-    let _ = tokio::time::timeout(Duration::from_millis(600), c.close_target(&tid)).await;
-    ok
-}
-
-/// `probeExtensionActive(c, script)`：每轮新开 target 读标记，总预算 8s。
-pub async fn probe_extension_active(c: &Client, script: &str) -> bool {
-    let Ok((url, stop)) = crate::selfcheck::start_probe_server().await else {
-        return false;
-    };
-    let probe = applied_probe_js(&marker_hint_of(script));
-    let deadline = Instant::now() + Duration::from_secs(8);
-    let mut attempt = 0usize;
-    let mut found = false;
-    loop {
-        if Instant::now() >= deadline || c.is_closed() {
-            break;
-        }
-        if probe_once(c, &url, &probe, attempt).await {
-            found = true;
-            break;
-        }
-        attempt += 1;
-        tokio::time::sleep(Duration::from_millis(150)).await;
-    }
-    stop.stop();
-    let _ = error_text;
-    found
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn writes_manifest_and_script_and_is_idempotent() {
+    fn native_writer_and_remove_round_trip() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().to_str().unwrap();
-        let first = write_inject_extension(p, "window.__a=1").unwrap();
-        assert!(inject_ext_ready(&first));
-        let second = write_inject_extension(p, "window.__b=2").unwrap();
-        assert_eq!(first, second);
-        assert_eq!(
-            std::fs::read_to_string(d.path().join("whorl-inject-ext/inject.js")).unwrap(),
-            "window.__b=2"
-        );
-        assert_eq!(inject_extension_version(), "1.0");
-        remove_inject_extension(p).unwrap();
-        assert!(!inject_ext_ready(&first));
-        assert!(write_inject_extension("", "x").is_err());
-        assert!(write_inject_extension(p, "").is_err());
-    }
-
-    /// Go TestWriteInjectExtension：MV3 清单关键字段 + inject.js 原样写入 + ready。
-    #[test]
-    fn manifest_fields_and_verbatim_script() {
-        let d = tempfile::tempdir().unwrap();
-        let p = d.path().to_str().unwrap();
-        let script = "window.__fpv1__={applied:true};/* 原样 */";
-        let dir = write_inject_extension(p, script).unwrap();
+        let dir = whorl_inject::write_native_extension(p).unwrap();
         assert_eq!(
             std::path::Path::new(&dir),
-            d.path().join(crate::DIR_INJECT_EXT),
-            "扩展目录应在 profile 内: {dir}"
+            d.path().join(crate::DIR_INJECT_EXT)
         );
-        let man =
-            std::fs::read_to_string(std::path::Path::new(&dir).join("manifest.json")).unwrap();
-        let v: Value = serde_json::from_str(&man).expect("manifest 必须是合法 JSON");
-        assert_eq!(v["manifest_version"], 3, "{man}");
-        let cs = &v["content_scripts"][0];
-        assert_eq!(cs["run_at"], "document_start", "{man}");
-        assert_eq!(cs["world"], "MAIN", "{man}");
-        assert_eq!(cs["all_frames"], true, "{man}");
-        assert_eq!(cs["match_about_blank"], true, "{man}");
-        assert_eq!(cs["js"][0], "inject.js", "{man}");
-        let js = std::fs::read_to_string(std::path::Path::new(&dir).join("inject.js")).unwrap();
-        assert_eq!(js, script, "inject.js 必须原样写入（不再包一层）");
-        assert!(inject_ext_ready(&dir), "生成完的目录应判定为 ready");
+        assert!(inject_ext_ready(&dir));
+        let v: Value = serde_json::from_str(
+            &std::fs::read_to_string(d.path().join("whorl-inject-ext/manifest.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(v["manifest_version"], 3);
+        assert_eq!(v["content_scripts"][0]["world"], "MAIN");
+        assert!(inject_ext_ready(&dir));
+        remove_inject_extension(p).unwrap();
+        assert!(!inject_ext_ready(&dir));
+        assert!(remove_inject_extension(p).is_ok());
+        assert_eq!(inject_extension_version(), "1.0");
+    }
+
+    #[test]
+    fn native_writer_concurrent() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().to_str().unwrap().to_string();
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let p = p.clone();
+                std::thread::spawn(move || whorl_inject::write_native_extension(&p))
+            })
+            .collect();
+        for h in handles {
+            h.join().expect("线程 panic").expect("并发写失败");
+        }
+        assert!(inject_ext_ready(
+            d.path().join(crate::DIR_INJECT_EXT).to_str().unwrap()
+        ));
     }
 
     /// Go TestInjectExtReadyRejectsBroken：残骸不会被判成可用。
@@ -449,66 +375,6 @@ mod tests {
         std::fs::write(d.path().join("manifest.json"), r#"{"manifest_version":2}"#).unwrap();
         std::fs::write(d.path().join("inject.js"), "1").unwrap();
         assert!(!inject_ext_ready(p), "MV2 不该 ready");
-    }
-
-    /// Go TestWriteInjectExtensionConcurrent：并发写同一 profile 不得产生半成品。
-    #[test]
-    fn write_inject_extension_concurrent() {
-        let d = tempfile::tempdir().unwrap();
-        let p = d.path().to_str().unwrap().to_string();
-        const N: usize = 5;
-        let scripts: Vec<String> = (0..N).map(|i| format!("/* writer {i} */\n")).collect();
-        let handles: Vec<_> = scripts
-            .clone()
-            .into_iter()
-            .map(|s| {
-                let p = p.clone();
-                std::thread::spawn(move || write_inject_extension(&p, &s))
-            })
-            .collect();
-        let dirs: Vec<String> = handles
-            .into_iter()
-            .map(|h| h.join().expect("线程 panic").expect("并发写入者失败"))
-            .collect();
-        assert!(dirs.iter().all(|x| x == &dirs[0]), "{dirs:?}");
-        let dir = d.path().join(crate::DIR_INJECT_EXT);
-        assert!(
-            inject_ext_ready(dir.to_str().unwrap()),
-            "并发写完之后扩展目录必须仍然 ready（不能是残骸）"
-        );
-        for e in std::fs::read_dir(&dir).unwrap() {
-            let name = e.unwrap().file_name().to_string_lossy().to_string();
-            assert!(
-                name == "manifest.json" || name == "inject.js",
-                "目录里残留非扩展文件: {name}"
-            );
-        }
-        let got = std::fs::read_to_string(dir.join("inject.js")).unwrap();
-        assert!(
-            scripts.contains(&got),
-            "inject.js 不是任何一个写入者的完整内容（被写坏了）: {got:?}"
-        );
-    }
-
-    /// Go TestWriteInjectExtensionConcurrentSameScript：高并发同脚本（固定 .tmp 名必炸的场景）。
-    #[test]
-    fn write_inject_extension_concurrent_same_script() {
-        let d = tempfile::tempdir().unwrap();
-        let p = d.path().to_str().unwrap().to_string();
-        const N: usize = 16;
-        let handles: Vec<_> = (0..N)
-            .map(|_| {
-                let p = p.clone();
-                std::thread::spawn(move || write_inject_extension(&p, "/* same */"))
-            })
-            .collect();
-        for h in handles {
-            h.join().expect("线程 panic").expect("并发写同一脚本失败");
-        }
-        assert!(
-            inject_ext_ready(d.path().join(crate::DIR_INJECT_EXT).to_str().unwrap()),
-            "并发后扩展目录不可用"
-        );
     }
 
     fn write_prefs(path: &Path, doc: &Value) {

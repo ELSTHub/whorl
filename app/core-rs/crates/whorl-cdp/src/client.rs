@@ -11,7 +11,7 @@
 //! 把内层 JSON 按普通帧重新路由（有 id 回 pending，有 method 进事件流，sessionId 取外层 params.sessionId）。
 //! Go 只用 flatten:true，不处理这条事件；展开对 flatten 模式无影响。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, Weak};
 use std::time::Duration;
 
@@ -165,7 +165,6 @@ fn remove_waiter(shared: &Weak<Shared>, sid: &str, id: u64) {
 }
 
 struct Shared {
-    instance_id: u64,
     /// `None` = 已关闭并放掉（`close()` 取走后 drop 即关写侧 socket）。
     sink: AsyncMutex<Option<SplitSink<Ws, Message>>>,
     pending: Pending,
@@ -175,18 +174,11 @@ struct Shared {
     events_tx: broadcast::Sender<CdpEvent>,
     load_waiters: StdMutex<HashMap<String, WaiterList>>,
     waiter_seq: AtomicCounter,
-    fb_done: StdMutex<HashSet<String>>,
     send_timeout: Duration,
 }
 
 /// 自增 id（从 1 起，与 Go 的 nextID++ 一致）。
 struct AtomicCounter(std::sync::atomic::AtomicU64);
-
-/// 连接实例的全局唯一编号（注入处理器注册表的键，避免 Arc 地址复用）。
-fn next_instance_id() -> u64 {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
 
 impl AtomicCounter {
     fn next(&self) -> u64 {
@@ -222,23 +214,6 @@ impl Drop for Client {
                 h.abort();
             }
         }
-    }
-}
-
-/// 连接的弱句柄：只用于"不能吊着连接"的后台任务（注入处理器）。
-///
-/// 两个 `Weak` 都失效（= 所有 `Client` 都已 drop）时 `upgrade` 返回 None，任务据此退出。
-pub(crate) struct WeakClient {
-    shared: Weak<Shared>,
-    reader: Weak<StdMutex<Option<JoinHandle<()>>>>,
-}
-
-impl WeakClient {
-    pub(crate) fn upgrade(&self) -> Option<Client> {
-        Some(Client {
-            shared: self.shared.upgrade()?,
-            reader: self.reader.upgrade()?,
-        })
     }
 }
 
@@ -282,7 +257,6 @@ impl Client {
         let (closed_tx, closed_rx) = watch::channel(false);
         let (events_tx, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         let shared = Arc::new(Shared {
-            instance_id: next_instance_id(),
             sink: AsyncMutex::new(Some(sink)),
             pending: StdMutex::new(HashMap::new()),
             next_id: AtomicCounter(std::sync::atomic::AtomicU64::new(0)),
@@ -291,7 +265,6 @@ impl Client {
             events_tx,
             load_waiters: StdMutex::new(HashMap::new()),
             waiter_seq: AtomicCounter(std::sync::atomic::AtomicU64::new(0)),
-            fb_done: StdMutex::new(HashSet::new()),
             send_timeout,
         });
         let reader = tokio::spawn(read_loop(Arc::downgrade(&shared), stream, closed_rx));
@@ -695,52 +668,6 @@ impl Client {
         let waiter = self.register_load_waiter(session_id);
         self.navigate(session_id, url).await?;
         Ok(waiter.wait(timeout).await)
-    }
-
-    // ---- 兜底名额 ----
-
-    /// 对应 Go `claimFallback`："每个 target 最多兜底一次"的闸门。
-    /// 返回 false 表示这个 target 之前已经兜底过（或正在兜底），调用方必须直接放弃。
-    pub fn claim_fallback(&self, target_id: &str) -> bool {
-        if target_id.is_empty() {
-            return false;
-        }
-        lock(&self.shared.fb_done).insert(target_id.to_string())
-    }
-
-    /// 对应 Go `releaseFallback`：兜底什么都没做时撤回名额，让后续真需要的时候还能用一次。
-    pub fn release_fallback(&self, target_id: &str) {
-        if target_id.is_empty() {
-            return;
-        }
-        lock(&self.shared.fb_done).remove(target_id);
-    }
-
-    /// 已兜底的 target 数（测试与诊断用）。
-    #[must_use]
-    pub fn fallback_count(&self) -> usize {
-        lock(&self.shared.fb_done).len()
-    }
-
-    /// 连接实例的身份（注入处理器注册表用）。
-    #[must_use]
-    pub(crate) fn shared_id(&self) -> usize {
-        self.shared.instance_id as usize
-    }
-
-    /// 弱句柄（不增加 `Arc<Shared>` 强引用计数）。
-    pub(crate) fn downgrade(&self) -> WeakClient {
-        WeakClient {
-            shared: Arc::downgrade(&self.shared),
-            reader: Arc::downgrade(&self.reader),
-        }
-    }
-
-    /// 连接实例编号（测试用：配合 `inject::attach_handler_registered_id`）。
-    #[doc(hidden)]
-    #[must_use]
-    pub fn instance_id(&self) -> usize {
-        self.shared.instance_id as usize
     }
 
     /// 测试用：拿到连接关闭信号的订阅端，用于直接测 [`LoadWaiter::wait`]。

@@ -1,7 +1,0 @@
-platform=Win32 ua=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, l…
-screen=1600x900@1 avail=1600x860 colorDepth=24
-hwc=4 mem=8 langs=[de-AT de] tz=Europe/Vienna(offset=-60)
-gpu=Google Inc. (NVIDIA) | ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 …
-seeds canvas=2408518173 audio=490377262 rects=1272286498 noise=true webrtc=strip
-fonts=45 speechVoices=9
-storage quota=512MB usage=20MB

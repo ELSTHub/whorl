@@ -78,8 +78,11 @@ fn all_go_subcommands_parse() {
         parsed(&["fingerprint", "1"]),
         Command::Fingerprint(_)
     ));
-    assert!(matches!(parsed(&["inject", "1"]), Command::Inject(_)));
     assert!(matches!(parsed(&["check"]), Command::Check(_)));
+    assert!(matches!(
+        parse(&["inject", "1"]),
+        Parsed::Exit { code: 2, .. }
+    ));
     assert!(matches!(parsed(&["explain"]), Command::Explain(_)));
     assert!(matches!(parsed(&["kernel", "path"]), Command::Kernel(_)));
     assert!(matches!(parsed(&["list", "--json"]), Command::List(_)));
@@ -225,7 +228,6 @@ fn open_flags_before_and_after_id() {
         "open",
         "win_a",
         "--headful",
-        "--compat",
         "--display",
         ":99",
         "--timeout",
@@ -233,7 +235,7 @@ fn open_flags_before_and_after_id() {
         "--detach",
     ]) {
         Command::Open(a) => {
-            assert!(a.headful && a.compat && a.detach);
+            assert!(a.headful && a.detach);
             assert_eq!(a.display, ":99");
             assert_eq!(a.timeout.nanos(), 150_000_000_000);
             assert_eq!(a.query, ["win_a"]);
@@ -247,6 +249,10 @@ fn open_flags_before_and_after_id() {
         }
         other => panic!("{other:?}"),
     }
+    match parse(&["open", "--compat", "win_a"]) {
+        Parsed::Exit { code: 2, .. } => {}
+        other => panic!("--compat 应被拒绝: {other:?}"),
+    }
     match parsed(&["open", "win_b", "--", "--literal"]) {
         Command::Open(a) => assert_eq!(a.query, ["win_b", "--literal"]),
         other => panic!("{other:?}"),
@@ -254,7 +260,7 @@ fn open_flags_before_and_after_id() {
 }
 
 #[test]
-fn close_fingerprint_inject_check_flags() {
+fn close_fingerprint_check_flags() {
     match parsed(&["close", "--all"]) {
         Command::Close(a) => {
             assert!(a.all);
@@ -272,14 +278,6 @@ fn close_fingerprint_inject_check_flags() {
     }
     match parsed(&["fingerprint", "--json", "win_a"]) {
         Command::Fingerprint(a) => assert!(a.json && a.query == ["win_a"]),
-        other => panic!("{other:?}"),
-    }
-    match parsed(&["inject", "win_a", "--preview"]) {
-        Command::Inject(a) => assert!(a.preview && a.query == ["win_a"]),
-        other => panic!("{other:?}"),
-    }
-    match parsed(&["inject", "-preview", "win_a"]) {
-        Command::Inject(a) => assert!(a.preview && a.query == ["win_a"]),
         other => panic!("{other:?}"),
     }
 }

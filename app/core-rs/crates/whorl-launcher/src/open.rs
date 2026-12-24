@@ -9,16 +9,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, Semaphore, watch};
 use whorl_cdp::{Client, VersionInfo, error_text, http_json_version, ws_url_port};
 use whorl_model::{Proxy, Window};
 use whorl_proc::{ChildGuard, ChildSpec, PortGuard, alloc_port};
 
-use crate::selfcheck::{
-    InjectionMode, injection_decision, reattach_ext_active, run_self_check, warm_up_about_blank,
-    warn_fallback,
-};
+use crate::selfcheck::InjectionMode;
 use crate::{InjectionLost, LauncherError, RecordOwnership, deps, paths};
 
 /// 端口区间默认起点（Go `DefaultStartPort`）。
@@ -119,20 +115,12 @@ pub fn zero_cdp_ready_decision(rep: &whorl_extctl::Report) -> Result<(), String>
 /// 一次 open 的开关（Go `Option` + `launchConfig`）。
 #[derive(Debug, Clone)]
 pub struct OpenOptions {
-    /// core / compat（默认 core）。
-    pub mode: deps::kernel::Mode,
     /// 是否无头（默认 true）。
     pub headless: bool,
     /// headful 用的 DISPLAY。
     pub display: String,
     /// 追加参数。
     pub extra_args: Vec<String>,
-    /// 代理出口 IP（WebRTC rewrite / 定位注入用）。
-    pub proxy_exit_ip: String,
-    /// 代理出口经纬度（定位 autoIpMatch 用）。
-    pub proxy_geo: whorl_inject::GeoPoint,
-    /// 显式注入脚本；空则按窗口指纹现生成。
-    pub inject_script: String,
     /// 关掉 CDP 代理认证拦截。
     pub no_proxy_auth: bool,
     /// 等待 CDP 就绪的超时（默认 30s）。
@@ -143,7 +131,7 @@ pub struct OpenOptions {
     pub end_port: Option<i64>,
     /// 保留字段（与 Go launchConfig 对齐）。
     pub capture_stderr: bool,
-    /// 关掉扩展注入，只留 CDP 兜底。
+    /// 关掉注入扩展（原生路径排障用）。
     pub no_extension: bool,
     /// 网络链路结论。
     pub route: Option<deps::kernel::Route>,
@@ -169,13 +157,9 @@ pub struct OpenOptions {
 impl Default for OpenOptions {
     fn default() -> Self {
         Self {
-            mode: deps::kernel::Mode::Core,
             headless: true,
             display: String::new(),
             extra_args: Vec::new(),
-            proxy_exit_ip: String::new(),
-            proxy_geo: whorl_inject::GeoPoint::default(),
-            inject_script: String::new(),
             no_proxy_auth: false,
             ready_timeout: Duration::from_secs(30),
             start_port: None,
@@ -194,12 +178,6 @@ impl Default for OpenOptions {
 }
 
 impl OpenOptions {
-    /// 设置模式。
-    #[must_use]
-    pub fn with_mode(mut self, mode: deps::kernel::Mode) -> Self {
-        self.mode = mode;
-        self
-    }
     /// 设置 headless。
     #[must_use]
     pub fn with_headless(mut self, v: bool) -> Self {
@@ -294,7 +272,7 @@ pub struct Session {
     pub started_at: i64,
     /// 是否无头。
     pub headless: bool,
-    /// 启动自检结论：extension / fallback / none。
+    /// 启动自检结论：native / none。
     #[serde(rename = "injectionMode")]
     pub injection_mode: String,
     /// 非致命警告（代理认证挂载失败等）。
@@ -302,8 +280,6 @@ pub struct Session {
     pub warnings: Vec<String>,
     #[serde(skip)]
     pub(crate) cdp: Option<Client>,
-    #[serde(skip)]
-    pub(crate) script: String,
     #[serde(skip)]
     pub(crate) ext_dir: String,
     #[serde(skip)]
@@ -353,16 +329,13 @@ impl Session {
     pub fn ext_active(&self) -> bool {
         self.ext_active
     }
-    /// 当前生效的主注入机制（"extension" / "fallback" / "cdp" / ""）。
+    /// 当前生效的主注入机制（"native" / "none"）。
     #[must_use]
     pub fn inject_via(&self) -> &str {
         if self.inject_mode != InjectionMode::None {
             return self.inject_mode.as_str();
         }
-        if self.ext_active {
-            return "extension";
-        }
-        if self.cdp.is_some() { "cdp" } else { "" }
+        ""
     }
     /// 注入模式。
     #[must_use]
@@ -373,11 +346,6 @@ impl Session {
     #[must_use]
     pub fn owns_record(&self) -> bool {
         self.owns_record
-    }
-    /// 本次会话注入的脚本。
-    #[must_use]
-    pub fn script(&self) -> &str {
-        &self.script
     }
     /// 本次启动的临时注入扩展目录（空 = 未启用扩展注入）。
     #[must_use]
@@ -667,11 +635,7 @@ impl Manager {
         self.list().into_iter().filter(Session::pid_alive).count()
     }
 
-    async fn adopt_existing_state(
-        &self,
-        w: &Window,
-        script: &str,
-    ) -> Result<AdoptState, LauncherError> {
+    async fn adopt_existing_state(&self, w: &Window) -> Result<AdoptState, LauncherError> {
         if let Some(s) = self.session_snapshot(&w.id)
             && s.pid_alive()
         {
@@ -716,7 +680,7 @@ impl Manager {
                 actual: i64::from(owner),
             });
         }
-        match self.reattach(rec.clone(), script).await {
+        match self.reattach(rec.clone()).await {
             Ok(s) => {
                 tracing::info!(
                     target: "launcher",
@@ -735,12 +699,8 @@ impl Manager {
     }
 
     /// 尝试认领已有实例；None = 无记录可接管（调用方可新建），Err = 记录不可用。
-    pub async fn adopt_existing(
-        &self,
-        w: &Window,
-        script: &str,
-    ) -> Result<Option<Session>, LauncherError> {
-        match self.adopt_existing_state(w, script).await? {
+    pub async fn adopt_existing(&self, w: &Window) -> Result<Option<Session>, LauncherError> {
+        match self.adopt_existing_state(w).await? {
             AdoptState::Adopted(s) => Ok(Some(*s)),
             AdoptState::NoRecord => Ok(None),
             AdoptState::DeadRecord { pid } => Err(LauncherError::Other(format!(
@@ -752,14 +712,10 @@ impl Manager {
 
     /// [`Manager::open`] 的认领步骤：死记录被清掉后自动重试一次，让强杀内核后的
     /// 第一次 open 直接走新建；其它错误（端口归属不符、接管失败）原样返回。
-    async fn adopt_existing_for_open(
-        &self,
-        w: &Window,
-        script: &str,
-    ) -> Result<Option<Session>, LauncherError> {
+    async fn adopt_existing_for_open(&self, w: &Window) -> Result<Option<Session>, LauncherError> {
         let mut retried_dead_record = false;
         loop {
-            match self.adopt_existing_state(w, script).await? {
+            match self.adopt_existing_state(w).await? {
                 AdoptState::Adopted(s) => return Ok(Some(*s)),
                 AdoptState::NoRecord => return Ok(None),
                 AdoptState::DeadRecord { pid } if !retried_dead_record => {
@@ -866,7 +822,6 @@ impl Manager {
         }
         let log_path_s = paths::join(&[&log_dir, &format!("{}.log", crate::safe_name(&w.id))]);
 
-        let fp = deps::fpgen::from_window(w);
         let flavor = if daily {
             deps::kernel::KernelFlavor::Stock
         } else {
@@ -874,15 +829,6 @@ impl Manager {
         };
         let native_flavor = !daily && flavor == deps::kernel::KernelFlavor::AliasModeChromium;
         let stock_flavor = daily || flavor == deps::kernel::KernelFlavor::Stock;
-        let script = if stock_flavor || native_flavor {
-            String::new()
-        } else if !cfg.inject_script.is_empty() {
-            cfg.inject_script.clone()
-        } else if cfg.proxy_geo.ok {
-            whorl_inject::script_for_geo(w, &fp, &cfg.proxy_exit_ip, cfg.proxy_geo)
-        } else {
-            whorl_inject::script_for(w, &fp, &cfg.proxy_exit_ip)
-        };
         let profile_guard = self.lock_profile(&profile_dir_s).await;
 
         if let Some(existing) = self.session_snapshot(&w.id)
@@ -897,7 +843,7 @@ impl Manager {
             );
             return Ok(existing);
         }
-        if let Some(s) = self.adopt_existing_for_open(w, &script).await? {
+        if let Some(s) = self.adopt_existing_for_open(w).await? {
             return Ok(s);
         }
         // 上次 launcher 被强杀/崩溃时退出清理不会跑：此时已确认本窗口没有复用/接管现有
@@ -917,76 +863,38 @@ impl Manager {
         let mut ext_dir = String::new();
         // 生产零 CDP 路径：扩展是唯一注入通道，必须带控制面（bridge.js 直接 fetch 本机 extctl）。
         let mut ext_ctl: Option<Arc<whorl_extctl::Server>> = None;
-        if !cfg.no_extension && !stock_flavor {
-            if native_flavor {
-                // AliasModeChromium：只写薄握手扩展（no-op inject.js + native bridge/sw），
-                // 跳过所有与 C++ 原生 persona 重叠的 JS monkey-patch。
-                if cfg.debug_cdp {
-                    match whorl_inject::write_native_extension(&profile_dir_s) {
-                        Ok(d) => ext_dir = d,
-                        Err(e) => tracing::warn!(
-                            target: "inject",
-                            "[inject] 窗口 {}: 生成 native 握手扩展失败（调试模式不注入 JS）: {e}",
-                            w.id
-                        ),
-                    }
-                } else {
-                    match whorl_extctl::Server::start().await {
-                        Ok(ctl) => match whorl_inject::write_native_handshake_extension(
-                            &profile_dir_s,
-                            &ctl.url(),
-                            ctl.token(),
-                        ) {
-                            Ok(d) => {
-                                ext_dir = d;
-                                ext_ctl = Some(ctl);
-                            }
-                            Err(e) => {
-                                tracing::warn!(
-                                    target: "inject",
-                                    "[inject] 窗口 {}: native 握手扩展写入失败: {e}",
-                                    w.id
-                                );
-                                ctl.close();
-                            }
-                        },
-                        Err(e) => {
-                            tracing::warn!(target: "inject", "[inject] 窗口 {}: extctl 启动失败: {e}", w.id);
-                        }
-                    }
-                }
-            } else if cfg.debug_cdp {
-                match crate::extinject::write_inject_extension(&profile_dir_s, &script) {
+        if !cfg.no_extension && native_flavor {
+            // AliasModeChromium：只写薄握手扩展（no-op inject.js + native bridge/sw），
+            // 不注入任何 JS monkey-patch。
+            if cfg.debug_cdp {
+                match whorl_inject::write_native_extension(&profile_dir_s) {
                     Ok(d) => ext_dir = d,
                     Err(e) => tracing::warn!(
                         target: "inject",
-                        "[inject] 窗口 {}: 生成注入扩展失败（降级为仅 CDP 注入）: {e}",
+                        "[inject] 窗口 {}: 生成 native 握手扩展失败（调试模式不注入 JS）: {e}",
                         w.id
                     ),
                 }
             } else {
                 match whorl_extctl::Server::start().await {
-                    Ok(ctl) => {
-                        match whorl_inject::write_inject_extension_with_control(
-                            &profile_dir_s,
-                            &script,
-                            &ctl.url(),
-                            ctl.token(),
-                        ) {
-                            Ok(d) => {
-                                ext_dir = d;
-                                ext_ctl = Some(ctl);
-                            }
-                            Err(e) => {
-                                tracing::warn!(
-                                    target: "inject",
-                                    "[inject] 窗口 {}: 生产注入扩展写入失败: {e}",
-                                    w.id
-                                );
-                                ctl.close();
-                            }
+                    Ok(ctl) => match whorl_inject::write_native_handshake_extension(
+                        &profile_dir_s,
+                        &ctl.url(),
+                        ctl.token(),
+                    ) {
+                        Ok(d) => {
+                            ext_dir = d;
+                            ext_ctl = Some(ctl);
                         }
-                    }
+                        Err(e) => {
+                            tracing::warn!(
+                                target: "inject",
+                                "[inject] 窗口 {}: native 握手扩展写入失败: {e}",
+                                w.id
+                            );
+                            ctl.close();
+                        }
+                    },
                     Err(e) => {
                         tracing::warn!(target: "inject", "[inject] 窗口 {}: extctl 启动失败: {e}", w.id);
                     }
@@ -1083,9 +991,7 @@ impl Manager {
                 port: i64::from(port),
                 headless: cfg.headless,
                 display: display.clone(),
-                mode: cfg.mode,
                 extra_args: cfg.extra_args.clone(),
-                script: script.clone(),
                 no_extension: cfg.no_extension,
                 ext_dir: if ext_dir.is_empty() {
                     None
@@ -1099,7 +1005,6 @@ impl Manager {
                 debug_cdp: cfg.debug_cdp,
                 no_sandbox: cfg.no_sandbox,
                 swiftshader: cfg.swiftshader,
-                legacy_baseline: false,
             },
         )?;
         ext_dir = plan.ext_dir.to_string_lossy().into_owned();
@@ -1153,7 +1058,6 @@ impl Manager {
             injection_mode: InjectionMode::None.as_str().to_string(),
             warnings: Vec::new(),
             cdp: None,
-            script: script.clone(),
             ext_dir: ext_dir.clone(),
             ext_active: false,
             inject_mode: InjectionMode::None,
@@ -1213,33 +1117,9 @@ impl Manager {
             match Client::connect_port(port).await {
                 Ok(cdp) => {
                     s.cdp = Some(cdp.clone());
-                    if !ext_dir.is_empty() && !native_flavor {
-                        s.ext_active =
-                            crate::extinject::probe_extension_active(&cdp, &script).await;
-                        if s.ext_active {
-                            tracing::info!(
-                                target: "inject",
-                                "[inject] 窗口 {}: 扩展注入生效（document_start / MAIN 世界，{}）",
-                                w.id,
-                                ext_dir
-                            );
-                        }
-                    }
-                    if !native_flavor
-                        && !stock_flavor
-                        && let Err(e) = inject_into(&cdp, &script).await
-                    {
-                        if s.ext_active {
-                            let wmsg =
-                                format!("CDP 注入钩子挂载失败（扩展已生效，主机制不受影响）: {e}");
-                            tracing::warn!(target: "inject", "[inject] 窗口 {}: {wmsg}", w.id);
-                            pa_warn = Some(wmsg);
-                        } else {
-                            fatal = Some(LauncherError::InjectionUnavailable(format!(
-                                "注入不可用，拒绝启动裸指纹浏览器: CDP 注入失败且扩展未生效: {e}"
-                            )));
-                            tracing::warn!(target: "inject", "[inject] 窗口 {}: {}", w.id, fatal.as_ref().map(ToString::to_string).unwrap_or_default());
-                        }
+                    if native_flavor {
+                        // AliasModeChromium debug-cdp 路径同样只验证 C++ 原生 persona，不注入 JS。
+                        s.ext_active = !ext_dir.is_empty();
                     }
                     if fatal.is_none()
                         && !cfg.no_proxy_auth
@@ -1265,11 +1145,6 @@ impl Manager {
                             }
                         }
                     }
-                    if fatal.is_none() && stock_flavor {
-                        // Stock（官方 Chrome/Edge）：内核自身就是"原生 persona"，不需要注入。
-                        s.inject_mode = InjectionMode::Native;
-                        s.injection_mode = InjectionMode::Native.as_str().to_string();
-                    }
                     if fatal.is_none() && native_flavor {
                         let res = crate::selfcheck::run_native_self_check(&cdp).await;
                         if res.patched {
@@ -1284,34 +1159,14 @@ impl Manager {
                             }
                         } else {
                             fatal = Some(LauncherError::InjectionUnavailable(format!(
-                                "原生气质未就绪: {}",
+                                "原生 persona 未就绪: {}",
                                 res.detail
                             )));
                         }
-                    }
-                    if fatal.is_none() && !native_flavor && !stock_flavor {
-                        let res = run_self_check(&cdp, &script).await;
-                        let (mode, derr) =
-                            injection_decision(s.ext_active, res.patched, &res.detail);
-                        s.inject_mode = mode;
-                        s.injection_mode = mode.as_str().to_string();
-                        if let Err(derr) = derr {
-                            fatal = Some(derr.into_error());
-                            tracing::warn!(target: "inject", "[inject] 窗口 {}: {}", w.id, fatal.as_ref().map(ToString::to_string).unwrap_or_default());
-                        } else {
-                            if mode == InjectionMode::Fallback {
-                                warn_fallback(
-                                    &w.id,
-                                    "扩展未加载（--load-extension 被内核忽略 / profile 权限 / 磁盘）",
-                                );
-                            }
-                            if let Err(werr) = warm_up_about_blank(&cdp, &script).await {
-                                fatal = Some(LauncherError::InjectionUnavailable(format!(
-                                    "注入不可用，拒绝启动裸指纹浏览器: {werr}"
-                                )));
-                                tracing::warn!(target: "inject", "[inject] 窗口 {}: {}", w.id, fatal.as_ref().map(ToString::to_string).unwrap_or_default());
-                            }
-                        }
+                    } else if fatal.is_none() && stock_flavor {
+                        // Stock（官方 Chrome/Edge）：内核自身就是原生浏览器，不需要注入。
+                        s.inject_mode = InjectionMode::Native;
+                        s.injection_mode = InjectionMode::Native.as_str().to_string();
                     }
                 }
                 Err(e) => {
@@ -1344,21 +1199,12 @@ impl Manager {
                         match ctl.wait_ready(cfg.ready_timeout).await {
                             Ok(rep) => match zero_cdp_ready_decision(&rep) {
                                 Ok(()) => {
-                                    s.inject_mode = if native_flavor {
-                                        InjectionMode::Native
-                                    } else {
-                                        InjectionMode::Extension
-                                    };
+                                    s.inject_mode = InjectionMode::Native;
                                     s.injection_mode = s.inject_mode.as_str().to_string();
-                                    s.ext_active = !native_flavor;
-                                    let label = if native_flavor {
-                                        "native 握手生效"
-                                    } else {
-                                        "扩展注入生效"
-                                    };
+                                    s.ext_active = false;
                                     tracing::info!(
                                         target: "inject",
-                                        "[inject] 窗口 {}: {label}（生产零 CDP，extctl 上报 mainApplied=true preWebdriver={}）",
+                                        "[inject] 窗口 {}: native 握手生效（生产零 CDP，extctl 上报 mainApplied=true preWebdriver={}）",
                                         w.id, rep.pre_webdriver
                                     );
                                 }
@@ -1667,7 +1513,6 @@ impl Manager {
     pub async fn reattach(
         &self,
         rec: crate::runtime::RuntimeRecord,
-        script: &str,
     ) -> Result<Session, LauncherError> {
         if !crate::runtime::pid_alive(rec.pid) {
             return Err(LauncherError::Other(format!(
@@ -1715,18 +1560,16 @@ impl Manager {
             // 生产零 CDP 记录：没有调试端口可重挂 CDP。扩展是主注入机制，进程存活期间
             // 已加载的 content script 继续生效；新 serve 无法重建旧 token 的 extctl，
             // 因此直接认领为 extension 模式（记录里的注入结论来自启动时 extctl 实测）。
-            let native = rec.injection_mode == InjectionMode::Native.as_str();
-            if rec.injection_mode != InjectionMode::Extension.as_str() && !native {
+            // 兼容认领旧记录里仍写 extension 的零 CDP 会话（统一按 Native 维护，不注入 JS）。
+            if rec.injection_mode != InjectionMode::Native.as_str()
+                && rec.injection_mode != "extension"
+            {
                 return Err(fail(format!(
-                    "零 CDP 记录的注入模式不是 extension/native（{:?}），无法认领",
+                    "零 CDP 记录的注入模式不是 native（{:?}），无法认领",
                     rec.injection_mode
                 )));
             }
-            let mode = if native {
-                InjectionMode::Native
-            } else {
-                InjectionMode::Extension
-            };
+            let mode = InjectionMode::Native;
             let (done_tx, _) = watch::channel(false);
             let s = Session {
                 window_id: rec.window_id.clone(),
@@ -1742,9 +1585,8 @@ impl Manager {
                 injection_mode: mode.as_str().to_string(),
                 warnings: Vec::new(),
                 cdp: None,
-                script: script.to_string(),
                 ext_dir: String::new(),
-                ext_active: mode == InjectionMode::Extension,
+                ext_active: false,
                 inject_mode: mode,
                 owns_record: false,
                 claim: None,
@@ -1761,6 +1603,7 @@ impl Manager {
             self.spawn_reattach_monitor(&s);
             let mut r2 = rec.clone();
             r2.injection_lost = false;
+            r2.injection_mode = mode.as_str().to_string();
             let _ = crate::runtime::put_runtime(&self.inner.home, &r2);
             tracing::info!(target: "launcher", "[reattach] 窗口 {}（pid {}, 零 CDP）已认领，保持扩展/原生注入", rec.window_id, rec.pid);
             return Ok(s);
@@ -1776,43 +1619,12 @@ impl Manager {
             Ok(c) => c,
             Err(e) => return Err(fail(format!("连 CDP 失败: {}", error_text(&e)))),
         };
-        let rflavor = deps::kernel::detect_flavor_from_path(&self.inner.kernel_path);
-        let rstock = rflavor == deps::kernel::KernelFlavor::Stock
-            || rec.args.iter().all(|a| !a.starts_with("--fingerprint"));
-        let rnative = !rstock && rflavor == deps::kernel::KernelFlavor::AliasModeChromium;
-        if !rnative
-            && !rstock
-            && let Err(e) = inject_into(&c, script).await
-        {
+        let res = crate::selfcheck::run_native_self_check(&c).await;
+        if !res.patched {
             c.close();
-            return Err(fail(format!("重新注入失败: {e}")));
+            return Err(fail(format!("接管后原生 persona 未就绪: {}", res.detail)));
         }
-        let (mode, derr) = if rstock || rnative {
-            let res = crate::selfcheck::run_native_self_check(&c).await;
-            if res.patched {
-                (InjectionMode::Native, Ok(()))
-            } else {
-                (
-                    InjectionMode::None,
-                    Err(crate::selfcheck::InjectionUnavailable {
-                        window_id: rec.window_id.clone(),
-                        reason: format!("原生 persona 未就绪: {}", res.detail),
-                        detail: res.detail,
-                    }),
-                )
-            }
-        } else {
-            let res = run_self_check(&c, script).await;
-            let ext_by_args = reattach_ext_active(&rec.args);
-            injection_decision(ext_by_args, res.patched, &res.detail)
-        };
-        if let Err(derr) = derr {
-            c.close();
-            return Err(fail(format!("接管后注入未生效: {}", derr.message())));
-        }
-        if mode == InjectionMode::Fallback {
-            warn_fallback(&rec.window_id, "接管后扩展未生效，只靠 CDP 兜底");
-        }
+        let mode = InjectionMode::Native;
         let (done_tx, _) = watch::channel(false);
         let s = Session {
             window_id: rec.window_id.clone(),
@@ -1828,9 +1640,8 @@ impl Manager {
             injection_mode: mode.as_str().to_string(),
             warnings: Vec::new(),
             cdp: Some(c),
-            script: script.to_string(),
             ext_dir: String::new(),
-            ext_active: mode == InjectionMode::Extension,
+            ext_active: false,
             inject_mode: mode,
             owns_record: false,
             claim: None,
@@ -1864,16 +1675,7 @@ impl Manager {
     /// - 本进程已有 `session(id)` 的记录跳过；
     /// - 失败一律落盘 `injectionLost=true` 并以 [`InjectionLost`] 返回（调用方必须显式报出来）。
     ///
-    /// `script_for` 只在 `windows` 里有这个窗口时调用；窗口定义丢了的记录按空脚本接管
-    /// （与 Go 一致：仍然要把注入链恢复起来）。
-    pub async fn reattach_all<F>(
-        &self,
-        script_for: F,
-        windows: &HashMap<String, Window>,
-    ) -> (Vec<String>, Vec<InjectionLost>)
-    where
-        F: Fn(&crate::runtime::RuntimeRecord) -> String + Send + Sync,
-    {
+    pub async fn reattach_all(&self) -> (Vec<String>, Vec<InjectionLost>) {
         let recs = crate::runtime::list_runtime(&self.inner.home);
         if recs.is_empty() {
             return (Vec::new(), Vec::new());
@@ -1920,16 +1722,11 @@ impl Manager {
                 ));
                 continue;
             }
-            let script = if windows.contains_key(&rec.window_id) {
-                script_for(&rec)
-            } else {
-                String::new()
-            };
             let mgr = self.clone();
             set.spawn(async move {
                 let _permit = permit;
                 let home = mgr.home().to_string();
-                match mgr.reattach(rec.clone(), &script).await {
+                match mgr.reattach(rec.clone()).await {
                     Ok(_) => Ok(rec.window_id.clone()),
                     // reattach 的 fail() 已经把 injectionLost 落盘了，不再重复写。
                     Err(LauncherError::InjectionLost {
@@ -2206,89 +2003,6 @@ async fn wait_port_owner(port: i64, want: i64, timeout: Duration) -> u32 {
     }
 }
 
-/// 给已有/新开的 target 挂脚本（Go `injectInto`）。
-pub async fn inject_into(c: &Client, script: &str) -> Result<(), String> {
-    let deadline = Duration::from_secs(15);
-    if let Ok(pg) = tokio::time::timeout(deadline, c.first_page()).await
-        && let Ok(Ok(pg)) = Ok::<_, ()>(pg)
-        && let Ok(Ok(sid)) = tokio::time::timeout(deadline, c.attach(&pg.target_id)).await
-    {
-        let enabled = c
-            .send_with_timeout(
-                Some(&sid),
-                "Page.enable",
-                Value::Null,
-                Duration::from_secs(3),
-            )
-            .await
-            .is_ok();
-        if enabled {
-            let _ = c
-                .send_with_timeout(
-                    Some(&sid),
-                    "Page.addScriptToEvaluateOnNewDocument",
-                    json!({"source": script}),
-                    Duration::from_secs(3),
-                )
-                .await;
-            ensure_current_doc_injected(c, &sid, script).await;
-        }
-        whorl_cdp::arm_auto_attach(c, &sid, "page").await;
-    }
-    whorl_cdp::attach_handler(c, script);
-    arm_existing_pages(c).await;
-    c.send_with_timeout(
-        None,
-        "Target.setAutoAttach",
-        json!({"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true}),
-        deadline,
-    )
-    .await
-    .map_err(|e| format!("setAutoAttach 失败: {}", error_text(&e)))?;
-    Ok(())
-}
-
-async fn arm_existing_pages(c: &Client) {
-    let Ok(targets) = c.get_targets().await else {
-        return;
-    };
-    for t in targets {
-        if t.target_type != "page" && t.target_type != "iframe" {
-            continue;
-        }
-        let sid = match c.session_for(&t.target_id) {
-            Some(s) => s,
-            None => match c.attach(&t.target_id).await {
-                Ok(s) => s,
-                Err(_) => continue,
-            },
-        };
-        whorl_cdp::arm_auto_attach(c, &sid, &t.target_type).await;
-    }
-}
-
-async fn ensure_current_doc_injected(c: &Client, sid: &str, script: &str) {
-    let probe = whorl_cdp::applied_probe_js(&whorl_cdp::marker_hint_of(script));
-    let Ok(v) = c
-        .eval_with_timeout(sid, &probe, Duration::from_secs(3))
-        .await
-    else {
-        return;
-    };
-    if v == Value::Bool(true) {
-        return;
-    }
-    let _ = c
-        .send_with_timeout(
-            Some(sid),
-            "Page.reload",
-            json!({"ignoreCache": false}),
-            Duration::from_secs(5),
-        )
-        .await;
-    tracing::info!(target: "inject", "[inject] 首个 document 未注入（session={}），已 reload 一次让补丁生效", &sid[..sid.len().min(8)]);
-}
-
 /// 读文件尾部最多 n 行，滤掉 dbus 噪声（Go `tailFile`）。
 #[must_use]
 pub fn tail_file(path: &str, n: usize) -> String {
@@ -2351,6 +2065,7 @@ pub fn port_from_record(home: &str, window_id: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     fn rec(id: &str, pid: i64) -> crate::runtime::RuntimeRecord {
         crate::runtime::RuntimeRecord {
@@ -2614,7 +2329,7 @@ mod tests {
             id: "w2".to_string(),
             ..whorl_model::Window::default()
         };
-        let res = m.adopt_or_open(&w, None, "", OpenOptions::default()).await;
+        let res = m.adopt_or_open(&w, None, OpenOptions::default()).await;
         let err = match res {
             Ok(_) => panic!("有不可用记录时必须报错，不得新建"),
             Err(e) => e,
@@ -2643,7 +2358,7 @@ mod tests {
         };
 
         let got = m
-            .adopt_existing_for_open(&w, "")
+            .adopt_existing_for_open(&w)
             .await
             .expect("死记录不应阻止 open 的认领步骤");
         assert!(got.is_none(), "死记录清理后应返回 None，让 open 继续新建");
@@ -2654,7 +2369,7 @@ mod tests {
 
         // 公开 API 的旧语义不变：直接调 adopt_existing 仍报"已不存在"。
         crate::runtime::put_runtime(h, &r).unwrap();
-        let err = match m.adopt_existing(&w, "").await {
+        let err = match m.adopt_existing(&w).await {
             Ok(_) => panic!("直接认领死记录仍应报错"),
             Err(e) => e,
         };
@@ -2742,7 +2457,6 @@ mod tests {
             injection_mode: "none".to_string(),
             warnings: Vec::new(),
             cdp: None,
-            script: String::new(),
             ext_dir: String::new(),
             ext_active: false,
             inject_mode: InjectionMode::None,
@@ -2777,7 +2491,6 @@ mod tests {
             injection_mode: "none".to_string(),
             warnings: Vec::new(),
             cdp: None,
-            script: String::new(),
             ext_dir: String::new(),
             ext_active: false,
             inject_mode: InjectionMode::None,
@@ -2905,7 +2618,7 @@ mod tests {
         fake.user_data_dir = crate::paths::join(&[h, crate::DIR_PROFILES, "w_fake"]);
         crate::runtime::put_runtime(h, &fake).unwrap();
 
-        let (ok, lost) = m.reattach_all(|_| String::new(), &HashMap::new()).await;
+        let (ok, lost) = m.reattach_all().await;
         assert!(ok.is_empty(), "{ok:?}");
         assert!(lost.is_empty(), "{lost:?}");
         assert!(crate::runtime::get_runtime(h, "w_dead").is_none());
@@ -2923,7 +2636,7 @@ mod tests {
         );
         crate::runtime::put_runtime(h, &rec("w_live", 4242)).unwrap();
 
-        let (ok, lost) = m.reattach_all(|_| String::new(), &HashMap::new()).await;
+        let (ok, lost) = m.reattach_all().await;
         assert!(ok.is_empty(), "{ok:?}");
         assert!(lost.is_empty(), "{lost:?}");
         assert!(
@@ -2955,7 +2668,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let m = Manager::new(d.path().to_str().unwrap(), "no-such-kernel");
         let start = std::time::Instant::now();
-        let (ok, lost) = m.reattach_all(|_| String::new(), &HashMap::new()).await;
+        let (ok, lost) = m.reattach_all().await;
         assert!(ok.is_empty(), "{ok:?}");
         assert!(lost.is_empty(), "{lost:?}");
         assert!(
@@ -3140,7 +2853,7 @@ mod tests {
             id: "win_adopt".to_string(),
             ..Default::default()
         };
-        let err = match m.adopt_existing(&w, "").await {
+        let err = match m.adopt_existing(&w).await {
             Ok(Some(_)) => panic!("port=0 不可能接管成功"),
             Ok(None) => panic!("有记录时不该返回 None —— 那会让调用方新建第二个内核"),
             Err(e) => e,
@@ -3181,17 +2894,17 @@ mod tests {
             ..Default::default()
         };
         let s = m
-            .adopt_existing(&w, "")
+            .adopt_existing(&w)
             .await
             .expect("zero-cdp adopt")
             .expect("must adopt existing");
         assert_eq!(s.port, 0);
-        assert!(s.ext_active);
-        assert_eq!(s.inject_mode, InjectionMode::Extension);
+        assert!(!s.ext_active);
+        assert_eq!(s.inject_mode, InjectionMode::Native);
         assert!(s.cdp.is_none());
         let got = crate::runtime::get_runtime(h, "win_zero_adopt").expect("记录应保留");
         assert!(!got.injection_lost);
-        assert_eq!(got.injection_mode, "extension");
+        assert_eq!(got.injection_mode, "native");
         assert!(m.session("win_zero_adopt").is_some());
     }
 
@@ -3218,7 +2931,7 @@ mod tests {
         r.started_at = 1;
         crate::runtime::put_runtime(h, &r).unwrap();
 
-        let err = m.reattach(r.clone(), "/* noop */").await.unwrap_err();
+        let err = m.reattach(r.clone()).await.unwrap_err();
         assert!(
             err.to_string().contains("监听"),
             "错误信息应指出端口归属不符，实际: {err}"
@@ -3260,7 +2973,7 @@ mod tests {
         }
 
         let start = Instant::now();
-        let (ok, lost) = m.reattach_all(|_| String::new(), &HashMap::new()).await;
+        let (ok, lost) = m.reattach_all().await;
         let elapsed = start.elapsed();
 
         assert!(ok.is_empty(), "不可达端口不该接管成功: {ok:?}");
@@ -3293,7 +3006,7 @@ mod tests {
         }
 
         let start = Instant::now();
-        let (ok, lost) = m.reattach_all(|_| String::new(), &HashMap::new()).await;
+        let (ok, lost) = m.reattach_all().await;
         assert!(
             ok.is_empty() && lost.is_empty(),
             "假 pid 记录既不该成功也不该算 lost（它们是脏数据，要清掉）: ok={ok:?} lost={lost:?}"

@@ -38,9 +38,12 @@ fn flavor_env_override_wins() {
         }
     };
     assert_eq!(detect_flavor_with_env(p, env), KernelFlavor::Stock);
-    // 非法 env 回落路径启发式。
+    // 非法 env 忽略后走默认 AliasModeChromium（旧 adryfish 路径不再特殊识别）。
     let env_bad = |_: &str| "bogus".to_string();
-    assert_eq!(detect_flavor_with_env(p, env_bad), KernelFlavor::Adryfish);
+    assert_eq!(
+        detect_flavor_with_env(p, env_bad),
+        KernelFlavor::AliasModeChromium
+    );
 }
 
 #[test]
@@ -53,8 +56,14 @@ fn flavor_kernel_json_wins_over_path_heuristics() {
     let bin = app_dir.join("Chromium.app/Contents/MacOS/Chromium");
     std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
     std::fs::write(&bin, b"macho").unwrap();
+    std::fs::write(app_dir.join("kernel.json"), r#"{"flavor":"stock"}"#).unwrap();
+    assert_eq!(detect_flavor_from_path(&bin), KernelFlavor::Stock);
+    // 旧 adryfish flavor 字符串不再被解析，忽略后回落路径启发式。
     std::fs::write(app_dir.join("kernel.json"), r#"{"flavor":"adryfish"}"#).unwrap();
-    assert_eq!(detect_flavor_from_path(&bin), KernelFlavor::Adryfish);
+    assert_eq!(
+        detect_flavor_from_path(&bin),
+        KernelFlavor::AliasModeChromium
+    );
 
     // kernel.json 的 flavor 覆盖目录名（目录名看起来像 aliasmode）。
     let tmp2 = tempfile::tempdir().unwrap();
@@ -80,12 +89,12 @@ fn flavor_path_heuristics() {
         ("/opt/apostate/chrome", KernelFlavor::AliasModeChromium),
         (
             "/vendor/ungoogled-chromium-150.0.7871.186-1-x86_64_linux/chrome",
-            KernelFlavor::Adryfish,
+            KernelFlavor::AliasModeChromium,
         ),
-        ("/vendor/adryfish/chrome", KernelFlavor::Adryfish),
+        ("/vendor/adryfish/chrome", KernelFlavor::AliasModeChromium),
         (
             "/vendor/fingerprint-chromium/chrome",
-            KernelFlavor::Adryfish,
+            KernelFlavor::AliasModeChromium,
         ),
         (
             "C:\\ms-playwright\\chromium-1200\\chrome-win\\chrome.exe",
@@ -130,7 +139,7 @@ fn aliasmode_args_match_contract() {
         headless: true,
         ..Opts::default()
     };
-    let a = args(&win, None, whorl_kernel::Mode::Core, &o);
+    let a = args(&win, None, &o);
     assert!(has(&a, "--fingerprint"));
     assert!(has(&a, "--fingerprint-platform=windows"));
     assert!(has(&a, "--fingerprint-locale=en-US") || has(&a, "--fingerprint-locale"));
@@ -168,7 +177,6 @@ fn aliasmode_args_match_contract() {
     let noisy = args(
         &win,
         None,
-        whorl_kernel::Mode::Core,
         &Opts {
             flavor: KernelFlavor::AliasModeChromium,
             fingerprint_noise: true,
@@ -185,7 +193,6 @@ fn aliasmode_enforces_host_persona_alignment() {
     let a = args(
         &mac_win,
         None,
-        whorl_kernel::Mode::Core,
         &Opts {
             flavor: KernelFlavor::AliasModeChromium,
             host_platform: "windows".into(),
@@ -199,7 +206,6 @@ fn aliasmode_enforces_host_persona_alignment() {
     let a = args(
         &win_mac,
         None,
-        whorl_kernel::Mode::Core,
         &Opts {
             flavor: KernelFlavor::AliasModeChromium,
             host_platform: "macos".into(),
@@ -211,7 +217,6 @@ fn aliasmode_enforces_host_persona_alignment() {
     let a = args(
         &win_linux,
         None,
-        whorl_kernel::Mode::Core,
         &Opts {
             flavor: KernelFlavor::AliasModeChromium,
             host_platform: "linux".into(),
@@ -227,7 +232,6 @@ fn aliasmode_screen_only_when_explicit_and_valid() {
     let small = args(
         &win,
         None,
-        whorl_kernel::Mode::Core,
         &Opts {
             flavor: KernelFlavor::AliasModeChromium,
             screen_width: 100,
@@ -240,7 +244,6 @@ fn aliasmode_screen_only_when_explicit_and_valid() {
     let valid = args(
         &win,
         None,
-        whorl_kernel::Mode::Core,
         &Opts {
             flavor: KernelFlavor::AliasModeChromium,
             screen_width: 1920,
@@ -265,7 +268,6 @@ fn aliasmode_webrtc_udp_block_and_never_direct() {
     let a = args(
         &win,
         Some(&p),
-        whorl_kernel::Mode::Core,
         &Opts {
             flavor: KernelFlavor::AliasModeChromium,
             ..Opts::default()
@@ -282,7 +284,6 @@ fn aliasmode_webrtc_udp_block_and_never_direct() {
     let a = args(
         &real,
         None,
-        whorl_kernel::Mode::Core,
         &Opts {
             flavor: KernelFlavor::AliasModeChromium,
             ..Opts::default()
@@ -292,7 +293,7 @@ fn aliasmode_webrtc_udp_block_and_never_direct() {
 }
 
 #[test]
-fn explain_is_flavor_aware_and_preserves_legacy() {
+fn explain_is_flavor_aware() {
     let flags = [
         "--fingerprint-locale=fr-FR",
         "--fingerprint-timezone=Europe/Paris",
@@ -313,11 +314,11 @@ fn explain_is_flavor_aware_and_preserves_legacy() {
         assert_ne!(row.note, "标准 Chromium 开关");
     }
     assert!(native.iter().all(|r| !r.note.contains("无效")));
-    // 旧 Adryfish 说明逐字保持不变。
+    // explain 默认 AliasModeChromium。
     let legacy = explain(&flags);
-    assert_eq!(legacy, explain_for(KernelFlavor::Adryfish, &flags));
+    assert_eq!(legacy, explain_for(KernelFlavor::AliasModeChromium, &flags));
     assert!(
-        !legacy
+        legacy
             .iter()
             .find(|r| r.name == "fingerprint-locale")
             .unwrap()
@@ -341,32 +342,10 @@ fn explain_is_flavor_aware_and_preserves_legacy() {
             "{name}"
         );
     }
-    assert_eq!(explain_all().len(), 59);
-}
-
-#[test]
-fn adryfish_flavor_keeps_legacy_args() {
-    let win = w("windows");
-    let o = Opts {
-        flavor: KernelFlavor::Adryfish,
-        headless: true,
-        ..Opts::default()
-    };
-    let core = args(&win, None, whorl_kernel::Mode::Core, &o);
-    let compat = args(&win, None, whorl_kernel::Mode::Compat, &o);
-    assert!(has(&core, "--fingerprint-memory=8"));
-    assert!(has(&compat, "--fingerprint-device-memory=8"));
-    assert!(has(&core, "--timezone"));
-    assert!(
-        !core
-            .iter()
-            .any(|x| x.starts_with("--fingerprint-device-memory"))
+    assert_eq!(
+        explain_all(),
+        explain_all_for(KernelFlavor::AliasModeChromium)
     );
-    assert!(
-        core.iter()
-            .any(|x| x.starts_with("--fingerprint-platform-version="))
-    );
-    assert!(compat.iter().any(|x| x.starts_with("--fingerprint-noise=")));
 }
 
 #[test]
@@ -376,7 +355,6 @@ fn stock_flavor_has_no_fingerprint_flags() {
     let a = args(
         &win,
         None,
-        whorl_kernel::Mode::Core,
         &Opts {
             flavor: KernelFlavor::Stock,
             headless: true,
@@ -393,6 +371,16 @@ fn stock_flavor_has_no_fingerprint_flags() {
         a.iter().any(|x| x == "--user-data-dir=/tmp/stock-profile"),
         "{a:?}"
     );
+    let exp = explain_for(KernelFlavor::Stock, &a);
+    assert_eq!(exp.len(), a.len());
+    let locale_exp = explain_for(
+        KernelFlavor::Stock,
+        &[
+            "--accept-lang=fr-FR,fr".to_string(),
+            "--timezone=UTC".to_string(),
+        ],
+    );
+    assert!(locale_exp.iter().all(|r| r.live));
 }
 
 // ---------------------------------------------------------------------------------------------

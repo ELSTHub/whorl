@@ -9,12 +9,11 @@ use std::time::Duration;
 use chrono::{DateTime, Offset, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use whorl_cdp::{Client, error_text, js_string, marker_hint_of};
+use whorl_cdp::{Client, error_text};
 use whorl_fpgen::{Fingerprint, derive_brands};
 use whorl_model::Window;
 
 use crate::LauncherError;
-use crate::markerprobe::marker_access_expr;
 
 // ---- 探针表达式 ----
 
@@ -300,14 +299,6 @@ installedWithoutLatin:cxn.length, installedWithoutLatinNames:cxn});
             "(function(){var c=document.createElement('canvas');c.width=200;c.height=50;var x=c.getContext('2d');x.fillStyle='#f60';x.fillRect(0,0,200,50);x.fillStyle='#069';x.fillRect(10,10,80,30);x.fillStyle='rgba(102,204,0,0.7)';x.fillRect(60,20,120,20);var d=x.getImageData(0,0,200,50).data;return Array.prototype.slice.call(d,0,12).join(',')})()",
         ),
         (
-            "injectNoise",
-            "(function(){var v=window[MARK];return v?!!v.noise:null})()",
-        ),
-        (
-            "injectVersion",
-            "(function(){var v=window[MARK];return v?String(v.version||''):null})()",
-        ),
-        (
             "rectTop",
             "(function(){var d=document.createElement('div');d.style.cssText='position:absolute;left:13px;top:17px;width:40px;height:20px';document.body.appendChild(d);var r=d.getBoundingClientRect();var v=r.top;d.remove();return v})()",
         ),
@@ -348,14 +339,6 @@ return navigator.userAgentData.getHighEntropyValues(['platformVersion'])
             "audioHash",
             "(function(){try{var ctx=new OfflineAudioContext(1,1024,44100);return 'ctx:'+(ctx.length||0)}catch(e){return 'no-audio'}})()",
         ),
-        (
-            "injected",
-            "(function(){var v=window[MARK];return !!(v&&v.applied===true)})()",
-        ),
-        (
-            "injectSeed",
-            "(function(){var v=window[MARK];return v?v.seed:null})()",
-        ),
     ];
     v.into_iter().map(|(n, s)| (n, s.to_string())).collect()
 }
@@ -367,7 +350,7 @@ pub struct Actual {
     pub values: serde_json::Map<String, Value>,
     /// 各探针错误。
     pub errors: std::collections::BTreeMap<String, String>,
-    /// 启动时的内核 argv（原生 flavor 比对用；Adryfish 不填）。
+    /// 启动时的内核 argv（原生 flavor 比对用）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub launched_args: Vec<String>,
     /// 内核 `--fingerprint-explain` 解析结果（AliasModeChromium 且查询成功时存在）。
@@ -434,21 +417,16 @@ async fn eval_one(c: &Client, sid: &str, js: &str, timeout: Duration) -> Result<
     }
 }
 
-fn font_claims_from_script(script: &str) -> (String, String, String) {
-    let mut fonts_json = "[]".to_string();
-    let mono = whorl_inject::monospace_table_js();
-    let prop = whorl_inject::proportional_table_js();
-    if let Some(cfg) = whorl_inject::config_of(script)
-        && !cfg.font_families.is_empty()
-        && let Ok(b) = serde_json::to_string(&cfg.font_families)
-    {
-        fonts_json = b;
-    }
-    (fonts_json, mono, prop)
+fn font_probe_tables() -> (String, String, String) {
+    (
+        "[]".to_string(),
+        whorl_inject::monospace_table_js(),
+        whorl_inject::proportional_table_js(),
+    )
 }
 
-/// 连上已连好的 CDP 读回一份实际值（Go `verifyWithClient`）。
-pub async fn verify_with_client(c: &Client, script: &str) -> Result<Actual, LauncherError> {
+/// 连上已连好的 CDP 读回一份实际值（只读探测，不注入任何脚本）。
+pub async fn verify_with_client(c: &Client) -> Result<Actual, LauncherError> {
     let (probe_url, stop) = crate::selfcheck::start_probe_server()
         .await
         .map_err(|e| LauncherError::Other(format!("起探针服务失败: {e}")))?;
@@ -493,32 +471,10 @@ pub async fn verify_with_client(c: &Client, script: &str) -> Result<Actual, Laun
             Duration::from_secs(10),
         )
         .await;
-    if !script.is_empty() {
-        let _ = c
-            .send_with_timeout(
-                Some(&sid),
-                "Page.addScriptToEvaluateOnNewDocument",
-                serde_json::json!({ "source": script }),
-                Duration::from_secs(10),
-            )
-            .await;
-        let waiter = c.register_load_waiter(&sid);
-        let _ = c
-            .send_with_timeout(
-                Some(&sid),
-                "Page.reload",
-                serde_json::json!({ "ignoreCache": true }),
-                Duration::from_secs(10),
-            )
-            .await;
-        let _ = waiter.wait(Duration::from_secs(10)).await;
-    }
-
     let mut act = Actual::default();
-    let hint = marker_hint_of(script);
-    let (fonts_json, mono, prop) = font_claims_from_script(script);
+    let (fonts_json, mono, prop) = font_probe_tables();
     for (name, raw_js) in probe_items() {
-        let mut expr = raw_js.replace("window[MARK]", &marker_access_expr(&hint));
+        let mut expr = raw_js;
         expr = expr.replace("__NX_FONTS__", &fonts_json);
         expr = expr.replace("__NX_MONO_TABLE__", &mono);
         expr = expr.replace("__NX_PROP_TABLE__", &prop);
@@ -544,10 +500,10 @@ pub async fn verify_with_client(c: &Client, script: &str) -> Result<Actual, Laun
 }
 
 /// 与 [`verify_with_client`] 相同，但用于原生 flavor（AliasModeChromium / Stock）：
-/// 不注入任何 JS，而是记录 `nativePersona`（原生 persona 就绪）；`injected` 行据此判过，
+/// 不注入任何 JS，而是记录 `nativePersona`（原生 persona 就绪）；原生比对行据此判过，
 /// 避免因为"刻意没打 JS 补丁"造成假失败。
 pub async fn verify_native_with_client(c: &Client) -> Result<Actual, LauncherError> {
-    let mut act = verify_with_client(c, "").await?;
+    let mut act = verify_with_client(c).await?;
     let (probe_url, stop) = crate::selfcheck::start_probe_server()
         .await
         .map_err(|e| LauncherError::Other(format!("起探针服务失败: {e}")))?;
@@ -618,7 +574,7 @@ async fn verify_port_locked(port: i64) -> Result<Actual, LauncherError> {
     let c = Client::connect_port(port_u16)
         .await
         .map_err(|e| LauncherError::Other(format!("端口 {port} 上没有 CDP: {e}")))?;
-    let act = verify_with_client(&c, "").await;
+    let act = verify_with_client(&c).await;
     c.close();
     act
 }
@@ -653,7 +609,7 @@ pub async fn verify_session(s: &crate::Session) -> Result<Actual, LauncherError>
             if native_session {
                 verify_native_with_client(&c).await?
             } else {
-                verify_with_client(&c, s.script()).await?
+                verify_with_client(&c).await?
             }
         }
         // 无复用连接：走按端口读回，但**不能再拿一次锁** —— window_id 为空时
@@ -1455,11 +1411,7 @@ pub fn parse_gmt_from_date_string(s: &str) -> Option<i64> {
 /// 把实际值与期望值逐项比对，可带代理出口时区（Go `CompareWithProxy`）。
 #[must_use]
 pub fn compare_with_proxy(w: &Window, fp: &Fingerprint, act: &Actual, proxy_tz: &str) -> Vec<Row> {
-    // 原生 flavor（AliasModeChromium / Stock / Daily）由 attach_native_context 打上标记：
-    // 真源改为启动参数 + --fingerprint-explain；Adryfish 从不标记，行为不变。
-    let is_native =
-        !act.launched_args.is_empty() || act.native_persona.is_some() || act.stock_native;
-    if is_native {
+    if !act.launched_args.is_empty() || act.native_persona.is_some() || act.stock_native {
         return compare_native_with_proxy(w, fp, act, proxy_tz);
     }
     let mut rows: Vec<Row> = Vec::with_capacity(60);
@@ -1817,23 +1769,6 @@ pub fn compare_with_proxy(w: &Window, fp: &Fingerprint, act: &Actual, proxy_tz: 
         info: false,
         note: "ClientRects 只透传不抖动（inject.go patchClientRects）；带小数说明有人又加回了亚像素扰动，会被 creepjs 的 rects 恒等式抓住".to_string(),
     });
-    let inj = act.get("injected");
-    let inj_ok = inj.and_then(Value::as_bool) == Some(true)
-        || act.get("nativePersona").and_then(Value::as_bool) == Some(true);
-    rows.push(Row {
-        field: "注入脚本 已注入标记".to_string(),
-        expected: "true".to_string(),
-        actual: if act.get("nativePersona").and_then(Value::as_bool) == Some(true) {
-            "native".to_string()
-        } else {
-            bool_str(inj)
-        },
-        pass: inj_ok,
-        hard: false,
-        info: false,
-        note: "false 表示 addScriptToEvaluateOnNewDocument 没生效；native 表示 C++ 原生 persona（无 JS 补丁）".to_string(),
-    });
-    let _ = js_string;
     rows
 }
 
@@ -2731,13 +2666,12 @@ mod tests {
             args: Vec::new(),
             started_at: 0,
             headless: true,
-            injection_mode: "extension".to_string(),
+            injection_mode: "native".to_string(),
             warnings: Vec::new(),
             cdp: None,
-            script: String::new(),
             ext_dir: String::new(),
             ext_active: false,
-            inject_mode: crate::InjectionMode::Extension,
+            inject_mode: crate::InjectionMode::Native,
             owns_record: false,
             claim: None,
             child: None,
@@ -2812,9 +2746,6 @@ mod tests {
         v.insert("gpuVendor".into(), s(&exp.gpu_vendor));
         v.insert("gpuRenderer".into(), s(&exp.gpu_renderer));
         v.insert("audioHash".into(), s("ctx:1024"));
-        v.insert("injectNoise".into(), Value::Bool(true));
-        v.insert("injectVersion".into(), s("0.1.0"));
-        v.insert("injected".into(), Value::Bool(true));
         v.insert("platform".into(), s("Win32"));
         v.insert(
             "userAgent".into(),
@@ -3900,7 +3831,6 @@ mod tests {
             "canvas 两条绘制路径可读",
             "measureText.width",
             "getBoundingClientRect().top",
-            "注入脚本 已注入标记",
         ];
         let got_fields: Vec<&str> = rows.iter().map(|r| r.field.as_str()).collect();
         assert_eq!(

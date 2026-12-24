@@ -42,7 +42,11 @@ Whorl 的目标不是单一场景的脚本工具，而是通过**同一套单机
   - 零编译、零下载、完整专利编解码 / Widevine DRM / 硬件加速与官方签名；Whorl 仅负责 Profile 隔离、独立代理、零扩展注入与不改写 `Preferences`。
 - **自研补丁源包（冻结归档，移出主线）**：原 `native/patches/0001..0006` 与自编译脚本仅作为历史档案保存在 `origin/archive/full-v1`，不再随 `main` 分发，也不作为任何阶段的前置依赖。
 
-### 2. AI 与爬虫第二引擎（规划）：`daijro/camoucat`（原 Camoufox，MPL-2.0）
+### 2. 已清理的旧兼容层
+
+- 旧 `adryfish/fingerprint-chromium 150` 内核风味（`KernelFlavor::Adryfish`）、`core/compat` 参数双层、`whorl open --compat`、旧 monkey-patch JS 模板与 `whorl inject` 子命令、CDP 暂停点脚本注入器均已删除；当前仅保留原生 C++ persona（`AliasModeChromium`，配极薄零 CDP native 握手扩展）与系统官方浏览器（`Stock`）。Linux 字体侧保留 `whorl-inject` 的 fontconfig `fcshield`。
+
+### 3. AI 与爬虫第二引擎（规划）：`daijro/camoucat`（原 Camoufox，MPL-2.0）
 - 面向 **Linux（`x86_64` 与 `arm64`）/ macOS（`arm64` 与 `x86_64`）** 的 AI Agent 与硬反爬爬虫站点（截至 `2026-12-23` 最新 `v159.0-beta.52`，附全 6 平台预编译包、`manifest.json` 与 `fonts-bundle-v2.tar.xz`），未来通过统一的 `KernelFlavor` / Launcher adapter 按环境选型接入（同生态也可关注 `aliasmode/aliasmode-firefox`）。
 
 ---
@@ -60,7 +64,7 @@ Whorl 的目标不是单一场景的脚本工具，而是通过**同一套单机
    - `app/ui` 收敛为 8 个视图，通过 `host.js` 统一桥接 Tauri v2 壳与纯浏览器 HTTP 模式，新增 `onboarding.js` 首次启动内核引导；
    - 后端返回明确 HTTP 4xx/5xx（如零 CDP 下的 `409 cdp_unavailable`）时不误降级 mock；各视图具备过期异步回调守卫（`createViewGuard`）；`views/api.js` 实时渲染 `/openapi.json` 端点。
 5. **内核路由、`Stealth` / `Daily` 双档与验证链路**：
-   - `KernelFlavor` 已区分 `AliasModeChromium` / `Adryfish` / `Stock`，支持 `.tar.zst` 解压与 macOS `.app` 发现及 `xattr -cr`；内置清单默认指向 `aliasmode-chromium 159.0.8154.34`；
+   - `KernelFlavor` 仅区分 `AliasModeChromium` / `Stock`（旧 `Adryfish` 与 JS 注入兼容层已彻底移除），支持 `.tar.zst` 解压与 macOS `.app` 发现及 `xattr -cr`；内置清单默认指向 `aliasmode-chromium 159.0.8154.34`；
    - `Window.profileMode` 支持 `stealth` / `daily`，UI 支持新建/编辑切换与徽标展示；
    - `whorl verify` 基于内核 `--fingerprint-explain`（`NativePersona`）读回比对，Windows 实测 `10/10` 硬指标通过。
 6. **自动更新签名与 CI 门禁**：

@@ -1,9 +1,8 @@
-//! JS 注入脚本生成器（屏幕 / GPU / WebRTC / Audio / ClientRects / 字体 / 栈清污），输出与 Go 版字节一致。
+//! 指纹辅助 crate：主线 native 零 CDP 握手扩展、Linux fontconfig 字体屏蔽（fcshield）、字体只读探针与时区工具。
 //!
-//! Go 参照：`app/core/internal/inject/`。大段 JS 原样存放在 `templates/`，Rust 只做占位填充。
+//! 所有指纹维度由内核 C++ 原生 persona（aliasmode-chromium）或系统浏览器（Stock）提供；
+//! 本 crate 不再生成任何 JS monkey-patch 脚本。大段只读探针 JS 原样存放在 `templates/`。
 
-mod backend;
-pub mod config;
 pub mod error;
 pub mod extinject;
 pub mod fcglyph;
@@ -13,25 +12,15 @@ pub mod fcshield;
 pub mod fcwrite;
 pub mod gofmt;
 pub mod hash;
-pub mod marker;
 pub mod render;
 pub mod timezone;
 pub mod xmlcheck;
 
-pub use backend::{
-    Expected, Fingerprint, GPUAdapterInfo, Proxy, Voice, Window, expected_of, font_families_for,
-    fonts_for, from_window, voices_for, web_gpu_format_for, window_size,
-};
-pub use config::{
-    DEFAULT_MARKER_KEY, GeoPoint, InjectConfig, build_config, build_config_with_geo, config_for,
-    config_for_geo, geo_point_of, new_marker_key, session_salt_for, storage_estimate_for,
-};
 pub use error::{InjectError, XmlError};
 pub use extinject::{
-    DIR_INJECT_EXT, INJECT_BRIDGE_NATIVE_TEMPLATE, INJECT_BRIDGE_TEMPLATE,
-    INJECT_EXT_CONTROL_MANIFEST, INJECT_EXT_MANIFEST, INJECT_SW_NATIVE_JS, NATIVE_INJECT_JS,
-    NATIVE_READY_PROBE_JS, inject_ext_ready, remove_inject_extension, script_without_marker,
-    write_inject_extension, write_inject_extension_with_control, write_native_extension,
+    DIR_INJECT_EXT, INJECT_BRIDGE_NATIVE_TEMPLATE, INJECT_EXT_CONTROL_MANIFEST,
+    INJECT_EXT_MANIFEST, INJECT_SW_NATIVE_JS, NATIVE_INJECT_JS, NATIVE_READY_PROBE_JS,
+    inject_ext_ready, remove_inject_extension, write_native_extension,
     write_native_handshake_extension,
 };
 pub use fcglyph::{latin_coverage, latin_coverage_bytes};
@@ -62,18 +51,11 @@ pub use fcwrite::{
     FcEnvContext, read_fc_class_cache, write_fc_class_cache, write_fc_shield,
     write_fc_shield_with_env,
 };
-pub use hash::{delta_float, delta8, hash3, mix32, rand_hex6, session_salt, string_hash};
-pub use marker::{
-    config_of, marker_key_of, normalize_source_tag, source_tag_of, valid_marker_key,
-    valid_source_tag,
-};
+pub use hash::{hash3, mix32, rand_hex6};
 pub use render::{
-    CANONICAL_ORDER, FONT_PROBE_TEMPLATE, MONOSPACE_FAMILIES, PATCH_FONTS_JS, PATCH_GEO_JS,
-    PATCH_SPEECH_JS, PATCH_STORAGE_JS, PATCH_TOUCH_JS, PATCH_WEBGPU_JS, PROPORTIONAL_FAMILIES,
-    SCRIPT_TEMPLATE, SYMBOL_ONLY_FAMILIES, canonical_table_js, font_probe_js, font_table_js,
-    lower_ascii, monospace_table_js, preview, proportional_table_js, render_script,
-    render_with_marker, script, script_for, script_for_for, script_for_geo, script_for_pinned,
-    scripts, symbol_only_table_js,
+    CANONICAL_ORDER, FONT_PROBE_TEMPLATE, MONOSPACE_FAMILIES, PROPORTIONAL_FAMILIES,
+    SYMBOL_ONLY_FAMILIES, canonical_table_js, font_probe_js, font_table_js, lower_ascii,
+    monospace_table_js, proportional_table_js, symbol_only_table_js,
 };
 pub use timezone::{
     js_get_timezone_offset, must_offset_for_timezone, offset_for_timezone, offset_for_timezone_at,

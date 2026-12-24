@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 use whorl_fpgen::{Fingerprint, apply, from_window, generate};
 use whorl_golden::{load_json, testdata_dir};
 use whorl_kernel::{
-    KernelFlavor, Mode, Opts, Route, args, args_compat, args_core, dedupe, entries, entries_for,
-    env, evaluate_headful_screen, exec_name, expected_physical, explain, explain_all,
-    extension_load_list, kernel_supports, lookup, lookup_dir, lookup_for, override_env,
-    parse_version, parse_xdpyinfo_dimensions, platform, window_position, window_size,
+    KernelFlavor, Opts, Route, args, dedupe, entries, entries_for, env, evaluate_headful_screen,
+    exec_name, expected_physical, explain, explain_all, extension_load_list, kernel_supports,
+    lookup, lookup_dir, lookup_for, override_env, parse_version, parse_xdpyinfo_dimensions,
+    platform, window_position, window_size,
 };
 use whorl_model::{Proxy, Window, defaults::default_window_fingerprint};
 
@@ -35,7 +35,6 @@ fn golden_window(os: &str, seed: i64) -> Window {
 struct ArgsCase {
     name: String,
     window: Window,
-    proxy: Option<Proxy>,
     opts: Opts,
 }
 
@@ -49,7 +48,6 @@ fn golden_args_cases() -> Vec<ArgsCase> {
                 cs.push(ArgsCase {
                     name: format!("{n}-host-{host}"),
                     window: w.clone(),
-                    proxy: None,
                     opts: Opts {
                         port: 9300,
                         headless: true,
@@ -61,20 +59,9 @@ fn golden_args_cases() -> Vec<ArgsCase> {
         }
     }
     let base = golden_window("windows", 880303);
-    let bound = Proxy {
-        id: "px1".into(),
-        name: "bound".into(),
-        protocol: "http".into(),
-        host: "1.2.3.4".into(),
-        port: 8080,
-        username: "u".into(),
-        password: "p".into(),
-        ..Proxy::default()
-    };
     cs.push(ArgsCase {
         name: "var-route-direct".into(),
         window: base.clone(),
-        proxy: Some(bound.clone()),
         opts: Opts {
             port: 9300,
             headless: true,
@@ -91,7 +78,6 @@ fn golden_args_cases() -> Vec<ArgsCase> {
     cs.push(ArgsCase {
         name: "var-route-system".into(),
         window: base.clone(),
-        proxy: None,
         opts: Opts {
             port: 9300,
             host_platform: "linux".into(),
@@ -107,7 +93,6 @@ fn golden_args_cases() -> Vec<ArgsCase> {
     cs.push(ArgsCase {
         name: "var-route-relay".into(),
         window: base.clone(),
-        proxy: Some(bound.clone()),
         opts: Opts {
             port: 9300,
             headless: true,
@@ -124,12 +109,6 @@ fn golden_args_cases() -> Vec<ArgsCase> {
     cs.push(ArgsCase {
         name: "var-proxy-legacy-socks".into(),
         window: base.clone(),
-        proxy: Some(Proxy {
-            protocol: "socks5".into(),
-            host: "127.0.0.1".into(),
-            port: 1080,
-            ..Proxy::default()
-        }),
         opts: Opts {
             port: 9300,
             host_platform: "linux".into(),
@@ -141,7 +120,6 @@ fn golden_args_cases() -> Vec<ArgsCase> {
     cs.push(ArgsCase {
         name: "var-webrtc-real-direct".into(),
         window: real_win,
-        proxy: None,
         opts: Opts {
             port: 9300,
             host_platform: "linux".into(),
@@ -171,14 +149,12 @@ fn golden_args_cases() -> Vec<ArgsCase> {
     cs.push(ArgsCase {
         name: "var-startup-url-ext".into(),
         window: ext_win.clone(),
-        proxy: None,
         opts: Opts {
             user_data_dir: path_arg("/data/profiles/win_ff/"),
             port: 9333,
             headless: false,
             display: ":99".into(),
             host_platform: "linux".into(),
-            kernel_canvas_noise: false,
             font_config_file: "/data/profiles/win_ff/fonts.conf".into(),
             extension_dir: path_arg("/data/profiles/win_ff/whorl-inject-ext"),
             user_extension_dirs: vec![
@@ -202,13 +178,11 @@ fn golden_args_cases() -> Vec<ArgsCase> {
     cs.push(ArgsCase {
         name: "var-picture-off-win-host".into(),
         window: ext_win2,
-        proxy: None,
         opts: Opts {
             user_data_dir: path_arg("/data/profiles/win_gg/"),
             port: 9334,
             headless: true,
             host_platform: "windows".into(),
-            kernel_canvas_noise: true,
             extension_dir: path_arg(r"C:\whorl\ext"),
             extra_args: vec!["--foo=bar".into()],
             ..Opts::default()
@@ -220,7 +194,6 @@ fn golden_args_cases() -> Vec<ArgsCase> {
     cs.push(ArgsCase {
         name: "var-touch-macos".into(),
         window: touch_mac,
-        proxy: None,
         opts: Opts {
             port: 9300,
             host_platform: "linux".into(),
@@ -234,7 +207,6 @@ fn golden_args_cases() -> Vec<ArgsCase> {
     cs.push(ArgsCase {
         name: "var-touch-windows-laptop".into(),
         window: touch_win,
-        proxy: None,
         opts: Opts {
             port: 9300,
             host_platform: "linux".into(),
@@ -253,33 +225,11 @@ fn strs(v: &serde_json::Value) -> Vec<String> {
 }
 
 #[test]
-fn args_core_compat_and_env_match_go() {
+fn env_matches_go() {
     let d = dir();
     let cases = golden_args_cases();
-    // 至少覆盖：9 组 seed×os × 2 宿主 + 3 个代理变体 + startupUrl/扩展 + 触控档
     assert!(cases.len() >= 26);
     for c in &cases {
-        let want = load_json(&d, &format!("kernel/args-{}.json", c.name));
-        // golden 是旧基线（含 --no-sandbox / --enable-automation / CDP 端口）的逐字快照；
-        // 用 legacy_baseline 复现它，同时用默认 Opts 断言生产不再输出自曝 flag。
-        let mut opts = c.opts.clone();
-        opts.legacy_baseline = true;
-        // 这些 golden 是 adryfish 150 的 compat/core 旧基线快照，显式走 Adryfish。
-        opts.flavor = KernelFlavor::Adryfish;
-        let got_core = args_core(&c.window, c.proxy.as_ref(), &opts);
-        let got_compat = args_compat(&c.window, c.proxy.as_ref(), &opts);
-        assert_eq!(got_core, strs(&want["core"]), "core {}", c.name);
-        assert_eq!(got_compat, strs(&want["compat"]), "compat {}", c.name);
-        // 统一入口 args 与分层一致
-        assert_eq!(
-            args(&c.window, c.proxy.as_ref(), Mode::Core, &opts),
-            got_core
-        );
-        assert_eq!(
-            args(&c.window, c.proxy.as_ref(), Mode::Compat, &opts),
-            got_compat
-        );
-
         let want_env = load_json(&d, &format!("kernel/env-{}.json", c.name));
         assert_eq!(
             env(&c.window, &c.opts),
@@ -320,25 +270,24 @@ fn envs_match_go() {
 
 #[test]
 fn startup_url_is_positional_and_last() {
-    let mut w = golden_window("windows", 424242);
-    w.startup_url = "https://example.com/start?a=1".into();
-    let o = Opts {
-        port: 9333,
-        debug_cdp: true,
-        extra_args: vec!["--app=https://x".into()],
-        host_platform: "linux".into(),
-        flavor: KernelFlavor::Adryfish,
-        ..Opts::default()
-    };
-    for mode in [Mode::Core, Mode::Compat] {
-        let a = args(&w, None, mode, &o);
+    for flavor in [KernelFlavor::AliasModeChromium, KernelFlavor::Stock] {
+        let mut w = golden_window("windows", 424242);
+        w.startup_url = "https://example.com/start?a=1".into();
+        let o = Opts {
+            port: 9333,
+            debug_cdp: true,
+            extra_args: vec!["--app=https://x".into()],
+            host_platform: "windows".into(),
+            flavor,
+            ..Opts::default()
+        };
+        let a = args(&w, None, &o);
         let idx = a
             .iter()
             .position(|x| x == &w.startup_url)
             .expect("bare startup url");
         assert!(!a[idx].starts_with('-'));
         assert!(!a.iter().any(|x| x.starts_with("--http")));
-        // ExtraArgs 紧跟在位置参数之后；之后只有触控/指针档的 --blink-settings 合并项（Go 同序）。
         let app = a
             .iter()
             .position(|x| x == "--app=https://x")
@@ -351,55 +300,43 @@ fn startup_url_is_positional_and_last() {
             );
         }
         assert!(a.iter().any(|x| x == "--remote-debugging-port=9333"));
+        w.startup_url = "about:blank".into();
+        let a = args(&w, None, &o);
+        assert!(!a.iter().any(|x| x == "about:blank"));
     }
-    w.startup_url = "about:blank".into();
-    let a = args_core(&w, None, &o);
-    assert!(!a.iter().any(|x| x == "about:blank"));
 }
 
 #[test]
-fn two_tier_and_canvas_guard() {
+fn flavor_defaults_and_safe_production_flags() {
+    for flavor in [KernelFlavor::AliasModeChromium, KernelFlavor::Stock] {
+        let w = golden_window("windows", 424242);
+        let o = Opts {
+            port: 9300,
+            host_platform: "windows".into(),
+            flavor,
+            ..Opts::default()
+        };
+        let a = args(&w, None, &o).join(" ");
+        for absent in [
+            "--enable-automation",
+            "--no-sandbox",
+            "--enable-unsafe-swiftshader",
+            "--remote-debugging-port",
+            "--remote-allow-origins",
+        ] {
+            assert!(!a.contains(absent), "生产默认不应出现 {absent}: {a}");
+        }
+    }
     let w = golden_window("windows", 424242);
-    let o = Opts {
-        port: 9300,
-        ..Opts::default()
-    };
-    let core = args_core(&w, None, &o).join(" ");
-    let compat = args_compat(&w, None, &o).join(" ");
-    assert!(core.contains("--fingerprint-memory"));
-    assert!(!core.contains("--fingerprint-device-memory"));
-    assert!(compat.contains("--fingerprint-device-memory"));
-    assert!(compat.contains("--fingerprint-gpu-renderer"));
-    for absent in [
-        "--fingerprint-gpu-renderer",
-        "--fingerprint-noise",
-        "--fingerprint-webrtc-ip",
-    ] {
-        assert!(!core.contains(absent), "core 不应出现 {absent}");
-    }
-    for present in ["--fingerprint", "--timezone", "--disable-features"] {
-        assert!(core.contains(present));
-        assert!(compat.contains(present));
-    }
-    // 生产默认：自动化 / 无沙箱 / CDP 端口都不再输出；只有显式 opt-in 才出现。
-    for absent in [
-        "--enable-automation",
-        "--no-sandbox",
-        "--enable-unsafe-swiftshader",
-        "--remote-debugging-port",
-        "--remote-allow-origins",
-    ] {
-        assert!(!core.contains(absent), "生产 core 不应出现 {absent}");
-        assert!(!compat.contains(absent), "生产 compat 不应出现 {absent}");
-    }
     let o_dbg = Opts {
         port: 9300,
         debug_cdp: true,
         no_sandbox: true,
         swiftshader: true,
+        host_platform: "windows".into(),
         ..Opts::default()
     };
-    let dbg = args_core(&w, None, &o_dbg).join(" ");
+    let dbg = args(&w, None, &o_dbg).join(" ");
     for present in [
         "--remote-debugging-port=9300",
         "--remote-allow-origins=http://127.0.0.1:9300",
@@ -409,207 +346,6 @@ fn two_tier_and_canvas_guard() {
         assert!(dbg.contains(present), "显式 opt-in 应出现 {present}: {dbg}");
     }
     assert!(!dbg.contains("--enable-automation"));
-    assert!(core.contains("--disable-spoofing=canvas,font"));
-    let noisy = args_core(
-        &w,
-        None,
-        &Opts {
-            kernel_canvas_noise: true,
-            ..Opts::default()
-        },
-    )
-    .join(" ");
-    assert!(!noisy.contains("--disable-spoofing"));
-}
-
-#[test]
-fn proxy_triplet_and_route_semantics() {
-    let w = golden_window("windows", 424242);
-    let p = Proxy {
-        protocol: "http".into(),
-        host: "1.2.3.4".into(),
-        port: 8080,
-        ..Proxy::default()
-    };
-    let joined = args_core(&w, Some(&p), &Opts::default()).join(" ");
-    for want in [
-        "--proxy-server=http://1.2.3.4:8080",
-        "--dns-over-https-mode=off",
-        "--test-type",
-        "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE 1.2.3.4",
-        "--disable-non-proxied-udp",
-    ] {
-        assert!(joined.contains(want), "缺 {want}");
-    }
-    for drop in ["AsyncDns", "DnsOverHttps", "DnsOverHttpsUpgrade"] {
-        assert!(!joined.contains(drop));
-    }
-    let no_proxy_args = args_core(&w, None, &Opts::default());
-    let no_proxy = no_proxy_args.join(" ");
-    assert!(!no_proxy.contains("--proxy-server"));
-    // 无代理的 disable-features 与默认表逐字一致（不剔除 DNS 项，也不凭空增加）。
-    let df = no_proxy_args
-        .iter()
-        .find(|x| x.starts_with("--disable-features="))
-        .unwrap();
-    let want_df = format!(
-        "--disable-features={}",
-        whorl_kernel::DEFAULT_DISABLE_FEATURES.join(",")
-    );
-    assert_eq!(df, &want_df);
-    // 走代理时 DNS 三项被剔除：代理口径的清单 = 默认表去掉 PROXY_FEATURE_DROPS 里出现的项。
-    let via_proxy_df = args_core(&w, Some(&p), &Opts::default());
-    let dfp = via_proxy_df
-        .iter()
-        .find(|x| x.starts_with("--disable-features="))
-        .unwrap();
-    let filtered: Vec<&str> = whorl_kernel::DEFAULT_DISABLE_FEATURES
-        .iter()
-        .copied()
-        .filter(|f| !whorl_kernel::PROXY_FEATURE_DROPS.contains(f))
-        .collect();
-    assert_eq!(dfp, &format!("--disable-features={}", filtered.join(",")));
-    for drop in whorl_kernel::PROXY_FEATURE_DROPS {
-        assert!(!dfp.contains(drop), "{drop}");
-    }
-
-    // direct 压过绑定代理；system 给了 ProxyServer 就走代理
-    let direct = Opts {
-        route: Some(Route {
-            mode: "direct".into(),
-            source: "direct".into(),
-            no_proxy: true,
-            ..Route::default()
-        }),
-        ..Opts::default()
-    };
-    let a = args_core(&w, Some(&p), &direct);
-    assert!(a.iter().any(|x| x == "--no-proxy-server"));
-    assert!(!a.iter().any(|x| x.starts_with("--proxy-server=")));
-    let sys = Opts {
-        route: Some(Route {
-            mode: "system".into(),
-            proxy_server: "http://5.6.7.8:3128".into(),
-            source: "env:HTTP_PROXY".into(),
-            no_proxy: false,
-        }),
-        ..Opts::default()
-    };
-    let a2 = args_core(&w, None, &sys).join(" ");
-    assert!(a2.contains("--proxy-server=http://5.6.7.8:3128"));
-    assert!(!a2.contains("--no-proxy-server"));
-    // 非回环代理也要能解析到代理自己的地址；普通域名仍走 ~NOTFOUND。
-    assert!(
-        a2.contains("--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE 5.6.7.8")
-    );
-    for arg in [
-        "--proxy-server=http://5.6.7.8:3128",
-        "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE 5.6.7.8",
-    ] {
-        assert!(
-            args_compat(&w, None, &sys).iter().any(|got| got == arg),
-            "compat missing {arg}"
-        );
-    }
-    // compat 层同样遵守 Route
-    assert!(
-        args_compat(&w, None, &direct)
-            .iter()
-            .any(|x| x == "--no-proxy-server")
-    );
-}
-
-#[test]
-fn proxy_disables_quic_and_all_webrtc_modes_keep_udp_guards() {
-    let w = golden_window("windows", 424242);
-    let p = Proxy {
-        protocol: "socks5".into(),
-        host: "192.0.2.20".into(),
-        port: 1080,
-        ..Proxy::default()
-    };
-    let guard = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp";
-    let old_guard = "--disable-non-proxied-udp";
-    let opts = Opts::default();
-    let proxy_core = args_core(&w, Some(&p), &opts);
-    let proxy_compat = args_compat(&w, Some(&p), &opts);
-    for got in [&proxy_core, &proxy_compat] {
-        assert!(
-            got.iter().any(|x| x == "--disable-quic"),
-            "proxy missing QUIC block: {got:?}"
-        );
-        assert!(
-            got.iter().any(|x| x == old_guard),
-            "proxy missing old UDP guard"
-        );
-        assert!(
-            got.iter().any(|x| x == guard),
-            "proxy missing modern WebRTC policy"
-        );
-        assert!(
-            !got.iter().any(|x| x.starts_with("--proxy-bypass-list")),
-            "loopback exemption must remain usable"
-        );
-        assert_eq!(
-            got.iter().filter(|x| x.as_str() == old_guard).count(),
-            1,
-            "old guard must not duplicate"
-        );
-        assert_eq!(
-            got.iter().filter(|x| x.as_str() == guard).count(),
-            1,
-            "modern policy must not duplicate"
-        );
-    }
-
-    // Direct and real-WebRTC direct modes do not disable QUIC: that switch is proxy-only.
-    for real in [false, true] {
-        let mut direct_w = w.clone();
-        if real {
-            direct_w.web_rtc = "webRtcReal".into();
-        }
-        let mut o = opts.clone();
-        o.route = Some(Route {
-            mode: "direct".into(),
-            source: "direct".into(),
-            no_proxy: true,
-            ..Route::default()
-        });
-        let direct = args_core(&direct_w, Some(&p), &o);
-        assert!(direct.iter().any(|x| x == "--no-proxy-server"));
-        assert!(
-            !direct.iter().any(|x| x == "--disable-quic"),
-            "direct mode must not gain --disable-quic"
-        );
-        assert!(!direct.iter().any(|x| x.starts_with("--proxy-bypass-list")));
-        assert_eq!(direct.iter().any(|x| x == old_guard), !real);
-        assert_eq!(direct.iter().any(|x| x == guard), !real);
-    }
-
-    // System/route proxy is active just like a legacy bound proxy.
-    let route_proxy = Opts {
-        route: Some(Route {
-            mode: "system".into(),
-            proxy_server: "http://192.0.2.30:3128".into(),
-            source: "env:HTTP_PROXY".into(),
-            no_proxy: false,
-        }),
-        ..Opts::default()
-    };
-    for got in [
-        args_core(&w, None, &route_proxy),
-        args_compat(&w, None, &route_proxy),
-    ] {
-        assert!(got.iter().any(|x| x == "--disable-quic"));
-        assert!(got.iter().any(|x| x == old_guard));
-        assert!(got.iter().any(|x| x == guard));
-    }
-
-    // With no proxy, the default WebRTC mode gets both UDP guards and no QUIC flag.
-    let direct_mode = args_core(&w, None, &opts);
-    assert!(!direct_mode.iter().any(|x| x == "--disable-quic"));
-    assert!(direct_mode.iter().any(|x| x == old_guard));
-    assert!(direct_mode.iter().any(|x| x == guard));
 }
 
 #[test]
@@ -650,7 +386,7 @@ fn host_resolver_rules_keep_dns_block_but_exempt_only_the_proxy_host() {
         port: 7890,
         ..Proxy::default()
     };
-    let got = args_core(&w, Some(&p), &Opts::default());
+    let got = args(&w, Some(&p), &Opts::default());
     assert!(
         got.iter()
             .any(|x| x == "--proxy-server=http://192.0.2.10:7890")
@@ -892,43 +628,31 @@ fn version_accept_lang_env_override_and_explain() {
         strs(&ov["out"])
     );
 
-    let core_exp = load_json(&d, "kernel/explain-core.json");
     let w = golden_window("windows", 880303);
-    let got = explain(&args_core(
-        &w,
-        None,
-        &Opts {
-            port: 9300,
-            legacy_baseline: true,
-            ..Opts::default()
-        },
-    ));
-    if cfg!(windows) {
-        assert_eq!(got.len(), core_exp.as_array().unwrap().len());
-        for (g, e) in got.iter().zip(core_exp.as_array().unwrap()) {
-            assert_eq!(g.name, e["name"].as_str().unwrap());
-            assert_eq!(g.value, e["value"].as_str().unwrap());
-            assert_eq!(g.note, e["note"].as_str().unwrap());
-            assert_eq!(g.live, e["live"].as_bool().unwrap());
-            assert_ne!(g.note, "标准 Chromium 开关", "--{} 缺中文说明", g.name);
-        }
-    } else {
-        assert!(got.len() >= core_exp.as_array().unwrap().len());
-        for g in &got {
-            assert_ne!(g.note, "标准 Chromium 开关", "--{} 缺中文说明", g.name);
-        }
+    let o = Opts {
+        port: 9300,
+        host_platform: "windows".into(),
+        ..Opts::default()
+    };
+    let built = args(&w, None, &o);
+    let got = explain(&built);
+    assert_eq!(got.len(), built.len());
+    for g in &got {
+        assert_ne!(g.note, "标准 Chromium 开关", "--{} 缺中文说明", g.name);
+        assert!(g.live, "aliasmode 输出应全部标记为生效: {g:?}");
     }
-    let all_exp = load_json(&d, "kernel/explain-all.json");
     let all = explain_all();
-    assert!(all.len() >= 40);
-    assert_eq!(all.len(), all_exp.as_array().unwrap().len());
-    for (g, e) in all.iter().zip(all_exp.as_array().unwrap()) {
-        assert_eq!(g.name, e["name"].as_str().unwrap());
-        assert_eq!(g.note, e["note"].as_str().unwrap());
-        if cfg!(windows) {
-            assert_eq!(g.live, e["live"].as_bool().unwrap());
-        }
+    assert_eq!(
+        all,
+        whorl_kernel::explain_all_for(KernelFlavor::AliasModeChromium)
+    );
+    assert!(all.len() >= 30);
+    assert!(all.windows(2).all(|w| w[0].name <= w[1].name));
+    for e in &all {
+        assert_ne!(e.note, "", "--{} 缺说明", e.name);
     }
+    let stock_all = whorl_kernel::explain_all_for(KernelFlavor::Stock);
+    assert!(stock_all.iter().all(|e| e.name != "fingerprint-locale"));
 
     for r in load_json(&d, "kernel/kernel-supports.json")
         .as_array()

@@ -25,7 +25,6 @@ whorl-model = { workspace = true }
 whorl-store = { workspace = true }
 whorl-fpgen = { workspace = true }
 whorl-kernel = { workspace = true }
-whorl-inject = { workspace = true }
 whorl-consistency = { workspace = true }
 whorl-launcher = { workspace = true }
 whorl-net = { workspace = true }

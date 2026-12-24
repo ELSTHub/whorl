@@ -2,9 +2,9 @@
 #
 # End-to-end per-OS build jobs (CLI + Desktop built once per machine):
 #   build-windows (windows-latest, artifact dist-windows-x64):
-#     whorl-<ver>-windows-x64.zip            | Whorl_<ver>_x64-setup.exe, Whorl_<ver>_x64-setup.exe.zip (+.sig), Whorl_<ver>_x64-portable.zip
+#     whorl-<ver>-windows-x64.zip            | Whorl_<ver>_x64-setup.exe (+.sig), Whorl_<ver>_x64-portable.zip
 #   build-linux   (ubuntu-22.04,   artifact dist-linux-x64):
-#     whorl-<ver>-linux-x64.tar.gz           | Whorl_<ver>_amd64.AppImage, Whorl_<ver>_amd64.AppImage.tar.gz (+.sig), Whorl_<ver>_amd64.deb
+#     whorl-<ver>-linux-x64.tar.gz           | Whorl_<ver>_amd64.AppImage (+.sig), Whorl_<ver>_amd64.deb (+.sig)
 #   build-macos   (macos-latest,   artifact dist-macos, single machine for both arches):
 #     whorl-<ver>-macos-arm64.tar.gz         | Whorl_<ver>_aarch64.dmg, Whorl_<ver>_aarch64.app.tar.gz (+.sig)
 #     whorl-<ver>-macos-x64.tar.gz           | Whorl_<ver>_x64.dmg, Whorl_<ver>_x64.app.tar.gz (+.sig)
@@ -312,32 +312,19 @@ jobs:
           if (-not $setup) { throw 'NSIS setup exe not found under bundle/nsis or bundle/nsis-updater' }
           $setupOut = "dist/Whorl_$($env:VERSION)_x64-setup.exe"
           Copy-Item -LiteralPath $setup.FullName -Destination $setupOut -Force
-          # Updater archive: tauri-bundler bundle_update_windows writes <setup>.nsis.zip into the
-          # same directory as the NSIS installer (bundle/nsis, or bundle/nsis-updater when it rebuilds),
-          # and tauri-cli signs that zip. Fall back to zipping the setup exe when no updater archive exists.
-          $updaterZip = $null
-          foreach ($pattern in @('*.nsis.zip', '*.zip')) {
-            if (-not $updaterZip) {
-              $hits = @(Get-ChildItem -Path $bundle -Recurse -File -Filter $pattern -ErrorAction SilentlyContinue |
-                Where-Object { $_.FullName -match '[\\/]nsis(-updater)?[\\/]' })
-              if ($hits.Count -gt 0) { $updaterZip = $hits[0] }
-            }
+          # Tauri v2 native updater format (createUpdaterArtifacts: true) signs the NSIS installer
+          # directly as <setup>.exe + <setup>.exe.sig; Tauri v1's .nsis.zip is no longer produced.
+          $setupSig = "$($setup.FullName).sig"
+          if (Test-Path -LiteralPath $setupSig) {
+            Copy-Item -LiteralPath $setupSig -Destination "$setupOut.sig" -Force
           }
-          $zipOut = "$setupOut.zip"
-          if ($updaterZip) {
-            Write-Host "updater zip source: $($updaterZip.FullName)"
-            Copy-Item -LiteralPath $updaterZip.FullName -Destination $zipOut -Force
-            if (Test-Path "$($updaterZip.FullName).sig") {
-              Copy-Item -LiteralPath "$($updaterZip.FullName).sig" -Destination "$zipOut.sig" -Force
-            }
-          } else {
-            if (-not [string]::IsNullOrEmpty($env:TAURI_SIGNING_PRIVATE_KEY)) {
+          if (-not [string]::IsNullOrEmpty($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            $legacySigs = @(Get-ChildItem -Path $bundle -Recurse -File -Filter '*.nsis.zip.sig' -ErrorAction SilentlyContinue)
+            if (-not (Test-Path -LiteralPath $setupSig) -and $legacySigs.Count -eq 0) {
               Write-Host "bundle tree:"
-              Get-ChildItem -Path $bundle -Recurse -Depth 3 | ForEach-Object { Write-Host $_.FullName }
-              throw 'updater signing is enabled but no NSIS updater zip was found under bundle/'
+              Get-ChildItem -Path $bundle -Recurse | ForEach-Object { Write-Host $_.FullName }
+              throw 'updater signing is enabled but no setup .sig or legacy .nsis.zip.sig was found under bundle/'
             }
-            Write-Host 'no updater zip found; zipping setup exe for latest.json skeleton'
-            Compress-Archive -LiteralPath $setupOut -DestinationPath $zipOut -Force
           }
           $exe = $null
           foreach ($candidate in @('Whorl.exe', 'whorl-desktop-tauri.exe')) {
@@ -693,22 +680,20 @@ jobs:
           [ -n "$appimage" ] || { echo "AppImage not found under $bundle/appimage" >&2; exit 1; }
           [ -n "$deb" ] || { echo "deb not found under $bundle/deb" >&2; exit 1; }
           cp "$appimage" "dist/Whorl_${VERSION}_amd64.AppImage"
+          if [ -f "${appimage}.sig" ]; then
+            cp "${appimage}.sig" "dist/Whorl_${VERSION}_amd64.AppImage.sig"
+          fi
           cp "$deb" "dist/Whorl_${VERSION}_amd64.deb"
-          # Updater artifact on Linux is the AppImage wrapped as tar.gz (tauri-bundler updater_bundle.rs
-          # bundle_update_linux: source_path.with_added_extension("tar.gz")); the .sig covers those bytes.
-          appimage_tgz=$(find "$bundle/appimage" -maxdepth 1 -name '*.AppImage.tar.gz' | head -n 1)
-          tgz_out="dist/Whorl_${VERSION}_amd64.AppImage.tar.gz"
-          if [ -n "$appimage_tgz" ]; then
-            cp "$appimage_tgz" "$tgz_out"
-            if [ -f "${appimage_tgz}.sig" ]; then
-              cp "${appimage_tgz}.sig" "${tgz_out}.sig"
-            fi
-          elif [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
-            echo "bundle tree:"; find "$bundle" -maxdepth 3 | sort >&2
-            echo "updater signing is enabled but AppImage.tar.gz was not produced under $bundle/appimage" >&2
+          if [ -f "${deb}.sig" ]; then
+            cp "${deb}.sig" "dist/Whorl_${VERSION}_amd64.deb.sig"
+          fi
+          # Tauri v2 native updater format signs the AppImage directly as .AppImage + .AppImage.sig;
+          # Tauri v1's .AppImage.tar.gz is no longer produced.
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ] && [ ! -f "${appimage}.sig" ]; then
+            echo "bundle tree:" >&2
+            find "$bundle" -maxdepth 4 | sort >&2
+            echo "updater signing is enabled but ${appimage}.sig was not produced" >&2
             exit 1
-          else
-            tar -czf "$tgz_out" -C "$(dirname "$appimage")" "$(basename "$appimage")"
           fi
           ls -l dist
 
@@ -1057,6 +1042,12 @@ jobs:
             if [ -f "${tgz}.sig" ]; then
               cp "${tgz}.sig" "${out}.sig"
             fi
+            if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ] && [ ! -f "${tgz}.sig" ]; then
+              echo "bundle tree: $bundle" >&2
+              find "$bundle" -maxdepth 4 | sort >&2
+              echo "updater signing is enabled but ${tgz}.sig was not found" >&2
+              exit 1
+            fi
           done
           ls -l dist
 
@@ -1253,10 +1244,10 @@ jobs:
           const repo = process.env.GITHUB_REPOSITORY;
           const base = `https://github.com/${repo}/releases/download/v${version}`;
           const canonical = [
-            { key: 'windows-x86_64', group: 'windows', label: 'Windows x64', file: `Whorl_${version}_x64-setup.exe.zip` },
+            { key: 'windows-x86_64', group: 'windows', label: 'Windows x64', file: `Whorl_${version}_x64-setup.exe` },
             { key: 'darwin-aarch64', group: 'macos', label: 'macOS arm64', file: `Whorl_${version}_aarch64.app.tar.gz` },
             { key: 'darwin-x86_64', group: 'macos', label: 'macOS x64', file: `Whorl_${version}_x64.app.tar.gz` },
-            { key: 'linux-x86_64', group: 'linux', label: 'Linux x64', file: `Whorl_${version}_amd64.AppImage.tar.gz` },
+            { key: 'linux-x86_64', group: 'linux', label: 'Linux x64', file: `Whorl_${version}_amd64.AppImage` },
           ];
           const prevFile = '/tmp/prev-release/latest.json';
           let prevPlatforms = {};

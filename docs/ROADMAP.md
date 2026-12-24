@@ -1,7 +1,7 @@
 # Whorl 演进路线图与内核选型（ROADMAP）
 
 > 本文档是 Whorl 开源后的统一演进路线图，汇总：**产品定位、内核选型、已完成的基线改造、未实现能力清单与分阶段里程碑**。
-> 当前代码基线：Rust **17-crate** 工作区（`app/core-rs`，**62 路由**）+ 零构建原生 ESM 前端（`app/ui`，**8 视图**）+ **Tauri v2** 极薄原生桌面壳（`app/desktop-tauri`，唯一桌面壳）+ **`aliasmode-chromium 159.0.8154.34`** 单一原生 C++ 指纹内核，协议 `AGPL-3.0-only`。
+> 当前代码基线：Rust **17-crate** 工作区（`app/core-rs`，**62 路由**）+ React 19 + Vite 前端（`app/ui`，特性模块位于 `src/features/`）+ **Tauri v2** 极薄原生桌面壳（`app/desktop-tauri`，唯一桌面壳）+ **`aliasmode-chromium 159.0.8154.34`** 单一原生 C++ 指纹内核，协议 `AGPL-3.0-only`。
 > 精简前完整版（19 crates / 99 路由 / 15 视图 / 旧 Electron 壳 / `native/` C++ 补丁源包与自编译脚本）已归档至 **`origin/archive/full-v1`**。当前工程状态与未闭合项另见 [`STATUS.md`](../STATUS.md)。
 > 同类开源架构调研与后续开发参考要点见 [`docs/fury-design-notes.md`](fury-design-notes.md)（基于 `furyteamtop/fury-antidetect-browser` 的安全边界、指纹克制原则、8 上下文验证门禁与 MCP 设计取舍）。
 
@@ -13,7 +13,7 @@ Whorl 定位为**本地优先的个人指纹浏览器工作台**，通过**同�
 
 | 方向 | 当前状态 | 默认形态 | 指纹与渲染策略 | 控制面策略 | 典型用途 |
 |---|---|---|---|---|---|
-| **个人隐私日常 + 多账号防关联（统一原生指纹内核）** | **已落地（唯一主力模式）** | Windows / macOS 桌面 UI 默认有头（`Settings.headless = false`）；CLI `whorl open`（需 `--headful`）、`autoOpen`、Linux 无 `DISPLAY` 环境默认无头 | `aliasmode-chromium 159.0.8154.34` 原生 C++ 指纹参数 + IP/时区/语言对齐 + 持久独立 Profile；仅 `--load-extension`，可在窗口内从 Chrome Web Store 手动安装扩展 | 默认**零 CDP**（`whorl-extctl` 握手控制面） | 个人隐私日常分身（独立代理与 Profile）、社媒养号、跨境运营、多账号防关联隔离 |
+| **个人隐私日常 + 多账号防关联（统一原生指纹内核）** | **已落地（唯一主力模式）** | Windows / macOS 桌面 UI 默认有头（`Settings.headless = false`），支持逐窗口 `headless` 覆盖跟随全局；CLI `whorl open`（需 `--headful`）、`autoOpen`、Linux 无 `DISPLAY` 环境默认无头 | `aliasmode-chromium 159.0.8154.34` 原生 C++ 指纹参数 + IP/时区/语言对齐 + 持久独立 Profile；仅 `--load-extension`，可在窗口内从 Chrome Web Store 手动安装扩展 | 默认**零 CDP**（`whorl-extctl` 握手控制面） | 个人隐私日常分身（独立代理与 Profile）、社媒养号、跨境运营、多账号防关联隔离 |
 | **Agent / Crawler（规划）** | 未实现（路线规划） | 默认无头高并发（可切有头人工接管）+ 临时池 | 按站点风控强度选轻/重指纹 + 代理池健康检查与轮换 | **零 CDP `extctl` 控制面** + **MCP Server** | AI Agent 浏览器工具、结构化提取、抗反爬采集 |
 
 ---
@@ -30,7 +30,10 @@ Whorl 定位为**本地优先的个人指纹浏览器工作台**，通过**同�
     - WebGL `readPixels`（32×32 RGBA）：6–11 ms 稳定无崩溃，Worker 与主线程 GPU / UA-CH / 语言 / 时区全部一致（`workerAgree = true`、`iframeAgree = true`）；
     - Windows **有头** `--fingerprint-screen-width=1366 --fingerprint-screen-height=768`：`screen`（`1366×768`、`availHeight: 720`）、`outerW/H` 与 `matchMedia(device-width/height)` 原生一致，消除单屏下 Windows 有头 `cssLeak`；
     - 开启 opt-in `--fingerprint-noise` 后，同种子跨启动哈希完全一致（Canvas `985ec3c6` / WebGL `9d61935c` / Audio44 `9f3d0814` / Audio48 `eb50a68e` / Arial `360.707`），不同种子显著区分且 `subRectDiffs = 0`；
-    - UA-CH 默认输出真实 `Google Chrome 159` + `159.0.8154.34`；`--fingerprint-webrtc-udp=block` 返回 0 个 ICE candidate；Windows 上 H.264 / AAC / HEVC / VP9 / AV1 的 `canPlayType` 与 `MSE` 均为 `probably` / `true`（Linux 编解码能力待单独实测）。
+    - UA-CH 默认输出真实 `Google Chrome 159` + `159.0.8154.34`；`--fingerprint-webrtc-udp` 支持 `block`（0 个 ICE candidate）与 `direct`（强制直连真实地址），**省略时即 `automatic`**（直连返回正常 mDNS/srflx 候选；SOCKS5 代理返回经代理候选；HTTP 代理不能中继 UDP 时返回 0 候选）。Windows 上 H.264 / AAC / HEVC / VP9 / AV1 的 `canPlayType` 与 `MSE` 均为 `probably` / `true`（Linux 编解码能力待单独实测）。
+    - **WebRTC 三策略映射（2026-12-24 CDP 实测落地）**：`webRtcProxy` → 省略 flag（内核 `automatic` 按代理能力决定候选，避免旧实现恒下发 `block` 导致检测站报 `No WebRTC candidates reported`）；`webRtcDisabled` → `block` + UDP 守卫（0 候选）；`webRtcReal` → 直连省略、走代理时回落 `block`。
+    - **语言参数契约**：`--fingerprint-locale` 必须传逗号分隔列表（如 `ja-JP,ja`、`en-US,en`），单传 `ja-JP` 会被内核裁成 `navigator.language="ja"`；传列表后 `navigator.language` 与 `navigator.languages` 精确对应 region tag。
+    - **屏幕预设与出口跟随**：支持窗口级 `screenPreset`（`1920x1080` / `1536x864`@1.25 / `2560x1440` / `3840x2160`）经 `--fingerprint-screen-width/height` + `--force-device-scale-factor` 固定屏幕几何；窗口未手工锁定语言/时区时，启动前按真实出口 IP 探测自动对齐（直连与绑定代理均支持），逐窗口 `headless` 覆盖全局显示模式。
   - **已知约束与接入注意事项**：
     - **禁止跨 OS 伪装**：Windows 宿主机传 `--fingerprint-platform=macos` 触发 `GPU process launch failed: error_code=63`；Windows / Linux 宿主用 Windows persona，macOS 宿主用 macOS persona；
     - `--fingerprint-noise` 仅按参数**存在性**生效（传 `=false` 仍会开启），默认关闭，仅在 `WHORL_KERNEL_NOISE=1` 时输出；

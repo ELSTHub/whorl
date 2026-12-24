@@ -1354,3 +1354,96 @@ async fn window_headless_field_create_patch_and_clear() {
         cleared.json
     );
 }
+
+#[tokio::test]
+async fn window_screen_preset_and_language_manual_patch() {
+    let s = new_test_server();
+    let created = do_req(
+        &s,
+        "POST",
+        "/windows",
+        &s.key,
+        Some(json!({"name": "fp-preset", "osType": "windows", "count": 1})),
+    )
+    .await;
+    assert_eq!(created.code(), 201, "{}", created.raw);
+    let id = created.json["id"].as_str().unwrap().to_string();
+
+    // 显式选择精简档位：保存并反映到 expectedScreen 与 seed 无关的稳定尺寸。
+    let r = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"screenPreset": "1536x864"})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["screenPreset"], "1536x864", "{}", r.json);
+    assert_eq!(r.json["expectedScreen"]["width"], 1536);
+    assert_eq!(r.json["expectedScreen"]["height"], 864);
+    assert_eq!(r.json["expectedScreen"]["devicePixelRatio"], 1.25);
+
+    // 非法档位忽略不写入；null 清空回到按 seed 派生。
+    let r = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"screenPreset": "1366x768"})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["screenPreset"], "1536x864");
+
+    let r = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"screenPreset": null})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert!(r.json.get("screenPreset").is_none(), "{}", r.json);
+
+    // 语言自动模式：前端发空 languageView + languageManual=false → 不锁手工。
+    let r = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"languageView": "", "languageManual": false})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert!(
+        r.json.get("languageManual").is_none(),
+        "false 省略该键：{}",
+        r.json
+    );
+
+    // 手工锁定：显式 languageManual=true 优先。
+    let r = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"languageView": "ja-JP", "languageManual": true})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["languageView"], "ja-JP");
+    assert_eq!(r.json["languageManual"], true);
+
+    // 改回自动：传 languageManual=false，随后带 timezone 的 align 可覆盖语言。
+    let r = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"languageView": "en-US", "languageManual": false})),
+    )
+    .await;
+    assert!(r.json.get("languageManual").is_none(), "{}", r.json);
+}

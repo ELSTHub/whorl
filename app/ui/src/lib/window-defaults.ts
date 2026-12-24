@@ -5,7 +5,9 @@ export const NEW_WINDOW_DEFAULTS = {
   remark: '', proxyId: '',
   /* 运行档位：stealth = aliasmode-chromium 原生指纹；daily = 系统 Chrome/Edge 零注入。 */
   profileMode: 'stealth',
-  platformId: '', pluginId: [] as string[], languageView: 'en-US', timezone: 'America/Los_Angeles',
+  /* 批量创建默认语言跟随出口（languageManual=false + 空 languageView）。 */
+  languageManual: false,
+  platformId: '', pluginId: [] as string[], languageView: '', timezone: 'America/Los_Angeles',
   screenLocation: 'TOP_LEFT', windowWidth: 1280, windowHeight: 800, windowX: 40, windowY: 40,
   startupUrl: 'https://www.google.com', linkEngine: 'linkEngineGoogle', startupWorkbenchSwitch: true,
   bookSyncSwitch: true, historySyncSwitch: true, labelSyncSwitch: true, cookieSyncSwitch: true,

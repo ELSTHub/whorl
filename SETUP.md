@@ -11,9 +11,9 @@
 | 组件 | 本地预期路径 | 获取方式 |
 |---|---|---|
 | **指纹内核** `aliasmode-chromium 159.0.8154.34` | `<home>/kernel/159.0.8154.34/` 或 `vendor/` | `whorl kernel install 159.0.8154.34`（内置四平台清单与 SHA256） |
-| **前端控制台** | `app/ui` | 零构建原生 ESM，无需 `npm install` |
+| **前端控制台** | `app/ui` | React 19 + TypeScript + Vite：`npm install` 后 `npm run build` 产出 `dist/`（或由 `tauri dev` 自动拉起 `npm run dev`） |
 | **Rust 工具链** | `rustup` stable（MSRV **1.88**，`edition = 2024`） | `rustup default stable` |
-| **Node.js**（可选） | 24+ | 仅运行 `scripts/check-repo-hygiene.mjs` 等检查脚本需要 |
+| **Node.js** | 24+ | 前端 `npm install` / Vite 构建与测试、`scripts/check-repo-hygiene.mjs` 卫生门禁、`tauri dev` 开发联调 |
 | **Tauri v2 CLI**（仅本地打桌面包） | `@tauri-apps/cli@^2` | 平时直接用 GitHub Release tag 构建即可 |
 
 ---
@@ -65,7 +65,11 @@ whorl check                           # 运行环境与内核自检
 - **有头 / 无头默认口径**：`Settings.headless` 默认 `false`。Windows / macOS 桌面端 UI 打开窗口默认即为**有头**；仅以下场景默认或回落**无头**：
   1. CLI `whorl open`（默认无头，需显式传 `--headful` 才有头）；
   2. 创建窗口时开启 `autoOpen` 的后台自动打开（固定 `headless: true`）；
-  3. Linux 无 `DISPLAY` 或 `DISPLAY` 不可达环境（自动回落无头，返回 `fallbackReason`）。会话级 `WHORL_WINDOWS_HEADFUL=1` / `0` 可覆盖有头偏好。
+  3. Linux 无 `DISPLAY` 或 `DISPLAY` 不可达环境（自动回落无头，返回 `fallbackReason`）。
+- **逐窗口显示模式覆盖**：窗口表单「基础与代理」提供「显示模式」（`Window.headless`：`null` 跟随全局 / `false` 有头 / `true` 无头）。手动启动 `POST /windows/{id}/open` 的优先级：请求体 `display` 非空 > `WHORL_WINDOWS_HEADFUL=1`（有头）或 `0`（无头）> 窗口自身 `headless` > 全局 `Settings.headless`。
+- **语言 / 时区跟随网络出口**：窗口表单「语言设置」默认「自动跟随网络出口」、时区默认自动跟随出口。`POST /windows/{id}/open` 启动前若未手工锁定（`languageManual=false` / `timezoneManual=false`），后端会先探测出口 IP 时区（≤3.5s 超时，绑代理走代理、直连走直连），按真值表写入 `timezone` 与 `languageView`（如日本出口 → `Asia/Tokyo` + `ja-JP`），探测失败保留原值不阻断启动。手工锁定后不被覆盖。注意：窗口若绑了 Clash 等本地代理，出口国家以**该代理实际落地节点**为准，而非本机直连出口。
+- **WebRTC 策略**：`webRtcProxy` 交给内核原生 `automatic`（省略 `--fingerprint-webrtc-udp` 与 UDP 阻断守卫，直连有候选、SOCKS5 走代理候选、HTTP 代理不能中继 UDP 时 0 候选）；`webRtcDisabled` 恒下发 `block` + UDP 守卫（0 候选）；`webRtcReal` 仅直连不加限制，走代理时回落阻断防泄漏。
+- **屏幕分辨率档位**：窗口表单可选 `1920x1080`（DPR 1）、`1536x864`（1080p 物理屏 125% 缩放，DPR 1.25）、`2560x1440`（DPR 1）、`3840x2160`（DPR 1），以 `screenPreset` 落盘并显式下发 `--fingerprint-screen-width/height` 与 `--force-device-scale-factor`；未设置 `screenPreset` 的存量窗口仍由内核按 `seed` 抽取。
 - **扩展安装**：启动通过 `--load-extension` 加载原生握手扩展与用户绑定扩展，不再用扩展白名单参数禁用 Profile 内其它扩展；可在已打开的窗口内从 Chrome Web Store 手动安装扩展并持久保存在该 Profile 中。
 
 ---

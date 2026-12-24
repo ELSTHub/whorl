@@ -1,10 +1,10 @@
 # Whorl · 快速上手入口
 
 > **Whorl** 是一个开源（`AGPL-3.0-only`）、零云端依赖的本地优先个人指纹浏览器工作台：
-> **Rust 单二进制后端（`app/core-rs`，17 个 crate） + 零构建原生 ESM 前端（`app/ui`，8 视图） + Tauri v2 极薄原生桌面壳（`app/desktop-tauri`）**。
+> **Rust 单二进制后端（`app/core-rs`，17 个 crate） + React 19 / Vite 前端控制台（`app/ui`） + Tauri v2 极薄原生桌面壳（`app/desktop-tauri`）**。
 >
 > - **统一内核与定位**：主力内核为 **`aliasmode-chromium 159.0.8154.34`**（原生 C++ 指纹，默认零 CDP + `native` 握手），同一内核覆盖个人隐私日常（支持窗口内手动安装 Chrome Web Store 扩展）与多账号防关联隔离；后续演进方向为 Agent / Crawler 自动化（零 CDP `extctl` 控制面 + MCP Server）。
-> - **默认有头口径**：Windows / macOS 桌面端 UI 打开窗口默认有头（`Settings.headless = false`）；CLI `whorl open`（需 `--headful`）、`autoOpen` 与 Linux 无 `DISPLAY` 环境默认无头。
+> - **默认有头与逐窗口覆盖口径**：Windows / macOS 桌面端 UI 打开窗口默认有头（`Settings.headless = false`），可在窗口「显示模式」或 `Window.headless` 单独指定有头/无头（`null` 跟随全局）；CLI `whorl open`（需 `--headful`）、`autoOpen` 与 Linux 无 `DISPLAY` 环境默认无头。
 > - **历史归档**：精简前完整版保留在分支 `origin/archive/full-v1`。
 
 ---
@@ -46,7 +46,7 @@ cargo build --manifest-path app/core-rs/Cargo.toml --locked --release --bin whor
 | [`SETUP.md`](SETUP.md) | 环境搭建、`aliasmode-chromium 159` 获取校验、指纹验证与探针 |
 | [`STATUS.md`](STATUS.md) | 当前工程基线、Windows 平台说明、CI 策略与未闭合项 |
 | [`app/core-rs/ARCHITECTURE.md`](app/core-rs/ARCHITECTURE.md) | Rust 17-crate 架构契约、62 路由与加密存储 |
-| [`app/ui/README.md`](app/ui/README.md) | 零构建原生 ESM 控制台（8 视图）说明 |
+| [`app/ui/README.md`](app/ui/README.md) | React 19 + Vite 控制台说明 |
 | [`app/desktop-tauri/README.md`](app/desktop-tauri/README.md) | Tauri v2 极薄原生壳与打包说明 |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | 内核选型实测与演进路线图 |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | 贡献指南、本地必跑门禁与 PR 规范 |

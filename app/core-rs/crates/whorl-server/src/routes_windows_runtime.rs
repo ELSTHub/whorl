@@ -171,7 +171,7 @@ fn headful_css_warning(leaks: bool, known: bool) -> Option<&'static str> {
 /// Go `handleOpen`：启动内核实例并完成注入自检。
 pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response {
     let id = path_segment(req.uri().path(), 1);
-    let Some(win) = app.store.get_window(&id) else {
+    let Some(mut win) = app.store.get_window(&id) else {
         return AppError::not_found(format!("窗口不存在: {id}")).into_response();
     };
     if runtime::live_session(&app, &id).await.is_some() {
@@ -256,6 +256,25 @@ pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response
             .into_response();
         }
     }
+
+    let aligned_win = crate::risk::align_for_launch(
+        &app,
+        &win,
+        px.as_ref(),
+        net_state.mode == whorl_model::network::DIRECT,
+    )
+    .await;
+    if aligned_win.timezone != win.timezone || aligned_win.language_view != win.language_view {
+        tracing::info!(
+            target: "consistency",
+            "[open] 窗口 {id}: 按出口 IP 对齐时区 {}→{}、语言 {}→{}",
+            win.timezone,
+            aligned_win.timezone,
+            win.language_view,
+            aligned_win.language_view
+        );
+    }
+    win = aligned_win;
 
     let start = Instant::now();
     let oreq = OpenRequest {

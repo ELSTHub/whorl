@@ -1963,8 +1963,8 @@ pub fn compare_native_with_proxy(
 
     // ---- 语言：首项匹配请求 locale，允许浏览器自带尾项（如 en-US,en）----
     let want_lang = arg_value(args, "fingerprint-locale")
+        .map(|s| s.split(',').next().unwrap_or(s).trim().to_string())
         .filter(|s| !s.is_empty())
-        .map(str::to_string)
         .or_else(|| {
             persona
                 .map(|p| p.locale_application.clone())

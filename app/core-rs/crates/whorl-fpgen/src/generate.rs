@@ -334,10 +334,23 @@ pub fn apply(w: &mut Window, fp: &Fingerprint) {
     w.brand_version = fp.brand_version.clone();
 }
 
-/// 按 seed 重新派生一整套指纹（不是读取当前窗口的期望值）。
+/// 按 seed 重新派生一整套指纹，再叠加窗口显式声明的屏幕档位（`screenPreset`）覆盖。
 #[must_use]
 pub fn from_window(w: &Window) -> Fingerprint {
-    generate(&w.os_type, w.seed)
+    let mut fp = generate(&w.os_type, w.seed);
+    if let Some(dims) = w
+        .screen_preset
+        .as_deref()
+        .and_then(crate::screen_preset_dims)
+    {
+        let (sw, sh, dpr) = dims;
+        fp.screen_width = sw;
+        fp.screen_height = sh;
+        fp.avail_width = sw;
+        fp.avail_height = crate::taskbar::avail_height_for(w, sh);
+        fp.device_pixel_ratio = dpr;
+    }
+    fp
 }
 
 #[cfg(test)]

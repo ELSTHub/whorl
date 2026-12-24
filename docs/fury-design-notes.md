@@ -35,7 +35,7 @@ Fury 采用 `desktop (Tauri v2)` ↔ `agent (Rust 守护进程)` ↔ `core (Chro
 - **在“单点咽喉”拦截而非 JS Getter**：
   - 电池 API 区分“与真 Chrome 一致”和“跨 Profile 关联风险”（同机多开读到同步递减的 `dischargingTime` 会串号），且必须在 `BatteryDispatcher::OnDidChange` 拦截而非 getter 拦截，否则 `levelchange` 事件照发但值不变，立刻露馅。
   - 地理定位与权限 API 需保持联动，且仅在用户尚未决策前生效，避免覆盖用户显式授权后的真实状态。
-- **WebRTC 与零候选特征**：实测 `--force-webrtc-ip-handling-policy` 在 Chromium `//chrome` 下不生效（仅 `content_shell` 读取），必须落到偏好/内核层并防拼写错误静默回退 `kDefault`；同时需关注“0 ICE candidate”本身可能被部分检测站标记为“WebRTC disabled / UDP blocked”的风险。
+- **WebRTC 与零候选特征**：Chromium 自带 `--force-webrtc-ip-handling-policy` 在该内核 `//chrome` 层不足以单独控制候选；`aliasmode-chromium` 的原生开关是 `--fingerprint-webrtc-udp`（取值 `block` / `direct`，省略即 `automatic`）。2026-12-24 CDP 实测：省略 flag（`automatic`）时直连返回正常候选、SOCKS5 返回经代理候选、HTTP 代理因不能中继 UDP 返回 0 候选；`--disable-features=WebRTC` 与 `--disable-blink-features=RTCPeerConnection` 对该内核**均无效**（`RTCPeerConnection` 仍为 `function`）。因此 `webRtcProxy` 默认省略 flag 交由内核 `automatic` 处理（避免恒下发 `block` 造成所有站点都报 `No WebRTC candidates reported` 的“0 候选特征”），只有显式 `webRtcDisabled` 才下发 `block` + UDP 守卫实现 0 候选，且不使用 JS monkey-patch。
 - **非官方 Chrome 隐蔽特征**：如 `document.lastModified` 走 OS 时区（`LocalExplode`）而非 ICU 时区、无 Google 品牌构建缺少网络 TTS 语音或 `Google Docs Offline` 默认扩展等。
 
 ### 4. 以“8 上下文门禁 + 反向对照”为核心的验证闭环
@@ -53,7 +53,7 @@ Fury 采用 `desktop (Tauri v2)` ↔ `agent (Rust 守护进程)` ↔ `core (Chro
 
 ## 二、对 Whorl 后续开发的落地映射与取舍
 
-结合 Whorl 当前架构（Rust 单二进制 + 零构建 ESM UI + Tauri v2 极薄壳 + 预编译 `aliasmode-chromium` 单一原生指纹内核 + 默认零 CDP `extctl`），按优先级拆分为三类：
+结合 Whorl 当前架构（Rust 单二进制 + React 19 / Vite UI + Tauri v2 极薄壳 + 预编译 `aliasmode-chromium` 单一原生指纹内核 + 默认零 CDP `extctl`），按优先级拆分为三类：
 
 ### A. 近期直接吸收（纳入主线迭代）
 

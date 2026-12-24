@@ -26,7 +26,7 @@ pub use platformversion::{
     WINDOWS10_PLATFORM_VERSION, WINDOWS11_DEFAULT_PLATFORM_VERSION, pin_platform_version,
     platform_version_for, platform_version_of,
 };
-pub use tables::{BRAND_TIERS, BrandTier, BrandVersion};
+pub use tables::{BRAND_TIERS, BrandTier, BrandVersion, SCREEN_PRESETS, ScreenPresetSpec};
 pub use taskbar::{screen_warnings, taskbar_fallback_for, taskbar_for, taskbar_range_for};
 pub use validate::validate;
 pub use voices::{Voice, voice_names, voices_for};
@@ -185,6 +185,16 @@ pub struct Expected {
 }
 
 // ---- 时区 / 语言真值表 ----
+
+/// 解析显式屏幕预设键（如 `"1920x1080"`）→ `(width, height, dpr)`；非精简预设返回 `None`。
+#[must_use]
+pub fn screen_preset_dims(key: &str) -> Option<(i64, i64, f64)> {
+    let k = key.trim();
+    SCREEN_PRESETS
+        .iter()
+        .find(|s| s.key == k)
+        .map(|s| (s.width, s.height, s.device_pixel_ratio))
+}
 
 /// 返回某时区的候选 locale（副本）；未收录的时区返回空 Vec（= 未覆盖）。
 #[must_use]

@@ -33,7 +33,11 @@
 4. **Dedicated Worker 一致性（L1.3）**：Blob Worker 内的 `userAgent` / `platform` / `language` / `languages` / `hardwareConcurrency` 与主线程 100% 一致。
 5. **纯 CSS `@media` vs JS `matchMedia`（L1.3）**：通过真实 `<style>@media (device-width: ...px)</style>` + `getComputedStyle` 验证，防止只骗过 JS `matchMedia`。
 6. **Canvas / WebGL / Audio 性能红线（L1.3）**：记录 Canvas 2D 与 WebGL `readPixels` 耗时，硬阈值 `< 1500 ms`（防回退旧内核 12 秒卡死或高开销 hook 暴露）。
-7. **WebRTC 本地 ICE 检查（L1.3）**：离线 `RTCPeerConnection` 收集本地候选，确认无非预期私网/公网 IP 泄漏。
+7. **WebRTC 候选检查（L1.3）**：按窗口 `webRtc` 策略检查 `RTCPeerConnection` 收集到的 ICE 候选：
+   - `webRtcProxy`（默认）：直连应能收到正常候选（mDNS `.local` / srflx），SOCKS5 代理下收到经代理候选且不出现宿主机直连公网 IP；HTTP 代理若不能中继 UDP，内核原生返回 0 候选属预期行为（防泄漏），不是参数拼错。
+   - `webRtcDisabled`：必须为 **0 候选**（`--fingerprint-webrtc-udp=block` + 非代理 UDP 守卫）。
+   - `webRtcReal`：仅直连不加限制（会看到真实公网 srflx，预期如此）；若窗口走了代理则必须回落阻断、不暴露直连 IP。
+8. **语言 / 时区 / 屏幕预设检查**：未手工锁定语言/时区时，`POST /windows/{id}/open` 前已按出口 IP 对齐——直连日本出口应为 `Asia/Tokyo` + `navigator.language === "ja-JP"`；手工设置 `languageManual=true` 时保持指定语言不变。设了 `screenPreset`（如 `1536x864`）的窗口读 `screen.width/height` 与 `devicePixelRatio` 应精确等于预设档位（`1536`、`864`、`1.25`）。
 8. **同种子跨重启稳定（L1.4，`full` 模式）**：窗口 A 关闭重开后，Canvas / WebGL / Audio 哈希、UA / Screen / Timezone / Languages 100% 不变，且同源 `localStorage` 持久化保留。
 9. **不同种子跨窗口隔离（L1.5，`full` 模式）**：窗口 B 读不到窗口 A 的 `localStorage` 标记（profile 目录物理隔离），且 A/B 指纹签名可区分。
 10. **生产零 CDP 命令行红线与崩溃恢复（L1.6 + `verify-profile-cycles.ps1`）**：生产 `whorl open --detach` 的 `runtime.json` 中 `port == 0`、命令行无 `--remote-debugging-port` / `--enable-automation`、保留 `--load-extension` 且不携带扩展白名单禁用参数（允许窗口内手动安装 Chrome 商店扩展），强杀进程树后重开可自愈，关闭后无残留进程与锁文件。
@@ -52,13 +56,13 @@
 `--debug-cdp` 会改变被测面，无法 100% 等价于生产态，因此发版或代理改动后需人工 2–5 分钟核对：
 1. **双窗隔离**：同时打开 2 个不同 seed 的零 CDP 有头窗口，肉眼对照 Canvas / WebGL / Audio 哈希互异，Cookie / localStorage / IndexedDB 独立。
 2. **重开稳定**：关闭其中一个窗口再重开，指纹哈希与时区/语言保持一致。
-3. **出口与网络层一致**：访问 `browserleaks.com/ip`、`browserleaks.com/dns`、`browserleaks.com/webrtc` 与 `tls.browserleaks.com/json`，确认出口 IP、DNS、WebRTC 无真实 IP 泄漏、TLS(JA3/JA4)/HTTP2 呈正常 Chrome 特征、时区语言与出口地理一致。
+3. **出口与网络层一致**：访问 `browserleaks.com/ip`、`browserleaks.com/dns`、`browserleaks.com/webrtc` 与 `tls.browserleaks.com/json`，确认出口 IP、DNS、WebRTC 无真实 IP 泄漏、TLS(JA3/JA4)/HTTP2 呈正常 Chrome 特征、时区语言与出口地理一致（注意绑代理时跟随的是代理出口国家/时区，例如本地 Clash 节点在土耳其则应显示 `tr-TR` + `Europe/Istanbul`，而不是宿主机直连国家的语言）。
 4. **代理 fail-closed**：断开或填错代理时请求应失败，绝不静默回退到宿主机直连 IP。
 5. **目标业务站 + 长期观察**：用 1–2 个测试账号按真实习惯在目标站点使用数天，这是最终金标准。
 
 ---
 
-> **有头 / 无头默认口径说明**：Windows / macOS 桌面端 UI 打开窗口默认有头（`Settings.headless = false`）；上述 L1 脚本通过 CLI `whorl open`（默认无头，需 `--headful` 才有头）或显式 `headless` 参数运行，L3 `open-manual-check.ps1` 则显式拉起有头窗口做人工复核。
+> **有头 / 无头默认口径说明**：Windows / macOS 桌面端 UI 打开窗口默认有头（`Settings.headless = false`），窗口级 `headless`（非 `null`）会覆盖全局默认（优先级低于请求体 `display` 与 `WHORL_WINDOWS_HEADFUL`）；上述 L1 脚本通过 CLI `whorl open`（默认无头，需 `--headful` 才有头）运行，L3 `open-manual-check.ps1` 则显式拉起有头窗口做人工复核。
 
 ## 3. 改动范围 → 必跑层级速查表
 

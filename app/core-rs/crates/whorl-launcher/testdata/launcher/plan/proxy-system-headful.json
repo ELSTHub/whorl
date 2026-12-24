@@ -107,7 +107,7 @@
     "args": [
       "--fingerprint=420001",
       "--fingerprint-platform=windows",
-      "--fingerprint-locale=de-DE",
+      "--fingerprint-locale=de-DE,de",
       "--fingerprint-timezone=Europe/Berlin",
       "--fingerprint-hardware-concurrency=12",
       "--fingerprint-device-memory=8",

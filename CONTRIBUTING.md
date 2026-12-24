@@ -14,7 +14,7 @@
 | 目录 | 职责 |
 |---|---|
 | `app/core-rs/` | Rust 后端工作区（17 个 crate：CLI / HTTP API / Store / Fpgen / Kernel / Inject / Launcher / Net / ExtMgr / DetectProbe / ExtCtl / ProxyBridge / Consistency 等） |
-| `app/ui/` | 零构建原生 ESM 前端控制台（8 视图） |
+| `app/ui/` | React 19 + TypeScript + Tailwind + Vite 前端控制台 |
 | `app/desktop-tauri/` | Tauri v2 极薄原生桌面壳（Sidecar 守护、托盘、单实例锁、Updater 自动更新） |
 | `scripts/` | 开源卫生门禁、指纹验证与基线采集脚本 |
 | `docs/` | 演进路线图、分层验证指南与架构调研笔记 |

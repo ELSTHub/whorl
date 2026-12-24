@@ -39,6 +39,10 @@ pub struct Config {
     pub allowed_origins: Vec<String>,
     /// 显式打开 CDP 调试端口（验收/排障/RPA）；生产默认 false（零 CDP）。
     pub debug_cdp: bool,
+    /// 启动窗口前实时探测出口 IP 并按需对齐时区/语言；生产 `serve` 开启，测试默认关闭避免外网请求。
+    pub preopen_locale_align: bool,
+    /// 启动前对齐探测地址覆盖（空 = `WHORL_IPCHECK_URL` 或默认 ip-api）；供测试注入本地 mock。
+    pub preopen_align_endpoint: String,
 }
 
 impl Config {
@@ -54,6 +58,8 @@ impl Config {
             ui_dir: String::new(),
             allowed_origins: Vec::new(),
             debug_cdp: false,
+            preopen_locale_align: false,
+            preopen_align_endpoint: String::new(),
         }
     }
 }
@@ -74,6 +80,9 @@ pub struct App {
     pub allowed_origins: std::collections::HashSet<String>,
     /// 显式打开 CDP 调试端口。
     pub debug_cdp: bool,
+    /// 启动窗口前按出口 IP 自动对齐非手工时区/语言（来自 `Config::preopen_locale_align`）。
+    pub preopen_locale_align: bool,
+    pub preopen_align_endpoint: String,
 }
 
 impl App {
@@ -103,6 +112,8 @@ impl App {
                 .filter(|o| !o.is_empty() && o != "*" && !o.eq_ignore_ascii_case("null"))
                 .collect(),
             debug_cdp: cfg.debug_cdp,
+            preopen_locale_align: cfg.preopen_locale_align,
+            preopen_align_endpoint: cfg.preopen_align_endpoint,
         }
     }
 

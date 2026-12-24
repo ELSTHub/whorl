@@ -141,6 +141,11 @@ fn push_webrtc_udp_guards(a: &mut Vec<String>) {
     a.push("--force-webrtc-ip-handling-policy=disable_non_proxied_udp".into());
 }
 
+/// 是否需要强制阻断非代理 UDP（`webRtcDisabled` 恒阻断；`webRtcReal` 走代理时为防真实 IP 泄漏回落阻断）。
+fn webrtc_blocks_udp(p: &Window, proxy: Option<&Proxy>, o: &Opts) -> bool {
+    p.web_rtc == "webRtcDisabled" || (p.web_rtc == "webRtcReal" && proxy_active(proxy, o))
+}
+
 fn host_platform(o: &Opts) -> &'static str {
     if !o.host_platform.is_empty() {
         crate::manifest::platform_for(&o.host_platform)
@@ -311,7 +316,6 @@ fn common_args(p: &Window, proxy: Option<&Proxy>, o: &Opts, use_proxy: bool) -> 
         a.push("--ignore-gpu-blocklist".into());
     }
 
-    // 代理三件套：Route 非 None 时由它决定；否则旧行为（use_proxy && proxy != None）。
     if let Some(r) = &o.route {
         if !r.proxy_server.is_empty() {
             a.extend(kw("proxy-server", &r.proxy_server));
@@ -323,14 +327,8 @@ fn common_args(p: &Window, proxy: Option<&Proxy>, o: &Opts, use_proxy: bool) -> 
             ));
             // QUIC 走 UDP，绕过 HTTP 代理隧道；走代理时只允许 TCP/HTTP 隧道。
             a.push("--disable-quic".into());
-            push_webrtc_udp_guards(&mut a);
         } else if r.no_proxy {
             a.push("--no-proxy-server".into());
-            if p.web_rtc != "webRtcReal" {
-                push_webrtc_udp_guards(&mut a);
-            }
-        } else if p.web_rtc != "webRtcReal" {
-            push_webrtc_udp_guards(&mut a);
         }
     } else if use_proxy {
         if let Some(px) = proxy {
@@ -342,11 +340,12 @@ fn common_args(p: &Window, proxy: Option<&Proxy>, o: &Opts, use_proxy: bool) -> 
                 &host_resolver_rules(&proxy_url(px)),
             ));
             a.push("--disable-quic".into());
-            push_webrtc_udp_guards(&mut a);
         }
-    } else if p.web_rtc == "webRtcReal" {
-        // 明确「真实网络」时不加任何限制。
-    } else {
+    }
+
+    // WebRTC：仅在「禁用候选」或「真实网络但走了代理（防泄漏回落）」时硬禁非代理 UDP；
+    // webRtcProxy 交给内核 automatic（省略 flag），由内核按代理是否支持 UDP 中继决定候选。
+    if webrtc_blocks_udp(p, proxy, o) {
         push_webrtc_udp_guards(&mut a);
     }
 
@@ -426,9 +425,10 @@ fn args_aliasmode(p: &Window, proxy: Option<&Proxy>, o: &Opts) -> Vec<String> {
 
     let lang = &exp.locale;
     if !lang.is_empty() {
-        // aliasmode 认 --fingerprint-locale 写 persona 的语言，--lang / --accept-lang
-        // 对 persona 无效。languages 列表由 locale 派生，这里只传单值 locale。
-        a.extend(kw("fingerprint-locale", lang));
+        // aliasmode 认 --fingerprint-locale 写 persona 的语言。实测单传 "ja-JP" 会被内核裁成 "ja"，
+        // 逗号分隔列表（"ja-JP,ja"）才同时给出 navigator.language="ja-JP" 与 navigator.languages=["ja-JP","ja"]。
+        let base = lang.split('-').next().unwrap_or(lang);
+        a.extend(kw("fingerprint-locale", &format!("{lang},{base}")));
     }
     if !exp.timezone.is_empty() {
         a.extend(kw("fingerprint-timezone", &exp.timezone));
@@ -446,22 +446,29 @@ fn args_aliasmode(p: &Window, proxy: Option<&Proxy>, o: &Opts) -> Vec<String> {
         ));
     }
 
-    // 屏幕尺寸只在显式配置且不小于窗口尺寸时下发；否则让内核按 seed 从 catalogue 抽取。
+    // 屏幕尺寸：显式选择 screenPreset 时固定下发（与 DPR 配对）；未选预设时保留 Opts 显式覆盖入口，
+    // 两者都不满足则让内核按 seed 从自带 catalogue 抽取。
     let fp = whorl_fpgen::from_window(p);
     let (ww, wh) = window_size(p, &fp);
-    if o.screen_width > 0 && o.screen_width >= ww {
-        a.extend(kw("fingerprint-screen-width", &o.screen_width.to_string()));
-    }
-    if o.screen_height > 0 && o.screen_height >= wh {
-        a.extend(kw(
-            "fingerprint-screen-height",
-            &o.screen_height.to_string(),
-        ));
+    if let Some(preset) = p.screen_preset.as_deref() {
+        if let Some((sw, sh, _)) = whorl_fpgen::screen_preset_dims(preset) {
+            a.extend(kw("fingerprint-screen-width", &sw.to_string()));
+            a.extend(kw("fingerprint-screen-height", &sh.to_string()));
+        }
+    } else {
+        if o.screen_width > 0 && o.screen_width >= ww {
+            a.extend(kw("fingerprint-screen-width", &o.screen_width.to_string()));
+        }
+        if o.screen_height > 0 && o.screen_height >= wh {
+            a.extend(kw(
+                "fingerprint-screen-height",
+                &o.screen_height.to_string(),
+            ));
+        }
     }
 
-    // WebRTC UDP：走代理或策略非「真实网络」时一律 block；绝不输出 direct。
-    let real_direct = p.web_rtc == "webRtcReal" && !proxy_active(proxy, o);
-    if !real_direct {
+    // WebRTC UDP：内核 flag 只认 block / direct，省略即 automatic（按代理能力自动决策）。
+    if webrtc_blocks_udp(p, proxy, o) {
         a.extend(kw("fingerprint-webrtc-udp", "block"));
     }
 

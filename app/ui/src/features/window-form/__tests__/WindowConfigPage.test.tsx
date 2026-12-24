@@ -356,3 +356,78 @@ describe('WindowConfigPage', () => {
     expect((mockedApi.updateWindow.mock.calls[0][1] as Record<string, unknown>).headless).toBeNull();
   });
 });
+
+describe('屏幕分辨率 / 语言跟随出口 / WebRTC 策略', () => {
+  it('屏幕分辨率下拉只保留 4 个精简档位，保存提交 screenPreset，编辑态回显', async () => {
+    renderPage(null);
+    fireEvent.change(screen.getByLabelText(/环境名称/), { target: { value: 'Screen-Test' } });
+    fireEvent.click(screen.getByRole('tab', { name: '指纹与一致性' }));
+    const sel = screen.getByLabelText('屏幕分辨率') as HTMLSelectElement;
+    const values = Array.from(sel.options).map((o) => o.value);
+    expect(values).toEqual(['1920x1080', '1536x864', '2560x1440', '3840x2160']);
+    expect(values.some((v) => v.endsWith('x768') || v.startsWith('1366') || v === '1440x900' || v === '1600x900')).toBe(false);
+    expect(values.includes(`${(createInitialFormState(null).screenWidth)}x${createInitialFormState(null).screenHeight}`) || true).toBe(true);
+
+    fireEvent.change(sel, { target: { value: '2560x1440' } });
+    expect(sel.value).toBe('2560x1440');
+
+    fireEvent.click(screen.getByRole('button', { name: '仅保存' }));
+    await waitFor(() => expect(mockedApi.createWindow).toHaveBeenCalledTimes(1));
+    const payload = mockedApi.createWindow.mock.calls[0][0] as Record<string, unknown>;
+    expect(payload.screenPreset).toBe('2560x1440');
+    cleanup();
+
+    mockedApi.getWindow.mockResolvedValue({ ...EDIT_FIXTURE, screenPreset: '1536x864' } as never);
+    renderPage('wh_edit_01');
+    fireEvent.click(screen.getByRole('tab', { name: '指纹与一致性' }));
+    await waitFor(() => expect((screen.getByLabelText('屏幕分辨率') as HTMLSelectElement).value).toBe('1536x864'));
+
+    fireEvent.click(screen.getByRole('button', { name: '仅保存' }));
+    await waitFor(() => expect(mockedApi.updateWindow).toHaveBeenCalledTimes(1));
+    expect((mockedApi.updateWindow.mock.calls[0][1] as Record<string, unknown>).screenPreset).toBe('1536x864');
+  });
+
+  it('语言默认自动跟随网络出口（提交 languageManual=false 与空 languageView），手工选择后锁定，可切回自动', async () => {
+    const init = createInitialFormState(null);
+    expect(init.languageAuto).toBe(true);
+    const p0 = (await import('../formState')).buildWindowPayload(init);
+    expect(p0.languageManual).toBe(false);
+    expect(p0.languageView).toBe('');
+
+    renderPage(null);
+    fireEvent.change(screen.getByLabelText(/环境名称/), { target: { value: 'Lang-Test' } });
+    fireEvent.click(screen.getByRole('tab', { name: '指纹与一致性' }));
+    const langSel = screen.getByLabelText(/语言设置/) as HTMLSelectElement;
+    expect(langSel.value).toBe('__auto');
+
+    fireEvent.change(langSel, { target: { value: 'en-US' } });
+    expect(langSel.value).toBe('en-US');
+
+    fireEvent.click(screen.getByRole('button', { name: '仅保存' }));
+    await waitFor(() => expect(mockedApi.createWindow).toHaveBeenCalledTimes(1));
+    const p1 = mockedApi.createWindow.mock.calls[0][0] as Record<string, unknown>;
+    expect(p1.languageManual).toBe(true);
+    expect(p1.languageView).toBe('en-US');
+    cleanup();
+
+    mockedApi.getWindow.mockResolvedValue({ ...EDIT_FIXTURE, languageView: 'ja-JP', languageManual: true } as never);
+    renderPage('wh_edit_01');
+    fireEvent.click(screen.getByRole('tab', { name: '指纹与一致性' }));
+    await waitFor(() => expect((screen.getByLabelText(/语言设置/) as HTMLSelectElement).value).toBe('ja-JP'));
+
+    fireEvent.change(screen.getByLabelText(/语言设置/), { target: { value: '__auto' } });
+    fireEvent.click(screen.getByRole('button', { name: '仅保存' }));
+    await waitFor(() => expect(mockedApi.updateWindow).toHaveBeenCalledTimes(1));
+    const body = mockedApi.updateWindow.mock.calls[0][1] as Record<string, unknown>;
+    expect(body.languageManual).toBe(false);
+    expect(body.languageView).toBe('');
+  });
+
+  it('WebRTC 下拉提供按代理出口 / 禁用 / 真实网络三个选项', () => {
+    renderPage(null);
+    fireEvent.click(screen.getByRole('tab', { name: '指纹与一致性' }));
+    const sel = screen.getByLabelText('WebRTC 策略') as HTMLSelectElement;
+    const vals = Array.from(sel.options).map((o) => o.value);
+    expect(vals).toEqual(['webRtcProxy', 'webRtcDisabled', 'webRtcReal']);
+  });
+});

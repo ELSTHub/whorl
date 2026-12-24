@@ -1281,6 +1281,7 @@ pub async fn cmd_serve(args: &crate::cli::ServeArgs) -> Result<()> {
     cfg.kernel_path = a.kernel.clone();
     cfg.ui_dir = args.ui.clone();
     cfg.debug_cdp = args.debug_cdp;
+    cfg.preopen_locale_align = true;
     cfg.allowed_origins = allowed_origins;
     let allowed_origins_display = cfg.allowed_origins.clone();
     let app = std::sync::Arc::new(whorl_server::App::new(cfg));

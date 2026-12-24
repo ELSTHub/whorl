@@ -3,7 +3,7 @@
 import { languages, timezones } from '../../lib/mock';
 import { cn } from '../../components/ui/cn';
 import {
-  BRANDS, LOCATION_MODES, TOUCH_DEVICE_MODES, EXTRA_LANGUAGES, brandSuffix, detectHostOs,
+  BRANDS, LOCATION_MODES, TOUCH_DEVICE_MODES, EXTRA_LANGUAGES, SCREEN_OPTIONS, brandSuffix, detectHostOs,
   localeAllowedForTz, previewBrandUa, touchPointsEnabled, type LocationMode, type WindowFormState
 } from './formState';
 import { cardCls, cardTitleCls, inputCls, labelCls, monoInputCls } from './BasicProxyTab';
@@ -12,16 +12,14 @@ export interface FingerprintTabProps {
   form: WindowFormState;
   update: (patch: Partial<WindowFormState>) => void;
 }
-
-const SCREENS: Array<[number, number]> = [
-  [1920, 1080], [2560, 1440], [1440, 900], [1366, 768], [1536, 864], [1600, 900], [1680, 1050], [3840, 2160]
-];
 const CPU_OPTIONS = [4, 6, 8, 12, 16, 32];
 
 export function FingerprintTab({ form, update }: FingerprintTabProps) {
   const hostOs = detectHostOs();
   const screenValue = `${form.screenWidth}x${form.screenHeight}`;
-  const screenOpts = SCREENS.some(([w, h]) => `${w}x${h}` === screenValue) ? SCREENS : [[form.screenWidth, form.screenHeight] as [number, number], ...SCREENS];
+  const screenOpts = SCREEN_OPTIONS.some((o) => o.value === screenValue)
+    ? SCREEN_OPTIONS
+    : [{ value: screenValue, width: form.screenWidth, height: form.screenHeight, dpr: 1, label: `${form.screenWidth} × ${form.screenHeight}` }, ...SCREEN_OPTIONS];
   const cpuOpts = CPU_OPTIONS.includes(form.deviceCpu) ? CPU_OPTIONS : [form.deviceCpu, ...CPU_OPTIONS];
   const memOpts = [4, 8, 16, 32].includes(Number(form.deviceMemory)) ? [4, 8, 16, 32] : [Number(form.deviceMemory), 4, 8, 16, 32];
   const touchOn = touchPointsEnabled(form.maxTouchPoints);
@@ -38,7 +36,7 @@ export function FingerprintTab({ form, update }: FingerprintTabProps) {
     : [{ code: form.timezone, label: form.timezone, offset: '' }, ...timezones];
 
   const manualZeroGeo = form.locationMode === 'manual' && (Number(form.latitude) || 0) === 0 && (Number(form.longitude) || 0) === 0;
-  const localeMismatch = !form.timezoneAuto && Boolean(form.timezone) && !localeAllowedForTz(form.languageView, form.timezone);
+  const localeMismatch = !form.languageAuto && !form.timezoneAuto && Boolean(form.timezone) && !localeAllowedForTz(form.languageView, form.timezone);
 
   const handleBrandChange = (brand: string) => {
     const meta = BRANDS.find((b) => b.value === brand);
@@ -96,7 +94,7 @@ export function FingerprintTab({ form, update }: FingerprintTabProps) {
             <label className="flex flex-col gap-gutter-xs" htmlFor="screen-select">
               <span className={labelCls}>屏幕分辨率</span>
               <select id="screen-select" value={screenValue} onChange={(e) => { const [w, h] = e.target.value.split('x').map(Number); update({ screenWidth: w, screenHeight: h }); }} className={monoInputCls}>
-                {screenOpts.map(([w, h]) => <option key={`${w}x${h}`} value={`${w}x${h}`}>{w} × {h}</option>)}
+                {screenOpts.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
               </select>
             </label>
             <label className="flex flex-col gap-gutter-xs" htmlFor="cpu-select">
@@ -183,15 +181,30 @@ export function FingerprintTab({ form, update }: FingerprintTabProps) {
             <span className={labelCls}>WebRTC 策略</span>
             <select id="webrtc-select" value={form.webRtc} onChange={(e) => update({ webRtc: e.target.value })} className={inputCls}>
               <option value="webRtcProxy">按代理出口（默认防泄漏）</option>
-              <option value="webRtcDisabled">禁用 WebRTC</option>
-              <option value="webRtcReal">真实网络（直连时使用）</option>
+              <option value="webRtcDisabled">禁用 WebRTC（不产生任何候选 IP）</option>
+              <option value="webRtcReal">真实网络（仅直连时使用）</option>
             </select>
           </label>
           <label className="flex flex-col gap-gutter-xs" htmlFor="language-select">
             <span className={labelCls}>语言设置 (navigator.language)</span>
-            <select id="language-select" value={form.languageView} onChange={(e) => update({ languageView: e.target.value })} className={monoInputCls}>
+            <select
+              id="language-select"
+              value={form.languageAuto ? '__auto' : form.languageView}
+              onChange={(e) => {
+                const v = e.target.value;
+                if (v === '__auto') update({ languageAuto: true });
+                else update({ languageAuto: false, languageView: v });
+              }}
+              className={monoInputCls}
+            >
+              <option value="__auto">自动跟随网络出口（按时区匹配语言）</option>
               {langOpts.map((l) => <option key={l.code} value={l.code}>{l.code} · {l.label}</option>)}
             </select>
+            {form.languageAuto && (
+              <span className="font-body text-body-xs text-on-surface-variant">
+                启动前探测真实出口时区并匹配语言（例如日本 → ja-JP、土耳其 → tr-TR），手工选择语言可固定不跟随。
+              </span>
+            )}
           </label>
         </div>
 
@@ -225,7 +238,7 @@ export function FingerprintTab({ form, update }: FingerprintTabProps) {
           )}
           <p className="font-body text-body-sm text-on-surface-variant">
             {form.timezoneAuto
-              ? '自动模式提交空 timezone 与 autoTimezoneFromProxy=true，由后端在保存与启动时按绑定代理出口对齐时区并修复语言。'
+              ? '自动模式提交空 timezone 与 autoTimezoneFromProxy=true，保存及每次启动前均按真实出口 IP 探测时区并匹配语言。'
               : '手工模式提交 timezoneManual 语义，保存时保留所选时区；若与代理出口不一致，右侧一致性面板将提示冲突。'}
           </p>
         </div>

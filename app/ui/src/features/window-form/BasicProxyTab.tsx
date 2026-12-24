@@ -78,6 +78,7 @@ export function BasicProxyTab({ form, update, editId, nameError, probe, setProbe
         setProbe({ loading: false, result: res });
         onExitObserved?.({ exitTimezone: res.exitTimezone || undefined, exitIp: res.exitIp || undefined });
         if (res.declaredTimezone && res.aligned) update({ timezone: res.declaredTimezone, timezoneAuto: true });
+        if (!res.error && res.declaredLocale) update({ languageView: res.declaredLocale });
         void qc.invalidateQueries({ queryKey: queryKeys.windows.all });
         void qc.invalidateQueries({ queryKey: queryKeys.proxies.all });
         toast(res.error ? '出口探测未通过' : '出口校验完成', { desc: res.error || res.alignNote || `出口 IP: ${res.exitIp || '未返回'}`, type: res.error ? 'warning' : 'ok' });

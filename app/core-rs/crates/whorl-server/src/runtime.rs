@@ -1011,7 +1011,7 @@ pub fn spawn_auto_open(app: &crate::app::SharedApp, id: String) {
 }
 
 async fn auto_open_inner(app: &App, id: &str) {
-    let Some(win) = app.store.get_window(id) else {
+    let Some(mut win) = app.store.get_window(id) else {
         return;
     };
     let px = app
@@ -1050,6 +1050,15 @@ async fn auto_open_inner(app: &App, id: &str) {
             return;
         }
     }
+
+    let aligned_win = crate::risk::align_for_launch(
+        app,
+        &win,
+        px.as_ref(),
+        net_state.mode == whorl_model::network::DIRECT,
+    )
+    .await;
+    win = aligned_win;
 
     let route = res.kernel_route();
     let req = OpenRequest {

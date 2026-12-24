@@ -160,6 +160,32 @@ pub struct ExitProbe {
 ///
 /// 与 Go 逐字对齐的失败语义：只有 status 非 success / country 缺失这两条分支才带 `country` / `exit_ip`。
 pub async fn probe_exit(p: &Proxy, endpoint: &str) -> ExitProbe {
+    probe_exit_inner(
+        Some(p),
+        endpoint,
+        Duration::from_secs(5),
+        Duration::from_secs(8),
+    )
+    .await
+}
+
+/// 直连出口探测（不带 `--proxy`）：用于未绑代理 / 全局直连模式下探测真实出口时区以跟随语言。
+pub async fn probe_direct_exit(endpoint: &str) -> ExitProbe {
+    probe_exit_inner(
+        None,
+        endpoint,
+        Duration::from_secs(2),
+        Duration::from_secs(3),
+    )
+    .await
+}
+
+async fn probe_exit_inner(
+    p: Option<&Proxy>,
+    endpoint: &str,
+    connect_timeout: Duration,
+    req_timeout: Duration,
+) -> ExitProbe {
     let fail = |msg: String| ExitProbe {
         error: Some(msg),
         ..ExitProbe::default()
@@ -169,27 +195,31 @@ pub async fn probe_exit(p: &Proxy, endpoint: &str) -> ExitProbe {
     } else {
         endpoint
     };
-    if p.host.is_empty() || p.port <= 0 {
-        return fail("代理配置无效: 缺少 host/port".to_string());
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(connect_timeout)
+        .timeout(req_timeout);
+    if let Some(p) = p {
+        if p.host.is_empty() || p.port <= 0 {
+            return fail("代理配置无效: 缺少 host/port".to_string());
+        }
+        let proxy_url = p.url();
+        let mut proxy = match reqwest::Proxy::all(&proxy_url) {
+            Ok(px) => px,
+            Err(e) => return fail(format!("代理配置无效: {e}")),
+        };
+        if !p.username.is_empty() {
+            proxy = proxy.basic_auth(&p.username, &p.password);
+        }
+        // **不要**加 `.no_proxy()`：reqwest 0.12 的 `ClientBuilder::no_proxy()` 是
+        // `self.config.proxies.clear()`，会把上面 `.proxy(proxy)` 刚设的代理一起清掉，
+        // 出口探测就变成直连出网 —— 实测绑了代理的窗口 risk-check 返回的是本机真实出口。
+        // Go 侧是 `http.Transport{Proxy: http.ProxyURL(proxyURL)}`，必然走代理。
+        builder = builder.proxy(proxy);
+    } else {
+        // 直连探测忽略环境代理，保证量到的是直连真实出口。
+        builder = builder.no_proxy();
     }
-    let proxy_url = p.url();
-    let mut proxy = match reqwest::Proxy::all(&proxy_url) {
-        Ok(px) => px,
-        Err(e) => return fail(format!("代理配置无效: {e}")),
-    };
-    if !p.username.is_empty() {
-        proxy = proxy.basic_auth(&p.username, &p.password);
-    }
-    // **不要**加 `.no_proxy()`：reqwest 0.12 的 `ClientBuilder::no_proxy()` 是
-    // `self.config.proxies.clear()`，会把上面 `.proxy(proxy)` 刚设的代理一起清掉，
-    // 出口探测就变成直连出网 —— 实测绑了代理的窗口 risk-check 返回的是本机真实出口。
-    // Go 侧是 `http.Transport{Proxy: http.ProxyURL(proxyURL)}`，必然走代理。
-    let client = match reqwest::Client::builder()
-        .proxy(proxy)
-        .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(8))
-        .build()
-    {
+    let client = match builder.build() {
         Ok(c) => c,
         Err(e) => return fail(format!("代理配置无效: {e}")),
     };
@@ -201,7 +231,7 @@ pub async fn probe_exit(p: &Proxy, endpoint: &str) -> ExitProbe {
         Ok(r) => r,
         Err(e) => return fail(format!("构造请求失败: {e}")),
     };
-    let mut resp = match tokio::time::timeout(Duration::from_secs(8), client.execute(req)).await {
+    let mut resp = match tokio::time::timeout(req_timeout, client.execute(req)).await {
         Ok(Ok(r)) => r,
         Ok(Err(e)) => return fail(format!("请求失败: {e}")),
         Err(_) => return fail("请求失败: 操作超时".to_string()),
@@ -648,6 +678,107 @@ pub fn start_risk_scan(app: &SharedApp, win: &Window, px: Option<&Proxy>) -> Ris
     spawn_risk_scan(app, win, px)
 }
 
+/// 启动前出口探测对齐：未手工锁定时区/语言时，按真实出口 IP 的时区写窗口时区与语言并落盘。
+///
+/// 与 `ip_location_pause_switch` 归属地闸门相互独立：本函数是 best-effort 对齐（总预算 ≤3.5s），
+/// 探测失败或超时保留窗口原声明值，绝不阻断启动。
+pub async fn align_for_launch(
+    app: &App,
+    win: &Window,
+    px: Option<&Proxy>,
+    via_direct: bool,
+) -> Window {
+    if !app.preopen_locale_align {
+        return win.clone();
+    }
+    let tz_auto = win.auto_timezone_on() && !win.timezone_manual;
+    let lang_auto = !win.language_manual;
+    if !tz_auto && !lang_auto {
+        return win.clone();
+    }
+    let endpoint = if app.preopen_align_endpoint.is_empty() {
+        ip_check_endpoint()
+    } else {
+        app.preopen_align_endpoint.clone()
+    };
+    let probe = if !via_direct && px.is_some_and(|p| !p.host.is_empty() && p.port > 0) {
+        probe_exit_inner(
+            px,
+            &endpoint,
+            Duration::from_secs(2),
+            Duration::from_millis(3200),
+        )
+        .await
+    } else {
+        probe_exit_inner(
+            None,
+            &endpoint,
+            Duration::from_secs(2),
+            Duration::from_millis(3200),
+        )
+        .await
+    };
+
+    // 直连探测失败时回退到代理缓存的时区（若有）；代理探测失败且缓存非空同样回退。
+    let mut exit_tz = probe.timezone.trim().to_string();
+    if probe.error.is_some() || !whorl_consistency::is_valid_timezone(&exit_tz) {
+        exit_tz.clear();
+    }
+    if exit_tz.is_empty()
+        && let Some(p) = px
+    {
+        let cached = p.timezone.trim();
+        if whorl_consistency::is_valid_timezone(cached) {
+            exit_tz = cached.to_string();
+        }
+    }
+    if exit_tz.is_empty() {
+        return win.clone();
+    }
+
+    // 顺手回填代理库时区（修复「绑了代理但 Proxy.timezone 为空导致保存时 align 永远跳过」）。
+    if !via_direct
+        && let Some(p) = px
+        && (p.timezone.trim() != exit_tz
+            || (!probe.exit_ip.is_empty() && p.exit_ip != probe.exit_ip))
+    {
+        let new_tz = exit_tz.clone();
+        let ip = probe.exit_ip.clone();
+        let country = probe.country.clone();
+        let _ = app.store.put_proxy(Proxy {
+            timezone: new_tz,
+            exit_ip: if ip.is_empty() { p.exit_ip.clone() } else { ip },
+            country: if country.is_empty() {
+                p.country.clone()
+            } else {
+                country
+            },
+            ..p.clone()
+        });
+    }
+
+    let Some(updated) = (match app.store.patch_window(&win.id, |w| {
+        if tz_auto {
+            w.timezone = exit_tz.clone();
+        }
+        if lang_auto {
+            let cands = whorl_fpgen::expected_locales_for(&w.timezone);
+            if !cands.is_empty()
+                && (w.language_view.is_empty()
+                    || !whorl_fpgen::locale_allowed_for_timezone(&w.language_view, &w.timezone))
+            {
+                w.language_view = cands[0].clone();
+            }
+        }
+    }) {
+        Ok((Some(u), true)) => Some(u),
+        _ => None,
+    }) else {
+        return win.clone();
+    };
+    updated
+}
+
 /// `risk_detect` 带独立超时的版本（Go 的 goroutine 里 `context.WithTimeout(8.5s)`）。
 pub async fn risk_detect_with_timeout(
     app: &App,
@@ -864,6 +995,98 @@ mod tests {
         assert_eq!(res.isp, "Example Net");
         assert_eq!(res.exit_timezone, "America/Los_Angeles");
         assert_eq!(res.to, "US");
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn align_for_launch_respects_manual_flags_and_fail_open() {
+        let body = r#"{"status":"success","country":"Japan","query":"198.51.100.9","timezone":"Asia/Tokyo","city":"Tokyo","isp":"Example JP"}"#;
+        let (port, handle) = spawn_mock_http_proxy(body).await;
+        let endpoint = format!("http://127.0.0.1:{port}/json");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = whorl_store::Store::open(dir.path()).expect("store");
+        let mut cfg = crate::Config::new(store.clone(), "k".to_string());
+        cfg.preopen_locale_align = true;
+        cfg.preopen_align_endpoint = endpoint;
+        let app = App::new(cfg);
+
+        // 1) 自动时区 + 自动语言：按直连出口 Asia/Tokyo 对齐为 ja-JP。
+        let w = store
+            .add_window(whorl_model::defaults::default_window_fingerprint("windows"))
+            .expect("add window");
+        let aligned = align_for_launch(&app, &w, None, true).await;
+        assert_eq!(aligned.timezone, "Asia/Tokyo", "{aligned:?}");
+        assert_eq!(aligned.language_view, "ja-JP", "{aligned:?}");
+        assert!(!aligned.timezone_manual);
+        assert!(!aligned.language_manual);
+
+        // 2) 手工时区 + 手工语言：即使出口在东京，两者都保持不动。
+        let mut manual = w.clone();
+        manual.timezone = "America/New_York".into();
+        manual.timezone_manual = true;
+        manual.language_view = "en-US".into();
+        manual.language_manual = true;
+        store
+            .patch_window(&w.id, |x| {
+                x.timezone = manual.timezone.clone();
+                x.timezone_manual = true;
+                x.language_view = manual.language_view.clone();
+                x.language_manual = true;
+            })
+            .expect("patch");
+        let aligned = align_for_launch(&app, &manual, None, true).await;
+        assert_eq!(aligned.timezone, "America/New_York");
+        assert_eq!(aligned.language_view, "en-US");
+
+        // 3) 手工时区（东京）+ 自动语言（原先 en-US）：语言跟随手工时区变 ja-JP，时区保持手工声明。
+        store
+            .patch_window(&w.id, |x| {
+                x.timezone = "Asia/Tokyo".into();
+                x.timezone_manual = true;
+                x.language_view = "en-US".into();
+                x.language_manual = false;
+            })
+            .expect("patch");
+        let cur = store.get_window(&w.id).unwrap();
+        let aligned = align_for_launch(&app, &cur, None, true).await;
+        assert_eq!(aligned.timezone, "Asia/Tokyo");
+        assert_eq!(aligned.language_view, "ja-JP");
+        assert!(aligned.timezone_manual);
+
+        // 4) 代理模式：走绑定代理探测并顺手回填 Proxy.timezone。
+        let px = store
+            .add_proxy(Proxy {
+                protocol: "http".into(),
+                host: "127.0.0.1".into(),
+                port: i64::from(port),
+                ..Proxy::default()
+            })
+            .expect("add proxy");
+        assert!(px.timezone.is_empty());
+        let cur = store.get_window(&w.id).unwrap();
+        let aligned = align_for_launch(&app, &cur, Some(&px), false).await;
+        assert_eq!(aligned.timezone, "Asia/Tokyo");
+        assert_eq!(
+            store.get_proxy(&px.id).unwrap().timezone,
+            "Asia/Tokyo",
+            "代理库 timezone 应被探测回填"
+        );
+
+        // 5) 探测端点不可达且代理无缓存时区：fail-open 保留窗口原值，不阻断。
+        let mut bad_cfg = crate::Config::new(store.clone(), "k".to_string());
+        bad_cfg.preopen_locale_align = true;
+        bad_cfg.preopen_align_endpoint = "http://127.0.0.1:1/dead".into();
+        let bad_app = App::new(bad_cfg);
+        let mut orig = cur.clone();
+        orig.timezone = "America/Chicago".into();
+        orig.timezone_manual = true;
+        orig.language_view = "en-US".into();
+        orig.language_manual = true;
+        let unchanged = align_for_launch(&bad_app, &orig, None, true).await;
+        assert_eq!(unchanged.timezone, "America/Chicago");
+        assert_eq!(unchanged.language_view, "en-US");
+
         handle.abort();
     }
 }

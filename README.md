@@ -4,7 +4,7 @@
 
 **开源、本地优先（Local-First）的个人指纹浏览器工作台（Windows + macOS，兼顾 Linux）。**
 
-Whorl 采用 **纯 Rust 单二进制后端（17-crate Cargo workspace） + 零构建原生 ESM 前端（8 视图） + Tauri v2 极薄原生桌面壳** 架构，零云端依赖、零遥测上报，所有环境配置与浏览器 Profile 均保存在本地加密存储中。
+Whorl 采用 **纯 Rust 单二进制后端（17-crate Cargo workspace） + React 19 / TypeScript / Vite 前端控制台 + Tauri v2 极薄原生桌面壳** 架构，零云端依赖、零遥测上报，所有环境配置与浏览器 Profile 均保存在本地加密存储中。
 
 > 精简前完整版（19 crates / 15 视图 / Electron 壳 / `native/` C++ 补丁源包）已归档保留在 Git 分支 **`origin/archive/full-v1`**。
 
@@ -18,8 +18,8 @@ Whorl 采用 **纯 Rust 单二进制后端（17-crate Cargo workspace） + 零�
 Tauri v2 极薄桌面壳 (app/desktop-tauri, Sidecar 模式)  /  任意现代浏览器
           │
           ▼
-零构建原生 ESM 控制台 (app/ui, 8 视图 + host.js 统一桥接 + onboarding.js 内核引导)
-          │ HTTP + Bearer API Key (127.0.0.1:52800)
+React 19 + Vite 控制台 (app/ui, src/ 下特性模块 + Tauri sidecar / HTTP 统一接口)
+          │ HTTP + Bearer API Key (127.0.0.1:52800；开发模式 Vite devUrl :5173)
           ▼
 Rust 核心服务 (app/core-rs, 17 crates, 62 路由 / 47 OpenAPI paths)
   ├── whorl-store        AES-256-GCM 加密存储 + DPAPI/0600 + 跨进程文件锁 + 便携模式
@@ -37,12 +37,13 @@ aliasmode-chromium 159.0.8154.34 (原生 C++ 指纹内核, 默认零 CDP, Window
 ### 已落地核心能力
 
 - **Rust 17-Crate 后端（`app/core-rs`）**：MSRV 1.88（edition 2024），单二进制 `whorl` 同时提供 CLI 与本机 HTTP 服务（**62 条路由**，`/openapi.json` 覆盖 **47 条路径**），支持独立托管静态前端（`--ui app/ui`）与精确 CORS 白名单（`--allow-origin` / `WHORL_ALLOW_ORIGINS`）。
-- **零构建 ESM 前端（`app/ui`）**：纯原生 HTML / CSS / ES Module，无 CDN、无打包链路，覆盖窗口管理、代理中心、网络设置、扩展管理、内核管理、版本更新、系统设置等 8 个视图；所有窗口统一运行原生 C++ 指纹内核，可在窗口内手动安装 Chrome Web Store 扩展。
-- **出口 IP / 时区一键对齐校验**：窗口列表操作列、`更多` 菜单及风险弹窗均提供「校验/对齐出口」入口（扩展 `POST /windows/{id}/risk-check`，支持 `force` / `align` / `overrideManual`），严格经绑定代理探测出口 IP / 国家 / 城市 / ISP / IANA 时区（代理失败或 `direct` 模式绝不直连泄漏），校验并一键对齐窗口时区与语言，默认尊重手工时区并支持显式强制覆盖；运行中修改会明确提示重启后生效。
+- **React 19 前端控制台（`app/ui`）**：React 19 + TypeScript + Tailwind CSS + Radix UI + Vite + TanStack Query（构建产物为 `app/ui/dist` 纯静态文件，无外链 CDN），覆盖窗口管理、代理中心、网络设置、扩展管理、内核管理、版本更新、系统设置等视图；所有窗口统一运行原生 C++ 指纹内核，可在窗口内手动安装 Chrome Web Store 扩展。窗口表单支持精简屏幕档位（`1920×1080`、`1536×864`、`2560×1440`、`3840×2160`）逐窗口选择并落盘 `screenPreset`。
+- **出口 IP / 时区 / 语言对齐与启动前自动跟随**：窗口表单「语言设置」默认**自动跟随网络出口**，时区默认「自动跟随代理出口」。每次启动窗口（`POST /windows/{id}/open`）前，若时区或语言未手工锁定（`timezoneManual` / `languageManual` 为 false），后端会先做一次短超时出口 IP 探测（绑代理走绑定代理，直连/未绑代理走直连），按探测到的 IANA 时区与语言真值表写入窗口并下发 `--fingerprint-timezone` 与 `--fingerprint-locale`（例如日本出口 `Asia/Tokyo` + `ja-JP`、土耳其出口 `Europe/Istanbul` + `tr-TR`）；探测失败保留窗口原声明值，不阻断启动。手工锁定的时区或语言不会被覆盖。保存时对齐与列表「校验/对齐出口」（`POST /windows/{id}/risk-check`，支持 `force` / `align` / `overrideManual`）继续可用。归属地防泄漏闸门 `ipLocationPauseSwitch` 保持独立 fail-closed 语义。
 - **Tauri v2 极薄原生桌面壳（`app/desktop-tauri`）**：独立 Rust 工程，负责 Sidecar 守护、系统托盘、单实例锁、次级控制窗与 Updater 自动更新；[`.github/workflows/release.yml`](.github/workflows/release.yml) 支持按 **`v*.*.*` tag**（当前约定 `v0.0.0-YYYYMMDD.<7位短hash>`）自动构建 Windows NSIS `.exe` / `portable.zip`、macOS `aarch64.dmg` / `x64.dmg`、Linux `AppImage` / `.deb` 与 `latest.json` / `SHA256SUMS.txt`。构建按 OS 拆为 `build-windows` / `build-linux` / `build-macos` 三个独立端到端 job（各自一次编译 CLI 复用为 sidecar），macOS 单台 runner 串行完成 arm64 + x64 双架构（一次发版只抢 1 次 macOS runner），Windows/Linux 不受 macOS 排队超时取消影响；`workflow_dispatch` 支持 `platforms`（`all` / `windows,linux` / `windows` / `linux` / `macos`）按平台筛选与补发，`publish` 在缺少部分平台时仍发布已产出平台（`notes` 与 Step Summary 标注缺失与补发方式），并在同名 Release 已存在时合并旧 `latest.json` 平台条目与 `SHA256SUMS.txt`（补发示例：`platforms=macos`、原 `tag`、`dry_run=false`）。
 - **预编译多平台内核（`aliasmode-chromium 159.0.8154.34`）**：四平台清单（`windows-x64` / `linux-x64` `.tar.zst` / `macos-arm64` / `macos-x64`）与 SHA256 已内置，安装 macOS `.app` 后自动执行 best-effort `xattr -cr`；`whorl verify` 基于内核真实 `--fingerprint-explain` 输出解析 `NativePersona` 并比对硬指标；`--fingerprint-noise` 默认关闭，仅在 `WHORL_KERNEL_NOISE=1` 时以裸参数输出。
 - **代理与扩展管理**：支持 `direct` / `system` / `relay` 三模式（无预置节点或硬编码凭据）、本地 zip/crx 扩展绑定，以及窗口内从 Chrome Web Store 手动安装扩展（启动仅传 `--load-extension`）。
-- **有头 / 无头口径**：Windows / macOS 桌面端 UI 打开窗口默认**有头**（`Settings.headless = false`）；仅 CLI `whorl open`（需 `--headful` 显式有头）、`autoOpen` 后台自动打开，以及 Linux 无 `DISPLAY`（或 `DISPLAY` 不可达）环境默认或回落无头。
+- **WebRTC 三策略（内核原生参数，无 JS monkey-patch）**：`webRtcProxy`（按代理出口，默认）省略 `--fingerprint-webrtc-udp` 与 UDP 阻断守卫，交由 `aliasmode-chromium` 原生 `automatic` 决策：直连时产出正常 mDNS/srflx 候选，SOCKS5 代理时产出经代理的候选，HTTP 代理无法中继 UDP 时返回 0 候选；`webRtcDisabled`（禁用候选）恒下发 `--fingerprint-webrtc-udp=block` 并禁非代理 UDP，页面可正常打开但收集不到任何 ICE 候选；`webRtcReal`（真实网络）在直连时不加任何限制，若走了代理则自动回落 `block` 防止真实 IP 泄漏。
+- **有头 / 无头口径与逐窗口覆盖**：全局默认 `Settings.headless = false`（有头）。手动启动窗口 `POST /windows/{id}/open` 的优先级为：请求体 `display` 非空 → 环境变量 `WHORL_WINDOWS_HEADFUL`（`1` 有头 / `0` 无头）→ 窗口级 `headless`（`true` 无头 / `false` 有头，`null` 或缺省为跟随全局，对应窗口表单「显示模式」下拉框）→ 全局 `Settings.headless`。CLI `whorl open`（需 `--headful`）、`autoOpen` 后台自动打开及 Linux 无 `DISPLAY` 环境仍默认或回落无头。
 
 ---
 
@@ -129,7 +130,7 @@ curl -H "Authorization: Bearer $API_KEY" http://127.0.0.1:52800/windows
 | [`SETUP.md`](SETUP.md) | 环境搭建、`aliasmode-chromium 159` 获取校验、有头/无头运行与检测探针用法 |
 | [`STATUS.md`](STATUS.md) | 当前开源基线工程状态（含 Windows 平台说明）、CI 策略与已知未闭合项 |
 | [`app/core-rs/ARCHITECTURE.md`](app/core-rs/ARCHITECTURE.md) | Rust 17-crate 架构、62 路由与加密存储契约 |
-| [`app/ui/README.md`](app/ui/README.md) | 零构建原生 ESM 前端（8 视图、出口对齐、数据模式） |
+| [`app/ui/README.md`](app/ui/README.md) | React 19 + Vite 前端（特性模块、出口对齐、开发与构建命令） |
 | [`app/ui/DESIGN.md`](app/ui/DESIGN.md) | `devtool` 视觉系统与数值契约 |
 | [`app/desktop-tauri/README.md`](app/desktop-tauri/README.md) | Tauri v2 极薄桌面壳说明 |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | 演进路线图与预编译内核选型分析 |

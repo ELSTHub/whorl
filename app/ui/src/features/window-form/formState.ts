@@ -17,7 +17,7 @@ export interface WindowFormState {
   deviceCpu: number; deviceMemory: number; screenWidth: number; screenHeight: number;
   webGlFirm: string; webGlVersion: string; maxTouchPoints: string; touchDeviceType: string;
   locationMode: LocationMode; latitude: string; longitude: string;
-  webRtc: string; timezoneAuto: boolean; timezone: string; languageView: string;
+  webRtc: string; timezoneAuto: boolean; timezone: string; languageView: string; languageAuto: boolean;
   fingerprintNoise: boolean; canvasRandomSwitch: boolean; fontRandomSwitch: boolean;
   windowWidth: number; windowHeight: number; screenLocation: string; windowX: number; windowY: number;
   startupUrl: string; linkEngine: string; startupWorkbenchSwitch: boolean;
@@ -135,9 +135,16 @@ export const GPU_TABLE: Record<string, Array<[string, string]>> = {
   ]
 };
 
-const SCREEN_PRESETS = [
-  [1920, 1080], [1920, 1080], [1366, 768], [2560, 1440], [1440, 900], [1536, 864], [1600, 900]
-] as const;
+export const SCREEN_OPTIONS: ReadonlyArray<{ value: string; width: number; height: number; dpr: number; label: string }> = [
+  { value: '1920x1080', width: 1920, height: 1080, dpr: 1, label: '1920 × 1080（标准 1080p · 100% 缩放）' },
+  { value: '1536x864', width: 1536, height: 864, dpr: 1.25, label: '1536 × 864（1080p 物理屏 · 125% 缩放）' },
+  { value: '2560x1440', width: 2560, height: 1440, dpr: 1, label: '2560 × 1440（2K / QHD）' },
+  { value: '3840x2160', width: 3840, height: 2160, dpr: 1, label: '3840 × 2160（4K UHD）' }
+];
+
+const SCREEN_PRESETS: ReadonlyArray<readonly [number, number]> = [
+  [1920, 1080], [1920, 1080], [1536, 864], [2560, 1440], [1920, 1080], [1536, 864], [2560, 1440]
+];
 const CPU_RAM_PAIRS = [[4, 8], [8, 16], [12, 16], [16, 32], [16, 16], [8, 32]] as const;
 
 export function randomSeed(): number {
@@ -196,7 +203,8 @@ export function createInitialFormState(win?: WindowModel | null): WindowFormStat
     latitude: win?.latitude !== undefined ? String(win.latitude) : '0',
     longitude: win?.longitude !== undefined ? String(win.longitude) : '0',
     webRtc: win?.webRtc || d.webRtc, timezoneAuto,
-    timezone: win?.timezone || d.timezone, languageView: win?.languageView || d.languageView,
+    timezone: win?.timezone || d.timezone, languageView: win?.languageView || 'en-US',
+    languageAuto: isEdit ? !(win?.languageManual ?? false) : true,
     fingerprintNoise: isEdit ? Boolean(win?.fingerprintNoise) : false,
     canvasRandomSwitch: win?.canvasRandomSwitch ?? d.canvasRandomSwitch, fontRandomSwitch: win?.fontRandomSwitch ?? d.fontRandomSwitch,
     windowWidth: win?.windowWidth || d.windowWidth, windowHeight: win?.windowHeight || d.windowHeight,
@@ -215,21 +223,34 @@ export function createInitialFormState(win?: WindowModel | null): WindowFormStat
     portableCookies: win?.portableCookies ?? d.portableCookies, deviceTlsErrorIgnoreSwitch: win?.deviceTlsErrorIgnoreSwitch ?? d.deviceTlsErrorIgnoreSwitch,
     pluginId: Array.isArray(win?.pluginId) ? [...(win?.pluginId || [])] : []
   };
+  if (win?.screenPreset) {
+    const [pw, ph] = String(win.screenPreset).split('x').map(Number);
+    if (pw > 0 && ph > 0) {
+      base.screenWidth = pw;
+      base.screenHeight = ph;
+      return base;
+    }
+  }
   const expectedScreen = (win as (WindowModel & { expectedScreen?: { width?: number; height?: number } }) | null)?.expectedScreen;
-  if (expectedScreen?.width && expectedScreen?.height) {
+  if (expectedScreen?.width && expectedScreen?.height
+    && SCREEN_OPTIONS.some((o) => o.width === expectedScreen.width && o.height === expectedScreen.height)) {
     base.screenWidth = expectedScreen.width;
     base.screenHeight = expectedScreen.height;
-  } else if (!isEdit) {
-    return applySeedPreview(base, base.seed);
+    return base;
   }
-  return base;
+  if (isEdit) {
+    base.screenWidth = 1920;
+    base.screenHeight = 1080;
+    return base;
+  }
+  return applySeedPreview(base, base.seed);
 }
 
 export const TZ_LOCALE_MAP: Record<string, string[]> = {
   'America/New_York': ['en-US', 'es-US'], 'America/Chicago': ['en-US', 'es-US'], 'America/Denver': ['en-US', 'es-US'],
   'America/Los_Angeles': ['en-US', 'es-US', 'zh-CN'], 'America/Toronto': ['en-CA', 'en-US', 'fr-CA'], 'America/Sao_Paulo': ['pt-BR'],
   'Europe/London': ['en-GB'], 'Europe/Paris': ['fr-FR'], 'Europe/Berlin': ['de-DE'], 'Europe/Amsterdam': ['nl-NL', 'en-US'],
-  'Europe/Moscow': ['ru-RU'], 'Asia/Shanghai': ['zh-CN'], 'Asia/Tokyo': ['ja-JP'], 'Asia/Seoul': ['ko-KR'],
+  'Europe/Moscow': ['ru-RU'], 'Europe/Istanbul': ['tr-TR'], 'Europe/Lisbon': ['pt-PT'], 'Europe/Athens': ['el-GR'], 'Asia/Shanghai': ['zh-CN'], 'Asia/Tokyo': ['ja-JP'], 'Asia/Seoul': ['ko-KR'],
   'Asia/Singapore': ['en-SG', 'zh-CN', 'en-GB', 'en-US'], 'Asia/Bangkok': ['th-TH', 'en-US'], 'Asia/Ho_Chi_Minh': ['vi-VN', 'en-US'],
   'Asia/Jakarta': ['id-ID', 'en-US'], 'Asia/Kolkata': ['en-IN', 'hi-IN', 'en-GB'], 'Asia/Dubai': ['en-AE', 'en-GB', 'ar-AE'],
   'Asia/Riyadh': ['ar-SA', 'en-US'], 'Australia/Sydney': ['en-AU']
@@ -287,9 +308,10 @@ export function computeSummary({ form, proxies = [], exitTimezone, exitIp, bound
   }
   const tzScore = (Boolean(form.timezone) || form.timezoneAuto ? 60 : 0) + tzAlign;
 
-  const langNonEmpty = Boolean(form.languageView.trim());
-  const localeOk = langNonEmpty && Boolean(effectiveTz) && localeAllowedForTz(form.languageView, effectiveTz);
-  if (langNonEmpty && !localeOk) warnings.push(`语言 ${form.languageView} 与时区 ${effectiveTz} 组合罕见`);
+  const langAutoPreview = form.languageAuto ? (proxyTz ? (TZ_LOCALE_MAP[proxyTz]?.[0] || form.languageView) : '') : form.languageView;
+  const langNonEmpty = Boolean(form.languageAuto || langAutoPreview.trim());
+  const localeOk = langNonEmpty && (form.languageAuto ? true : (Boolean(effectiveTz) && localeAllowedForTz(form.languageView, effectiveTz)));
+  if (!form.languageAuto && langAutoPreview.trim() && !localeOk) warnings.push(`语言 ${form.languageView} 与时区 ${effectiveTz} 组合罕见`);
   const langScore = (langNonEmpty ? 50 : 0) + (localeOk ? 50 : 0);
 
   const scoreValue = Math.max(0, Math.min(100, deviceScore * 0.3 + netScore * 0.25 + tzScore * 0.25 + langScore * 0.2));
@@ -300,7 +322,7 @@ export function computeSummary({ form, proxies = [], exitTimezone, exitIp, bound
     badgeText: warnings.length === 0 ? '四线一致' : (warnings.some((w) => w.includes('时区')) ? '时区待对齐' : '存在特征冲突'),
     warnings, kernelShort: `Cr${major} · 宿主机锁定`,
     osLabel: form.osType === 'macos' ? 'macOS' : form.osType === 'linux' ? 'Linux' : 'Windows',
-    tzShort: shortTz(effectiveTz), tzLangText: `${shortTz(effectiveTz)} · ${form.languageView || '自动'}`, proxyTimezone: proxyTz
+    tzShort: shortTz(effectiveTz), tzLangText: `${shortTz(effectiveTz)} · ${langAutoPreview || (form.languageAuto ? '自动' : form.languageView)}`, proxyTimezone: proxyTz
   };
 }
 
@@ -321,7 +343,9 @@ export function buildWindowPayload(form: WindowFormState, opts: BuildPayloadOpti
     locationAssable: loc.locationAssable, location: loc.location,
     latitude: Number(form.latitude) || 0, longitude: Number(form.longitude) || 0, webRtc: form.webRtc,
     timezone: form.timezoneAuto ? '' : form.timezone, autoTimezoneFromProxy: form.timezoneAuto,
-    languageView: form.languageView || 'en-US', seed: form.seed,
+    languageView: form.languageAuto ? '' : (form.languageView || 'en-US'),
+    languageManual: !form.languageAuto,
+    seed: form.seed,
     fingerprintNoise: form.fingerprintNoise, canvasRandomSwitch: form.canvasRandomSwitch, fontRandomSwitch: form.fontRandomSwitch,
     screenLocation: form.screenLocation, windowWidth: Number(form.windowWidth) || 1280, windowHeight: Number(form.windowHeight) || 800,
     windowX: Number(form.windowX) || 0, windowY: Number(form.windowY) || 0,
@@ -338,6 +362,8 @@ export function buildWindowPayload(form: WindowFormState, opts: BuildPayloadOpti
   };
   // UA 仅在用户显式手工修改或「重生成 Seed」覆盖时下发，避免冻结服务端派生 UA。
   if (form.uaManual) payload.userAgent = form.userAgent.trim();
+  const presetKey = `${form.screenWidth}x${form.screenHeight}`;
+  payload.screenPreset = SCREEN_OPTIONS.some((o) => o.value === presetKey) ? presetKey : '1920x1080';
   return payload;
 }
 

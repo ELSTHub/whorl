@@ -16,6 +16,43 @@ pub(crate) struct ScreenTier {
     pub(crate) dpr: f64,
 }
 
+/// 显式屏幕预设规格（面向用户的精简档位，与 seed 随机权重表 `SCREEN_TIERS` 解耦）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScreenPresetSpec {
+    pub key: &'static str,
+    pub width: i64,
+    pub height: i64,
+    pub device_pixel_ratio: f64,
+}
+
+/// 显式可选的屏幕档位（均为 >=1080p 物理档位或其缩放对应的 CSS 逻辑分辨率）。
+pub const SCREEN_PRESETS: &[ScreenPresetSpec] = &[
+    ScreenPresetSpec {
+        key: "1920x1080",
+        width: 1920,
+        height: 1080,
+        device_pixel_ratio: 1.0,
+    },
+    ScreenPresetSpec {
+        key: "1536x864",
+        width: 1536,
+        height: 864,
+        device_pixel_ratio: 1.25,
+    },
+    ScreenPresetSpec {
+        key: "2560x1440",
+        width: 2560,
+        height: 1440,
+        device_pixel_ratio: 1.0,
+    },
+    ScreenPresetSpec {
+        key: "3840x2160",
+        width: 3840,
+        height: 2160,
+        device_pixel_ratio: 1.0,
+    },
+];
+
 pub(crate) const SCREEN_TIERS: &[ScreenTier] = &[
     ScreenTier {
         w: 1366,

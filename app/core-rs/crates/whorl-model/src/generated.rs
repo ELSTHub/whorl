@@ -644,6 +644,13 @@ pub struct Window {
     /// 逐窗口显示模式覆盖：`None`（缺省 / null）= 跟随全局 `settings.headless`，`Some(v)` = 本窗口固定。
     #[serde(default, rename = "headless", skip_serializing_if = "Option::is_none")]
     pub headless: Option<bool>,
+    /// 显式屏幕档位（如 `"1920x1080"`）：`None`（缺省 / null）= 按 `seed` 派生屏幕尺寸与 DPR。
+    #[serde(
+        default,
+        rename = "screenPreset",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub screen_preset: Option<String>,
 }
 
 impl Window {
@@ -729,6 +736,7 @@ impl Window {
         "brand",
         "brandVersion",
         "headless",
+        "screenPreset",
     ];
 }
 

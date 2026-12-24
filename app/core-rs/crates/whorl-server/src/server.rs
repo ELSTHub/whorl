@@ -225,7 +225,16 @@ pub fn apply_patch(w: &mut Window, in_map: &Map<String, Value>) {
         && let Some(v) = json_string(raw)
     {
         w.language_manual = !v.trim().is_empty();
-        w.language_view = v;
+        if v.trim().is_empty() {
+            w.language_view.clear();
+        } else {
+            w.language_view = v;
+        }
+    }
+    if let Some(raw) = in_map.get("languageManual")
+        && let Some(b) = raw.as_bool()
+    {
+        w.language_manual = b;
     }
     if let Some(raw) = in_map.get("timezone")
         && let Some(v) = json_string(raw)
@@ -364,13 +373,29 @@ pub fn apply_patch(w: &mut Window, in_map: &Map<String, Value>) {
             _ => {}
         }
     }
+    if let Some(raw) = in_map.get("screenPreset") {
+        match raw {
+            Value::Null => w.screen_preset = None,
+            Value::String(s) => {
+                let k = s.trim();
+                w.screen_preset = if k.is_empty() {
+                    None
+                } else if whorl_fpgen::screen_preset_dims(k).is_some() {
+                    Some(k.to_string())
+                } else {
+                    w.screen_preset.clone()
+                };
+            }
+            _ => {}
+        }
+    }
     if in_map.contains_key("autoTimezoneFromProxy") {
         w.set_auto_timezone(raw_bool(in_map, "autoTimezoneFromProxy"));
     }
 }
 
 /// Go `launchFieldNames`：会影响内核启动参数的字段。
-pub const LAUNCH_FIELD_NAMES: [&str; 52] = [
+pub const LAUNCH_FIELD_NAMES: [&str; 54] = [
     "osType",
     "osVersion",
     "platformVersion",
@@ -423,6 +448,8 @@ pub const LAUNCH_FIELD_NAMES: [&str; 52] = [
     "startupCookieCleanSwitch",
     "startupStorageCleanSwitch",
     "headless",
+    "screenPreset",
+    "languageManual",
 ];
 
 /// Go `launchAffectingFields`：按"字段是否出现在补丁里"判定，排序后返回。

@@ -1841,5 +1841,176 @@ async fn open_window_real_kernel_smoke() {
     assert_eq!(c.json["running"], true);
 }
 
+#[tokio::test]
+async fn open_window_preopen_aligns_timezone_and_locale_from_exit_ip() {
+    use std::sync::Arc as StdArc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::sync::Mutex as TokioMutex;
+
+    struct RecRuntime {
+        seen: StdArc<TokioMutex<Vec<(String, String)>>>,
+    }
+    impl WindowRuntime for RecRuntime {
+        fn name(&self) -> &'static str {
+            "rec"
+        }
+        fn session(&self, _id: &str) -> Option<SessionView> {
+            None
+        }
+        fn list(&self) -> Vec<SessionView> {
+            Vec::new()
+        }
+        fn open<'a>(
+            &'a self,
+            req: OpenRequest,
+        ) -> whorl_server::runtime::BoxFuture<'a, Result<SessionView, RuntimeError>> {
+            Box::pin(async move {
+                self.seen.lock().await.push((
+                    req.window.timezone.clone(),
+                    req.window.language_view.clone(),
+                ));
+                Ok(view(&req.window.id, std::process::id(), 19453, "extension"))
+            })
+        }
+        fn adopt_or_open<'a>(
+            &'a self,
+            _req: whorl_server::runtime::AdoptRequest,
+        ) -> whorl_server::runtime::BoxFuture<
+            'a,
+            Result<(SessionView, RuntimeOwnership, Option<String>), RuntimeError>,
+        > {
+            Box::pin(async move { Err(RuntimeError::Failed("unused".into())) })
+        }
+        fn close<'a>(
+            &'a self,
+            _id: &str,
+        ) -> whorl_server::runtime::BoxFuture<'a, Result<(), RuntimeError>> {
+            Box::pin(async move { Ok(()) })
+        }
+        fn close_owned<'a>(
+            &'a self,
+            _id: &'a str,
+            _own: RuntimeOwnership,
+        ) -> whorl_server::runtime::BoxFuture<'a, Result<(), RuntimeError>> {
+            Box::pin(async move { Ok(()) })
+        }
+        fn verify_session<'a>(
+            &'a self,
+            _id: &'a str,
+        ) -> whorl_server::runtime::BoxFuture<'a, Result<Actual, RuntimeError>> {
+            Box::pin(async move { Err(RuntimeError::Failed("unused".into())) })
+        }
+        fn plan_launch(
+            &self,
+            _req: PlanRequest,
+        ) -> Result<whorl_server::runtime::PlanView, RuntimeError> {
+            Err(RuntimeError::Failed("unused".into()))
+        }
+    }
+
+    // 本地 mock 探测服务：直连 GET /json 直接返回东京地理。
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let port = listener.local_addr().unwrap().port();
+    let srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let _ =
+                    tokio::time::timeout(std::time::Duration::from_secs(2), sock.read(&mut buf))
+                        .await;
+                let body = r#"{"status":"success","country":"Japan","query":"203.0.113.55","timezone":"Asia/Tokyo","city":"Tokyo","isp":"Example JP"}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = whorl_store::Store::open(dir.path()).expect("store");
+    let key = store.ensure_api_key().unwrap();
+    let seen = StdArc::new(TokioMutex::new(Vec::new()));
+    let mut cfg = Config::new(store.clone(), key.clone());
+    cfg.runtime = Some(StdArc::new(RecRuntime { seen: seen.clone() }));
+    cfg.preopen_locale_align = true;
+    cfg.preopen_align_endpoint = format!("http://127.0.0.1:{port}/json");
+    let app = StdArc::new(whorl_server::App::new(cfg));
+    let router = whorl_server::build_router(app.clone());
+
+    let r = send(
+        &router,
+        Method::POST,
+        "/windows",
+        Some(&key),
+        &[],
+        Some(json!({
+            "name": "follow-exit",
+            "osType": "windows",
+            "count": 1,
+            "timezone": "",
+            "autoTimezoneFromProxy": true,
+            "languageView": "",
+            "languageManual": false,
+            "ipLocationPauseSwitch": false
+        })),
+    )
+    .await;
+    assert_eq!(r.code(), 201, "{}", r.raw);
+    let id = r.json["id"].as_str().unwrap().to_string();
+
+    let r = send(
+        &router,
+        Method::POST,
+        &format!("/windows/{id}/open"),
+        Some(&key),
+        &[],
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(
+        seen.lock().await.as_slice(),
+        [("Asia/Tokyo".to_string(), "ja-JP".to_string())],
+        "OpenRequest.window 必须携带按出口对齐后的时区与语言"
+    );
+    let saved = app.store.get_window(&id).unwrap();
+    assert_eq!(saved.timezone, "Asia/Tokyo");
+    assert_eq!(saved.language_view, "ja-JP");
+
+    // 手工锁定语言后再次启动：语言保持 en-US，不被东京出口覆盖。
+    app.store
+        .patch_window(&id, |w| {
+            w.language_manual = true;
+            w.language_view = "en-US".into();
+        })
+        .unwrap();
+    // live_session 在内存会话表里（RecRuntime.session 恒 None，但路由表会拦截？open_window 用 live_session，它是查 app.runtime().session）。
+    // 直接第二次调用 ensure：这里 live_session 为 None，可再次 open。
+    let r2 = send(
+        &router,
+        Method::POST,
+        &format!("/windows/{id}/open"),
+        Some(&key),
+        &[],
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(r2.code(), 200, "{}", r2.raw);
+    assert_eq!(
+        seen.lock().await.last().cloned(),
+        Some(("Asia/Tokyo".to_string(), "en-US".to_string()))
+    );
+    srv.abort();
+}
+
 #[allow(dead_code)]
 fn _unused(_: Value) {}

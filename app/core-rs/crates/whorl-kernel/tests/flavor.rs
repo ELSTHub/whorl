@@ -125,14 +125,19 @@ fn aliasmode_args_match_contract() {
     let a = args(&win, None, &o);
     assert!(has(&a, "--fingerprint"));
     assert!(has(&a, "--fingerprint-platform=windows"));
-    assert!(has(&a, "--fingerprint-locale=en-US") || has(&a, "--fingerprint-locale"));
+    assert!(
+        a.iter()
+            .any(|x| x.starts_with("--fingerprint-locale=") && x.contains(','))
+    );
     assert!(
         a.iter().any(|x| x.starts_with("--fingerprint-timezone=")),
         "{a:?}"
     );
     assert!(has(&a, "--fingerprint-hardware-concurrency"));
     assert!(has(&a, "--fingerprint-device-memory"));
-    assert!(has(&a, "--fingerprint-webrtc-udp=block"));
+    // webRtcProxy（默认）交内核 automatic：省略 fingerprint-webrtc-udp，不硬禁 UDP。
+    assert!(!a.iter().any(|x| x.starts_with("--fingerprint-webrtc-udp=")));
+    assert!(!has(&a, "--disable-non-proxied-udp"));
     assert!(has(&a, "--headless=new"));
     for forbidden in [
         "--disable-spoofing",
@@ -239,40 +244,151 @@ fn aliasmode_screen_only_when_explicit_and_valid() {
 }
 
 #[test]
-fn aliasmode_webrtc_udp_block_and_never_direct() {
+fn aliasmode_webrtc_three_policies_and_locale_list() {
     let mut win = w("windows");
     win.web_rtc = "webRtcProxy".into();
-    let p = Proxy {
-        protocol: "http".into(),
-        host: "192.0.2.10".into(),
-        port: 8080,
+    win.language_view = "ja-JP".into();
+    let socks = Proxy {
+        protocol: "socks5".into(),
+        host: "127.0.0.1".into(),
+        port: 7897,
         ..Proxy::default()
     };
+    let direct_route = Opts {
+        flavor: KernelFlavor::AliasModeChromium,
+        route: Some(whorl_kernel::Route {
+            mode: "system".into(),
+            source: "env:none".into(),
+            no_proxy: true,
+            ..whorl_kernel::Route::default()
+        }),
+        ..Opts::default()
+    };
+
+    // 1) webRtcProxy：直连和 SOCKS5 代理都不下发 block，让内核 automatic 决定（有候选且不泄露直连 IP）。
+    let a = args(&win, None, &direct_route);
+    assert!(has(&a, "--no-proxy-server"), "{a:?}");
+    assert!(
+        !a.iter().any(|x| x.starts_with("--fingerprint-webrtc-udp=")),
+        "{a:?}"
+    );
+    assert!(!has(&a, "--disable-non-proxied-udp"), "{a:?}");
+    assert!(has(&a, "--fingerprint-locale=ja-JP,ja"), "{a:?}");
+
     let a = args(
         &win,
-        Some(&p),
+        Some(&socks),
         &Opts {
             flavor: KernelFlavor::AliasModeChromium,
             ..Opts::default()
         },
     );
-    assert!(has(&a, "--fingerprint-webrtc-udp=block"));
+    assert!(has(&a, "--proxy-server=socks5://127.0.0.1:7897"), "{a:?}");
+    assert!(has(&a, "--disable-quic"), "{a:?}");
     assert!(
-        !a.iter()
-            .any(|x| x.contains("fingerprint-webrtc-udp=direct"))
+        !a.iter().any(|x| x.starts_with("--fingerprint-webrtc-udp=")),
+        "{a:?}"
     );
+    assert!(!has(&a, "--disable-non-proxied-udp"), "{a:?}");
 
-    let mut real = w("windows");
+    // 2) webRtcDisabled：无论直连还是代理，恒 block + UDP 守卫，保证 0 候选。
+    let mut disabled = win.clone();
+    disabled.web_rtc = "webRtcDisabled".into();
+    for (px, o) in [
+        (None, direct_route.clone()),
+        (
+            Some(&socks),
+            Opts {
+                flavor: KernelFlavor::AliasModeChromium,
+                ..Opts::default()
+            },
+        ),
+    ] {
+        let a = args(&disabled, px, &o);
+        assert!(has(&a, "--fingerprint-webrtc-udp=block"), "{a:?}");
+        assert!(has(&a, "--disable-non-proxied-udp"), "{a:?}");
+        assert!(
+            has(
+                &a,
+                "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
+            ),
+            "{a:?}"
+        );
+    }
+
+    // 3) webRtcReal：直连不加任何限制；若走了代理则回落阻断防真实 IP 泄漏。
+    let mut real = win.clone();
     real.web_rtc = "webRtcReal".into();
+    let a = args(&real, None, &direct_route);
+    assert!(
+        !a.iter().any(|x| x.starts_with("--fingerprint-webrtc-udp=")),
+        "{a:?}"
+    );
+    assert!(!has(&a, "--disable-non-proxied-udp"), "{a:?}");
+
     let a = args(
         &real,
-        None,
+        Some(&socks),
         &Opts {
             flavor: KernelFlavor::AliasModeChromium,
+            route: Some(whorl_kernel::Route {
+                mode: "system".into(),
+                proxy_server: "socks5://127.0.0.1:7897".into(),
+                source: "bound-proxy".into(),
+                no_proxy: false,
+            }),
             ..Opts::default()
         },
     );
-    assert!(!a.iter().any(|x| x.starts_with("--fingerprint-webrtc-udp=")));
+    assert!(has(&a, "--fingerprint-webrtc-udp=block"), "{a:?}");
+}
+
+#[test]
+fn aliasmode_screen_preset_overrides_seed_and_window_size() {
+    let mut win = w("windows");
+    win.screen_preset = Some("1536x864".into());
+    let o = Opts {
+        flavor: KernelFlavor::AliasModeChromium,
+        host_platform: "windows".into(),
+        headless: true,
+        ..Opts::default()
+    };
+    let a = args(&win, None, &o);
+    assert!(has(&a, "--fingerprint-screen-width=1536"), "{a:?}");
+    assert!(has(&a, "--fingerprint-screen-height=864"), "{a:?}");
+    assert!(has(&a, "--force-device-scale-factor=1.25"), "{a:?}");
+    let exp = whorl_kernel::expected_for(&win);
+    assert_eq!((exp.screen_width, exp.screen_height), (1536, 864));
+    assert!((exp.device_pixel_ratio - 1.25).abs() < 1e-9);
+
+    for (preset, sw, sh, dpr) in [
+        ("1920x1080", 1920, 1080, "1"),
+        ("2560x1440", 2560, 1440, "1"),
+        ("3840x2160", 3840, 2160, "1"),
+    ] {
+        win.screen_preset = Some(preset.into());
+        let a = args(&win, None, &o);
+        assert!(
+            has(&a, &format!("--fingerprint-screen-width={sw}")),
+            "{preset}"
+        );
+        assert!(
+            has(&a, &format!("--fingerprint-screen-height={sh}")),
+            "{preset}"
+        );
+        assert!(
+            has(&a, &format!("--force-device-scale-factor={dpr}")),
+            "{preset}"
+        );
+    }
+
+    // None = 跟随 seed，不额外下发屏幕宽高（内核按自身 catalogue 抽取）。
+    win.screen_preset = None;
+    let a = args(&win, None, &o);
+    assert!(
+        !a.iter().any(|x| x.starts_with("--fingerprint-screen-")),
+        "{a:?}"
+    );
 }
 
 #[test]

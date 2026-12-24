@@ -101,6 +101,7 @@ export interface WindowModel {
   platformId?: string;
   pluginId?: string[];
   headless?: boolean | null;
+  screenPreset?: string | null;
   languageView?: string;
   timezone?: string;
   timezoneManual?: boolean;

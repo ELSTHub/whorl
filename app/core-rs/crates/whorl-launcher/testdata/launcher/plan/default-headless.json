@@ -90,11 +90,10 @@
     "args": [
       "--fingerprint=880303",
       "--fingerprint-platform=windows",
-      "--fingerprint-locale=en-US",
+      "--fingerprint-locale=en-US,en",
       "--fingerprint-timezone=America/New_York",
       "--fingerprint-hardware-concurrency=8",
       "--fingerprint-device-memory=8",
-      "--fingerprint-webrtc-udp=block",
       "--fingerprint-noise",
       "--no-first-run",
       "--no-default-browser-check",
@@ -105,8 +104,6 @@
       "--force-device-scale-factor=1",
       "--enable-blink-features=WebShare",
       "--ignore-gpu-blocklist",
-      "--disable-non-proxied-udp",
-      "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
       "--disable-features=AvoidUnnecessaryBeforeUnloadCheckSync,BoundaryEventDispatchTracksNodeRemoval,DestroyProfileOnBrowserClose,DialMediaRouteProvider,GlobalMediaControls,HttpsUpgrades,LensOverlay,MediaRouter,PaintHolding,ThirdPartyStoragePartitioning,BlockOriginHeaderModificationOnRedirect,Translate,AutoDeElevate,OptimizationHints,msForceBrowserSignIn,msEdgeUpdateLaunchServicesPreferredVersion"
     ],
     "env": [

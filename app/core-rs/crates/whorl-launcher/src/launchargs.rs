@@ -599,7 +599,11 @@ mod tests {
             assert!(plan.env.iter().any(|e| e == "FONTCONFIG_PATH=/etc/fonts"));
         }
         // aliasmode 用 --fingerprint-locale 写 persona 语言
-        assert!(plan.args.iter().any(|a| a == "--fingerprint-locale=de-DE"));
+        assert!(
+            plan.args
+                .iter()
+                .any(|a| a == "--fingerprint-locale=de-DE,de")
+        );
     }
 
     #[test]

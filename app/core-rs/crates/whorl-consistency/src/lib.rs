@@ -97,11 +97,13 @@ pub fn align(w: &mut Window, p: Option<&Proxy>) -> AlignResult {
         return res;
     }
     if !w.auto_timezone_on() {
+        repair_locale(w, &w.timezone.clone(), &mut res);
         res.timezone_mismatch = w.timezone != tz;
         res.note = "autoTimezoneFromProxy=false：按用户意愿保留窗口时区".to_string();
         return res;
     }
     if w.timezone_manual {
+        repair_locale(w, &w.timezone.clone(), &mut res);
         res.timezone_mismatch = w.timezone != tz;
         res.note = if res.timezone_mismatch {
             "窗口时区是显式设置（timezoneManual=true），不覆盖；如需自动对齐请提交一次 {\"timezone\":\"\"} 取消手工值".to_string()
@@ -127,8 +129,11 @@ pub fn align(w: &mut Window, p: Option<&Proxy>) -> AlignResult {
     res
 }
 
-/// 保证 `(locale, tz)` 仍在真值表里：不合法就换成该时区第一顺位语言；表未覆盖时一个字都不动。
+/// 保证 `(locale, tz)` 仍在真值表里：非手工锁定的语言在不合法时换成该时区第一顺位语言；表未覆盖时不动。
 fn repair_locale(w: &mut Window, tz: &str, res: &mut AlignResult) {
+    if w.language_manual {
+        return;
+    }
     if !w.language_view.is_empty() && whorl_fpgen::locale_allowed_for_timezone(&w.language_view, tz)
     {
         return;

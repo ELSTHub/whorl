@@ -641,6 +641,9 @@ pub struct Window {
         deserialize_with = "crate::null_as_default"
     )]
     pub brand_version: String,
+    /// 逐窗口显示模式覆盖：`None`（缺省 / null）= 跟随全局 `settings.headless`，`Some(v)` = 本窗口固定。
+    #[serde(default, rename = "headless", skip_serializing_if = "Option::is_none")]
+    pub headless: Option<bool>,
 }
 
 impl Window {
@@ -725,6 +728,7 @@ impl Window {
         "platformVersion",
         "brand",
         "brandVersion",
+        "headless",
     ];
 }
 

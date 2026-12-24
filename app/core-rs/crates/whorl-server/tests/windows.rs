@@ -1309,3 +1309,48 @@ async fn list_windows_returns_live_runtime_state_and_external_writes() {
     assert_eq!(q.json["total"], 1);
     assert_eq!(q.json["items"][0]["name"], "renamed-externally");
 }
+
+#[tokio::test]
+async fn window_headless_field_create_patch_and_clear() {
+    let s = new_test_server();
+    let created = do_req(
+        &s,
+        "POST",
+        "/windows",
+        &s.key,
+        Some(json!({"name": "headless-test", "count": 2, "headless": true})),
+    )
+    .await;
+    assert_eq!(created.code(), 201, "{}", created.raw);
+    let list = do_req(&s, "GET", "/windows", &s.key, None).await;
+    for item in items(&list.json) {
+        assert_eq!(item["headless"], true, "{}", item);
+    }
+    let id = items(&list.json)[0]["id"].as_str().unwrap().to_string();
+
+    let patched = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"headless": false})),
+    )
+    .await;
+    assert_eq!(patched.code(), 200, "{}", patched.raw);
+    assert_eq!(patched.json["headless"], false, "{}", patched.json);
+
+    let cleared = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"headless": null})),
+    )
+    .await;
+    assert_eq!(cleared.code(), 200, "{}", cleared.json);
+    assert!(
+        cleared.json.get("headless").is_none(),
+        "null 跟随全局时不输出 headless 键：{}",
+        cleared.json
+    );
+}

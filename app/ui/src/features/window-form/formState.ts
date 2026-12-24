@@ -5,9 +5,11 @@ import type { ProxyModel, WindowModel } from '../../lib/types';
 
 export type LocationMode = 'autoIp' | 'manual' | 'ask' | 'deny';
 export type ProxyModeChoice = 'existing' | 'direct' | 'system' | 'socks5' | 'http' | 'https';
+export type HeadlessChoice = 'default' | 'headful' | 'headless';
 
 export interface WindowFormState {
   name: string; groupId: string; remark: string; platformId: string;
+  headlessMode: HeadlessChoice;
   coreVersion: string; coreType: string; osType: string; osVersion: string;
   proxyMode: ProxyModeChoice; proxyId: string; proxyHost: string; proxyPort: string;
   proxyUsername: string; proxyPassword: string;
@@ -180,6 +182,7 @@ export function createInitialFormState(win?: WindowModel | null): WindowFormStat
   const gpuPool = GPU_TABLE[osType] || GPU_TABLE.windows;
   const base: WindowFormState = {
     name: win?.name || '', groupId: win?.groupId || '', remark: win?.remark || d.remark, platformId: win?.platformId || '',
+    headlessMode: win?.headless === true ? 'headless' : win?.headless === false ? 'headful' : 'default',
     coreVersion: win?.coreVersion || DEFAULT_CORE_VERSION, coreType: win?.coreType || 'chrome', osType,
     osVersion: win?.osVersion || (osType === 'macos' ? 'macOS 15.1 Sequoia' : osType === 'linux' ? 'Ubuntu 24.04' : 'Windows 11 23H2'),
     proxyMode: win?.proxyId ? 'existing' : 'direct', proxyId: win?.proxyId || '',
@@ -308,6 +311,7 @@ export function buildWindowPayload(form: WindowFormState, opts: BuildPayloadOpti
   const proxyId = opts.proxyIdOverride !== undefined ? opts.proxyIdOverride : (form.proxyMode === 'existing' ? form.proxyId : '');
   const payload: Record<string, unknown> = {
     name: form.name.trim(), groupId: form.groupId, remark: form.remark, platformId: form.platformId, proxyId,
+    headless: form.headlessMode === 'headless' ? true : form.headlessMode === 'headful' ? false : null,
     osType: form.osType, osVersion: form.osVersion, coreVersion: form.coreVersion, coreType: form.coreType || 'chrome',
     brand: form.brand, brandVersion: form.brand ? form.brandVersion : '',
     deviceCpu: Number(form.deviceCpu) || 8, deviceMemory: Number(form.deviceMemory) || 8,

@@ -357,13 +357,20 @@ pub fn apply_patch(w: &mut Window, in_map: &Map<String, Value>) {
         &mut w.device_tls_error_ignore_switch,
     );
     set_bool(in_map, "portableCookies", &mut w.portable_cookies);
+    if let Some(raw) = in_map.get("headless") {
+        match raw {
+            Value::Null => w.headless = None,
+            Value::Bool(b) => w.headless = Some(*b),
+            _ => {}
+        }
+    }
     if in_map.contains_key("autoTimezoneFromProxy") {
         w.set_auto_timezone(raw_bool(in_map, "autoTimezoneFromProxy"));
     }
 }
 
 /// Go `launchFieldNames`：会影响内核启动参数的字段。
-pub const LAUNCH_FIELD_NAMES: [&str; 51] = [
+pub const LAUNCH_FIELD_NAMES: [&str; 52] = [
     "osType",
     "osVersion",
     "platformVersion",
@@ -415,6 +422,7 @@ pub const LAUNCH_FIELD_NAMES: [&str; 51] = [
     "startupCacheCleanSwitch",
     "startupCookieCleanSwitch",
     "startupStorageCleanSwitch",
+    "headless",
 ];
 
 /// Go `launchAffectingFields`：按"字段是否出现在补丁里"判定，排序后返回。

@@ -14,6 +14,7 @@ vi.mock('../../../lib/api', () => ({
     openWindow: vi.fn(),
     listGroups: vi.fn(),
     listProxies: vi.fn(),
+    getSettings: vi.fn(),
     kernelVersions: vi.fn(),
     riskCheck: vi.fn(),
     checkProxy: vi.fn(),
@@ -80,6 +81,7 @@ describe('WindowConfigPage', () => {
       { id: 'k159', version: '159.0.8154.34', coreType: 'chrome', status: 'installed' }
     ] as never);
     mockedApi.extensions.list.mockResolvedValue({ items: [], total: 0 } as never);
+    mockedApi.getSettings.mockResolvedValue({ headless: false } as never);
   });
 
   afterEach(() => {
@@ -325,5 +327,32 @@ describe('WindowConfigPage', () => {
     expect(body.location).toBe('autoIpMatch');
     expect(mockedApi.openWindow).not.toHaveBeenCalled();
     await waitFor(() => expect(window.location.hash).toBe('#/windows'));
+  });
+
+  it('窗口显示模式：新建默认跟随全局(null)，可单独选有头/无头并在编辑态回显', async () => {
+    renderPage(null);
+    const sel = await waitFor(() => screen.getByLabelText('窗口显示模式') as HTMLSelectElement);
+    expect(sel.value).toBe('default');
+    await waitFor(() => expect(sel.options[0].textContent).toContain('有头 · 弹出窗口'));
+
+    fireEvent.change(screen.getByLabelText(/环境名称/), { target: { value: 'Mode-Test' } });
+    fireEvent.change(sel, { target: { value: 'headless' } });
+    fireEvent.click(screen.getByRole('button', { name: '仅保存' }));
+    await waitFor(() => expect(mockedApi.createWindow).toHaveBeenCalledTimes(1));
+    expect((mockedApi.createWindow.mock.calls[0][0] as Record<string, unknown>).headless).toBe(true);
+    cleanup();
+
+    mockedApi.getWindow.mockResolvedValue({ ...EDIT_FIXTURE, headless: false } as never);
+    mockedApi.updateWindow.mockResolvedValue(EDIT_FIXTURE as never);
+    renderPage('wh_edit_01');
+    const editSel = await waitFor(() => {
+      const el = screen.getByLabelText('窗口显示模式') as HTMLSelectElement;
+      expect(el.value).toBe('headful');
+      return el;
+    });
+    fireEvent.change(editSel, { target: { value: 'default' } });
+    fireEvent.click(screen.getByRole('button', { name: '仅保存' }));
+    await waitFor(() => expect(mockedApi.updateWindow).toHaveBeenCalledTimes(1));
+    expect((mockedApi.updateWindow.mock.calls[0][1] as Record<string, unknown>).headless).toBeNull();
   });
 });

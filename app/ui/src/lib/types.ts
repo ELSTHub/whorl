@@ -100,6 +100,7 @@ export interface WindowModel {
   proxyId?: string;
   platformId?: string;
   pluginId?: string[];
+  headless?: boolean | null;
   languageView?: string;
   timezone?: string;
   timezoneManual?: boolean;

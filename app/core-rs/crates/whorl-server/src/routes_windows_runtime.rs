@@ -121,11 +121,29 @@ fn elapsed_ms(start: Instant) -> i64 {
     i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX)
 }
 
-/// Go `resolveOpenMode(s.cfg.Store.Settings(), reqDisplay, os.Getenv, displayAvailable)`。
-fn resolve_mode(settings: &whorl_model::Settings, req_display: &str) -> whorl_launcher::OpenMode {
+/// 显示模式优先级：请求体 display > 会话级 `WHORL_WINDOWS_HEADFUL` > 窗口自身 `headless` > 全局 `settings.headless`。
+fn resolve_mode_with(
+    settings: &whorl_model::Settings,
+    win_headless: Option<bool>,
+    req_display: &str,
+    getenv: &dyn Fn(&str) -> String,
+    probe: &dyn Fn(&str) -> bool,
+) -> whorl_launcher::OpenMode {
+    let mut effective = settings.clone();
+    if let Some(h) = win_headless {
+        effective.headless = h;
+    }
+    whorl_launcher::resolve_open_mode(&effective, req_display, getenv, Some(probe))
+}
+
+fn resolve_mode(
+    settings: &whorl_model::Settings,
+    win_headless: Option<bool>,
+    req_display: &str,
+) -> whorl_launcher::OpenMode {
     let getenv = |k: &str| std::env::var(k).unwrap_or_default();
     let probe = |d: &str| display_available(d);
-    whorl_launcher::resolve_open_mode(settings, req_display, &getenv, Some(&probe))
+    resolve_mode_with(settings, win_headless, req_display, &getenv, &probe)
 }
 
 /// 网络链路生效视图（`res.Effective()`，失败时追加 `error`）。
@@ -183,9 +201,8 @@ pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response
     };
     let req_display = input.display.unwrap_or_default();
 
-    // 档位解析：请求体 display > 会话级环境变量 > 持久设置；X11 宿主上 display 不可达自动回落 headless。
-    // （同步小函数：非 Send 的 `&dyn Fn` 探针不进 async 状态机。）
-    let mode = resolve_mode(&app.store.settings(), &req_display);
+    // 档位解析：窗口自身 headless（非 null 时）覆盖全局 settings.headless，再交给 resolve_open_mode。
+    let mode = resolve_mode(&app.store.settings(), win.headless, &req_display);
     let headless = mode.headless;
     let display = if headless {
         String::new()
@@ -1406,5 +1423,39 @@ mod tests {
             Some("有头模式 display 几何未知，无法确认 CSS @media 是否泄漏真实分辨率")
         );
         assert_eq!(headful_css_warning(false, true), None);
+    }
+
+    #[test]
+    fn window_headless_overrides_global_but_follows_when_null() {
+        let no_env = |_: &str| String::new();
+        let ok_probe = |_: &str| true;
+        let mut st = whorl_model::Settings {
+            headless: true,
+            ..whorl_model::Settings::default()
+        };
+
+        assert!(resolve_mode_with(&st, None, "", &no_env, &ok_probe).headless);
+        assert!(!resolve_mode_with(&st, Some(false), "", &no_env, &ok_probe).headless);
+
+        st.headless = false;
+        assert!(!resolve_mode_with(&st, None, "", &no_env, &ok_probe).headless);
+        assert!(resolve_mode_with(&st, Some(true), "", &no_env, &ok_probe).headless);
+
+        assert!(
+            !resolve_mode_with(&st, Some(true), "DISPLAY_NATIVE", &no_env, &ok_probe).headless,
+            "请求体显式 display 优先级最高"
+        );
+
+        let env_headful = |k: &str| {
+            if k == "WHORL_WINDOWS_HEADFUL" {
+                "1".into()
+            } else {
+                String::new()
+            }
+        };
+        assert!(
+            !resolve_mode_with(&st, Some(true), "", &env_headful, &ok_probe).headless,
+            "会话级 WHORL_WINDOWS_HEADFUL=1 优先于窗口与全局设置"
+        );
     }
 }

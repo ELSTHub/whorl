@@ -5,12 +5,12 @@ import { useQueryClient } from '@tanstack/react-query';
 import { BadgeCheck, ChevronDown, ChevronRight, Gauge } from 'lucide-react';
 import { api, EXPORT_TYPES } from '../../lib/api';
 import type { ExtensionModel, KernelVersion, ProxyModel, RiskCheckResult, GroupModel } from '../../lib/types';
-import { useExtensions, useGroups, useKernels, useProxies } from '../../queries/hooks';
+import { useExtensions, useGroups, useKernels, useProxies, useSettings } from '../../queries/hooks';
 import { queryKeys } from '../../queries/keys';
 import { Checkbox, Switch, toast } from '../../components/ui';
 import { cn } from '../../components/ui/cn';
 import {
-  ANCHORS, CLEAN_SWITCHES, DEFAULT_CORE_LABEL, SYNC_SWITCHES, detectHostOs, type ProxyModeChoice, type WindowFormState
+  ANCHORS, CLEAN_SWITCHES, DEFAULT_CORE_LABEL, SYNC_SWITCHES, detectHostOs, type HeadlessChoice, type ProxyModeChoice, type WindowFormState
 } from './formState';
 
 export const cardCls = 'rounded-md bg-surface-container-lowest border border-outline-variant p-gutter-lg flex flex-col gap-gutter-md';
@@ -46,6 +46,8 @@ export function BasicProxyTab({ form, update, editId, nameError, probe, setProbe
   const kernels = useKernels();
   const proxiesQ = useProxies();
   const extQ = useExtensions();
+  const settingsQ = useSettings();
+  const globalHeadless = settingsQ.data?.headless !== false;
   const qc = useQueryClient();
   const [advOpen, setAdvOpen] = useState(false);
   const hostOs = detectHostOs();
@@ -175,6 +177,26 @@ export function BasicProxyTab({ form, update, editId, nameError, probe, setProbe
             <span className="font-label text-label-md text-on-surface">宿主机系统锁定（NativePersona）· {hostOs.label}</span>
           </div>
           <span className="font-body text-body-sm text-on-surface-variant">禁止跨 OS 伪装，避免渲染栈冲突</span>
+        </div>
+
+        <div className="rounded bg-surface-container-low border border-outline-variant px-gutter-md py-gutter-sm flex flex-col gap-gutter-xs">
+          <div className="flex flex-col gap-gutter-xs sm:flex-row sm:items-center sm:justify-between sm:gap-gutter-md">
+            <div className="flex flex-col gap-0.5 min-w-0">
+              <label className="font-title text-title-sm text-on-surface" htmlFor="window-headless-mode">显示模式</label>
+              <span className="font-body text-body-sm text-on-surface-variant">仅对本窗口生效；已在运行的环境在下次启动时生效</span>
+            </div>
+            <select
+              id="window-headless-mode"
+              aria-label="窗口显示模式"
+              value={form.headlessMode}
+              onChange={(e) => update({ headlessMode: e.target.value as HeadlessChoice })}
+              className={cn(inputCls, 'sm:w-80 sm:shrink-0')}
+            >
+              <option value="default">跟随全局默认（{globalHeadless ? '无头 · 后台运行' : '有头 · 弹出窗口'}）</option>
+              <option value="headful">弹出可见窗口（有头模式）</option>
+              <option value="headless">后台无头运行（不弹窗口）</option>
+            </select>
+          </div>
         </div>
       </div>
 

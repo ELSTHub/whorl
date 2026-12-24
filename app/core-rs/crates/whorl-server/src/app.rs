@@ -132,6 +132,12 @@ impl App {
         record_of(self, window_id).is_some_and(|r| r.injection_lost)
     }
 
+    /// 内存 `injectionLost` 清单里的全部窗口 id（供批量列表一次取集合，避免逐窗口查盘）。
+    #[must_use]
+    pub fn in_memory_injection_lost_ids(&self) -> std::collections::HashSet<String> {
+        self.inject_lost.ids()
+    }
+
     /// 某窗口在 `runtime.json` 里的记录是否指向存活进程（不读写内存 Session）。
     #[must_use]
     pub fn record_alive(&self, window_id: &str) -> bool {

@@ -1623,3 +1623,213 @@ fn delete_workspace_keeps_default_quota_within_bounds() {
         "迁移后 default 配额上限应不小于实际用量: {q:?}"
     );
 }
+
+// ---- 只读内存快照缓存（Arc<Data> + metadata (len, modified) 锚点）----
+
+#[test]
+fn read_cache_hits_share_arc_and_skip_redundant_loads() {
+    let dir = TempDir::new().expect("tempdir");
+    let s = open(&dir);
+    s.add_window(win("加密窗口标记甲")).expect("add w0");
+
+    let a = s.read_snapshot();
+    let b = s.read_snapshot();
+    assert!(
+        std::sync::Arc::ptr_eq(&a, &b),
+        "metadata 未变时重复 read_snapshot 必须命中同一 Arc"
+    );
+    // 磁盘密文仍然是 AES-256-GCM 信封（缓存只存内存，不改磁盘加密格式）。
+    let raw = raw_main(&dir);
+    assert!(!raw.contains("加密窗口标记甲"), "磁盘不得出现明文窗口名");
+    let (iv, tag, body, _) = decode_b64_env(&raw);
+    assert_eq!((iv.len(), tag.len()), (12, 16));
+    assert!(!body.is_empty());
+
+    // clone 句柄共享缓存与失效锚点。
+    let cloned = s.clone();
+    assert!(
+        std::sync::Arc::ptr_eq(&a, &cloned.read_snapshot()),
+        "clone 句柄必须共享同一只读缓存"
+    );
+}
+
+#[test]
+fn read_cache_invalidates_immediately_after_local_writes() {
+    let dir = TempDir::new().expect("tempdir");
+    let s = open(&dir);
+    let before = s.read_snapshot();
+    let w = s.add_window(win("first")).expect("add");
+    let after_add = s.read_snapshot();
+    assert_eq!(after_add.windows.len(), 1);
+    assert!(
+        !std::sync::Arc::ptr_eq(&before, &after_add),
+        "本地写入后快照必须立即更新"
+    );
+
+    s.patch_window(&w.id, |x| x.name = "second".to_string())
+        .expect("patch");
+    assert_eq!(s.get_window(&w.id).unwrap().name, "second");
+
+    s.put_proxy(Proxy {
+        id: "px_local".into(),
+        host: "127.0.0.1".into(),
+        port: 8080,
+        ..Proxy::default()
+    })
+    .expect("put proxy");
+    assert_eq!(s.list_proxies().len(), 1);
+    assert_eq!(s.list_proxies()[0].id, "px_local");
+
+    s.patch_settings(|st| st.default_os_type = "macos".to_string())
+        .expect("patch settings");
+    assert_eq!(s.settings().default_os_type, "macos");
+
+    // try_update 失败时不落盘也不污染缓存。
+    let cached = s.read_snapshot();
+    let _ = s.try_update(|d| -> Result<(), StoreError> {
+        d.windows.clear();
+        Err(StoreError::Other("abort".into()))
+    });
+    assert_eq!(s.list_windows().len(), 1, "失败闭包的改动不得进入缓存");
+    assert!(
+        std::sync::Arc::ptr_eq(&cached, &s.read_snapshot()),
+        "失败写操作不得替换现有缓存"
+    );
+}
+
+#[test]
+fn read_cache_penetrates_on_external_process_and_handle_changes() {
+    let dir = TempDir::new().expect("tempdir");
+    let s1 = open(&dir);
+    let other_handle = open(&dir);
+    let w = s1.add_window(win("v1")).expect("add");
+    let cached1 = s1.read_snapshot();
+    assert_eq!(cached1.windows[0].name, "v1");
+    assert!(
+        std::sync::Arc::ptr_eq(&cached1, &s1.read_snapshot()),
+        "外部写入前必须命中缓存"
+    );
+
+    // 独立句柄（独立锁、独立缓存）写盘 → s1 下次读取由 metadata 变化穿透。
+    other_handle
+        .patch_window(&w.id, |x| x.name = "from-other-handle".to_string())
+        .expect("other patch");
+    assert_eq!(
+        s1.get_window(&w.id).unwrap().name,
+        "from-other-handle",
+        "独立 Store 句柄写盘后必须立刻穿透缓存"
+    );
+
+    // 模拟外部进程用**同一密钥**原子替换文件（其他目录复制的文件密钥不同，按设计不能跨目录解密）。
+    let other_same_key = open(&dir);
+    let tmp_main = dir.path().join("external-tmp.json");
+    fs::copy(dir.path().join(FILE_STORE), &tmp_main).expect("copy encrypted file");
+    other_same_key
+        .add_window(win("external-proc-win"))
+        .expect("other add ext");
+    other_same_key
+        .patch_settings(|st| st.theme = "external-dark".to_string())
+        .expect("other set theme");
+    // 把 other_same_key 刚写好的密文用旧副本（w 的 v1）替换再换回来，强制不同 len/mtime。
+    fs::rename(
+        dir.path().join(FILE_STORE),
+        dir.path().join("moved-aside.json"),
+    )
+    .expect("move aside");
+    other_same_key
+        .add_window(win("external-second-marker-1234567890-extra-bytes"))
+        .expect("other add longer");
+    fs::rename(
+        dir.path().join(FILE_STORE),
+        dir.path().join("pending-external.json"),
+    )
+    .expect("rename new main");
+    fs::rename(
+        dir.path().join("moved-aside.json"),
+        dir.path().join(FILE_STORE),
+    )
+    .expect("restore");
+    let _ = s1.read_snapshot();
+    fs::rename(
+        dir.path().join("pending-external.json"),
+        dir.path().join(FILE_STORE),
+    )
+    .expect("atomic replace back");
+    let _ = tmp_main;
+
+    let snap = s1.read_snapshot();
+    assert!(
+        snap.windows.iter().any(|x| x.name == "external-proc-win"),
+        "外部进程替换密文文件后 metadata 变化必须穿透重新解密读盘"
+    );
+    assert_eq!(snap.settings.theme, "external-dark");
+
+    // 外部直接覆写内容（不经 Store）：用 new 窗口内容增加字节长度，确保 len 必变。
+    other_same_key
+        .add_window(win("external-again-with-much-longer-name-0123456789abcdef"))
+        .expect("other add 2");
+    assert!(
+        s1.read_snapshot()
+            .windows
+            .iter()
+            .any(|x| x.name.starts_with("external-again")),
+        "外部再次写入主文件后必须读到最新数据"
+    );
+}
+
+#[test]
+fn read_cache_multi_thread_concurrent_reads_and_writes_are_consistent() {
+    use std::sync::{Arc, Barrier};
+
+    let dir = TempDir::new().expect("tempdir");
+    let s = Arc::new(open(&dir));
+    for i in 0..10 {
+        s.add_window(win(&format!("seed-{i}"))).expect("seed add");
+    }
+
+    let barrier = Arc::new(Barrier::new(9));
+    let mut handles = Vec::new();
+    for t in 0..8 {
+        let st = Arc::clone(&s);
+        let bar = Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            bar.wait();
+            for _ in 0..120 {
+                let snap = st.read_snapshot();
+                // 同一 Arc 快照必须自洽（不撕裂、seq 不重复、不回退到 10 条以下）。
+                assert!(snap.windows.len() >= 10, "并发读不能看到丢失写入的快照");
+                let seqs: std::collections::HashSet<i64> =
+                    snap.windows.iter().map(|w| w.seq).collect();
+                assert_eq!(
+                    seqs.len(),
+                    snap.windows.len(),
+                    "seq 由 store 分配，快照内不允许重复 seq"
+                );
+                // 写进行中两次独立读取之间允许有新增；只要求第二次读到的条数 >= 第一次。
+                let n1 = st.list_windows().len();
+                let n2 = st.list_windows().len();
+                assert!(n2 >= n1, "并发单写者下读取条数不得回退: {n1} -> {n2}");
+                if t % 2 == 0 {
+                    let first_id = snap.windows[0].id.clone();
+                    assert!(st.get_window(&first_id).is_some());
+                }
+            }
+        }));
+    }
+    {
+        let st = Arc::clone(&s);
+        let bar = Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            bar.wait();
+            for i in 0..20 {
+                st.add_window(win(&format!("concurrent-{i}")))
+                    .expect("concurrent add");
+            }
+        }));
+    }
+    for h in handles {
+        h.join().expect("join");
+    }
+    assert_eq!(s.list_windows().len(), 30);
+    assert_eq!(open(&dir).list_windows().len(), 30, "磁盘与内存快照一致");
+}

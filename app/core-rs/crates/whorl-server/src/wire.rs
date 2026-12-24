@@ -28,6 +28,11 @@ use crate::model_ext::expected_physical;
 /// Go 输出全数字而 ryu 输出 `1e+20`；`-0.0` Go 输出 `-0` 而 ryu 输出 `-0.0`。
 #[must_use]
 pub fn go_number(v: f64) -> Value {
+    // 快速路径：`1e-6~1e21` 内的整数值在 `format_float_go` 下输出纯十进制整数文本，
+    // 解析回 `i64` 后与逐字格式化结果完全一致，省去每次 String 分配与解析。
+    if v.fract() == 0.0 && v.abs() < 1.0e15 {
+        return Value::Number((v as i64).into());
+    }
     let text = whorl_inject::gofmt::format_float_go(v);
     if let Ok(i) = text.parse::<i64>() {
         return Value::Number(i.into());
@@ -238,28 +243,44 @@ pub fn group_view(g: &Group, count: i64) -> Value {
 
 // ---- window ----
 
-/// Go `decorator`：一次性建好 proxy / group 索引。
+/// Go `decorator`：一次性建好 proxy / group 视图索引（每个代理/分组只序列化一次）。
 pub struct Decorator {
-    proxies: HashMap<String, Proxy>,
-    groups: HashMap<String, Group>,
-    counts: HashMap<String, i64>,
+    proxy_views: HashMap<String, Value>,
+    group_views: HashMap<String, Value>,
 }
 
-/// Go `newDecorator`：建好全部代理 / 分组 / 计数的索引。
+/// Go `newDecorator`：建好全部代理 / 分组 / 计数的索引（共享一次只读快照）。
 pub fn new_decorator(store: &Store) -> Decorator {
-    let px = store.list_proxies();
-    let gs = store.list_groups();
-    let wins = store.list_windows();
+    let snap = store.read_snapshot();
+    new_decorator_from(&snap)
+}
+
+/// 基于已加载的 [`whorl_store::Data`] 快照构建 decorator，不再重复读盘。
+pub fn new_decorator_from(data: &whorl_store::Data) -> Decorator {
     let mut counts: HashMap<String, i64> = HashMap::new();
-    for w in &wins {
+    for w in &data.windows {
         if !w.group_id.is_empty() {
             *counts.entry(w.group_id.clone()).or_insert(0) += 1;
         }
     }
+    let proxy_views = data
+        .proxies
+        .iter()
+        .map(|p| (p.id.clone(), Value::Object(new_proxy_view(p))))
+        .collect();
+    let group_views = data
+        .groups
+        .iter()
+        .map(|g| {
+            (
+                g.id.clone(),
+                group_view(g, counts.get(&g.id).copied().unwrap_or(0)),
+            )
+        })
+        .collect();
     Decorator {
-        proxies: px.into_iter().map(|p| (p.id.clone(), p)).collect(),
-        groups: gs.into_iter().map(|g| (g.id.clone(), g)).collect(),
-        counts,
+        proxy_views,
+        group_views,
     }
 }
 
@@ -270,19 +291,19 @@ impl Decorator {
         let proxy = if w.proxy_id.is_empty() {
             Value::Null
         } else {
-            match self.proxies.get(&w.proxy_id) {
-                Some(p) => Value::Object(new_proxy_view(p)),
-                None => Value::Null,
-            }
+            self.proxy_views
+                .get(&w.proxy_id)
+                .cloned()
+                .unwrap_or(Value::Null)
         };
         v.insert("proxy".into(), proxy);
         let group = if w.group_id.is_empty() {
             Value::Null
         } else {
-            match self.groups.get(&w.group_id) {
-                Some(g) => group_view(g, self.counts.get(&g.id).copied().unwrap_or(0)),
-                None => Value::Null,
-            }
+            self.group_views
+                .get(&w.group_id)
+                .cloned()
+                .unwrap_or(Value::Null)
         };
         v.insert("group".into(), group);
         v.insert("running".into(), json!(false));
@@ -291,7 +312,7 @@ impl Decorator {
         v.insert("effectiveWindowHeight".into(), json!(0));
         v.insert(
             "expectedScreen".into(),
-            json!({"width": 0, "height": 0, "devicePixelRatio": go_number(0.0), "physicalWidth": 0, "physicalHeight": 0}),
+            json!({"width": 0, "height": 0, "devicePixelRatio": 0, "physicalWidth": 0, "physicalHeight": 0}),
         );
         v
     }

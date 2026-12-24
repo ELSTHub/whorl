@@ -5,15 +5,16 @@
 //! 以及 API key 的 `api_key` / `ensure_api_key` / `reset_api_key` / `touch_api_key`。
 //! 领域读写全部经 `data` / `update` 闭包完成（`Data` 的字段名与 Go 逐字对应）。
 //!
-//! 并发模型：同一 `Store` 句柄的 clone 通过进程内 `Mutex` 串行，跨句柄 / 跨进程通过
-//! `<home>/main-store.json.lock` 排它文件锁串行（Windows `LockFileEx` / Unix `flock`）；
-//! 每次 `with_data` / `update` / `try_update` 在锁内从磁盘重载，既保证跨进程即时可见，
-//! 也避免并发写互相覆盖。
+//! 并发模型：写路径（`update` / `try_update`）仍由进程内 `Mutex` 与
+//! `<home>/main-store.json.lock` 排它文件锁串行，并在锁内从磁盘重载；
+//! 只读路径（`read_snapshot` / `with_data`）走 `Arc<Data>` + `RwLock` 进程内缓存，
+//! 以 `main-store.json` 的 `(len, modified)` 为失效锚点，锚点不变直接命中内存，
+//! 外部进程改盘导致 metadata 变化或进程内写盘成功时立即重新读盘 / 原子更新缓存。
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, RwLock};
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Key, Nonce};
@@ -372,19 +373,40 @@ impl StoreError {
     }
 }
 
-/// 加密存储句柄。`Clone` 共享同一把进程内互斥锁，跨句柄 / 跨进程通过
+/// `main-store.json` 的文件身份锚点：`(字节长度, 修改时间)`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FileStamp {
+    Present(u64, std::time::SystemTime),
+    Missing,
+    /// 读不到 mtime 或读取前后 metadata 不一致：永不命中缓存，下次读取强制重载。
+    Unstable,
+}
+
+fn file_stamp(path: &Path) -> FileStamp {
+    match fs::metadata(path) {
+        Ok(m) if m.is_file() => match m.modified() {
+            Ok(mtime) => FileStamp::Present(m.len(), mtime),
+            Err(_) => FileStamp::Unstable,
+        },
+        _ => FileStamp::Missing,
+    }
+}
+
+struct ReadCacheEntry {
+    stamp: FileStamp,
+    data: Arc<Data>,
+}
+
+/// 加密存储句柄。`Clone` 共享同一把进程内互斥锁与只读快照缓存，跨句柄 / 跨进程通过
 /// `<home>/main-store.json.lock` 排它文件锁串行。
 pub struct Store {
     dir: PathBuf,
     key: [u8; KEY_BYTES],
     gate: std::sync::Arc<Mutex<()>>,
-    /// 最近一次成功加载的副本（对应 Go 的内存副本 `s.data`）。
-    ///
-    /// 写路径（`update` / `try_update`）**不用**它：加载失败必须报错不落盘。
-    /// 只读路径（`data` / `with_data`）在加载失败时回退到它，避免调用方在
-    /// 主文件暂时不可读（另一进程正处在两次 rename 之间、磁盘抖动、密钥被换）
-    /// 时看到一份空库。
-    last_good: std::sync::Arc<Mutex<Option<Data>>>,
+    /// 最近一次成功加载 / 落盘的副本（对应 Go 的内存副本 `s.data`），用于主文件暂时不可读时兜底。
+    last_good: std::sync::Arc<Mutex<Option<Arc<Data>>>>,
+    /// 只读内存缓存（`Arc<Data>` 只读共享，永不原地修改；metadata 锚点校验失效）。
+    read_cache: std::sync::Arc<RwLock<Option<ReadCacheEntry>>>,
 }
 
 impl std::fmt::Debug for Store {
@@ -402,6 +424,7 @@ impl Clone for Store {
             key: self.key,
             gate: std::sync::Arc::clone(&self.gate),
             last_good: std::sync::Arc::clone(&self.last_good),
+            read_cache: std::sync::Arc::clone(&self.read_cache),
         }
     }
 }
@@ -426,17 +449,17 @@ impl Store {
             key,
             gate: std::sync::Arc::new(Mutex::new(())),
             last_good: std::sync::Arc::new(Mutex::new(None)),
+            read_cache: std::sync::Arc::new(RwLock::new(None)),
         };
         match store.load() {
             Ok(d) => {
-                store.remember(&d);
+                store.remember(Arc::new(d));
                 Ok(store)
             }
             Err(main_err) => match store.load_from(&home.join(FILE_PREVIOUS)) {
                 Ok(mut data) => {
                     ensure_workspace_defaults(&mut data);
                     store.persist(&mut data)?;
-                    store.remember(&data);
                     Ok(store)
                 }
                 Err(prev_err) => {
@@ -461,22 +484,31 @@ impl Store {
         &self.dir
     }
 
-    /// 返回当前数据的深拷贝快照（对应 Go `Store.Snapshot`）。多进程写入会被重新加载。
+    /// 返回当前数据的深拷贝快照（对应 Go `Store.Snapshot`）。外部进程改盘会被 metadata 校验捕获。
     #[must_use]
     pub fn data(&self) -> Data {
         self.with_data(Clone::clone)
     }
 
-    /// 在锁内访问当前数据（对应 Go `Store.Read`）。传给闭包的是最新加载的数据；
-    /// 闭包不得保存引用。每次调用都会重新读盘，因此总能看到其他进程的最新写入。
+    /// 返回进程内只读共享快照 `Arc<Data>`，不持有任何锁、不深拷贝整库。
+    ///
+    /// - 缓存命中（`main-store.json` 的 `(len, modified)` 与缓存锚点一致）直接返回 `Arc`；
+    /// - 外部进程写盘 / 原子替换 / 删除文件导致 metadata 变化时，立即穿透缓存重新加锁解密读盘；
+    /// - 本进程任何写路径 `persist` 成功后立即原子替换缓存，下一次读取立刻命中新数据。
+    #[must_use]
+    pub fn read_snapshot(&self) -> Arc<Data> {
+        let main = self.dir.join(FILE_STORE);
+        let stamp = file_stamp(&main);
+        if let Some(arc) = self.cached_if_stamp(&stamp) {
+            return arc;
+        }
+        self.reload_snapshot(&main)
+    }
+
+    /// 在只读快照上访问当前数据（对应 Go `Store.Read`）。闭包执行期间不持有任何内部锁。
     pub fn with_data<R>(&self, f: impl FnOnce(&Data) -> R) -> R {
-        let _guard = self
-            .gate
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _flock = lock::StoreFileLock::acquire(&self.dir).ok();
-        let data = self.load_or_last_good();
-        f(&data)
+        let snap = self.read_snapshot();
+        f(&snap)
     }
 
     /// 在写锁内修改数据并落盘（对应 Go `Store.Update`）。
@@ -497,7 +529,7 @@ impl Store {
         // 加载失败必须报错、**不落盘**：旧实现把任何失败当成空库，随后 persist
         // 把坏 main rename 成 .previous、再把空库 rename 成 main —— 主文件与备份
         // 同时变垃圾，整库数据不可恢复。
-        let mut data = self.load_checked()?;
+        let mut data = self.load_checked_for_write()?;
         let out = f(&mut data);
         self.persist(&mut data)?;
         Ok(out)
@@ -517,7 +549,7 @@ impl Store {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _flock = lock::StoreFileLock::acquire(&self.dir)?;
-        let mut data = self.load_checked()?;
+        let mut data = self.load_checked_for_write()?;
         let out = f(&mut data).map_err(Into::into)?;
         self.persist(&mut data)?;
         Ok(out)
@@ -887,14 +919,92 @@ impl Store {
         d
     }
 
-    fn remember(&self, d: &Data) {
+    fn remember(&self, d: Arc<Data>) {
         *self
             .last_good
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(d.clone());
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(d);
     }
 
-    /// 加载并要求成功（写路径专用）。
+    fn last_good_arc(&self) -> Option<Arc<Data>> {
+        self.last_good
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(Arc::clone)
+    }
+
+    fn cached_if_stamp(&self, stamp: &FileStamp) -> Option<Arc<Data>> {
+        if !matches!(stamp, FileStamp::Present(..)) {
+            return None;
+        }
+        self.read_cache
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .filter(|e| &e.stamp == stamp)
+            .map(|e| Arc::clone(&e.data))
+    }
+
+    fn cache_put(&self, stamp: FileStamp, data: &Arc<Data>) {
+        *self
+            .read_cache
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ReadCacheEntry {
+            stamp,
+            data: Arc::clone(data),
+        });
+    }
+
+    fn cache_invalidate(&self) {
+        *self
+            .read_cache
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    /// 缓存未命中时的重载：在 `gate` + 文件锁内做 double-check（并发未命中只解密一次），
+    /// 读取前后比对 `(len, modified)`，读取期间文件未变才写入缓存。
+    fn reload_snapshot(&self, main: &Path) -> Arc<Data> {
+        let _guard = self
+            .gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _flock = lock::StoreFileLock::acquire(&self.dir).ok();
+
+        // 等锁期间可能已有其他线程或写路径刷新过缓存。
+        let before = file_stamp(main);
+        if let Some(arc) = self.cached_if_stamp(&before) {
+            return arc;
+        }
+
+        match self.load_checked_arc() {
+            Ok(arc) => {
+                let after = file_stamp(main);
+                if before == after && matches!(after, FileStamp::Present(..)) {
+                    self.cache_put(after, &arc);
+                } else {
+                    // 读取期间主文件被外部改写：绝不把旧内容挂到新 metadata 上。
+                    self.cache_invalidate();
+                }
+                arc
+            }
+            Err(_) => {
+                // 主文件暂时不可读（外部进程正处于 rename 间隙 / 损坏）：回退 last_good，
+                // 不写缓存，保证下一次读仍然重试磁盘。
+                self.cache_invalidate();
+                self.last_good_arc()
+                    .unwrap_or_else(|| Arc::new(self.empty_data()))
+            }
+        }
+    }
+
+    /// 写路径加载：返回 owned `Data`（本次调用独享，闭包可自由修改而不污染 `Arc` 快照）。
+    fn load_checked_for_write(&self) -> Result<Data, StoreError> {
+        self.load_checked_arc().map(|arc| (*arc).clone())
+    }
+
+    /// 加载并要求成功（写路径与缓存重载共用）。
     ///
     /// 候选顺序：主文件 → （内存副本 / `.previous` 中 `updated_at` 更新的那个）→ 空库。
     /// **只有主文件与备份都不存在**才返回空库；解密失败 / JSON 损坏 / 权限错误
@@ -904,23 +1014,20 @@ impl Store {
     /// **上一次**落盘的结果，比本进程已经读到过的最新状态落后一个版本。Go 靠
     /// 进程内副本（`s.data`）保住最新，Rust 每次从磁盘重载，所以用 `last_good`
     /// 补上这一档，否则"主文件损坏后写一次"会静默回退到最后一次写入之前。
-    fn load_checked(&self) -> Result<Data, StoreError> {
+    fn load_checked_arc(&self) -> Result<Arc<Data>, StoreError> {
         match self.load() {
             Ok(d) => {
-                self.remember(&d);
-                Ok(d)
+                let arc = Arc::new(d);
+                self.remember(Arc::clone(&arc));
+                Ok(arc)
             }
             Err(main_err) => {
                 let prev_res = self.load_from(&self.dir.join(FILE_PREVIOUS));
-                let cached = self
-                    .last_good
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone();
+                let cached = self.last_good_arc();
 
                 // 内存副本与 .previous 里挑 updated_at 更新的那个。
                 let (mut best, prev_err) = match prev_res {
-                    Ok(p) => (Some(p), None),
+                    Ok(p) => (Some(Arc::new(p)), None),
                     Err(e) => (None, Some(e)),
                 };
                 if let Some(c) = cached
@@ -929,7 +1036,7 @@ impl Store {
                     best = Some(c);
                 }
                 if let Some(d) = best {
-                    self.remember(&d);
+                    self.remember(Arc::clone(&d));
                     return Ok(d);
                 }
 
@@ -937,29 +1044,11 @@ impl Store {
                 if matches!(main_err, LoadError::Missing)
                     && matches!(prev_err, Some(LoadError::Missing))
                 {
-                    Ok(self.empty_data())
+                    Ok(Arc::new(self.empty_data()))
                 } else {
                     let prev_msg = prev_err.map_or_else(|| "ok".to_string(), |e| e.to_string());
                     Err(StoreError::Corrupt(format!("{main_err} / {prev_msg}")))
                 }
-            }
-        }
-    }
-
-    /// 只读路径的加载：失败时回退到最近一次成功副本（对应 Go 保持内存副本的行为）。
-    ///
-    /// 只读不落盘，所以不会毁数据；但也不能让调用方看到空库 —— 那会让
-    /// `GET /windows` 之类的接口在主文件暂时不可读时返回"一个环境都没有"。
-    fn load_or_last_good(&self) -> Data {
-        match self.load_checked() {
-            Ok(d) => d,
-            Err(_) => {
-                let cached = self
-                    .last_good
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone();
-                cached.unwrap_or_else(|| self.empty_data())
             }
         }
     }
@@ -1021,6 +1110,12 @@ impl Store {
             use std::os::unix::fs::PermissionsExt;
             let _ = fs::set_permissions(&main, fs::Permissions::from_mode(0o600));
         }
+        // 写盘已提交（调用方持 gate + 文件锁）：立即同步 `last_good` 与只读快照缓存，
+        // 锚点取自落盘后的真实 metadata；随后释放锁后其它句柄立即读到新快照。
+        let stamp = file_stamp(&main);
+        let arc = Arc::new(data.clone());
+        self.remember(Arc::clone(&arc));
+        self.cache_put(stamp, &arc);
         Ok(())
     }
 

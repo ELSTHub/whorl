@@ -1212,3 +1212,100 @@ async fn legacy_profile_mode_requests_are_ignored() {
     assert_eq!(r.code(), 200, "{}", r.raw);
     assert!(r.json.get("profileMode").is_none(), "{}", r.raw);
 }
+
+#[tokio::test]
+async fn list_windows_returns_live_runtime_state_and_external_writes() {
+    use whorl_launcher::RuntimeRecord;
+
+    let s = new_test_server();
+    let home = s.dir.path().to_str().unwrap().to_string();
+
+    // 绑定代理与分组，验证 decorator 从共享快照读出的 proxy / group 正确。
+    let px = do_req(
+        &s,
+        "POST",
+        "/proxies",
+        &s.key,
+        Some(json!({"host": "127.0.0.1", "port": 18080, "protocol": "http"})),
+    )
+    .await;
+    assert_eq!(px.code(), 201, "{}", px.raw);
+    let px_id = px.json["id"].as_str().unwrap().to_string();
+
+    let grp = do_req(
+        &s,
+        "POST",
+        "/groups",
+        &s.key,
+        Some(json!({"name": "grp-live"})),
+    )
+    .await;
+    assert_eq!(grp.code(), 201, "{}", grp.raw);
+    let grp_id = grp.json["id"].as_str().unwrap().to_string();
+
+    let created = do_req(
+        &s,
+        "POST",
+        "/windows",
+        &s.key,
+        Some(json!({"name": "live-a", "count": 2, "os": "windows", "proxyId": px_id, "groupId": grp_id})),
+    )
+    .await;
+    assert_eq!(created.code(), 201, "{}", created.raw);
+
+    let first = do_req(&s, "GET", "/windows", &s.key, None).await;
+    assert_eq!(first.code(), 200);
+    assert_eq!(first.json["total"], 2);
+    assert_eq!(first.json["totalAll"], 2);
+    for item in first.json["items"].as_array().unwrap() {
+        assert_eq!(item["running"], false);
+        assert_eq!(item["status"], "idle");
+        assert_eq!(item["proxy"]["id"], px_id);
+        assert_eq!(item["group"]["id"], grp_id);
+        assert_eq!(item["group"]["count"], 2);
+    }
+
+    // runtime.json 写入本进程 pid → GET /windows 立即报告 running + port + injectionMode。
+    let wid = first.json["items"][0]["id"].as_str().unwrap().to_string();
+    whorl_launcher::runtime::put_runtime(
+        &home,
+        &RuntimeRecord {
+            window_id: wid.clone(),
+            pid: i64::from(std::process::id()),
+            port: 9456,
+            injection_mode: "extension".to_string(),
+            injection_lost: true,
+            ..RuntimeRecord::default()
+        },
+    )
+    .unwrap();
+
+    let running = do_req(&s, "GET", "/windows?status=running", &s.key, None).await;
+    assert_eq!(running.json["total"], 1);
+    assert_eq!(running.json["totalAll"], 2);
+    let item = &running.json["items"][0];
+    assert_eq!(item["id"], wid);
+    assert_eq!(item["running"], true);
+    assert_eq!(item["status"], "running");
+    assert_eq!(item["port"], 9456);
+    assert_eq!(item["injectionMode"], "extension");
+    assert_eq!(item["injectionLost"], true);
+
+    // 移除 runtime.json 记录后立刻回落 idle（无 stale 缓存）。
+    whorl_launcher::runtime::remove_runtime(&home, &wid).unwrap();
+    let stopped = do_req(&s, "GET", "/windows", &s.key, None).await;
+    for it in stopped.json["items"].as_array().unwrap() {
+        assert_eq!(it["running"], false);
+        assert_eq!(it["status"], "idle");
+        assert!(it.get("port").is_none());
+    }
+
+    // 另一个独立 Store 句柄改库 → GET /windows 立刻穿透看到。
+    let other = whorl_store::Store::open(s.dir.path()).unwrap();
+    other
+        .patch_window(&wid, |w| w.name = "renamed-externally".to_string())
+        .unwrap();
+    let q = do_req(&s, "GET", "/windows?q=renamed-externally", &s.key, None).await;
+    assert_eq!(q.json["total"], 1);
+    assert_eq!(q.json["items"][0]["name"], "renamed-externally");
+}

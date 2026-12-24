@@ -706,19 +706,82 @@ pub fn with_runtime(app: &App, mut v: Map<String, Value>, w: &Window) -> Map<Str
     if let Some(risk) = crate::risk::risk_summary(app, &w.id) {
         v.insert("risk".into(), risk);
     }
-    let home = home_string(app);
     let mem = app.runtime().session(&w.id);
+    let rec = whorl_launcher::record_of(&home_string(app), &w.id);
+    let lost = app.injection_lost(&w.id);
+    project_runtime(&mut v, w, mem.as_ref(), rec.as_ref(), lost);
+    v
+}
+
+/// 列表请求专用的运行态索引：整次请求只做一次内存会话快照、一次 `runtime.json`
+/// 批量读取、一次内存 `injectionLost` 集合读取与一次 `risk-events` 汇总，
+/// 随后 200 个窗口各自查表，杜绝逐窗口 `record_of` / `injection_lost` 造成的
+/// 200 次文件锁 + 200 次读盘（每次 `injection_lost` 内部还会再触发一次 `record_of`）。
+pub struct ListRuntimeIndex {
+    sessions: HashMap<String, SessionView>,
+    records: HashMap<String, RuntimeRecord>,
+    inject_lost: HashSet<String>,
+    risks: HashMap<String, Value>,
+}
+
+impl ListRuntimeIndex {
+    #[must_use]
+    pub fn new(app: &App) -> Self {
+        let mut sessions = HashMap::new();
+        for s in app.runtime().list() {
+            sessions.entry(s.window_id.clone()).or_insert(s);
+        }
+        let mut records = HashMap::new();
+        for r in whorl_launcher::runtime::list_runtime(&home_string(app)) {
+            records.insert(r.window_id.clone(), r);
+        }
+        let mut inject_lost = app.in_memory_injection_lost_ids();
+        for (id, r) in &records {
+            if r.injection_lost {
+                inject_lost.insert(id.clone());
+            }
+        }
+        Self {
+            sessions,
+            records,
+            inject_lost,
+            risks: crate::risk::risk_summaries(app),
+        }
+    }
+
+    /// 给单个窗口的 wire 对象补运行态，字段与 [`with_runtime`] 完全一致。
+    pub fn apply(&self, mut v: Map<String, Value>, w: &Window) -> Map<String, Value> {
+        if let Some(risk) = self.risks.get(&w.id) {
+            v.insert("risk".into(), risk.clone());
+        }
+        project_runtime(
+            &mut v,
+            w,
+            self.sessions.get(&w.id),
+            self.records.get(&w.id),
+            self.inject_lost.contains(&w.id),
+        );
+        v
+    }
+}
+
+fn project_runtime(
+    v: &mut Map<String, Value>,
+    w: &Window,
+    mem: Option<&SessionView>,
+    rec: Option<&RuntimeRecord>,
+    injection_lost: bool,
+) {
     let mut running = false;
     let mut port: i64 = 0;
-    if let Some(s) = &mem
+    if let Some(s) = mem
         && pid_alive(s.pid)
     {
         port = i64::from(s.port);
         running = true;
     }
-    let rec = whorl_launcher::record_of(&home, &w.id);
     if !running
-        && let Some(r) = &rec
+        && let Some(r) = rec
         && whorl_launcher::runtime::pid_alive(r.pid)
     {
         port = r.port;
@@ -743,24 +806,62 @@ pub fn with_runtime(app: &App, mut v: Map<String, Value>, w: &Window) -> Map<Str
     v.insert("running".into(), json!(running));
     if running {
         v.insert("port".into(), json!(port));
-        if app.injection_lost(&w.id) {
+        if injection_lost {
             v.insert("injectionLost".into(), json!(true));
         }
-        let mode = match &mem {
+        let mode = match mem {
             Some(s) => s.injection_mode.clone(),
-            None => rec
-                .as_ref()
-                .map(|r| r.injection_mode.clone())
-                .unwrap_or_default(),
+            None => rec.map(|r| r.injection_mode.clone()).unwrap_or_default(),
         };
         if !mode.is_empty() {
             v.insert("injectionMode".into(), json!(mode));
         }
     }
-    let (ew, eh) = crate::model_ext::window_size(w, &whorl_fpgen::from_window(w));
+    // 屏幕几何只取决于 `(os_type, seed)`，而 `from_window` 每次会完整派生整套指纹
+    // （字体/语音/GPU/重采样校验）。按 `(os_type, seed)` 缓存屏幕三元组，再交给同一个
+    // `model_ext::window_size`，输出（含缩放日志分支）与逐次 `from_window` 完全一致。
+    let fp = screen_fingerprint(w);
+    let (ew, eh) = crate::model_ext::window_size(w, &fp);
     v.insert("effectiveWindowWidth".into(), json!(ew));
     v.insert("effectiveWindowHeight".into(), json!(eh));
-    v
+}
+
+fn screen_fingerprint(w: &Window) -> whorl_fpgen::Fingerprint {
+    use std::cell::RefCell;
+    // 槽位 0 = windows（含未知 os 回落）/ 1 = macos / 2 = linux，与 `from_window` 的 OS 归一一致。
+    type ScreenDims = (i64, i64, i64);
+    type ScreenCache = HashMap<i64, [ScreenDims; 3]>;
+    thread_local! {
+        static SCREENS: RefCell<ScreenCache> = RefCell::new(HashMap::new());
+    }
+    let slot = match w.os_type.as_str() {
+        "macos" => 1,
+        "linux" => 2,
+        _ => 0,
+    };
+    let dims = SCREENS.with(|c| c.borrow().get(&w.seed).map(|row| row[slot]));
+    let (sw, sh, ah) = match dims {
+        Some(d) => d,
+        None => {
+            let full = whorl_fpgen::from_window(w);
+            let d = (full.screen_width, full.screen_height, full.avail_height);
+            SCREENS.with(|c| {
+                let mut g = c.borrow_mut();
+                if g.len() >= 4096 {
+                    g.clear();
+                }
+                g.entry(w.seed).or_insert([d; 3])[slot] = d;
+            });
+            d
+        }
+    };
+    whorl_fpgen::Fingerprint {
+        screen_width: sw,
+        screen_height: sh,
+        avail_width: sw,
+        avail_height: ah,
+        ..whorl_fpgen::Fingerprint::default()
+    }
 }
 
 /// Go `s.liveSession(id)`：唯一"真的在跑吗"口径。
@@ -1185,5 +1286,14 @@ impl InjectionLostList {
             .read()
             .map(|g| g.iter().any(|il| il.window_id == window_id))
             .unwrap_or(false)
+    }
+
+    /// 清单里全部窗口 id 集合。
+    #[must_use]
+    pub fn ids(&self) -> HashSet<String> {
+        self.inner
+            .read()
+            .map(|g| g.iter().map(|il| il.window_id.clone()).collect())
+            .unwrap_or_default()
     }
 }

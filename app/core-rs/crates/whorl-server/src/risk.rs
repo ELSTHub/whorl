@@ -435,6 +435,24 @@ impl RiskStore {
     fn list(&self, window_id: &str) -> Vec<RiskEvent> {
         self.snapshot(window_id).2
     }
+
+    /// 一次性在单把锁内汇总所有窗口的 `{"count": n, "last": event}`（空事件窗口不收录）。
+    fn summary_map(&self) -> HashMap<String, Value> {
+        let g = self
+            .windows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut out = HashMap::new();
+        for (id, wr) in g.iter() {
+            if let Some(last) = wr.events.last() {
+                out.insert(
+                    id.clone(),
+                    json!({"count": wr.events.len(), "last": last.to_value()}),
+                );
+            }
+        }
+        out
+    }
 }
 
 /// 按 home 缓存 `RiskStore`（同一数据目录的多个 App 共享内存态）。
@@ -470,6 +488,12 @@ pub fn risk_summary(app: &App, window_id: &str) -> Option<Value> {
         .map(RiskEvent::to_value)
         .unwrap_or(Value::Null);
     Some(json!({"count": events.len(), "last": last}))
+}
+
+/// 批量 `riskSummary` 映射（供列表接口一次加锁汇总，结果与逐条 [`risk_summary`] 一致）。
+#[must_use]
+pub fn risk_summaries(app: &App) -> HashMap<String, Value> {
+    risk_store(app).summary_map()
 }
 
 /// 一次归属地检测的完整结果（Go `riskCheckResult`）。

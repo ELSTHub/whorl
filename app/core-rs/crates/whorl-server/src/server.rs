@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use axum::extract::{Request, State};
-use axum::http::StatusCode;
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -65,11 +65,16 @@ pub fn window_matches_query(w: &Window, needle: &str) -> bool {
 
 /// Go `handleListWindows`。
 pub async fn list_windows(State(app): State<SharedApp>, req: Request) -> Response {
-    let list = app.store.list_windows();
-    let d = new_decorator(&app.store);
+    // 单次只读快照（缓存命中时仅一次 metadata 校验 + Arc clone）+ 单次运行态索引，
+    // 消除原先 list_windows/list_groups/list_proxies 3 次解密读盘与 200×record_of 查盘。
+    let snap = app.store.read_snapshot();
+    let mut list = snap.windows.clone();
+    whorl_model::sort_windows(&mut list);
+    let d = crate::wire::new_decorator_from(&snap);
+    let rt = crate::runtime::ListRuntimeIndex::new(&app);
     let mut out: Vec<Value> = list
         .iter()
-        .map(|win| Value::Object(with_runtime(&app, d.decorate(win), win)))
+        .map(|win| Value::Object(rt.apply(d.decorate(win), win)))
         .collect();
     let all = out.len();
     let query = req.uri().query().unwrap_or("");
@@ -94,12 +99,33 @@ pub async fn list_windows(State(app): State<SharedApp>, req: Request) -> Respons
             name.to_lowercase().contains(&needle) || remark.to_lowercase().contains(&needle)
         });
     }
-    ok(&json!({
-        "items": out,
-        "total": out.len(),
-        "totalAll": all,
-        "workspace": whorl_model::WORKSPACE_DEFAULT_ID,
-    }))
+    let total = out.len();
+    let mut body = String::with_capacity(1024 + total * 1800);
+    body.push_str("{\"items\":");
+    serialize_array_into(&mut body, &out);
+    body.push_str(&format!(
+        ",\"total\":{total},\"totalAll\":{all},\"workspace\":\"{}\"}}\n",
+        whorl_model::WORKSPACE_DEFAULT_ID
+    ));
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+        body,
+    )
+        .into_response()
+}
+
+/// 直接把对象切片写成紧凑 JSON 数组到预分配缓冲区，避免 `json!` 宏再深拷贝整棵 `Value` 树。
+fn serialize_array_into(buf: &mut String, items: &[Value]) {
+    use std::fmt::Write as _;
+    buf.push('[');
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            buf.push(',');
+        }
+        let _ = write!(buf, "{item}");
+    }
+    buf.push(']');
 }
 
 // ---- applyPatch（server.go:999） ----

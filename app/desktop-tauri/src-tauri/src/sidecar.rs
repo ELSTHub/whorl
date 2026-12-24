@@ -133,7 +133,12 @@ pub fn build_serve_args(port: u16) -> Vec<String> {
 /// environment so `whorl` owns data directory resolution and legacy migration.
 #[must_use]
 pub fn build_serve_env() -> Vec<(String, String)> {
-    vec![(ENV_ALLOW_ORIGINS.to_string(), ALLOWED_ORIGINS.to_string())]
+    let origins = if cfg!(dev) {
+        format!("{ALLOWED_ORIGINS},http://localhost:5173,http://127.0.0.1:5173")
+    } else {
+        ALLOWED_ORIGINS.to_string()
+    };
+    vec![(ENV_ALLOW_ORIGINS.to_string(), origins)]
 }
 
 /// Parsed payload of `whorl apikey --json`.
@@ -716,9 +721,14 @@ mod tests {
         let env = build_serve_env();
         assert_eq!(env.len(), 1);
         let map: std::collections::HashMap<_, _> = env.into_iter().collect();
+        let expected = if cfg!(dev) {
+            "tauri://localhost,http://tauri.localhost,https://tauri.localhost,http://localhost:5173,http://127.0.0.1:5173"
+        } else {
+            "tauri://localhost,http://tauri.localhost,https://tauri.localhost"
+        };
         assert_eq!(
             map.get(ENV_ALLOW_ORIGINS).map(String::as_str),
-            Some("tauri://localhost,http://tauri.localhost,https://tauri.localhost")
+            Some(expected)
         );
         assert!(!map.contains_key(ENV_WHORL_HOME));
     }

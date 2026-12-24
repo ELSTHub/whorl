@@ -11,7 +11,7 @@ The shell carries zero business logic. It owns only five host capabilities:
 | `src/sidecar.rs` | Resolves the `whorl` binary, spawns `whorl serve --port <port>`, polls `/health`, reads the API key through `whorl apikey --json`, restarts or stops it. |
 | `src/tray.rs` | Native tray icon and menu: show main window, new control window, minimize to tray, restart core service, quit. Left click restores the main window. |
 | `src/config.rs` | Persists shell UI preferences in `<app_config_dir>/shell-config.json`. |
-| `src/commands.rs` | Thin IPC commands aligned with `app/ui/assets/host.js`: `ui_config`, `set_ui_config`, `backend_info`, `backend_restart`, `open_data_dir`, `host_versions`, `open_aux_window`, `check_update`. |
+| `src/commands.rs` | Thin IPC commands aligned with `app/ui/assets/host.js`: `ui_config`, `set_ui_config`, `backend_info`, `backend_restart`, `open_data_dir`, `host_versions`, `open_aux_window`, `check_update`, plus frameless title-bar commands `window_minimize`, `window_toggle_maximize`, `window_is_maximized`, `window_close`, `window_start_dragging`. |
 | `src/lib.rs` | Main window, single instance lock, close-to-tray policy, exit policy, updater plugin. |
 
 ## Layout
@@ -32,9 +32,24 @@ app/desktop-tauri/
 
 ## Local development
 
-1. Build the backend CLI once: `cargo build --manifest-path app/core-rs/Cargo.toml --bin whorl`.
-2. Run the shell: `cargo run --manifest-path app/desktop-tauri/src-tauri/Cargo.toml`.
-3. Point at a custom binary with `WHORL_BIN=/path/to/whorl`.
+Standard `tauri dev` with Vite HMR in the desktop WebView:
+
+1. Build the backend CLI once (the shell reuses it): `cargo build --manifest-path app/core-rs/Cargo.toml --bin whorl`.
+2. Install the shell dev dependencies once: `npm --prefix app/desktop-tauri install`.
+3. Start Vite + desktop shell: `npm run dev --prefix app/desktop-tauri` (equivalent to `npm --prefix app/desktop-tauri run tauri -- dev`).
+
+`tauri.conf.json` sets `build.devUrl` to `http://localhost:5173` and `beforeDevCommand`
+to `npm run dev` with `cwd: "../../ui"`, so edits in `app/ui/src` hot-reload in the desktop
+window. Debug builds (`cfg!(dev)`) also add `http://localhost:5173` and
+`http://127.0.0.1:5173` to the sidecar's `WHORL_ALLOW_ORIGINS` for Vite cross-origin
+calls; `tauri build` enables `custom-protocol`, so production builds ignore `devUrl`
+and keep only Tauri protocol origins.
+
+Plain `cargo run` (debug, `custom-protocol` off) also honors `devUrl` when Vite is
+already running on port 5173; otherwise start Vite via `npm run dev` or use
+`tauri dev`, which starts and supervises both.
+
+Point at a custom binary with `WHORL_BIN=/path/to/whorl`.
 
 Binary resolution order, first existing file wins:
 
@@ -55,6 +70,11 @@ stops the tracked sidecar.
 
 ## Gates
 
+`tauri.conf.json` sets `frontendDist` to `../../ui/dist`. `tauri::generate_context!()`
+panics at compile time if `app/ui/dist` does not exist (an empty directory is
+enough; `index.html` is not checked). Build the UI first (`vite build` in `app/ui`)
+or create `app/ui/dist` temporarily before running `clippy` / `test`.
+
 ```sh
 cd app/desktop-tauri/src-tauri
 cargo fmt --all -- --check
@@ -62,6 +82,15 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 node ../../../scripts/check-repo-hygiene.mjs
 ```
+
+## Frameless window close policy
+
+All windows are created with `.decorations(false)` and share the `BACKGROUND`
+color `#F8F9FF` (`Color(248, 249, 255, 255)`). Custom title bars can call either
+the built-in `core:window:*` IPC permissions in `capabilities/default.json` or the
+`window_*` commands above. `window_close` calls `WebviewWindow::close()`, which
+emits `WindowEvent::CloseRequested` and therefore still honors
+`handle_close_request` (`minimize_to_tray` hides `main`, otherwise it quits).
 
 ## Sidecar packaging
 

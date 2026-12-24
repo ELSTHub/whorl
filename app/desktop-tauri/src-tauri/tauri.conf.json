@@ -4,7 +4,12 @@
   "version": "0.1.0",
   "identifier": "io.whorl.desktop",
   "build": {
-    "frontendDist": "../../ui"
+    "beforeDevCommand": {
+      "script": "npm run dev",
+      "cwd": "../../ui"
+    },
+    "devUrl": "http://localhost:5173",
+    "frontendDist": "../../ui/dist"
   },
   "app": {
     "withGlobalTauri": true,

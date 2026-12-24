@@ -57,6 +57,7 @@ GitHub Actions 工作流（[`.github/workflows/ci.yml`](.github/workflows/ci.yml
 - **Release 流水线解耦与离线包 `.tar.zst` 支持**：
   - 移除旧 `build-cli` + `build-desktop` 四目标 matrix 与跨阶段 `needs` 依赖，改为 `build-windows`（`windows-latest`）、`build-linux`（`ubuntu-22.04`）、`build-macos`（`macos-latest`）三个独立 job（`timeout-minutes: 90`）；每台机器只编译一次（macOS 每架构一次）`whorl` 并直接复用为 Tauri sidecar，消除重复编译与 Windows/Linux 被 macOS 排队阻塞的问题。
   - macOS 单 job 完成 `aarch64-apple-darwin`（原生 smoke test）与 `x86_64-apple-darwin`（`file`/`lipo` 校验）双架构 CLI + Desktop，runner 争抢从 4 次降为 1 次；新增 `workflow_dispatch` `platforms` 选项（`all` / `windows,linux` / `windows` / `linux` / `macos`）。
+  - `release.yml` 的 `build-macos` 已从拥堵的 `macos-latest` 切换至 `macos-15-intel`（Intel 宿主），安装双 Rust target 并按 `uname -m` 自适应原生 / `file`+`lipo` smoke test。
   - `publish` 使用 `always() && !cancelled()` 与平台结果检查（Windows/Linux 真正 `failure` 时仍拦截），缺平台（如 macOS 排队 `cancelled`）时仍发布已有平台并在 `latest.json` 的 `notes` 与 `$GITHUB_STEP_SUMMARY` 列出已发布/缺失平台及补发指引；已存在同名 Release 时合并旧 `latest.json` 的 `platforms` 与旧 `SHA256SUMS.txt` 哈希。
   - `offline_bundle: true` 各平台解压分支已补齐 `.tar.zst`（Linux 安装 `zstd` 优先 `zstd -dc | tar -xf`、macOS `zstd`/`tar --zstd`、Windows `zstd` 解压临时 `.tar` 或 `tar --zstd`/`bsdtar -xf` 回退）。
 - **Windows 平台原生适配**（均已下沉至 `app/core-rs`，替代已移除的 Electron `app/desktop` 与 `scripts/build-win.ps1` / `win-install.ps1`）：

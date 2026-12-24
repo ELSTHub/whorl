@@ -8,6 +8,7 @@ export interface SettingsDraft {
   theme: ThemeMode;
   minimizeToTray: boolean;
   autoStart: boolean;
+  headless: boolean;
   shortcut: string;
   cacheDir: string;
   cleanEnabled: boolean;
@@ -122,13 +123,14 @@ export function ToggleSwitch({
 }
 
 export function SwitchRow({
-  title, desc, checked, onChange, label
+  title, desc, checked, onChange, label, disabled
 }: {
   title: string;
   desc: string;
   checked: boolean;
   onChange: (next: boolean) => void;
   label: string;
+  disabled?: boolean;
 }) {
   return (
     <div className="flex items-center justify-between gap-gutter-md rounded bg-surface-low border border-outline-variant px-gutter-md py-gutter-sm">
@@ -136,7 +138,7 @@ export function SwitchRow({
         <span className="font-title text-title-sm text-on-surface">{title}</span>
         <span className="font-body text-body-sm text-on-surface-variant">{desc}</span>
       </div>
-      <ToggleSwitch checked={checked} onChange={onChange} label={label} />
+      <ToggleSwitch checked={checked} onChange={onChange} label={label} disabled={disabled} />
     </div>
   );
 }

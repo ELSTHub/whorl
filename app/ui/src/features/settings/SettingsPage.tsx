@@ -43,6 +43,7 @@ function baseDraftFromApi(minimizeToTray = readMinimizeLocal()): SettingsDraft {
     theme: getTheme(),
     minimizeToTray,
     autoStart: false,
+    headless: true,
     shortcut: 'Ctrl+Shift+O',
     cacheDir: '',
     cleanEnabled: false,
@@ -112,6 +113,7 @@ export function SettingsPage({ initialTab = 'general' }: SettingsPageProps) {
     setDraft((prev) => ({
       ...prev,
       autoStart: Boolean(data.autoStart),
+      headless: typeof data.headless === 'boolean' ? data.headless : prev.headless,
       shortcut: typeof data.shortcut === 'string' && data.shortcut ? data.shortcut : 'Ctrl+Shift+O',
       cacheDir: typeof data.cacheDir === 'string' ? data.cacheDir : '',
       cleanEnabled: Number.isFinite(cleanCycle) && cleanCycle > 0,
@@ -200,6 +202,7 @@ export function SettingsPage({ initialTab = 'general' }: SettingsPageProps) {
         diskLimit: Number(st.diskLimit || 40),
         memoryLimit: Number(st.memoryLimit || 3072),
         autoStart: Boolean(draft.autoStart),
+        headless: Boolean(draft.headless),
         language: String(st.language || 'zh-CN'),
         shortcut: draft.shortcut.trim()
       });

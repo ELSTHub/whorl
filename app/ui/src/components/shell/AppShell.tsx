@@ -7,6 +7,7 @@ import { Titlebar } from './Titlebar';
 import { FloatingDock } from './FloatingDock';
 import { CommandPalette } from './CommandPalette';
 import { KernelOnboardingModal } from './KernelOnboardingModal';
+import { UpdateProgressBridge } from './UpdateProgressBridge';
 
 export function AppShell({ children }: { children: ReactNode }) {
   const route = useHashRoute();
@@ -48,6 +49,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <FloatingDock currentPath={route.path} />
           <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
           <KernelOnboardingModal />
+          <UpdateProgressBridge />
           <Toaster />
         </div>
       </ConfirmProvider>

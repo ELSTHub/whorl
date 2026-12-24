@@ -164,6 +164,7 @@ pub fn run() -> tauri::Result<()> {
             commands::host_versions,
             commands::open_aux_window,
             commands::check_update,
+            commands::install_update,
             commands::window_minimize,
             commands::window_toggle_maximize,
             commands::window_is_maximized,
@@ -193,6 +194,7 @@ pub fn run() -> tauri::Result<()> {
                 tracing::warn!("tray install failed: {e}");
             }
             start_backend_and_open_main(handle.clone(), sidecar);
+            commands::spawn_auto_update_if_enabled(&handle);
             Ok(())
         })
         .on_window_event(|window, event| {

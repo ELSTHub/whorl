@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::Command as StdCommand;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_updater::UpdaterExt;
 
 use crate::BACKGROUND;
@@ -22,6 +22,7 @@ use crate::tray;
 #[serde(rename_all = "camelCase")]
 pub struct UiConfig {
     pub minimize_to_tray: bool,
+    pub auto_update: bool,
     pub shell: &'static str,
     pub port: u16,
 }
@@ -31,6 +32,7 @@ pub struct UiConfig {
 #[serde(rename_all = "camelCase", default)]
 pub struct SetUiConfig {
     pub minimize_to_tray: Option<bool>,
+    pub auto_update: Option<bool>,
 }
 
 /// Payload returned by `host_versions`.
@@ -42,13 +44,17 @@ pub struct HostVersions {
     pub shell: &'static str,
     pub platform: String,
     pub arch: String,
+    pub dev: bool,
 }
 
-/// Payload returned by `check_update`.
+/// Payload returned by `check_update` and `install_update`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateStatus {
     pub available: bool,
+    pub dev: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -100,15 +106,19 @@ fn percent_encode(input: &str) -> String {
     out
 }
 
-/// `ui_config` command.
-#[tauri::command]
-pub fn ui_config(state: tauri::State<'_, AppState>) -> UiConfig {
-    let cfg = state.shell_config();
+fn ui_config_from(cfg: &crate::config::ShellConfig) -> UiConfig {
     UiConfig {
         minimize_to_tray: cfg.minimize_to_tray,
+        auto_update: cfg.auto_update,
         shell: "tauri",
         port: cfg.effective_port(),
     }
+}
+
+/// `ui_config` command.
+#[tauri::command]
+pub fn ui_config(state: tauri::State<'_, AppState>) -> UiConfig {
+    ui_config_from(&state.shell_config())
 }
 
 /// `set_ui_config` command.
@@ -119,18 +129,22 @@ pub fn set_ui_config<R: Runtime>(
     patch: SetUiConfig,
 ) -> Result<UiConfig, String> {
     let mut cfg = state.shell_config();
+    let mut changed = false;
     if let Some(value) = patch.minimize_to_tray {
         cfg.minimize_to_tray = value;
+        changed = true;
+        tray::sync_minimize_check(&app, cfg.minimize_to_tray);
+    }
+    if let Some(value) = patch.auto_update {
+        cfg.auto_update = value;
+        changed = true;
+    }
+    if changed {
         state
             .save_shell_config(&cfg)
             .map_err(|e| format!("save shell config: {e}"))?;
-        tray::sync_minimize_check(&app, cfg.minimize_to_tray);
     }
-    Ok(UiConfig {
-        minimize_to_tray: cfg.minimize_to_tray,
-        shell: "tauri",
-        port: cfg.effective_port(),
-    })
+    Ok(ui_config_from(&cfg))
 }
 
 /// `backend_info` command.
@@ -197,13 +211,14 @@ fn open_in_file_manager(dir: &Path) -> Result<(), String> {
 
 /// `host_versions` command.
 #[tauri::command]
-pub fn host_versions() -> HostVersions {
+pub fn host_versions(app: AppHandle) -> HostVersions {
     HostVersions {
-        app: env!("CARGO_PKG_VERSION").to_string(),
+        app: app.package_info().version.to_string(),
         tauri: tauri::VERSION.to_string(),
         shell: "tauri",
         platform: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),
+        dev: tauri::is_dev(),
     }
 }
 
@@ -320,30 +335,63 @@ pub fn window_start_dragging(window: tauri::WebviewWindow) -> Result<(), String>
     window.start_dragging().map_err(|e| e.to_string())
 }
 
-/// `check_update` command: checks the updater endpoint, never failing the caller.
-#[tauri::command]
-pub async fn check_update<R: Runtime>(app: AppHandle<R>) -> UpdateStatus {
-    let configured = app.config().plugins.0.get("updater").is_some_and(|v| {
+fn updater_configured<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.config().plugins.0.get("updater").is_some_and(|v| {
         let pubkey = v.get("pubkey").and_then(|p| p.as_str()).unwrap_or("");
         let endpoints = v
             .get("endpoints")
             .and_then(|e| e.as_array())
             .map_or(0, Vec::len);
         !pubkey.is_empty() && endpoints > 0
-    });
-    if !configured {
+    })
+}
+
+fn dev_update_status(current: &str) -> UpdateStatus {
+    UpdateStatus {
+        available: false,
+        dev: true,
+        current_version: Some(current.to_string()),
+        version: None,
+        body: Some("当前为开发模式（tauri dev），不提供版本号也不会自动安装更新。".into()),
+        reason: Some("dev_mode".into()),
+    }
+}
+
+fn build_app_updater<R: Runtime>(
+    app: &AppHandle<R>,
+) -> Result<tauri_plugin_updater::Updater, tauri_plugin_updater::Error> {
+    let handle = app.clone();
+    app.updater_builder()
+        .on_before_exit(move || {
+            handle.cleanup_before_exit();
+        })
+        .build()
+}
+
+/// `check_update` command: checks the updater endpoint, never failing the caller.
+#[tauri::command]
+pub async fn check_update<R: Runtime>(app: AppHandle<R>) -> UpdateStatus {
+    let current = app.package_info().version.to_string();
+    if tauri::is_dev() {
+        return dev_update_status(&current);
+    }
+    if !updater_configured(&app) {
         return UpdateStatus {
             available: false,
+            dev: false,
+            current_version: Some(current),
             version: None,
             body: None,
             reason: Some("updater_not_configured".into()),
         };
     }
-    let updater = match app.updater() {
+    let updater = match build_app_updater(&app) {
         Ok(u) => u,
         Err(_) => {
             return UpdateStatus {
                 available: false,
+                dev: false,
+                current_version: Some(current),
                 version: None,
                 body: None,
                 reason: Some("updater_not_configured".into()),
@@ -353,23 +401,207 @@ pub async fn check_update<R: Runtime>(app: AppHandle<R>) -> UpdateStatus {
     match updater.check().await {
         Ok(Some(update)) => UpdateStatus {
             available: true,
+            dev: false,
+            current_version: Some(current),
             version: Some(update.version.clone()),
             body: update.body.clone(),
             reason: None,
         },
         Ok(None) => UpdateStatus {
             available: false,
+            dev: false,
+            current_version: Some(current),
             version: None,
             body: None,
             reason: Some("up_to_date".into()),
         },
         Err(e) => UpdateStatus {
             available: false,
+            dev: false,
+            current_version: Some(current),
             version: None,
             body: None,
             reason: Some(format!("check_failed: {e}")),
         },
     }
+}
+
+async fn download_and_install_inner<R: Runtime>(
+    app: &AppHandle<R>,
+    update: tauri_plugin_updater::Update,
+) -> Result<(), String> {
+    let version = update.version.clone();
+    let _ = app.emit(
+        "whorl://update-progress",
+        serde_json::json!({ "phase": "downloading", "version": version, "downloaded": 0 }),
+    );
+    let emit_handle = app.clone();
+    let last_emit = std::sync::Mutex::new((
+        0u64,
+        std::time::Instant::now() - std::time::Duration::from_secs(1),
+    ));
+    let mut downloaded = 0usize;
+    let bytes = update
+        .download(
+            |chunk, total| {
+                downloaded += chunk;
+                let mut guard = last_emit.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.1.elapsed() >= std::time::Duration::from_millis(150) || total.is_some_and(|t| downloaded as u64 >= t) {
+                    guard.0 = downloaded as u64;
+                    guard.1 = std::time::Instant::now();
+                    let _ = emit_handle.emit(
+                        "whorl://update-progress",
+                        serde_json::json!({ "phase": "downloading", "version": version, "downloaded": downloaded, "total": total }),
+                    );
+                }
+            },
+            || {},
+        )
+        .await
+        .map_err(|e| format!("下载更新包失败: {e}"))?;
+
+    // Windows 的 install_inner 启动 NSIS 后直接 std::process::exit(0)，不触发 RunEvent::Exit；
+    // 因此在安装前显式停掉 sidecar 后端（whorl.exe），避免覆盖安装时文件被占用或残留孤儿后端。
+    let _ = app.emit(
+        "whorl://update-progress",
+        serde_json::json!({ "phase": "installing", "version": version }),
+    );
+    if let Some(state) = app.try_state::<AppState>() {
+        state.set_quitting();
+        state.sidecar().shutdown(ShutdownPolicy::Stop).await;
+    }
+    update
+        .install(&bytes)
+        .map_err(|e| format!("安装更新包失败: {e}"))?;
+
+    #[cfg(not(windows))]
+    app.restart();
+    #[allow(unreachable_code)]
+    Ok(())
+}
+
+/// `install_update` command: downloads, installs and restarts into the new version.
+#[tauri::command]
+pub async fn install_update<R: Runtime>(app: AppHandle<R>) -> UpdateStatus {
+    let current = app.package_info().version.to_string();
+    if tauri::is_dev() {
+        return dev_update_status(&current);
+    }
+    if !updater_configured(&app) {
+        return UpdateStatus {
+            available: false,
+            dev: false,
+            current_version: Some(current),
+            version: None,
+            body: None,
+            reason: Some("updater_not_configured".into()),
+        };
+    }
+    let updater = match build_app_updater(&app) {
+        Ok(u) => u,
+        Err(e) => {
+            return UpdateStatus {
+                available: false,
+                dev: false,
+                current_version: Some(current),
+                version: None,
+                body: None,
+                reason: Some(format!("check_failed: {e}")),
+            };
+        }
+    };
+    match updater.check().await {
+        Ok(None) => UpdateStatus {
+            available: false,
+            dev: false,
+            current_version: Some(current),
+            version: None,
+            body: None,
+            reason: Some("up_to_date".into()),
+        },
+        Ok(Some(update)) => {
+            let ver = update.version.clone();
+            let body = update.body.clone();
+            match download_and_install_inner(&app, update).await {
+                Ok(()) => UpdateStatus {
+                    available: false,
+                    dev: false,
+                    current_version: Some(current),
+                    version: Some(ver),
+                    body,
+                    reason: Some("restarting".into()),
+                },
+                Err(e) => UpdateStatus {
+                    available: true,
+                    dev: false,
+                    current_version: Some(current),
+                    version: Some(ver),
+                    body: Some(e.clone()),
+                    reason: Some(e),
+                },
+            }
+        }
+        Err(e) => UpdateStatus {
+            available: false,
+            dev: false,
+            current_version: Some(current),
+            version: None,
+            body: Some(e.to_string()),
+            reason: Some(format!("check_failed: {e}")),
+        },
+    }
+}
+
+/// Spawns background auto-update check on launch when enabled in `shell-config.json`.
+///
+/// Never runs in development mode (`tauri::is_dev()` is true for `tauri dev`).
+pub fn spawn_auto_update_if_enabled<R: Runtime>(app: &AppHandle<R>) {
+    if tauri::is_dev() {
+        return;
+    }
+    let enabled = app
+        .try_state::<AppState>()
+        .map(|s| s.shell_config().auto_update)
+        .unwrap_or(false);
+    if !enabled || !updater_configured(app) {
+        return;
+    }
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        let updater = match build_app_updater(&handle) {
+            Ok(u) => u,
+            Err(e) => {
+                tracing::warn!(error = %e, "auto update: build updater failed");
+                return;
+            }
+        };
+        match updater.check().await {
+            Ok(Some(update)) => {
+                let version = update.version.clone();
+                tracing::info!(version = %version, "auto update: new version found, downloading");
+                let _ = handle.emit(
+                    "whorl://update-progress",
+                    serde_json::json!({ "phase": "auto-started", "version": version }),
+                );
+                if let Err(e) = download_and_install_inner(&handle, update).await {
+                    tracing::warn!(error = %e, "auto update failed");
+                    let _ = handle.emit(
+                        "whorl://update-progress",
+                        serde_json::json!({ "phase": "error", "version": version, "message": e }),
+                    );
+                }
+            }
+            Ok(None) => tracing::info!("auto update: already up to date"),
+            Err(e) => {
+                tracing::warn!(error = %e, "auto update: check failed");
+                let _ = handle.emit(
+                    "whorl://update-progress",
+                    serde_json::json!({ "phase": "error", "message": e.to_string() }),
+                );
+            }
+        }
+    });
 }
 
 /// Marks a real quit, allows windows to close, and exits the process.

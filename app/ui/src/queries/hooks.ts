@@ -2,9 +2,21 @@
 
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { api } from '../lib/api';
-import type { ExtensionFilter, WindowFilter } from '../lib/types';
+import { getHostVersions } from '../lib/host';
+import type { ExtensionFilter, HostVersions, WindowFilter } from '../lib/types';
 import { queryClient } from './client';
 import { queryKeys } from './keys';
+
+export const HOST_VERSIONS_QUERY_KEY = ['host', 'versions'] as const;
+
+export function useHostVersions(): UseQueryResult<HostVersions, Error> {
+  return useQuery({
+    queryKey: HOST_VERSIONS_QUERY_KEY,
+    queryFn: getHostVersions,
+    staleTime: Infinity,
+    retry: 1
+  });
+}
 
 export function useWindows(filter?: WindowFilter) {
   return useQuery({

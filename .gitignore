@@ -101,6 +101,7 @@ runtime.json*
 !/app/**/*.mjs
 !/app/**/*.cjs
 !/app/**/*.ts
+!/app/**/*.tsx
 !/app/**/*.css
 !/app/**/*.html
 !/app/**/*.md

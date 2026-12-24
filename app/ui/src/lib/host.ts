@@ -17,6 +17,9 @@ interface WhorlBridge {
 interface TauriGlobal {
   core?: { invoke?: InvokeFn };
   invoke?: InvokeFn;
+  event?: {
+    listen?: (event: string, handler: (event: { payload: unknown }) => void) => Promise<() => void> | (() => void);
+  };
   window?: {
     getCurrentWindow?: () => TauriWindowHandle;
     getCurrent?: () => TauriWindowHandle;
@@ -198,15 +201,66 @@ export async function openAuxWindow(route = ''): Promise<boolean> {
   return false;
 }
 
-export async function checkUpdate(): Promise<Record<string, unknown>> {
+export interface HostUpdateStatus {
+  available: boolean;
+  dev?: boolean;
+  currentVersion?: string;
+  version?: string;
+  body?: string;
+  reason?: string;
+  error?: string;
+}
+
+export interface UpdateProgressPayload {
+  phase?: string;
+  version?: string;
+  downloaded?: number;
+  total?: number | null;
+  message?: string;
+}
+
+export async function checkUpdate(): Promise<HostUpdateStatus> {
   const invoke = readTauriInvoke();
   if (!invoke) return { available: false };
   try {
     const r = (await invoke('check_update')) as Record<string, unknown> | null;
-    return r && typeof r === 'object' ? r : { available: false };
+    return r && typeof r === 'object' ? (r as unknown as HostUpdateStatus) : { available: false };
   } catch (e) {
     return { available: false, error: errorMessage(e) };
   }
+}
+
+export async function installUpdate(): Promise<HostUpdateStatus> {
+  const invoke = readTauriInvoke();
+  if (!invoke) return { available: false, reason: 'not_desktop' };
+  try {
+    const r = (await invoke('install_update')) as Record<string, unknown> | null;
+    return r && typeof r === 'object' ? (r as unknown as HostUpdateStatus) : { available: false };
+  } catch (e) {
+    return { available: false, error: errorMessage(e) };
+  }
+}
+
+export function onUpdateProgress(cb: (payload: UpdateProgressPayload) => void): () => void {
+  const listen = globalWindow()?.__TAURI__?.event?.listen;
+  if (typeof listen !== 'function') return () => {};
+  let disposed = false;
+  let unlisten: (() => void) | null = null;
+  Promise.resolve(
+    listen('whorl://update-progress', (ev) => {
+      cb((ev?.payload || {}) as UpdateProgressPayload);
+    })
+  ).then((fn) => {
+    if (disposed) {
+      fn?.();
+    } else {
+      unlisten = fn;
+    }
+  }).catch(() => {});
+  return () => {
+    disposed = true;
+    unlisten?.();
+  };
 }
 
 /* ── 桌面窗口控制：优先 Tauri 自定义命令（window_*），未注册命令或失败时回落 window.__TAURI__.window API，Web 静默降级 ── */

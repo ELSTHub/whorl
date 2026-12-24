@@ -24,6 +24,9 @@ pub struct ShellConfig {
     pub port: u16,
     /// Whether a real quit stops the sidecar or leaves it running in the background.
     pub stop_backend_on_exit: bool,
+    /// Automatically check, download, install and restart desktop updates on launch.
+    /// Only applies to release builds (`tauri dev` never auto-installs).
+    pub auto_update: bool,
 }
 
 impl Default for ShellConfig {
@@ -32,6 +35,7 @@ impl Default for ShellConfig {
             minimize_to_tray: true,
             port: DEFAULT_PORT,
             stop_backend_on_exit: true,
+            auto_update: false,
         }
     }
 }
@@ -115,11 +119,13 @@ mod tests {
             minimize_to_tray: false,
             port: 52_999,
             stop_backend_on_exit: false,
+            auto_update: true,
         };
         save_to(&path, &cfg).expect("save");
         let raw = fs::read_to_string(&path).expect("read");
         assert!(raw.contains("\"minimizeToTray\": false"));
         assert!(raw.contains("\"port\": 52999"));
+        assert!(raw.contains("\"autoUpdate\": true"));
         assert_eq!(load_from(&path), cfg);
     }
 

@@ -167,6 +167,7 @@ export interface ExportTypeDef { name: string; key: keyof WindowModel & string; 
 
 export interface HostUiConfig {
   minimizeToTray?: boolean;
+  autoUpdate?: boolean;
   shell?: ShellKind | string;
   port?: number;
   error?: string;
@@ -181,6 +182,7 @@ export interface HostVersions {
   chrome?: string;
   platform?: string;
   arch?: string;
+  dev?: boolean;
   [key: string]: unknown;
 }
 

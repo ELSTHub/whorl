@@ -199,3 +199,54 @@ describe('Shell 导航与路由收口', () => {
     expect(screen.getByText('搜索设置项、存储路径或本地接口...')).toBeInTheDocument();
   });
 });
+
+describe('Titlebar 版本号与开发模式展示', () => {
+  afterEach(() => {
+    delete (window as unknown as { __TAURI__?: unknown }).__TAURI__;
+  });
+
+  it('开发模式（host_versions.dev=true）标题栏显示开发模式且不显示版本号', async () => {
+    (window as unknown as { __TAURI__?: unknown }).__TAURI__ = {
+      core: {
+        invoke: vi.fn(async (cmd: string) => {
+          if (cmd === 'host_versions') return { app: '0.1.0', shell: 'tauri', dev: true };
+          if (cmd === 'window_is_maximized') return false;
+          return null;
+        })
+      }
+    };
+    queryClient.clear();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <TooltipProvider>
+          <Titlebar />
+        </TooltipProvider>
+      </QueryClientProvider>
+    );
+    await waitFor(() => expect(screen.getByTestId('titlebar-version-badge').textContent).toContain('开发模式'));
+    expect(screen.getByTestId('titlebar-version-badge').textContent).not.toContain('0.1.0');
+  });
+
+  it('正式包标题栏显示与 tag 一致的 v 前缀版本号', async () => {
+    (window as unknown as { __TAURI__?: unknown }).__TAURI__ = {
+      core: {
+        invoke: vi.fn(async (cmd: string) => {
+          if (cmd === 'host_versions') return { app: '0.0.1-20261224.631476d', shell: 'tauri', dev: false };
+          if (cmd === 'window_is_maximized') return false;
+          return null;
+        })
+      }
+    };
+    queryClient.clear();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <TooltipProvider>
+          <Titlebar />
+        </TooltipProvider>
+      </QueryClientProvider>
+    );
+    await waitFor(() => expect(screen.getByTestId('titlebar-version-badge').textContent).toBe('v0.0.1-20261224.631476d'));
+  });
+});

@@ -105,6 +105,14 @@ export function GeneralSection({
       </div>
 
       <SwitchRow
+        title="新窗口默认无头模式"
+        desc="作为「跟随全局默认」窗口的显示模式默认值。开启 = 不单独指定时后台运行；关闭（推荐）= 不单独指定时弹出可见窗口。单独设过显示模式的窗口不受此项影响。"
+        checked={draft.headless}
+        onChange={(next) => patch({ headless: next })}
+        label="默认无头模式"
+      />
+
+      <SwitchRow
         title="开机自启"
         desc="仅保存偏好：当前版本后端与桌面壳只记录该值，不会自动注册系统启动项。"
         checked={draft.autoStart}

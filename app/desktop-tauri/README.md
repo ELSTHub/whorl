@@ -10,8 +10,8 @@ The shell carries zero business logic. It owns only five host capabilities:
 |---|---|
 | `src/sidecar.rs` | Resolves the `whorl` binary, spawns `whorl serve --port <port>`, polls `/health`, reads the API key through `whorl apikey --json`, restarts or stops it. |
 | `src/tray.rs` | Native tray icon and menu: show main window, new control window, minimize to tray, restart core service, quit. Left click restores the main window. |
-| `src/config.rs` | Persists shell UI preferences in `<app_config_dir>/shell-config.json`. |
-| `src/commands.rs` | Thin IPC commands aligned with `app/ui/assets/host.js`: `ui_config`, `set_ui_config`, `backend_info`, `backend_restart`, `open_data_dir`, `host_versions`, `open_aux_window`, `check_update`, plus frameless title-bar commands `window_minimize`, `window_toggle_maximize`, `window_is_maximized`, `window_close`, `window_start_dragging`. |
+| `src/config.rs` | Persists shell UI preferences (`minimizeToTray`, `port`, `stopBackendOnExit`, `autoUpdate`) in `<app_config_dir>/shell-config.json`. |
+| `src/commands.rs` | Thin IPC commands aligned with `app/ui/src/lib/host.ts`: `ui_config`, `set_ui_config`, `backend_info`, `backend_restart`, `open_data_dir`, `host_versions`, `open_aux_window`, `check_update`, `install_update`, plus frameless title-bar commands `window_minimize`, `window_toggle_maximize`, `window_is_maximized`, `window_close`, `window_start_dragging`. |
 | `src/lib.rs` | Main window, single instance lock, close-to-tray policy, exit policy, updater plugin. |
 
 ## Layout
@@ -123,11 +123,44 @@ The Tauri Updater minisign key pair is configured:
   `.github/workflows/release.yml` sets `createUpdaterArtifacts: true` when
   `TAURI_SIGNING_PRIVATE_KEY` is present, collects `.sig` files, and publishes a
   signed `latest.json`.
-- `tauri.conf.json` intentionally keeps `pubkey` and `endpoints` empty so local
-  `cargo run` / `cargo test` do not depend on release updater settings. When an
-  active config has an empty pubkey or empty endpoints (or the updater plugin
+- `tauri.conf.json` intentionally keeps `pubkey` and `endpoints` empty for plain
+  `cargo run` / `cargo test`. Packaging via CI merges `tauri.bundle.conf.json` and
+  `tauri.ci.conf.json` so release installers always carry the pubkey and endpoint.
+  When an active config has an empty pubkey or empty endpoints (or the updater plugin
   cannot initialize), `check_update` returns
   `{ "available": false, "reason": "updater_not_configured" }`.
+
+### Version numbers and dev mode
+
+- Version source is the release tag: `.github/workflows/release.yml` strips the
+  leading `v` from `v0.0.1-YYYYMMDD.<sha>` and writes it to `tauri.ci.conf.json`
+  `version`. `host_versions` reads `app.package_info().version` (which Tauri derives
+  from `tauri.conf` `version`, falling back to `CARGO_PKG_VERSION`), so the titlebar
+  badge (`v0.0.1-YYYYMMDD.<sha>`) and the updater's `current_version` match the tag
+  without hardcoded `0.1.0` values.
+- In development builds (`tauri::is_dev()`, i.e. `tauri dev` / `cargo run` without
+  `custom-protocol`), `host_versions.dev` is `true`. The titlebar and Settings page
+  show `开发模式` instead of a version number, `check_update` and `install_update`
+  return `reason: "dev_mode"`, and launch-time auto-update never runs.
+
+### Auto-update behavior
+
+- Manual update: in a release build, **设置 → 内核与更新 → 检查更新** queries
+  `latest.json` and, when a newer tag exists, shows **下载并更新至 v...** backed by
+  the `install_update` command. Progress is emitted on the Tauri event
+  `whorl://update-progress` (`downloading` with `downloaded`/`total`, `installing`,
+  `error` with `message`) and surfaced as in-app toasts by `UpdateProgressBridge`.
+- Automatic update: **自动更新桌面客户端** toggles `autoUpdate` in
+  `shell-config.json` (persisted immediately via `set_ui_config`, independent of
+  the backend's `保存设置` button). When enabled, a release build checks
+  `latest.json` 5 seconds after startup; if a newer signed tag is found, it
+  downloads, verifies the minisign signature, installs and relaunches.
+- Restart safety: Windows NSIS `Update::install` exits the process directly via
+  `std::process::exit(0)` after launching the installer, bypassing Tauri's
+  `RunEvent::Exit` handler. `download_and_install_inner` therefore stops the
+  sidecar (`whorl serve`) explicitly before calling `install` on every platform so
+  the running `whorl.exe` never blocks overwriting the installation directory.
+  Non-Windows platforms call `app.restart()` after installation completes.
 
 OS-level Windows Authenticode and Apple code signing / notarization are separate
 from Updater signatures and remain deferred unless `WINDOWS_CERTIFICATE` /

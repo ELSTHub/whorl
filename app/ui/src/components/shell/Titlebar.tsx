@@ -1,10 +1,11 @@
 import { useEffect, useState, type MouseEvent as ReactMouseEvent } from 'react';
-import { Copy, Maximize2, Minus, Monitor, Moon, Search, Settings, Sun, X } from 'lucide-react';
-import { getHostVersions, shellKind, windowClose, windowIsMaximized, windowMinimize, windowStartDragging, windowToggleMaximize } from '../../lib/host';
+import { Code2, Copy, Maximize2, Minus, Monitor, Moon, Search, Settings, Sun, X } from 'lucide-react';
+import { shellKind, windowClose, windowIsMaximized, windowMinimize, windowStartDragging, windowToggleMaximize } from '../../lib/host';
+import { formatTagVersion, isDevMode } from '../../lib/appVersion';
 import { getTheme, setTheme, subscribeTheme } from '../../lib/theme';
 import { isMock, state, subscribeApiState } from '../../lib/api';
 import { navigateToHash, useHashRoute } from '../../lib/router';
-import { useHealth } from '../../queries/hooks';
+import { useHealth, useHostVersions } from '../../queries/hooks';
 import type { ThemeMode } from '../../lib/types';
 import { cn } from '../ui/cn';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '../ui/DropdownMenu';
@@ -41,7 +42,6 @@ export function WhorlLogo({ size = 28 }: { size?: number }) {
 
 export function Titlebar({ onOpenCommandPalette, className }: TitlebarProps) {
   const [theme, setThemeState] = useState<ThemeMode>(() => getTheme());
-  const [version, setVersion] = useState('0.1.0');
   const [maximized, setMaximized] = useState(false);
   const [modeLabel, setModeLabel] = useState(() => (isMock() ? '离线演示' : '本机服务'));
   const kind = shellKind();
@@ -50,18 +50,13 @@ export function Titlebar({ onOpenCommandPalette, className }: TitlebarProps) {
   const currentPath = route.path;
   const settingsActive = currentPath === '/settings';
   const health = useHealth(true);
+  const hostVersions = useHostVersions().data;
+  const devMode = isDevMode(hostVersions);
+  const tagVersion = formatTagVersion(hostVersions?.app);
+  const versionLabel = devMode ? '开发模式' : tagVersion || '开发模式';
 
   useEffect(() => subscribeTheme((mode) => setThemeState(mode)), []);
   useEffect(() => subscribeApiState(() => setModeLabel(isMock() ? '离线演示' : '本机服务')), []);
-  useEffect(() => {
-    let alive = true;
-    getHostVersions().then((v) => {
-      if (!alive || !v) return;
-      const app = typeof v.app === 'string' && v.app && v.app !== 'web' && v.app !== 'unknown' ? v.app.replace(/^v/, '') : '';
-      if (app) setVersion(app);
-    }).catch(() => {});
-    return () => { alive = false; };
-  }, []);
 
   useEffect(() => {
     if (!isTauri) return;
@@ -75,7 +70,9 @@ export function Titlebar({ onOpenCommandPalette, className }: TitlebarProps) {
   const themeIcon = theme === 'light' ? <Sun className="size-4" /> : theme === 'dark' ? <Moon className="size-4" /> : <Monitor className="size-4" />;
   const themeText = theme === 'light' ? '浅色' : theme === 'dark' ? '深色' : '跟随系统';
 
-  const serviceSummary = `${modeLabel} · ${health.data ? (health.data.status === 'ok' ? '服务正常' : String(health.data.status || '运行中')) : health.isFetching ? '检测中' : '后端未连接'}${health.data?.version ? ` · v${health.data.version}` : ''} · ${state.baseUrl}`;
+  const serviceSummary = devMode
+    ? `开发模式（tauri dev / Vite HMR，热更新生效） · ${modeLabel} · ${health.data?.status === 'ok' ? '后端服务正常' : '后端检测中'} · ${state.baseUrl}`
+    : `${modeLabel} · ${health.data ? (health.data.status === 'ok' ? '服务正常' : String(health.data.status || '运行中')) : health.isFetching ? '检测中' : '后端未连接'}${tagVersion ? ` · ${tagVersion}` : ''} · ${state.baseUrl}`;
 
   const handleHeaderMouseDown = (e: ReactMouseEvent<HTMLElement>) => {
     if (!isTauri || e.button !== 0) return;
@@ -119,10 +116,17 @@ export function Titlebar({ onOpenCommandPalette, className }: TitlebarProps) {
           <SimpleTooltip content={serviceSummary} side="bottom">
             <button
               type="button"
-              aria-label={`服务状态：${modeLabel}，版本 ${version}`}
-              className="rounded-full bg-surface-low border border-outline-variant px-2 py-0.5 font-mono text-mono-sm text-on-surface-variant tabular-nums cursor-default transition-colors duration-state-change hover:border-primary/50"
+              aria-label={devMode ? '开发模式（代码修改自动热更新，版本号仅在正式安装包显示）' : `服务状态：${modeLabel}，版本 ${versionLabel}`}
+              data-testid="titlebar-version-badge"
+              className={cn(
+                'rounded-full px-2 py-0.5 font-label text-label-sm border transition-colors duration-state-change cursor-default',
+                devMode
+                  ? 'bg-warning-container/70 border-primary/40 text-on-surface gap-1 inline-flex items-center font-mono'
+                  : 'bg-surface-low border-outline-variant text-on-surface-variant font-mono text-mono-sm tabular-nums hover:border-primary/50'
+              )}
             >
-              {version}
+              {devMode && <Code2 className="size-3 text-primary" aria-hidden="true" />}
+              <span>{versionLabel}</span>
             </button>
           </SimpleTooltip>
         </div>

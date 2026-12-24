@@ -54,6 +54,7 @@ describe('SettingsPage (whorl_1)', () => {
 
   afterEach(() => {
     cleanup();
+    delete (window as unknown as { __TAURI__?: unknown }).__TAURI__;
     clearAllToasts();
     setTheme('light');
     setMockMode('auto');
@@ -78,7 +79,7 @@ describe('SettingsPage (whorl_1)', () => {
     const dirInput = screen.getByLabelText('环境配置与缓存根目录') as HTMLInputElement;
     await waitFor(() => expect(dirInput.value).toBe('/srv/whorl/profiles'));
     expect(await screen.findByText('Chromium 159.0.8154.34')).toBeTruthy();
-    expect(screen.getByText('当前版本 0.1.0')).toBeTruthy();
+    expect(screen.getByText('当前版本 Web 模式')).toBeTruthy();
 
     fireEvent.click(within(nav).getByRole('button', { name: '本地接口与端口' }));
     expect(within(nav).getByRole('button', { name: '本地接口与端口' }).getAttribute('aria-current')).toBe('location');
@@ -224,6 +225,31 @@ describe('SettingsPage (whorl_1)', () => {
     }
   });
 
+  it('默认无头模式开关从后端回显，切换后保存写入 settings.headless', async () => {
+    vi.mocked(api.getSettings).mockResolvedValue({
+      home: '/srv/whorl',
+      cacheDir: '',
+      cleanCycle: 0,
+      autoStart: false,
+      headless: false,
+      shortcut: 'Ctrl+Shift+O'
+    } as Record<string, unknown>);
+    renderPage();
+
+    const toggle = await waitFor(() => {
+      const el = screen.getByRole('switch', { name: '默认无头模式' });
+      expect(el.getAttribute('aria-checked')).toBe('false');
+      return el;
+    });
+
+    fireEvent.click(toggle);
+    expect(screen.getByRole('switch', { name: '默认无头模式' }).getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: '保存设置' }));
+
+    await waitFor(() => expect(api.saveSettings).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.saveSettings).mock.calls[0][0]).toMatchObject({ headless: true });
+  });
+
   it('「恢复默认」重置未保存表单并回到浅色主题', () => {
     renderPage();
     const themeSelect = screen.getByLabelText('主题外观') as HTMLSelectElement;
@@ -238,5 +264,74 @@ describe('SettingsPage (whorl_1)', () => {
     expect(document.documentElement.classList.contains('dark')).toBe(false);
     expect(portInput.value).toBe('52800');
     expect(api.saveSettings).not.toHaveBeenCalled();
+  });
+
+  it('开发模式下设置页不显示版本号，只展示开发模式内容', async () => {
+    (window as unknown as { __TAURI__?: unknown }).__TAURI__ = {
+      core: {
+        invoke: vi.fn(async (cmd: string) => {
+          if (cmd === 'host_versions') return { app: '0.1.0', shell: 'tauri', dev: true };
+          if (cmd === 'ui_config') return { shell: 'tauri', minimizeToTray: true, autoUpdate: true };
+          return null;
+        })
+      }
+    };
+    renderPage();
+    const label = await screen.findByTestId('app-version-label');
+    await waitFor(() => expect(label.textContent).toContain('开发模式'));
+    expect(label.textContent).not.toContain('0.1.0');
+    const badge = screen.getByTestId('app-update-badge');
+    expect(badge.textContent).toBe('开发模式');
+    const toggle = screen.getByRole('switch', { name: '自动更新桌面客户端' });
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect((toggle as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('正式版设置页显示 tag 版本号，自动更新开关切换后即时持久化到桌面壳', async () => {
+    const invokeMock = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'host_versions') return { app: '0.2.0-20261225.abcdef0', shell: 'tauri', dev: false };
+      if (cmd === 'ui_config') return { shell: 'tauri', minimizeToTray: true, autoUpdate: false };
+      if (cmd === 'set_ui_config') return { shell: 'tauri', autoUpdate: (args?.patch as Record<string, unknown>)?.autoUpdate };
+      if (cmd === 'check_update') return { available: false, dev: false, reason: 'up_to_date' };
+      return null;
+    });
+    (window as unknown as { __TAURI__?: unknown }).__TAURI__ = { core: { invoke: invokeMock } };
+    renderPage();
+
+    const label = await screen.findByTestId('app-version-label');
+    await waitFor(() => expect(label.textContent).toBe('当前版本 v0.2.0-20261225.abcdef0'));
+
+    const toggle = await waitFor(() => {
+      const el = screen.getByRole('switch', { name: '自动更新桌面客户端' });
+      expect((el as HTMLButtonElement).disabled).toBe(false);
+      return el;
+    });
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'));
+    expect(invokeMock).toHaveBeenCalledWith('set_ui_config', { patch: { autoUpdate: true } });
+
+    fireEvent.click(screen.getByRole('button', { name: '检查更新' }));
+    await waitFor(() => expect(invokeMock.mock.calls.some((c) => c[0] === 'check_update')).toBe(true));
+  });
+
+  it('正式版发现新版本后可点击「下载并更新」调用 install_update', async () => {
+    const invokeMock = vi.fn(async (cmd: string) => {
+      if (cmd === 'host_versions') return { app: '0.2.0', shell: 'tauri', dev: false };
+      if (cmd === 'ui_config') return { shell: 'tauri', minimizeToTray: true, autoUpdate: true };
+      if (cmd === 'check_update') return { available: true, dev: false, version: '0.3.0', currentVersion: '0.2.0' };
+      if (cmd === 'install_update') return { available: false, dev: false, reason: 'up_to_date' };
+      return null;
+    });
+    (window as unknown as { __TAURI__?: unknown }).__TAURI__ = { core: { invoke: invokeMock } };
+    renderPage();
+
+    await waitFor(() => expect(screen.getByTestId('app-version-label').textContent).toBe('当前版本 v0.2.0'));
+    fireEvent.click(screen.getByRole('button', { name: '检查更新' }));
+
+    const installBtn = await screen.findByRole('button', { name: /下载并更新/ });
+    expect(installBtn.textContent).toContain('v0.3.0');
+    fireEvent.click(installBtn);
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('install_update'));
   });
 });

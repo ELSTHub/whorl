@@ -23,8 +23,8 @@ app/desktop-tauri/
   src-tauri/
     Cargo.toml                     # independent crate, AGPL-3.0-only, MSRV 1.88
     build.rs                       # exports WHORL_TARGET_TRIPLE
-    tauri.conf.json                # default config (no externalBin)
-    tauri.bundle.conf.json         # packaging overlay with externalBin
+    tauri.conf.json                # default config (no externalBin; updater pubkey/endpoints empty)
+    tauri.bundle.conf.json         # packaging overlay with externalBin + updater pubkey/endpoints
     capabilities/default.json      # core IPC permissions for main and aux-* windows
     icons/                         # 32x32, 128x128, 128x128@2x, icon.png/ico/icns
     src/
@@ -77,7 +77,29 @@ cp target/release/whorl app/desktop-tauri/src-tauri/binaries/whorl-<target-tripl
 cargo tauri build --config app/desktop-tauri/src-tauri/tauri.bundle.conf.json
 ```
 
-`binaries/` is git-ignored. The updater plugin is registered, but
-`check_update` returns `{ "available": false, "reason": "updater_not_configured" }`
-until `plugins.updater.pubkey` and `plugins.updater.endpoints` are filled in the
-bundle config.
+`binaries/` is git-ignored.
+
+## Automatic updates (Tauri Updater)
+
+The Tauri Updater minisign key pair is configured:
+
+- `tauri.bundle.conf.json` sets `plugins.updater.pubkey` and
+  `plugins.updater.endpoints`
+  (`https://github.com/ELSTHub/whorl/releases/latest/download/latest.json`).
+  Packaging with `--config app/desktop-tauri/src-tauri/tauri.bundle.conf.json`
+  produces a shell that checks that endpoint and verifies update signatures.
+- GitHub Repository Variable `WHORL_UPDATER_PUBKEY` holds the same public key.
+- GitHub Secrets `TAURI_SIGNING_PRIVATE_KEY` and
+  `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` hold the signing key. On tag builds,
+  `.github/workflows/release.yml` sets `createUpdaterArtifacts: true` when
+  `TAURI_SIGNING_PRIVATE_KEY` is present, collects `.sig` files, and publishes a
+  signed `latest.json`.
+- `tauri.conf.json` intentionally keeps `pubkey` and `endpoints` empty so local
+  `cargo run` / `cargo test` do not depend on release updater settings. When an
+  active config has an empty pubkey or empty endpoints (or the updater plugin
+  cannot initialize), `check_update` returns
+  `{ "available": false, "reason": "updater_not_configured" }`.
+
+OS-level Windows Authenticode and Apple code signing / notarization are separate
+from Updater signatures and remain deferred unless `WINDOWS_CERTIFICATE` /
+`APPLE_*` secrets are configured.

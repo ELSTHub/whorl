@@ -17,6 +17,7 @@
 | **默认运行口径** | Stealth 默认**零 CDP**（`port=0`，`whorl-extctl` + 极薄 MV3 `native` 握手 fail-closed）+ 默认无头；Daily 档零注入、不改写 `Preferences` |
 | **持久化与并发** | AES-256-GCM 加密存储 + Windows DPAPI / Unix `0600` 密钥保护 + 跨进程排它文件锁 + 便携模式 |
 | **自动化分发** | [`.github/workflows/release.yml`](.github/workflows/release.yml) 已接入 `v*.*.*` tag（当前约定 `v0.0.0-YYYYMMDD.<7位短hash>`）自动构建四目标 CLI 瘦包与 Tauri v2 安装包（NSIS `.exe` / `portable.zip` / `.dmg` / `AppImage` / `.deb` + `latest.json` + `SHA256SUMS.txt`） |
+| **自动更新签名** | 已配置 Tauri Updater minisign 密钥对：公钥写入 [`tauri.bundle.conf.json`](app/desktop-tauri/src-tauri/tauri.bundle.conf.json)（`plugins.updater.pubkey` 与官方端点 `https://github.com/ELSTHub/whorl/releases/latest/download/latest.json`）与 GitHub Repository Variable `WHORL_UPDATER_PUBKEY`；私钥存入 GitHub Secrets `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。`tauri.conf.json` 保持开发/单测默认空配置；后续正式发版将自动签名更新包并生成带签名的 `latest.json` |
 
 ---
 
@@ -53,6 +54,11 @@ GitHub Actions 工作流（[`.github/workflows/ci.yml`](.github/workflows/ci.yml
   - 扩展 `POST /windows/{id}/risk-check`（兼容空 body，保持 62 路由与 `golden.rs`），支持 `{ force, align, overrideManual }`，解析 `ip-api` 返回的 `city` / `timezone` / `isp`，严格走代理不泄漏直连 IP；
   - 窗口行操作、`更多` 菜单与风险标签统一接入「出口 IP 与时区对齐」弹窗（自动探测、对比时区与语言、一键对齐、尊重手工时区并提供显式强制覆盖、运行中提示重启生效）。
 - **Tag 自动发包验证**：已按日期+短哈希格式推送首个 Release tag `v0.0.0-20261223.58719c8` 触发四平台安装包构建（运行 `51343513374`）。
+- **Windows 平台原生适配**（均已下沉至 `app/core-rs`，替代已移除的 Electron `app/desktop` 与 `scripts/build-win.ps1` / `win-install.ps1`）：
+  - `whorl-proc` 提供 Win32 Job Object 进程树管理、跨进程排它锁（`LockFileEx`）、`EnumDisplaySettingsW` 主屏物理像素几何探测 `primary_display_geometry()`（读不到才回落 `cssLeak: "unknown"`）与 detach 子进程 `StdInheritGuard`；`whorl-server` 的 `routes_windows_runtime.rs` 接入 `cssLeak` 判定。
+  - `whorl-store` 使用 AES-256-GCM + Windows DPAPI 密钥保护及 `main-store.json.lock` 跨进程排它锁；`whorl-launcher` 提供 `runtime.json` 跨进程文件锁、Windows 有头不要求 `DISPLAY`、`--debug-cdp` 显式开关（零 CDP 会话的 CDP 依赖动作返回 `409 cdp_unavailable`），以及无拉丁字形图标字体（`MS Outlook`、`Segoe Fluent Icons`、`Segoe MDL2 Assets`）单列归类避免误报。
+  - Windows 字体走 DirectWrite（不读取 `FONTCONFIG_FILE`，启动器在 Windows 跳过 fontconfig 生成），`whorl-inject` 探测 `%WINDIR%\Fonts`；`Stealth` 默认零 CDP + 默认无头，有头为会话级 opt-in（`whorl open --headful` 或 `WHORL_WINDOWS_HEADFUL=1`）。
+  - Windows 常用验证：`.\start.ps1 -Mode web` / `.\stop.ps1`、`.\app\core-rs\target\release\whorl.exe open <窗口id> --debug-cdp --detach`、[`scripts/detectprobe-baseline.ps1`](scripts/detectprobe-baseline.ps1)；安装与打包统一走 GitHub Releases 的 NSIS `.exe` / `portable.zip`，不再使用 HKCU 安装脚本。
 
 ---
 
@@ -60,6 +66,6 @@ GitHub Actions 工作流（[`.github/workflows/ci.yml`](.github/workflows/ci.yml
 
 1. **第三方检测站与零 CDP 复核**：`aliasmode-chromium 159.0.8154.34` 已完成 L1 离线 E2E（32/32 通过）、`verify-profile-cycles`（250/250 通过）及首轮 debug-CDP 五站基线采集（CreepJS `lies=0` / `headless=0%` / `stealth=0%`、PixelScan `Browser`/`Fingerprint`/`Bot` 全绿、Sannysoft `31/31`、BrowserLeaks Canvas 正常、WebRTC `No Leak`；仅无代理随机时区触发 PixelScan Location/Proxy 红项，以及 CreepJS `fonts 12/51` 较 13/51 基线少 1 个字体待复核）；**尚未完成**生产零 CDP 有头 + 真代理出口对齐下的人工复核。
 2. **macOS 与 Linux 实机验证**：macOS `.dmg` 安装、ad-hoc `xattr -cr`、Widevine EME、`aliasmode-chromium 159` 启动，以及 Linux 无头编解码 / Canvas 均待实机验收。
-3. **代码签名与离线包尾项**：尚未配置 Windows/Apple 代码签名及 Tauri Updater 签名密钥；`release.yml` 的 `offline_bundle: true` 解压分支待补 `.tar.zst`（普通在线下载内核模式不受影响）。
+3. **OS 级代码签名与离线包尾项**：Tauri Updater minisign 密钥对已配置完成（见 §1），后续发版自动签名更新包与 `latest.json`；Windows / Apple OS 级代码签名与公证仍按需延后。`release.yml` 的 `offline_bundle: true` 解压分支待补 `.tar.zst`（普通在线下载内核模式不受影响）。
 4. **`openapi.rs` golden 同步**：`POST /windows/{id}/risk-check` 新增的 `force` / `align` / `overrideManual` 目前登记在 `body_spec`，但为保持 `testdata/server/openapi.json` 不变，`enrich` 仍输出空对象 schema（实际运行时已生效）。
 5. **跨平台 `Daily` / `Stealth` 体验细节**：`GET /windows/{id}/args` 的 `explain` 字段在 `Daily` 档仍沿用旧 `explain()`；多屏 Windows 下 `screen.isExtended` 反映宿主机多屏且上游 `#12` 提示 `--force-device-scale-factor` 菜单偏移。

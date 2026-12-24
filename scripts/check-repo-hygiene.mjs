@@ -71,12 +71,9 @@ function readTargetBuffer(rel) {
 }
 
 // Explicit allowlist for documented localhost TLS test fixtures only.
-const ALLOWED_FIXTURE_FILES = new Set([
-  'app/core-rs/crates/whorl-mail/tests/fixtures/cert.pem',
-  'app/core-rs/crates/whorl-mail/tests/fixtures/key.pem',
-  'app/core-rs/crates/whorl-mail/tests/fixtures/cert.der',
-  'app/core-rs/crates/whorl-mail/tests/fixtures/key.der',
-]);
+// Currently empty: whorl-mail was removed; whorl-proxybridge's binary .der
+// fixtures do not match any forbidden-path or secret-content rule.
+const ALLOWED_FIXTURE_FILES = new Set([]);
 
 // 1. License alignment (always verified)
 try {

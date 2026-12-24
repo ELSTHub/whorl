@@ -191,5 +191,5 @@ hover / focus-visible / active / disabled / loading / empty / error。
 | D2 | 2 | 所有视图统一 24/32 两级纵向留白，没有一处明显更大，节奏偏平 | 把「访问链路」「同步拓扑」两个可视化 section 的上间距提到 48，其余保持 24 |
 | D7（附注） | 3 | 390 下表格不是逐列卡片化，而是「表格隐藏 + 卡片列表」共用同一份数据；768–1119 平板档卡片列数随 `auto-fill` 浮动 | 平板档把卡片列数钉成 2 列，避免中途出现 3 列窄卡 |
 | D8（附注） | 3 | 可搜索选择器用按钮列表而非原生 `listbox` 语义；焦点陷阱未覆盖 `aria-activedescendant` | 补 `role="listbox"` + `aria-activedescendant` 键盘模型 |
-| 功能 | — | mock 写操作只改内存，刷新回 12 个种子环境；「选择目录」「导出落盘」在静态页只做提示 | 接 `app/core-rs` 与 Electron 主进程后提供 `dialog` 与真实写盘 |
+| 功能 | — | mock 写操作只改内存，刷新回 12 个种子环境；「选择目录」「导出落盘」在静态页只做提示 | 接 `app/core-rs` 与 Tauri v2 桌面壳后提供 `dialog` 与真实写盘 |
 | 视觉 | — | 浅色主题按钮 disabled，设置页只能切深色 | 浅色变量表就绪后补 `data-theme="light"` 的 `color-mix` 派生 |

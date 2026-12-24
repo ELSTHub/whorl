@@ -15,11 +15,11 @@
 |---|---|
 | `app/core-rs/` | Rust 后端工作区（17 个 crate：CLI / HTTP API / Store / Fpgen / Kernel / Inject / Launcher / Net / ExtMgr / DetectProbe / ExtCtl / ProxyBridge / Consistency 等） |
 | `app/ui/` | 零构建原生 ESM 前端控制台（8 视图） |
-| `app/desktop-tauri/` | Tauri v2 极薄原生桌面壳（Sidecar 守护、托盘、单实例锁、Updater 预留） |
-| `scripts/` | 开源卫生门禁、基线采集与辅助脚本 |
-| `docs/` | 路线图、桌面壳与发包设计 |
+| `app/desktop-tauri/` | Tauri v2 极薄原生桌面壳（Sidecar 守护、托盘、单实例锁、Updater 自动更新） |
+| `scripts/` | 开源卫生门禁、指纹验证与基线采集脚本 |
+| `docs/` | 演进路线图、分层验证指南与架构调研笔记 |
 
-> 已精简移除的 `app/desktop/`（Electron）、`native/`、`probe/`、`whorl-mail`、`whorl-rpa` 等模块归档保留在 `origin/archive/full-v1`。
+> 精简前完整版（旧 Electron 壳、Native 补丁源包及已移除的 Mail/RPA 等模块）归档保留在 `origin/archive/full-v1`。
 
 ## 3. 代码约定
 

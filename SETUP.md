@@ -35,6 +35,8 @@
 - Linux `.tar.zst` 解压依赖系统 `tar --zstd -xf`（Windows 自带 `bsdtar`/libzstd 亦支持）。
 - macOS 包为 ad-hoc 签名，`whorl kernel install` 会自动尝试执行 `xattr -cr <app_path>`；若手动放入 `vendor/`，请自行执行一次 `xattr -cr /path/to/Chromium.app`。
 - **严禁跨 OS 伪装**：Windows 宿主机不要传 `--fingerprint-platform=macos`（会触发 GPU 崩溃 `error_code=63`）。
+- **Windows 字体链路**：Chromium 在 Windows 使用 DirectWrite 并读取 `%WINDIR%\Fonts`，不读取 `FONTCONFIG_FILE`；启动器在 Windows 自动跳过 fontconfig 生成，字体噪声由 `aliasmode-chromium 159` 内置层与注入层接管。
+- **Windows 多屏与 MV3 边界**：多屏宿主下有头 `screen.isExtended` 会反映宿主机多屏（上游 issue `#12` 另提示 `--force-device-scale-factor` 菜单偏移）；`chrome://`、Chrome Web Store、PDF viewer 等 Chrome 特权页不在 MV3 扩展注入范围内。
 
 ### 2. 下载与查看路径
 
@@ -95,7 +97,7 @@ git push origin v0.0.0-20261223.<short-hash>
 - Linux：`Whorl_<ver>_amd64.AppImage`、`Whorl_<ver>_amd64.deb`
 - 清单：`latest.json`、`SHA256SUMS.txt`
 
-> 未配置签名 secrets（`TAURI_SIGNING_PRIVATE_KEY` / `WINDOWS_CERTIFICATE` / `APPLE_*`）也能正常构建未签名安装包；macOS 首次打开执行一次 `xattr -cr /Applications/Whorl.app`。
+> 未配置 OS 级签名 secrets（`WINDOWS_CERTIFICATE` / `APPLE_*`）也能正常构建未签名的 OS 安装包；macOS 首次打开执行一次 `xattr -cr /Applications/Whorl.app`。Tauri Updater minisign 密钥对已配置（`tauri.bundle.conf.json` 公钥 + Repository Variable `WHORL_UPDATER_PUBKEY` + Secrets `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`），正式 tag 发版会自动生成并签名 `latest.json`。
 
 ---
 

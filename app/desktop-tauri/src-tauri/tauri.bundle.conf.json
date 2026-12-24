@@ -8,8 +8,10 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "",
-      "endpoints": []
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDRDRkQ3RThBOUQ0NTM1MjcKUldRbk5VV2Rpbjc5VExvYnJ4UndqTDlvRXhORUI0YzFxc0NKSGJFVGNUREg3bGRwZ3RrbG5ZOTQK",
+      "endpoints": [
+        "https://github.com/ELSTHub/whorl/releases/latest/download/latest.json"
+      ]
     }
   }
 }

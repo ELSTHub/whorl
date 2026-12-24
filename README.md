@@ -42,7 +42,7 @@ aliasmode-chromium 159.0.8154.34 (Stealth, 默认零 CDP + 无头) / 宿主机 C
 - **Rust 17-Crate 后端（`app/core-rs`）**：MSRV 1.88（edition 2024），单二进制 `whorl` 同时提供 CLI 与本机 HTTP 服务（**62 条路由**，`/openapi.json` 覆盖 **47 条路径**），支持独立托管静态前端（`--ui app/ui`）与精确 CORS 白名单（`--allow-origin` / `WHORL_ALLOW_ORIGINS`）。
 - **零构建 ESM 前端（`app/ui`）**：纯原生 HTML / CSS / ES Module，无 CDN、无打包链路，覆盖窗口管理、代理中心、网络设置、扩展管理、内核管理、版本更新、系统设置等 8 个视图；支持新建/编辑窗口切换 `Stealth` / `Daily` 档位与列表徽标展示。
 - **出口 IP / 时区一键对齐校验**：窗口列表操作列、`更多` 菜单及风险弹窗均提供「校验/对齐出口」入口（扩展 `POST /windows/{id}/risk-check`，支持 `force` / `align` / `overrideManual`），严格经绑定代理探测出口 IP / 国家 / 城市 / ISP / IANA 时区（代理失败或 `direct` 模式绝不直连泄漏），校验并一键对齐窗口时区与语言，默认尊重手工时区并支持显式强制覆盖；运行中修改会明确提示重启后生效。
-- **Tauri v2 极薄原生桌面壳（`app/desktop-tauri`）**：独立 Rust 工程，负责 Sidecar 守护、系统托盘、单实例锁、次级控制窗与 Updater 预留；[`.github/workflows/release.yml`](.github/workflows/release.yml) 支持按 **`v*.*.*` tag**（当前约定 `v0.0.0-YYYYMMDD.<7位短hash>`）自动构建 Windows NSIS `.exe` / `portable.zip`、macOS `aarch64.dmg` / `x64.dmg`、Linux `AppImage` / `.deb` 与 `latest.json` / `SHA256SUMS.txt`。
+- **Tauri v2 极薄原生桌面壳（`app/desktop-tauri`）**：独立 Rust 工程，负责 Sidecar 守护、系统托盘、单实例锁、次级控制窗与 Updater 自动更新；[`.github/workflows/release.yml`](.github/workflows/release.yml) 支持按 **`v*.*.*` tag**（当前约定 `v0.0.0-YYYYMMDD.<7位短hash>`）自动构建 Windows NSIS `.exe` / `portable.zip`、macOS `aarch64.dmg` / `x64.dmg`、Linux `AppImage` / `.deb` 与 `latest.json` / `SHA256SUMS.txt`。
 - **预编译多平台内核（`aliasmode-chromium 159.0.8154.34`）**：四平台清单（`windows-x64` / `linux-x64` `.tar.zst` / `macos-arm64` / `macos-x64`）与 SHA256 已内置，安装 macOS `.app` 后自动执行 best-effort `xattr -cr`；`whorl verify` 基于内核真实 `--fingerprint-explain` 输出解析 `NativePersona` 并比对硬指标；`--fingerprint-noise` 默认关闭，仅在 `WHORL_KERNEL_NOISE=1` 时以裸参数输出。
 - **代理与扩展管理**：支持 `direct` / `system` / `relay` 三模式（无预置节点或硬编码凭据）及本地 zip/crx 与 Chrome Web Store 扩展绑定。
 
@@ -118,8 +118,8 @@ curl -H "Authorization: Bearer $API_KEY" http://127.0.0.1:52800/windows
 1. **已实测通过范围（Windows x64，`aliasmode-chromium 159.0.8154.34`）**：`whorl kernel install 159.0.8154.34` 下载校验、`whorl check`、`whorl fingerprint 1`、`whorl open 1 --detach`（零 CDP `native` 握手，419 ms）、`whorl verify 1`（硬指标 `10/10` 通过，fail 0，WebGL 与 persona 对齐）、以及 `Daily` 档 `GET /windows/{id}/args` 零注入验证。
 2. **尚未完成实测的部分**：Linux 编解码/无头运行与 macOS 实机（ad-hoc 签名、Widevine EME、`iphey` 字体差异）尚未实机跑通；**`aliasmode-chromium 159` 的第三方五站（creepjs / pixelscan / sannysoft / browserleaks）全量基线尚未采集**（`whorl verify` 仅校验内部自洽与期望值落地，不等价于外部检测站全绿）。
 3. **上游已知限制**：`aliasmode-chromium 159` 存在 `#12`（Windows 多屏 `--force-device-scale-factor` 菜单偏移）、`#13`（macOS Widevine EME 请求差异）及多屏宿主 `screen.isExtended: true`；`--fingerprint-noise` 仅按参数存在性生效，默认关闭。
-4. **Release 签名与离线包**：未配置签名 secrets 时仍可构建未签名安装包；`release.yml` 的 `offline_bundle: true` 解压分支目前尚未支持 `.tar.zst`（普通 tag 安装包不受影响，内核在 App 内按需下载）。
-5. **文档与历史参考**：旧 Electron 壳、`native/` C++ 补丁源包、RPA/Mail/Sync/Workspace/Agent 等已精简模块均归档在 `origin/archive/full-v1`；[`docs/ROADMAP.md`](docs/ROADMAP.md) 与 [`docs/desktop-shell-and-release-plan.md`](docs/desktop-shell-and-release-plan.md) 保留演进参考。
+4. **Updater 签名与 OS 代码签名**：已配置 Tauri Updater minisign 密钥对（公钥写入 `tauri.bundle.conf.json` 与 GitHub Repository Variable `WHORL_UPDATER_PUBKEY`，私钥存入 GitHub Secrets `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`），后续发版将自动签名更新包并生成带有效签名的 `latest.json`；Windows / Apple OS 级代码签名仍按需延后（未签名安装包首次运行需 SmartScreen「仍要运行」或 `xattr -cr`）。`release.yml` 的 `offline_bundle: true` 解压分支目前尚未支持 `.tar.zst`（普通 tag 安装包不受影响，内核在 App 内按需下载）。
+5. **历史参考**：旧 Electron 壳、`native/` C++ 补丁源包、RPA/Mail/Sync/Workspace/Agent 等已精简模块均归档在 `origin/archive/full-v1`；演进方向见 [`docs/ROADMAP.md`](docs/ROADMAP.md)。
 
 ---
 
@@ -129,15 +129,14 @@ curl -H "Authorization: Bearer $API_KEY" http://127.0.0.1:52800/windows
 |---|---|
 | [`START-HERE.md`](START-HERE.md) | 30 秒快速上手、架构速览与本地必跑门禁 |
 | [`SETUP.md`](SETUP.md) | 环境搭建、`aliasmode-chromium 159` 获取校验、Daily/Stealth 与检测探针用法 |
-| [`STATUS.md`](STATUS.md) | 当前开源基线工程状态、CI 策略与已知未闭合项 |
-| [`WINDOWS-PORT.md`](WINDOWS-PORT.md) | Windows 适配记录与 `aliasmode 159` 实测笔记 |
+| [`STATUS.md`](STATUS.md) | 当前开源基线工程状态（含 Windows 平台说明）、CI 策略与已知未闭合项 |
 | [`app/core-rs/ARCHITECTURE.md`](app/core-rs/ARCHITECTURE.md) | Rust 17-crate 架构、62 路由与加密存储契约 |
 | [`app/ui/README.md`](app/ui/README.md) | 零构建原生 ESM 前端（8 视图、出口对齐、数据模式） |
 | [`app/ui/DESIGN.md`](app/ui/DESIGN.md) | `devtool` 视觉系统与数值契约 |
 | [`app/desktop-tauri/README.md`](app/desktop-tauri/README.md) | Tauri v2 极薄桌面壳说明 |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | 演进路线图与预编译内核选型分析 |
 | [`docs/fury-design-notes.md`](docs/fury-design-notes.md) | 同类开源架构调研笔记与后续演进取舍 |
-| [`docs/desktop-shell-and-release-plan.md`](docs/desktop-shell-and-release-plan.md) | 桌面壳轻量化与三端自动发包设计 |
+| [`docs/VERIFICATION.md`](docs/VERIFICATION.md) | 指纹效果 L0–L3 分层验证指南 |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | 贡献指南、`pre-commit` 钩子与 CI 门禁 |
 
 ---

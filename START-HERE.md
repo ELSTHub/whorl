@@ -43,8 +43,7 @@ cargo build --manifest-path app/core-rs/Cargo.toml --locked --release --bin whor
 |---|---|
 | [`README.md`](README.md) | 项目主文档：双模式定位、架构、安装与安全模型 |
 | [`SETUP.md`](SETUP.md) | 环境搭建、`aliasmode-chromium 159` 获取校验、指纹验证与探针 |
-| [`STATUS.md`](STATUS.md) | 当前工程基线、CI 策略、已完成能力与未闭合项 |
-| [`WINDOWS-PORT.md`](WINDOWS-PORT.md) | Windows 适配记录与实测结果 |
+| [`STATUS.md`](STATUS.md) | 当前工程基线、Windows 平台说明、CI 策略与未闭合项 |
 | [`app/core-rs/ARCHITECTURE.md`](app/core-rs/ARCHITECTURE.md) | Rust 17-crate 架构契约、62 路由与加密存储 |
 | [`app/ui/README.md`](app/ui/README.md) | 零构建原生 ESM 控制台（8 视图）说明 |
 | [`app/desktop-tauri/README.md`](app/desktop-tauri/README.md) | Tauri v2 极薄原生壳与打包说明 |

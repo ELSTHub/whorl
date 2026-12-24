@@ -1,7 +1,7 @@
 # Whorl · 发布用 .gitignore
 # 策略：白名单式。先全忽略，再按扩展名放行源码与文档；
-# 体积（内核 477MB / node_modules 数百 MB）与构建产物不进仓库；
-# 发布二进制 dist/whorl.exe 改由 GitHub Releases 分发，不进源码库。
+# 体积（内核数百 MB / node_modules）与构建产物不进仓库；
+# 发布二进制 dist/ 改由 GitHub Releases 分发，不进源码库。
 
 # ── 0. 全局默认 ───────────────────────────────────────────────
 # 注意：仓库根**没有** go.mod / go.sum。项目已整体迁移到 Rust（app/core-rs），
@@ -19,7 +19,6 @@
 !/.githooks/pre-commit
 !.gitignore
 !LICENSE
-!SETUP.md
 !/*.md
 !start.sh
 !stop.sh
@@ -29,27 +28,15 @@
 !/scripts/*.ps1
 !/scripts/*.mjs
 
-# native patch 调研文档（纯文本设计文档，非构建产物）
+# 设计文档与示例清单（纯文本，非构建产物）
 !/docs/
 /docs/*
 !/docs/*.md
 !/docs/*.json
 
-# native kernel 补丁源包（纯文本补丁/说明/校验脚本；不含任何编译产物）
-!/native/
-/native/*
-!/native/*.md
-!/native/series
-!/native/*.mjs
-!/native/*.ps1
-!/native/patches/
-/native/patches/*
-!/native/patches/*.patch
-
 # ── 1. 内核与依赖（外部获取，见 SETUP.md） ────────────────────
 /vendor/
 **/node_modules/
-/nodeenv/node_modules/
 
 # ── 2. 二进制品 / 打包产物 ───────────────────────────────────
 *.exe
@@ -74,9 +61,9 @@
 
 # ── 3. 运行时数据与本地环境 ─────────────────────────────────
 /data/
+/data-*/
 /data*/
 /profiles/
-**/node_modules
 /.tzctl/
 /app/.tzctl/
 cdpA.txt
@@ -91,21 +78,10 @@ runtime.json*
 .env.*
 *.log
 *.pid
-verify6.log
 
 # ── 4. 逆向证据与调研件（只读证据，不进仓库） ────────────────
 /artifacts/
 /probe/
-# 例外：Electron 运行时**只能**从这里装（app/desktop/package.json 把 electron 指到
-# probe/npm/node_modules/electron）。只放行 manifest + lock（合计 5.5 KB），
-# 不放行 node_modules —— 那 290MB 由 `npm ci` 重建。
-!/probe/
-/probe/*
-!/probe/npm/
-/probe/npm/*
-!/probe/npm/package.json
-!/probe/npm/package-lock.json
-/nodeenv/snippets
 
 # ── 5. app/ 源码放行 ────────────────────────────────────────
 !/app/
@@ -117,8 +93,8 @@ verify6.log
 !/app/**/*.lock
 /app/**/target/
 /app/core-rs/.cargo/
-# Rust 测试夹具：whorl-mail 的 TLS 测试用自签 localhost 证书（tests/fixtures/{cert,key}.der/.pem，
-# 只含 SAN localhost/127.0.0.1）。被 tests/tls_insecure.rs 的 include_bytes! 引用，不进库干净 clone 编不过。
+# Rust 测试夹具：whorl-proxybridge 的 TLS 测试使用自签 localhost 证书
+#（tests/fixtures/{cert,key}.der，仅 SAN localhost/127.0.0.1），被 lib.rs 的 include_bytes! 引用。
 !/app/core-rs/**/tests/fixtures/**
 !/app/**/*.js
 !/app/**/*.mjs
@@ -147,8 +123,6 @@ verify6.log
 # 否则干净 clone / CI 编不过测试。
 !/app/core-rs/crates/*/src/bin/
 !/app/core-rs/crates/*/src/bin/*.rs
-/app/desktop/stub/bin/
-/app/desktop/screenshots/
 /app/ui/screenshots/
 /app/shots-final/
 /app/shots-real/
@@ -169,16 +143,7 @@ verify6.log
 # ── 6. logs/ 运行时与本地验收日志（不进源码仓库） ────────────
 /logs/
 
-# ── 7. nodeenv 原理验证脚本（纯 JS 源码） ───────────────────
-!/nodeenv/
-/nodeenv/**
-!/nodeenv/**/
-!/nodeenv/*.js
-!/nodeenv/*.mjs
-!/nodeenv/*.json
-!/nodeenv/*.md
-
-# ── 8. 常规垃圾 ────────────────────────────────────────────
+# ── 7. 常规垃圾 ────────────────────────────────────────────
 .DS_Store
 *~
 *.swp

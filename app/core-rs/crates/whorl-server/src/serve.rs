@@ -37,7 +37,7 @@ pub fn loopback_addr(addr: &str) -> Result<SocketAddr, String> {
     Ok(sa)
 }
 
-/// 绑定回环监听并运行（阻塞）。日志打印与 Go 同形：`[whorl] API 就绪 http://<addr>  (Bearer <前 10 字符>…)`。
+/// 绑定回环监听并运行（阻塞）。日志打印：`[whorl] API 就绪 http://<addr>  (Bearer <safe_key 脱敏结果>)`。
 ///
 /// # Errors
 /// 地址被拒、绑定失败或服务异常退出。
@@ -58,13 +58,18 @@ pub async fn serve(app: SharedApp) -> Result<(), String> {
         .map_err(|e| format!("服务退出: {e}"))
 }
 
-/// Go `safeKey`：日志里只露前 10 个字符。
+/// 日志脱敏：空串留空，≤10 字符全遮为 `***`，更长只露前 6 字符加 `***`。
 #[must_use]
 pub fn safe_key(k: &str) -> String {
-    if k.chars().count() <= 10 {
-        return k.to_string();
+    let count = k.chars().count();
+    if count == 0 {
+        return String::new();
     }
-    k.chars().take(10).collect()
+    if count <= 10 {
+        return "***".to_string();
+    }
+    let prefix: String = k.chars().take(6).collect();
+    format!("{prefix}***")
 }
 
 /// 应用句柄 → axum Router（与 `build_router` 同）。
@@ -107,11 +112,13 @@ mod tests {
     }
 
     #[test]
-    fn safe_key_truncates_to_ten_chars() {
-        assert_eq!(safe_key("whorl_0123456789abcdef"), "whorl_0123");
-        assert_eq!(safe_key("short"), "short");
+    fn safe_key_masks_short_and_prefixes_long() {
+        assert_eq!(safe_key("whorl_0123456789abcdef"), "whorl_***");
+        assert_eq!(safe_key("short"), "***");
+        assert_eq!(safe_key("0123456789"), "***");
+        assert_eq!(safe_key("0123456789a"), "012345***");
         assert_eq!(safe_key(""), "");
         // 多字节字符不切坏
-        assert_eq!(safe_key("一二三四五六七八九十十一"), "一二三四五六七八九十");
+        assert_eq!(safe_key("一二三四五六七八九十十一"), "一二三四五六***");
     }
 }

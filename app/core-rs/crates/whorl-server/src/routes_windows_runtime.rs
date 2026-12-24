@@ -22,15 +22,18 @@ use crate::runtime::{
 use crate::util::{decode_struct, ok, path_segment, query_get, read_body};
 use crate::wire::proxy_of_window;
 
-/// open 请求体：只认 `display`（per-window 覆盖）；未知字段拒绝（Go `DisallowUnknownFields`）。
+/// open 请求体：只认 `display`（per-window 覆盖）与 `ignoreRisk`（出口归属地闸门确认重试）；
+/// 未知字段拒绝（Go `DisallowUnknownFields`）。
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct OpenInput {
     display: Option<String>,
+    #[serde(rename = "ignoreRisk")]
+    ignore_risk: bool,
 }
 
 impl OpenInput {
-    const JSON_KEYS: &'static [&'static str] = &["display"];
+    const JSON_KEYS: &'static [&'static str] = &["display", "ignoreRisk"];
 }
 
 // ---- 宿主 display 探测（Go displaygeom_windows.go / displaygeom_other.go） ----
@@ -158,6 +161,17 @@ pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response
             .into_response();
     }
     let px = proxy_of_window(&app.store, &win);
+    if !win.proxy_id.is_empty() && px.is_none() {
+        return AppError::new(
+            StatusCode::BAD_REQUEST,
+            codes::INVALID_PROXY,
+            format!(
+                "窗口绑定的代理不存在: {}，拒绝无代理启动以防泄露真实 IP",
+                win.proxy_id
+            ),
+        )
+        .into_response();
+    }
 
     let body = match read_body(req).await {
         Ok(b) => b,
@@ -180,10 +194,51 @@ pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response
     };
 
     // 网络链路：必须在 Open 之前 Ensure（relay 的本地 listener 要先就绪）。
-    let (res, net_err) = runtime::ensure_network(app.store.network_state(), px.clone()).await;
+    let net_state = app.store.network_state();
+    let (res, net_err) = runtime::ensure_network(net_state.clone(), px.clone()).await;
+    if let Some(err) = &net_err
+        && (net_state.mode == whorl_model::network::RELAY || px.is_some())
+    {
+        return open_failure(
+            &app,
+            &id,
+            &RuntimeError::Failed(format!("网络链路未就绪，拒绝启动以防泄露真实 IP: {err}")),
+        )
+        .await;
+    }
 
-    // IP 归属地保护：与内核启动并行探测出口国家（开关没开 / 没绑代理 / 直连 → 零成本）。
-    let wait_risk = crate::risk::start_risk_scan(&app, &win, px.as_ref());
+    // IP 归属地保护：启动前前置阻断闸门（开关没开 / ignoreRisk / 没绑代理 / 直连 → 零成本跳过）。
+    let mut risk_warning: Option<Value> = None;
+    if win.ip_location_pause_switch
+        && !input.ignore_risk
+        && px.is_some()
+        && net_state.mode != whorl_model::network::DIRECT
+    {
+        let risk_res = crate::risk::risk_detect_with_timeout(&app, &win, px.as_ref()).await;
+        if !risk_res.error.is_empty() {
+            return open_failure(
+                &app,
+                &id,
+                &RuntimeError::Failed(format!(
+                    "出口归属地探测失败，已暂停打开以防泄露真实 IP: {}",
+                    risk_res.error
+                )),
+            )
+            .await;
+        }
+        risk_warning = risk_res.warning;
+        if !risk_res.baseline
+            && let Some(w) = &risk_warning
+        {
+            return AppError::new(
+                StatusCode::CONFLICT,
+                codes::INVALID_PROXY,
+                "出口归属地发生变化，已暂停打开；确认无误后可传 ignoreRisk=true 重试",
+            )
+            .with("warning", w.clone())
+            .into_response();
+        }
+    }
 
     let start = Instant::now();
     let oreq = OpenRequest {
@@ -257,8 +312,8 @@ pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response
         "consistency".into(),
         json!(whorl_consistency::summarize(&win, px.as_ref())),
     );
-    // 出口归属地变化：只有启动干净时才报风险提示（warning 让位给启动错误的情况走 Err 分支）。
-    if let Some(w) = wait_risk.wait().await {
+    // 出口归属地提示（首次基线 warning）：只有启动干净时才放进 200 响应。
+    if let Some(w) = risk_warning {
         resp.insert("warning".into(), w);
     }
     // 回落是显式降级：机器可读短码 + 原请求侧配置。
@@ -801,7 +856,7 @@ pub async fn args_window(State(app): State<SharedApp>, req: Request) -> Response
     };
     let explain = whorl_kernel::explain_for(plan_flavor, &core);
     let proxy_v = match &px {
-        Some(p) => json!(p),
+        Some(p) => Value::Object(crate::wire::new_proxy_view(p)),
         None => Value::Null,
     };
     ok(&json!({
@@ -902,6 +957,17 @@ async fn verify_inner(
     ephemeral_slot: &std::sync::Mutex<Option<RuntimeOwnership>>,
 ) -> Response {
     let px = proxy_of_window(&app.store, win);
+    if !win.proxy_id.is_empty() && px.is_none() {
+        return AppError::new(
+            StatusCode::BAD_REQUEST,
+            codes::INVALID_PROXY,
+            format!(
+                "窗口绑定的代理不存在: {}，拒绝无代理启动以防泄露真实 IP",
+                win.proxy_id
+            ),
+        )
+        .into_response();
+    }
     let live = runtime::live_session(app, id).await;
     // 运行中的生产零 CDP 会话没有调试端口：直接 409，不读回、不拨端口、不关别人的会话。
     if let Some(s) = &live
@@ -910,7 +976,18 @@ async fn verify_inner(
         return verify_cdp_unavailable();
     }
     // verify 同样是"核对实际出口"：走和真 open 同一条网络链路。
-    let (res, net_err) = runtime::ensure_network(app.store.network_state(), px.clone()).await;
+    let net_state = app.store.network_state();
+    let (res, net_err) = runtime::ensure_network(net_state.clone(), px.clone()).await;
+    if let Some(err) = &net_err
+        && (net_state.mode == whorl_model::network::RELAY || px.is_some())
+    {
+        return AppError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            codes::OPEN_FAILED,
+            format!("网络链路未就绪，拒绝启动以防泄露真实 IP: {err}"),
+        )
+        .into_response();
+    }
 
     let route = res.kernel_route();
 

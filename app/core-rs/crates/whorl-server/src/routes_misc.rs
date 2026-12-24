@@ -3,8 +3,9 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -425,6 +426,160 @@ mod tests {
         canonicalize_data(&mut v);
         assert_eq!(v, before);
     }
+
+    #[test]
+    fn path_allowed_for_type_checks_whitelist_subtrees_and_ancestors() {
+        let cookies = transfer_type("cookies").unwrap();
+        assert!(path_allowed_for_type(
+            cookies,
+            "Default/Network/Cookies",
+            false
+        ));
+        assert!(path_allowed_for_type(
+            cookies,
+            "Default/Network/Cookies-wal",
+            false
+        ));
+        assert!(path_allowed_for_type(cookies, "Default/Network", true));
+        assert!(path_allowed_for_type(cookies, "Default", true));
+        assert!(!path_allowed_for_type(cookies, "Default/Network", false));
+        assert!(!path_allowed_for_type(
+            cookies,
+            "Default/Network/CookiesExtra",
+            false
+        ));
+        assert!(!path_allowed_for_type(
+            cookies,
+            "Default/Preferences",
+            false
+        ));
+        assert!(!path_allowed_for_type(cookies, "Local State", false));
+
+        let storage = transfer_type("storage").unwrap();
+        assert!(path_allowed_for_type(
+            storage,
+            "Default/Local Storage/leveldb/000001.log",
+            false
+        ));
+        assert!(!path_allowed_for_type(
+            storage,
+            "Default/Session Storage/x",
+            false
+        ));
+
+        let session = transfer_type("session").unwrap();
+        assert!(path_allowed_for_type(
+            session,
+            "Default/WebStorage/1/IndexedDB",
+            false
+        ));
+        assert!(path_allowed_for_type(
+            session,
+            "Default/Session Storage/a/b",
+            false
+        ));
+    }
+
+    #[test]
+    fn extract_package_blocks_entries_outside_type_whitelist() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let win = Window {
+            cookie_sync_switch: true,
+            ..Window::default()
+        };
+        let payload = gzip_tar_entries(&[
+            ("cookies", true, b""),
+            ("cookies/Default", true, b""),
+            ("cookies/Default/Network/Cookies", false, b"COOKIE-DB"),
+            ("cookies/Default/Preferences", false, b"PREF"),
+            ("cookies/Local State", false, b"STATE"),
+            ("cookies/Default/Extensions/evil/bg.js", false, b"EVIL"),
+            ("cookies/Default/Network/CookiesExtra", false, b"EXTRA"),
+        ]);
+        let out = extract_package(Box::new(std::io::Cursor::new(payload)), dir.path(), &win)
+            .expect("import ok");
+        assert_eq!(out["files"], json!(1));
+        assert_eq!(out["types"], json!({"cookies": 1}));
+        assert_eq!(out["traversalBlocked"], json!(4));
+        assert_eq!(
+            fs::read(dir.path().join("Default/Network/Cookies")).unwrap(),
+            b"COOKIE-DB"
+        );
+        assert!(!dir.path().join("Default/Preferences").exists());
+        assert!(!dir.path().join("Local State").exists());
+        assert!(!dir.path().join("Default/Extensions/evil/bg.js").exists());
+        assert!(!dir.path().join("Default/Network/CookiesExtra").exists());
+    }
+
+    #[test]
+    fn extract_package_aborts_gzip_bomb_with_too_large() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let win = Window {
+            cookie_sync_switch: true,
+            ..Window::default()
+        };
+        let big = vec![0u8; 4 * 1024 * 1024];
+        // 未知类型 `junk`：条目被跳过，tar 迭代器跳读数据块时触发解压总量上限。
+        let junk_payload = gzip_tar_entries(&[("junk/bomb", false, big.as_slice())]);
+        assert!(junk_payload.len() < 64 * 1024, "{}", junk_payload.len());
+        let started = std::time::Instant::now();
+        let err = extract_package_with_limit(
+            Box::new(std::io::Cursor::new(junk_payload)),
+            dir.path(),
+            &win,
+            256 * 1024,
+        )
+        .expect_err("bomb must be rejected");
+        assert_eq!(err.status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(err.code, codes::TOO_LARGE);
+        assert!(!dir.path().join("junk").exists());
+        assert!(started.elapsed() < Duration::from_secs(10));
+
+        // 白名单内的超大文件：`std::io::copy` 读取途中触发上限，同样报 413。
+        let cookie_dir = dir.path().join("case2");
+        let cookie_payload =
+            gzip_tar_entries(&[("cookies/Default/Network/Cookies", false, big.as_slice())]);
+        let err = extract_package_with_limit(
+            Box::new(std::io::Cursor::new(cookie_payload)),
+            &cookie_dir,
+            &win,
+            256 * 1024,
+        )
+        .expect_err("bomb inside whitelist path must be rejected");
+        assert_eq!(err.status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(err.code, codes::TOO_LARGE);
+        let partial = fs::metadata(cookie_dir.join("Default/Network/Cookies"))
+            .map(|m| m.len())
+            .unwrap_or(0);
+        assert!(partial < big.len() as u64, "partial={partial}");
+    }
+
+    fn gzip_tar_entries(entries: &[(&str, bool, &[u8])]) -> Vec<u8> {
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        {
+            let mut tw = Builder::new(&mut gz);
+            for (name, is_dir, data) in entries {
+                let mut h = Header::new_gnu();
+                if *is_dir {
+                    h.set_entry_type(EntryType::Directory);
+                    h.set_size(0);
+                    h.set_mode(0o700);
+                    h.set_path(*name).unwrap();
+                    h.set_cksum();
+                    tw.append(&h, std::io::empty()).unwrap();
+                } else {
+                    h.set_entry_type(EntryType::Regular);
+                    h.set_size(data.len() as u64);
+                    h.set_mode(0o600);
+                    h.set_path(*name).unwrap();
+                    h.set_cksum();
+                    tw.append(&h, *data).unwrap();
+                }
+            }
+            tw.finish().unwrap();
+        }
+        gz.finish().unwrap()
+    }
 }
 
 // ---- profile 级 tar.gz 导出 / 导入（transfer.go）----
@@ -433,6 +588,8 @@ const MAX_IMPORT_BYTES: usize = 512 << 20;
 const MAX_SINGLE_FILE: u64 = 128 << 20;
 const MAX_ENTRIES: usize = 20_000;
 const MAX_TOTAL_EXTRACT: u64 = 1 << 30;
+/// gunzip 后整个 tar 流的总字节上限：比落盘上限多 64 MiB 给 tar header 与 512 对齐开销。
+const MAX_DECOMPRESSED_BYTES: u64 = MAX_TOTAL_EXTRACT + (64 << 20);
 /// 导出 duplex 缓冲区（打包线程 → 响应流）。
 const EXPORT_DUPLEX_BYTES: usize = 256 * 1024;
 /// 导出响应体的分块大小（`ReaderStream` 的读缓冲）。
@@ -941,6 +1098,45 @@ fn safe_profile_rel(rel: &str) -> Option<PathBuf> {
     }
 }
 
+/// 条目相对路径必须落在该 `TransferType.paths` 白名单内（文件精确匹配或位于白名单子树内，
+/// 目录额外允许作为白名单祖先目录出现）。
+fn path_allowed_for_type(tt: &TransferType, rel: &str, is_dir: bool) -> bool {
+    tt.paths.iter().any(|p| {
+        rel == *p
+            || rel.starts_with(&format!("{p}/"))
+            || (is_dir && p.starts_with(&format!("{rel}/")))
+    })
+}
+
+/// 限制累计读取字节数的 `Read` 包装器；超限置 `exceeded` 并立即报错，防 gzip 解压炸弹。
+struct LimitedRead<R> {
+    inner: R,
+    max: u64,
+    read: u64,
+    exceeded: Arc<AtomicBool>,
+}
+
+impl<R: Read> Read for LimitedRead<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        let next = self.read.saturating_add(n as u64);
+        if next > self.max {
+            self.exceeded.store(true, Ordering::Relaxed);
+            return Err(io::Error::other("decompressed stream limit exceeded"));
+        }
+        self.read = next;
+        Ok(n)
+    }
+}
+
+fn decompressed_limit_err(max_decompressed: u64) -> AppError {
+    AppError::new(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        codes::TOO_LARGE,
+        format!("解压总字节超过 {max_decompressed} 字节"),
+    )
+}
+
 fn too_many() -> AppError {
     AppError::new(
         StatusCode::PAYLOAD_TOO_LARGE,
@@ -1098,14 +1294,30 @@ pub async fn import_window(State(app): State<SharedApp>, req: Request) -> Respon
     }
 }
 
-/// 同步解包：gunzip → tar 逐条目按窗口开关过滤、路径逃逸拦截、限额后写到 `profile_dir` 下。
+/// 同步解包：gunzip → tar 逐条目按窗口开关过滤、路径逃逸与白名单拦截、限额后写到 `profile_dir` 下。
 fn extract_package(
     source: Box<dyn Read + Send>,
     profile_dir: &Path,
     win: &Window,
 ) -> Result<Map<String, Value>, AppError> {
+    extract_package_with_limit(source, profile_dir, win, MAX_DECOMPRESSED_BYTES)
+}
+
+fn extract_package_with_limit(
+    source: Box<dyn Read + Send>,
+    profile_dir: &Path,
+    win: &Window,
+    max_decompressed: u64,
+) -> Result<Map<String, Value>, AppError> {
+    let exceeded = Arc::new(AtomicBool::new(false));
     let gz = GzDecoder::new(source);
-    let mut ar = tar::Archive::new(gz);
+    let limited = LimitedRead {
+        inner: gz,
+        max: max_decompressed,
+        read: 0,
+        exceeded: Arc::clone(&exceeded),
+    };
+    let mut ar = tar::Archive::new(limited);
     let mut files = 0i64;
     let mut skipped = 0i64;
     let mut traversal = 0i64;
@@ -1117,7 +1329,12 @@ fn extract_package(
     let mut normalized_seen = false;
     let mut iter = match ar.entries() {
         Ok(it) => it,
-        Err(e) => return Err(AppError::bad_request(format!("不是合法的 gzip 流: {e}"))),
+        Err(e) => {
+            if exceeded.load(Ordering::Relaxed) {
+                return Err(decompressed_limit_err(max_decompressed));
+            }
+            return Err(AppError::bad_request(format!("不是合法的 gzip 流: {e}")));
+        }
     };
     for entry_res in &mut iter {
         let entry = match entry_res {
@@ -1126,6 +1343,9 @@ fn extract_package(
                 e
             }
             Err(e) => {
+                if exceeded.load(Ordering::Relaxed) {
+                    return Err(decompressed_limit_err(max_decompressed));
+                }
                 if !normalized_seen {
                     return Err(AppError::bad_request(format!("不是合法的 gzip 流: {e}")));
                 }
@@ -1179,11 +1399,21 @@ fn extract_package(
             continue;
         }
         let etype = entry.header().entry_type();
-        if etype.is_dir() {
+        let is_dir = etype.is_dir();
+        if !is_dir && !(etype.is_file() || etype == EntryType::Continuous) {
+            skipped += 1;
+            continue;
+        }
+        if !path_allowed_for_type(tt, rel, is_dir) {
+            skipped += 1;
+            traversal += 1;
+            continue;
+        }
+        if is_dir {
             if let Err(e) = fs::create_dir_all(&abs) {
                 return Err(fs_err(format!("建目录失败: {e}")));
             }
-        } else if etype.is_file() || etype == EntryType::Continuous {
+        } else {
             let size = entry.header().size().unwrap_or(0);
             if size > MAX_SINGLE_FILE {
                 skipped += 1;
@@ -1212,7 +1442,12 @@ fn extract_package(
             };
             let copied = match std::io::copy(&mut entry.take(size), &mut f) {
                 Ok(n) => n,
-                Err(e) => return Err(fs_err(format!("写文件失败: {e}"))),
+                Err(e) => {
+                    if exceeded.load(Ordering::Relaxed) {
+                        return Err(decompressed_limit_err(max_decompressed));
+                    }
+                    return Err(fs_err(format!("写文件失败: {e}")));
+                }
             };
             if let Err(e) = f.flush() {
                 return Err(fs_err(format!("关闭文件失败: {e}")));
@@ -1220,8 +1455,6 @@ fn extract_package(
             files += 1;
             bytes_total += copied;
             *types.entry(tt.name.to_string()).or_insert(0) += 1;
-        } else {
-            skipped += 1;
         }
     }
     let mut out = Map::new();

@@ -6,6 +6,7 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use sha2::{Digest, Sha256};
 use whorl_store::Store;
 
 use crate::error::{AppError, codes};
@@ -99,7 +100,7 @@ impl App {
                 .allowed_origins
                 .into_iter()
                 .map(|o| o.trim().to_string())
-                .filter(|o| !o.is_empty() && o != "*")
+                .filter(|o| !o.is_empty() && o != "*" && !o.eq_ignore_ascii_case("null"))
                 .collect(),
             debug_cdp: cfg.debug_cdp,
         }
@@ -158,9 +159,56 @@ impl App {
 /// 共享句柄。
 pub type SharedApp = Arc<App>;
 
-/// 按完整字符串比对 api-key。
+/// 常量时间比对 api-key（先算 SHA-256 再逐字节 XOR，合并长度差，不提前退出）。
 pub fn api_key_matches(cur: &str, tok: &str) -> bool {
-    tok == cur
+    let a = Sha256::digest(cur.as_bytes());
+    let b = Sha256::digest(tok.as_bytes());
+    let mut diff = cur.len() ^ tok.len();
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= usize::from(x ^ y);
+    }
+    diff == 0
+}
+
+/// 判断 Host 头（可带端口）是否指向本机回环（`localhost` / `127.0.0.1` / `[::1]`）。
+#[must_use]
+pub fn is_loopback_host(host: &str) -> bool {
+    let h = host.trim();
+    if h.is_empty() {
+        return false;
+    }
+    let valid_port = |p: &str| p.parse::<u16>().is_ok();
+    if let Some(rest) = h.strip_prefix('[') {
+        let Some(port) = rest.strip_prefix("::1]") else {
+            return false;
+        };
+        return if port.is_empty() {
+            true
+        } else {
+            port.strip_prefix(':').is_some_and(valid_port)
+        };
+    }
+    if let Some((name, port)) = h.rsplit_once(':') {
+        (name.eq_ignore_ascii_case("localhost") || name == "127.0.0.1") && valid_port(port)
+    } else {
+        h.eq_ignore_ascii_case("localhost") || h == "127.0.0.1"
+    }
+}
+
+/// 防 DNS Rebinding：携带 `Host` 头时必须指向回环（未携带则放行本地 oneshot 测试）。
+pub async fn host_mw(req: Request, next: Next) -> Response {
+    if let Some(value) = req.headers().get(header::HOST) {
+        let ok = value.to_str().ok().is_some_and(is_loopback_host);
+        if !ok {
+            return AppError::new(
+                StatusCode::FORBIDDEN,
+                codes::UNAUTHORIZED,
+                "拒绝非回环 Host 头",
+            )
+            .into_response();
+        }
+    }
+    next.run(req).await
 }
 
 // ---- 中间件 ----
@@ -223,6 +271,27 @@ pub async fn cors_mw(State(app): State<SharedApp>, req: Request, next: Next) -> 
         apply_cors_origin(&mut resp, &app.allowed_origins, origin.as_deref());
         return resp;
     }
+    if req.method() != Method::GET
+        && req.method() != Method::HEAD
+        && let Some(origin_val) = req.headers().get(header::ORIGIN)
+    {
+        let allowed = origin_val.to_str().ok().is_some_and(|o| {
+            if app.allowed_origins.contains(o) {
+                return true;
+            }
+            req.headers()
+                .get(header::HOST)
+                .and_then(|h| h.to_str().ok())
+                .is_some_and(|host| {
+                    is_loopback_host(host)
+                        && (o == format!("http://{host}") || o == format!("https://{host}"))
+                })
+        });
+        if !allowed {
+            return AppError::new(StatusCode::FORBIDDEN, codes::UNAUTHORIZED, "拒绝跨源写请求")
+                .into_response();
+        }
+    }
     let mut resp = next.run(req).await;
     apply_cors_origin(&mut resp, &app.allowed_origins, origin.as_deref());
     resp
@@ -242,11 +311,12 @@ pub async fn auth_mw(State(app): State<SharedApp>, req: Request, next: Next) -> 
         .unwrap_or("")
         .trim()
         .to_string();
-    let tok = if header_tok.is_empty() {
-        query_get(req.uri().query().unwrap_or(""), "api_key")
-    } else {
-        header_tok
-    };
+    let tok =
+        if header_tok.is_empty() && (req.method() == Method::GET || req.method() == Method::HEAD) {
+            query_get(req.uri().query().unwrap_or(""), "api_key")
+        } else {
+            header_tok
+        };
     let cur = app.current_key();
     if !cur.is_empty() && !api_key_matches(&cur, &tok) {
         return AppError::new(

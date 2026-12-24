@@ -301,6 +301,28 @@ async fn extension_upload_multipart_variants() {
 }
 
 #[tokio::test]
+async fn extension_upload_adjacent_boundaries_do_not_panic() {
+    let s = new_test_server();
+    for body in [
+        b"--x\r\n--x--".to_vec(),
+        b"--x\n--x--".to_vec(),
+        b"--x\r\n\r\n--x--".to_vec(),
+    ] {
+        let r = send_raw(
+            &s.router,
+            Method::POST,
+            "/extensions/upload",
+            Some(&s.key),
+            &[],
+            Some(("multipart/form-data; boundary=x", Body::from(body.clone()))),
+        )
+        .await;
+        assert_eq!(r.code(), 400, "body={body:?}: {}", r.raw);
+        assert_eq!(r.err_code(), "bad_request");
+    }
+}
+
+#[tokio::test]
 async fn extension_bind_unbind_idempotent() {
     let s = new_test_server();
     let zip = make_zip("Bind", "1.0.0");

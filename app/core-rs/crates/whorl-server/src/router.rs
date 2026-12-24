@@ -3,7 +3,7 @@
 //! axum 0.8 的 `matchit` 对 `{id}` 与 `{*rest}` 在同一层级混用有限制，这里用**单条兜底路由**
 //! `Router::fallback(dispatch)`，按 [`ROUTES`] 的"方法 + 路径形状"匹配后分发到处理器或
 //! 501 占位。`GET /openapi.json` / `GET /health` 等语义与 Go 相同；中间件顺序
-//! CORS → auth → dispatch。
+//! Host → CORS → auth → dispatch。
 
 use axum::Router;
 use axum::extract::{Request, State};
@@ -11,7 +11,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 
-use crate::app::{SharedApp, auth_mw, cors_mw};
+use crate::app::{SharedApp, auth_mw, cors_mw, host_mw};
 use crate::error::AppError;
 use crate::{
     groups, proxies, routes_accounts, routes_extensions, routes_misc, routes_windows_runtime,
@@ -366,7 +366,7 @@ pub async fn dispatch(State(app): State<SharedApp>, req: Request) -> Response {
     }
 }
 
-/// 构造完整应用：CORS → Bearer 鉴权 → 分发。
+/// 构造完整应用：Host 回环校验 → CORS → Bearer 鉴权 → 分发。
 ///
 /// `app.ui_dir` 非空（`serve --ui`）时再套一层分流：**API 优先**（含 `/health`
 /// 与 `/openapi.json`），其余全部当静态资源，且静态分支**免鉴权** —— 否则浏览器
@@ -376,15 +376,19 @@ pub fn build_router(app: SharedApp) -> Router {
         .fallback(any(dispatch))
         .layer(axum::middleware::from_fn_with_state(app.clone(), auth_mw))
         .layer(axum::middleware::from_fn_with_state(app.clone(), cors_mw))
+        .layer(axum::middleware::from_fn(host_mw))
         .with_state(app.clone());
 
     if app.ui_dir.is_empty() {
         return api;
     }
-    Router::new().fallback(any(ui_or_api)).with_state(UiState {
-        app,
-        api: std::sync::Arc::new(api),
-    })
+    Router::new()
+        .fallback(any(ui_or_api))
+        .layer(axum::middleware::from_fn(host_mw))
+        .with_state(UiState {
+            app,
+            api: std::sync::Arc::new(api),
+        })
 }
 
 /// `--ui` 分流所需的共享状态：静态目录 + 已经装好中间件的 API router。

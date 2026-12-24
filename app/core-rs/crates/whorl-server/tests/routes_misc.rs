@@ -1456,7 +1456,10 @@ async fn window_export_collects_files_and_window_import_roundtrip() {
         ("tabs/Default/Last Tabs", b"SKIPPED-SWITCH-OFF"),
         ("unknown/Default/foo", b"SKIPPED-UNKNOWN"),
         ("bookmarks/../../escape.txt", b"BLOCKED"),
-        ("cookies/Default/Network/new.bin", b"12345"),
+        ("cookies/Default/Network/Cookies-wal", b"12345"),
+        ("cookies/Default/Preferences", b"PREF-BLOCKED"),
+        ("cookies/Local State", b"STATE-BLOCKED"),
+        ("cookies/Default/Extensions/evil/bg.js", b"BG-BLOCKED"),
     ]);
     let r = send_raw(
         &s.router,
@@ -1474,7 +1477,7 @@ async fn window_export_collects_files_and_window_import_roundtrip() {
     assert_eq!(r.json["types"], json!({"bookmarks": 1, "cookies": 2}));
     assert_eq!(r.json["skippedTypes"], json!(["storage", "tabs"]));
     assert!(r.json["skipped"].as_i64().unwrap() >= 3);
-    assert!(r.json["traversalBlocked"].as_i64().unwrap() >= 1);
+    assert_eq!(r.json["traversalBlocked"], 4);
     let p2 = home.join("profiles").join(&wid2);
     assert_eq!(
         std::fs::read(p2.join("Default").join("Bookmarks")).unwrap(),
@@ -1485,8 +1488,20 @@ async fn window_export_collects_files_and_window_import_roundtrip() {
         b"NEW-COOKIES"
     );
     assert_eq!(
-        std::fs::read(p2.join("Default").join("Network").join("new.bin")).unwrap(),
+        std::fs::read(p2.join("Default").join("Network").join("Cookies-wal")).unwrap(),
         b"12345"
+    );
+    assert!(
+        !p2.join("Default").join("Preferences").exists(),
+        "cookies 类型不允许导入 Preferences"
+    );
+    assert!(
+        !p2.join("Local State").exists(),
+        "cookies 类型不允许导入 Local State"
+    );
+    assert!(
+        !p2.join("Default").join("Extensions").exists(),
+        "cookies 类型不允许导入 Extensions"
     );
     assert!(
         !p2.join("Default").join("Local Storage").exists(),

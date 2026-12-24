@@ -947,7 +947,38 @@ async fn auto_open_inner(app: &App, id: &str) {
         .store
         .get_proxy(&win.proxy_id)
         .filter(|_| !win.proxy_id.is_empty());
-    let (res, _net_err) = ensure_network(app.store.network_state(), px.clone()).await;
+    if !win.proxy_id.is_empty() && px.is_none() {
+        tracing::warn!(
+            "[whorl] autoOpen {id} 拒绝启动：窗口绑定的代理不存在（{}），拒绝无代理启动以防泄露真实 IP",
+            win.proxy_id
+        );
+        return;
+    }
+    let net_state = app.store.network_state();
+    let (res, net_err) = ensure_network(net_state.clone(), px.clone()).await;
+    if let Some(err) = &net_err
+        && (net_state.mode == whorl_model::network::RELAY || px.is_some())
+    {
+        tracing::warn!(
+            "[whorl] autoOpen {id} 拒绝启动：网络链路未就绪，拒绝启动以防泄露真实 IP: {err}"
+        );
+        return;
+    }
+    if win.ip_location_pause_switch
+        && px.is_some()
+        && net_state.mode != whorl_model::network::DIRECT
+    {
+        let risk_res = crate::risk::risk_detect_with_timeout(app, &win, px.as_ref()).await;
+        if !risk_res.error.is_empty() || (!risk_res.baseline && risk_res.warning.is_some()) {
+            tracing::warn!(
+                "[whorl] autoOpen {id} 暂停打开：出口归属地保护拦截（error={}，from={}，to={}）",
+                risk_res.error,
+                risk_res.from,
+                risk_res.to
+            );
+            return;
+        }
+    }
 
     let route = res.kernel_route();
     let req = OpenRequest {

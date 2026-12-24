@@ -1426,6 +1426,358 @@ async fn auto_open_spawns_background_open_per_created_window() {
     let _: Option<&Window> = None;
 }
 
+// ---- P0 代理 / 网络 / IP 保护与 /args 脱敏 ----
+
+fn fake_ok_open(id: &str, port: u16) -> Arc<FakeRuntime> {
+    Arc::new(FakeRuntime::default().with_open(Ok(view(id, std::process::id(), port, "extension"))))
+}
+
+#[tokio::test]
+async fn open_and_verify_with_dangling_proxy_id_are_400_invalid_proxy() {
+    let fake = fake_ok_open("dangling", 9451);
+    let (app, router, key, _dir) = server_with(fake.clone());
+    let id = create_window(&router, &key, "dangling-proxy").await;
+    app.store
+        .patch_window(&id, |w| w.proxy_id = "px_dangling_missing".to_string())
+        .expect("patch_window");
+
+    let r = send(
+        &router,
+        Method::POST,
+        &format!("/windows/{id}/open"),
+        Some(&key),
+        &[],
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(r.code(), 400, "{}", r.raw);
+    assert_eq!(r.err_code(), "invalid_proxy", "{}", r.raw);
+    assert!(
+        r.err_msg().contains("px_dangling_missing") && r.err_msg().contains("拒绝无代理启动"),
+        "{}",
+        r.err_msg()
+    );
+    assert_eq!(fake.opens(), 0, "悬空 proxyId 绝不调用 runtime.open");
+
+    let v = send(
+        &router,
+        Method::GET,
+        &format!("/windows/{id}/verify"),
+        Some(&key),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(v.code(), 400, "{}", v.raw);
+    assert_eq!(v.err_code(), "invalid_proxy", "{}", v.raw);
+    assert_eq!(fake.opens(), 0, "verify 同样拒绝悬空 proxyId");
+}
+
+#[tokio::test]
+async fn open_and_verify_with_relay_network_error_refuse_to_start() {
+    let fake = fake_ok_open("relay-err", 9452);
+    let (app, router, key, _dir) = server_with(fake.clone());
+    let id = create_window(&router, &key, "relay-net-err").await;
+    app.store
+        .put_network(whorl_model::NetworkState {
+            mode: whorl_model::network::RELAY.to_string(),
+            relay: whorl_model::Relay {
+                host: String::new(),
+                port: 0,
+                protocol: "socks5".to_string(),
+                ..whorl_model::Relay::default()
+            },
+            updated_at: String::new(),
+        })
+        .expect("put_network");
+
+    let r = send(
+        &router,
+        Method::POST,
+        &format!("/windows/{id}/open"),
+        Some(&key),
+        &[],
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(r.code(), 500, "{}", r.raw);
+    assert_eq!(r.err_code(), "open_failed", "{}", r.raw);
+    assert!(r.err_msg().contains("网络链路未就绪"), "{}", r.err_msg());
+    assert_eq!(fake.opens(), 0, "网络链路未就绪绝不调用 runtime.open");
+    assert_eq!(
+        app.store.get_window(&id).expect("win").status,
+        whorl_model::status::ERROR,
+        "open 路径网络失败走 open_failure 置 status=error"
+    );
+
+    let v = send(
+        &router,
+        Method::GET,
+        &format!("/windows/{id}/verify"),
+        Some(&key),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(v.code(), 500, "{}", v.raw);
+    assert_eq!(v.err_code(), "open_failed", "{}", v.raw);
+    assert!(v.err_msg().contains("网络链路未就绪"), "{}", v.err_msg());
+    assert_eq!(fake.opens(), 0);
+}
+
+#[tokio::test]
+async fn open_ip_location_pause_blocks_unreachable_proxy_and_ignore_risk_skips() {
+    // 先占一个 loopback 端口再释放，拿到一个几乎必然 connection refused 的本地端口。
+    let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let dead_port = l.local_addr().expect("local_addr").port();
+    drop(l);
+
+    let fake = fake_ok_open("pause-dead", 9453);
+    let (app, router, key, _dir) = server_with(fake.clone());
+    app.store
+        .patch_settings(|st| st.headless = true)
+        .expect("patch_settings");
+    let px = app
+        .store
+        .add_proxy(whorl_model::Proxy {
+            protocol: "http".to_string(),
+            host: "127.0.0.1".to_string(),
+            port: i64::from(dead_port),
+            ..whorl_model::Proxy::default()
+        })
+        .expect("add_proxy");
+    let id = create_window(&router, &key, "pause-dead").await;
+    app.store
+        .patch_window(&id, |w| {
+            w.proxy_id = px.id.clone();
+            w.ip_location_pause_switch = true;
+        })
+        .expect("patch_window");
+
+    let r = send(
+        &router,
+        Method::POST,
+        &format!("/windows/{id}/open"),
+        Some(&key),
+        &[],
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(r.code(), 500, "{}", r.raw);
+    assert_eq!(r.err_code(), "open_failed", "{}", r.raw);
+    assert!(
+        r.err_msg().contains("出口归属地探测失败，已暂停打开"),
+        "{}",
+        r.err_msg()
+    );
+    assert_eq!(fake.opens(), 0, "探测失败不得启动内核");
+    assert_eq!(
+        app.store.get_window(&id).expect("win").status,
+        whorl_model::status::ERROR
+    );
+
+    // ignoreRisk=true 零成本跳过前置探测，照常启动。
+    let r = send(
+        &router,
+        Method::POST,
+        &format!("/windows/{id}/open"),
+        Some(&key),
+        &[],
+        Some(json!({"ignoreRisk": true})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(fake.opens(), 1);
+    assert!(r.json.get("warning").is_none(), "跳过探测不应产生 warning");
+}
+
+/// 最小 HTTP 正向代理桩：收下请求头后直接回固定 JSON（`country` 可由测试动态切换）。
+async fn spawn_mock_exit_proxy(
+    initial_country: &str,
+) -> (u16, Arc<Mutex<String>>, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock proxy");
+    let port = listener.local_addr().expect("local_addr").port();
+    let country = Arc::new(Mutex::new(initial_country.to_string()));
+    let country_srv = Arc::clone(&country);
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let country = Arc::clone(&country_srv);
+            tokio::spawn(async move {
+                let mut buf: Vec<u8> = Vec::new();
+                let mut tmp = [0u8; 1024];
+                loop {
+                    match tokio::time::timeout(
+                        std::time::Duration::from_secs(3),
+                        stream.read(&mut tmp),
+                    )
+                    .await
+                    {
+                        Ok(Ok(0)) | Ok(Err(_)) | Err(_) => return,
+                        Ok(Ok(n)) => {
+                            buf.extend_from_slice(&tmp[..n]);
+                            if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                                break;
+                            }
+                            if buf.len() > 16384 {
+                                return;
+                            }
+                        }
+                    }
+                }
+                let c = country.lock().expect("country").clone();
+                let body = format!(
+                    "{{\"status\":\"success\",\"country\":\"{c}\",\"query\":\"203.0.113.10\"}}"
+                );
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+    (port, country, handle)
+}
+
+#[tokio::test]
+async fn open_ip_location_pause_records_baseline_then_blocks_country_change() {
+    // 默认 WHORL_IPCHECK_URL 未设时端点是 http://ip-api.com/...（明文 HTTP），
+    // reqwest 对 http:// 目标走正向代理绝对 URI，直接打到 mock 代理即可，无需改进程环境变量。
+    let (port, country, srv) = spawn_mock_exit_proxy("US").await;
+    let fake = fake_ok_open("pause-change", 9454);
+    let (app, router, key, _dir) = server_with(fake.clone());
+    app.store
+        .patch_settings(|st| st.headless = true)
+        .expect("patch_settings");
+    fake.inner.lock().expect("lock").close_result = Some(Ok(()));
+    let px = app
+        .store
+        .add_proxy(whorl_model::Proxy {
+            protocol: "http".to_string(),
+            host: "127.0.0.1".to_string(),
+            port: i64::from(port),
+            ..whorl_model::Proxy::default()
+        })
+        .expect("add_proxy");
+    let id = create_window(&router, &key, "pause-change").await;
+    app.store
+        .patch_window(&id, |w| {
+            w.proxy_id = px.id.clone();
+            w.ip_location_pause_switch = true;
+        })
+        .expect("patch_window");
+
+    // 第一次：首次采样打基线，放行启动（200），并在响应里给出 baseline warning。
+    let r = send(
+        &router,
+        Method::POST,
+        &format!("/windows/{id}/open"),
+        Some(&key),
+        &[],
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(
+        r.json["warning"]["type"], "ip_location_baseline",
+        "{}",
+        r.raw
+    );
+    assert_eq!(fake.opens(), 1);
+
+    // 模拟关闭后重开（FakeRuntime.close 不清 sessions，这里手动清掉以通过 live_session）。
+    fake.inner.lock().expect("lock").sessions.clear();
+
+    // 切国家：第二次 open 必须 409 + warning，且不再启动内核。
+    *country.lock().expect("country") = "DE".to_string();
+    let r = send(
+        &router,
+        Method::POST,
+        &format!("/windows/{id}/open"),
+        Some(&key),
+        &[],
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(r.code(), 409, "{}", r.raw);
+    assert_eq!(r.err_code(), "invalid_proxy", "{}", r.raw);
+    assert_eq!(r.json["warning"]["type"], "ip_country_changed", "{}", r.raw);
+    assert_eq!(r.json["warning"]["from"], "US", "{}", r.raw);
+    assert_eq!(r.json["warning"]["to"], "DE", "{}", r.raw);
+    assert_eq!(fake.opens(), 1, "国家变化被阻断时绝不起第二个内核");
+
+    // 传 ignoreRisk=true：跳过闸门放行。
+    let r = send(
+        &router,
+        Method::POST,
+        &format!("/windows/{id}/open"),
+        Some(&key),
+        &[],
+        Some(json!({"ignoreRisk": true})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(fake.opens(), 2);
+
+    srv.abort();
+}
+
+#[tokio::test]
+async fn args_window_masks_bound_proxy_password() {
+    let s = new_test_server();
+    let px = s
+        .app
+        .store
+        .add_proxy(whorl_model::Proxy {
+            name: "auth-proxy".to_string(),
+            protocol: "http".to_string(),
+            host: "127.0.0.1".to_string(),
+            port: 18080,
+            username: "alice".to_string(),
+            password: "s3cr3t-proxy-pw-9f2a".to_string(),
+            ..whorl_model::Proxy::default()
+        })
+        .expect("add_proxy");
+    let id = create_window(&s.router, &s.key, "args-proxy-mask").await;
+    s.app
+        .store
+        .patch_window(&id, |w| w.proxy_id = px.id.clone())
+        .expect("patch_window");
+
+    let r = send(
+        &s.router,
+        Method::GET,
+        &format!("/windows/{id}/args"),
+        Some(&s.key),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert!(r.json["proxy"].is_object(), "{}", r.raw);
+    assert_eq!(r.json["proxy"]["id"], px.id.as_str());
+    assert_eq!(r.json["proxy"]["hasPassword"], true, "{}", r.raw);
+    assert!(
+        r.json["proxy"].get("password").is_none(),
+        "proxy 视图不得包含 password 字段: {}",
+        r.raw
+    );
+    assert!(
+        !r.raw.contains("s3cr3t-proxy-pw-9f2a"),
+        "整个 /args 响应都不得泄漏明文密码: {}",
+        r.raw
+    );
+}
+
 #[tokio::test]
 #[ignore = "需要 vendor/ 下的真实内核（whorl-launcher 真起进程）"]
 async fn open_window_real_kernel_smoke() {

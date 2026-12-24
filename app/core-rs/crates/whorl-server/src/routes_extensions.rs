@@ -141,12 +141,15 @@ fn multipart_field<'a>(body: &'a [u8], boundary: &str) -> Option<(String, &'a [u
             break;
         };
         let mut end = next;
-        if end >= 2 && &body[end - 2..end] == b"\r\n" {
+        if end >= start + 2 && &body[end - 2..end] == b"\r\n" {
             end -= 2;
-        } else if end >= 1 && body[end - 1] == b'\n' {
+        } else if end > start && body[end - 1] == b'\n' {
             end -= 1;
         }
-        let chunk = &body[start..end];
+        let Some(chunk) = body.get(start..end) else {
+            pos = next;
+            continue;
+        };
         if let Some(hdr_end) = find_sub(chunk, b"\r\n\r\n", 0) {
             let headers = String::from_utf8_lossy(&chunk[..hdr_end]).into_owned();
             let data = &chunk[hdr_end + 4..];

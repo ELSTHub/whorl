@@ -388,3 +388,325 @@ async fn raw_body_helpers_smoke() {
     assert_eq!(raw.err_code(), "bad_request");
     let _: Value = raw.json;
 }
+
+async fn send_custom(
+    router: &axum::Router,
+    method: Method,
+    uri: &str,
+    headers: &[(axum::http::HeaderName, axum::http::HeaderValue)],
+    body: Option<Value>,
+) -> common::Resp {
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    let mut rb = axum::http::Request::builder().method(method).uri(uri);
+    for (k, v) in headers {
+        rb = rb.header(k.clone(), v.clone());
+    }
+    let b = match body {
+        Some(v) => {
+            rb = rb.header("content-type", "application/json");
+            Body::from(serde_json::to_vec(&v).expect("serialize"))
+        }
+        None => Body::empty(),
+    };
+    let req = rb.body(b).expect("build request");
+    let resp = router.clone().oneshot(req).await.expect("oneshot");
+    let status = resp.status();
+    let hdrs = resp.headers().clone();
+    let bytes = resp
+        .into_body()
+        .collect()
+        .await
+        .expect("collect body")
+        .to_bytes();
+    let raw = String::from_utf8_lossy(&bytes).into_owned();
+    let json = serde_json::from_str::<Value>(&raw).unwrap_or(Value::Null);
+    common::Resp {
+        status,
+        headers: hdrs,
+        raw,
+        json,
+    }
+}
+
+fn hv(k: &str, v: &str) -> (axum::http::HeaderName, axum::http::HeaderValue) {
+    (
+        axum::http::HeaderName::from_bytes(k.as_bytes()).unwrap(),
+        axum::http::HeaderValue::from_str(v).unwrap(),
+    )
+}
+
+#[test]
+fn is_loopback_host_rules() {
+    use whorl_server::app::is_loopback_host;
+    for ok in [
+        "localhost",
+        "LOCALHOST",
+        "127.0.0.1",
+        "[::1]",
+        "127.0.0.1:52800",
+        "localhost:52800",
+        "LocalHost:0",
+        "[::1]:52800",
+        " [::1]:65535 ",
+        "127.0.0.1:65535",
+    ] {
+        assert!(is_loopback_host(ok), "{ok} 应判为回环");
+    }
+    for bad in [
+        "",
+        "   ",
+        "evil.com",
+        "evil.com:52800",
+        "127.0.0.1.evil.com",
+        "127.0.0.1:badport",
+        "0.0.0.0:52800",
+        "[::1]:bad",
+        "[::1]:",
+        "127.0.0.1:",
+        "127.0.0.1:65536",
+        "127.0.0.1:99999",
+        "127.0.0.1@evil.com",
+        "::1",
+        "[::2]:52800",
+        "[::1",
+        "[::1]extra",
+    ] {
+        assert!(!is_loopback_host(bad), "{bad} 不应判为回环");
+    }
+}
+
+#[tokio::test]
+async fn host_header_must_be_loopback() {
+    use whorl_server::{App, Config, build_router};
+
+    let ui = tempfile::tempdir().unwrap();
+    std::fs::write(ui.path().join("index.html"), "<h1>whorl ui</h1>").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let store = whorl_store::Store::open(dir.path()).unwrap();
+    let mut cfg = Config::new(store, "secret-key");
+    cfg.ui_dir = ui.path().to_string_lossy().into_owned();
+    let router = build_router(std::sync::Arc::new(App::new(cfg)));
+
+    for bad in [
+        "evil.com:52800",
+        "evil.com",
+        "127.0.0.1.evil.com",
+        "0.0.0.0:52800",
+    ] {
+        for path in ["/health", "/windows", "/openapi.json", "/", "/index.html"] {
+            let r = send_custom(
+                &router,
+                Method::GET,
+                path,
+                &[hv("host", bad), hv("authorization", "Bearer secret-key")],
+                None,
+            )
+            .await;
+            assert_eq!(r.code(), 403, "Host {bad} {path}: {}", r.raw);
+            assert_eq!(r.err_msg(), "拒绝非回环 Host 头");
+        }
+    }
+
+    for good in ["127.0.0.1:52800", "localhost:52800", "[::1]:52800"] {
+        let h = send_custom(&router, Method::GET, "/health", &[hv("host", good)], None).await;
+        assert_eq!(h.code(), 200, "{good} /health: {}", h.raw);
+        let w = send_custom(
+            &router,
+            Method::GET,
+            "/windows",
+            &[hv("host", good), hv("authorization", "Bearer secret-key")],
+            None,
+        )
+        .await;
+        assert_eq!(w.code(), 200, "{good} /windows: {}", w.raw);
+        let s = send_custom(
+            &router,
+            Method::GET,
+            "/index.html",
+            &[hv("host", good)],
+            None,
+        )
+        .await;
+        assert_eq!(s.code(), 200, "{good} /index.html: {}", s.raw);
+        assert!(s.raw.contains("whorl ui"));
+    }
+}
+
+#[tokio::test]
+async fn cross_origin_write_requests_rejected_and_null_filtered() {
+    use whorl_server::{App, Config, build_router};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = whorl_store::Store::open(dir.path()).unwrap();
+    let mut cfg = Config::new(store, "");
+    cfg.allowed_origins = vec![
+        "http://127.0.0.1:5173".into(),
+        "null".into(),
+        "NULL".into(),
+        " Null ".into(),
+        "*".into(),
+    ];
+    let app = std::sync::Arc::new(App::new(cfg));
+    assert!(!app.allowed_origins.contains("null"));
+    assert!(!app.allowed_origins.contains("NULL"));
+    assert!(!app.allowed_origins.contains("Null"));
+    assert!(!app.allowed_origins.contains("*"));
+    assert!(app.allowed_origins.contains("http://127.0.0.1:5173"));
+    let router = build_router(app);
+
+    // 空 api_key 模式下跨源写仍 403。
+    for origin in ["https://evil.example", "null", "http://evil.example:52800"] {
+        for (method, path) in [
+            (Method::POST, "/windows"),
+            (Method::PUT, "/settings"),
+            (Method::DELETE, "/windows/nope"),
+            (Method::PATCH, "/settings"),
+        ] {
+            let r = send_custom(
+                &router,
+                method.clone(),
+                path,
+                &[hv("host", "127.0.0.1:52800"), hv("origin", origin)],
+                Some(json!({"name": "evil"})),
+            )
+            .await;
+            assert_eq!(r.code(), 403, "{method} {path} Origin {origin}: {}", r.raw);
+            assert_eq!(r.err_msg(), "拒绝跨源写请求");
+        }
+    }
+
+    // 非 UTF-8 Origin → 403。
+    let non_utf8 = send_custom(
+        &router,
+        Method::POST,
+        "/windows",
+        &[
+            hv("host", "127.0.0.1:52800"),
+            (
+                axum::http::header::ORIGIN,
+                axum::http::HeaderValue::from_bytes(b"\xff\xfe").unwrap(),
+            ),
+        ],
+        Some(json!({"name": "raw"})),
+    )
+    .await;
+    assert_eq!(non_utf8.code(), 403);
+
+    // 无 Origin 的同源/本机客户端写请求不受影响。
+    let no_origin = send_custom(
+        &router,
+        Method::POST,
+        "/windows",
+        &[hv("host", "127.0.0.1:52800")],
+        Some(json!({"name": "no-origin"})),
+    )
+    .await;
+    assert_eq!(no_origin.code(), 201, "{}", no_origin.raw);
+
+    // 与回环 Host 严格同源的 Origin 放行。
+    for (host, origin) in [
+        ("127.0.0.1:52800", "http://127.0.0.1:52800"),
+        ("localhost:52800", "http://localhost:52800"),
+        ("[::1]:52800", "https://[::1]:52800"),
+    ] {
+        let r = send_custom(
+            &router,
+            Method::POST,
+            "/windows",
+            &[hv("host", host), hv("origin", origin)],
+            Some(json!({"name": "same-origin"})),
+        )
+        .await;
+        assert_eq!(r.code(), 201, "{host} {origin}: {}", r.raw);
+    }
+
+    // 白名单 Origin 放行并回显 ACAO。
+    let allowed = send_custom(
+        &router,
+        Method::POST,
+        "/windows",
+        &[
+            hv("host", "127.0.0.1:52800"),
+            hv("origin", "http://127.0.0.1:5173"),
+        ],
+        Some(json!({"name": "allowlisted"})),
+    )
+    .await;
+    assert_eq!(allowed.code(), 201, "{}", allowed.raw);
+    assert_eq!(
+        allowed.header("access-control-allow-origin"),
+        "http://127.0.0.1:5173"
+    );
+
+    // 非白名单 Origin 读请求（GET）仍照常处理，仅不发 ACAO。
+    let get = send_custom(
+        &router,
+        Method::GET,
+        "/windows",
+        &[
+            hv("host", "127.0.0.1:52800"),
+            hv("origin", "https://evil.example"),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(get.code(), 200);
+    assert_eq!(get.header("access-control-allow-origin"), "");
+}
+
+#[tokio::test]
+async fn write_requests_reject_query_api_key() {
+    let s = new_test_server();
+    let q = format!("/windows?api_key={}", s.key);
+
+    let post_q = send(
+        &s.router,
+        Method::POST,
+        &q,
+        None,
+        &[],
+        Some(json!({"name": "q"})),
+    )
+    .await;
+    assert_eq!(post_q.code(), 401, "{}", post_q.raw);
+
+    let put = send_raw(
+        &s.router,
+        Method::PUT,
+        &format!("/settings?api_key={}", s.key),
+        None,
+        &[],
+        Some(("application/json", Body::from("{}"))),
+    )
+    .await;
+    assert_eq!(put.code(), 401);
+
+    let del = send_raw(
+        &s.router,
+        Method::DELETE,
+        &format!("/windows/nope?api_key={}", s.key),
+        None,
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(del.code(), 401);
+
+    // 带 Bearer 头时写请求正常放行（Authorization 优先于 query）。
+    let post_auth = send(
+        &s.router,
+        Method::POST,
+        "/windows",
+        Some(&s.key),
+        &[],
+        Some(json!({"name": "bearer"})),
+    )
+    .await;
+    assert_eq!(post_auth.code(), 201, "{}", post_auth.raw);
+
+    // GET 仍支持 ?api_key=。
+    let get_q = send(&s.router, Method::GET, &q, None, &[], None).await;
+    assert_eq!(get_q.code(), 200, "{}", get_q.raw);
+}

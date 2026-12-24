@@ -815,11 +815,13 @@ async fn args_window_includes_injection_extension_written_to_profile() {
             panic!("profile 里已有扩展目录，/args 仍不体现 --load-extension: {core:?}")
         });
     assert!(load.contains("whorl-inject-ext"), "{load}");
-    let except = core
-        .iter()
-        .find_map(|a| a.strip_prefix("--disable-extensions-except="))
-        .expect("两个 flag 必须成对");
-    assert_eq!(except, load);
+    assert!(
+        !core
+            .iter()
+            .any(|a| a == "--disable-extensions-except"
+                || a.starts_with("--disable-extensions-except=")),
+        "/args 不得输出 --disable-extensions-except: {core:?}"
+    );
     // 无代理对照与 core 用同一注入扩展
     let noproxy: Vec<String> = r.json["coreNoProxy"]["Args"]
         .as_array()

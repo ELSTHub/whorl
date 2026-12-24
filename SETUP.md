@@ -10,8 +10,7 @@
 
 | 组件 | 本地预期路径 | 获取方式 |
 |---|---|---|
-| **Stealth 内核** `aliasmode-chromium 159.0.8154.34` | `<home>/kernel/159.0.8154.34/` 或 `vendor/` | `whorl kernel install 159.0.8154.34`（内置四平台清单与 SHA256） |
-| **Daily 内核**（可选） | 宿主机官方 Chrome / Edge | 自动探测；可用 `WHORL_STOCK_BROWSER` 显式指定可执行文件 |
+| **指纹内核** `aliasmode-chromium 159.0.8154.34` | `<home>/kernel/159.0.8154.34/` 或 `vendor/` | `whorl kernel install 159.0.8154.34`（内置四平台清单与 SHA256） |
 | **前端控制台** | `app/ui` | 零构建原生 ESM，无需 `npm install` |
 | **Rust 工具链** | `rustup` stable（MSRV **1.88**，`edition = 2024`） | `rustup default stable` |
 | **Node.js**（可选） | 24+ | 仅运行 `scripts/check-repo-hygiene.mjs` 等检查脚本需要 |
@@ -57,8 +56,17 @@ whorl check                           # 运行环境与内核自检
 
 可选环境变量：
 - `WHORL_KERNEL_NOISE=1`：为 `aliasmode-chromium` 开启 opt-in 裸参数 `--fingerprint-noise`（默认关闭；不要传 `=false`）。
-- `WHORL_STOCK_BROWSER=/abs/path/to/chrome`：覆盖 `Daily` 档宿主机浏览器路径。
 - `WHORL_IPCHECK_URL=...`：覆盖出口 IP/时区探测 URL（默认 `http://ip-api.com/json/?fields=status,country,query,timezone,city,isp`）。
+
+---
+
+### 3. 有头/无头默认行为与扩展安装
+
+- **有头 / 无头默认口径**：`Settings.headless` 默认 `false`。Windows / macOS 桌面端 UI 打开窗口默认即为**有头**；仅以下场景默认或回落**无头**：
+  1. CLI `whorl open`（默认无头，需显式传 `--headful` 才有头）；
+  2. 创建窗口时开启 `autoOpen` 的后台自动打开（固定 `headless: true`）；
+  3. Linux 无 `DISPLAY` 或 `DISPLAY` 不可达环境（自动回落无头，返回 `fallbackReason`）。会话级 `WHORL_WINDOWS_HEADFUL=1` / `0` 可覆盖有头偏好。
+- **扩展安装**：启动通过 `--load-extension` 加载原生握手扩展与用户绑定扩展，不再用扩展白名单参数禁用 Profile 内其它扩展；可在已打开的窗口内从 Chrome Web Store 手动安装扩展并持久保存在该 Profile 中。
 
 ---
 

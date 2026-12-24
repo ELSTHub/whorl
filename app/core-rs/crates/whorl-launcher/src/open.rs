@@ -150,8 +150,6 @@ pub struct OpenOptions {
     pub no_sandbox: bool,
     /// 显式允许 --enable-unsafe-swiftshader（无 GPU 测试机）。生产默认 false。
     pub swiftshader: bool,
-    /// Daily 档显式指定系统浏览器路径；None 时走 [`crate::kernelpath::find_stock_browser`]。
-    pub stock_browser: Option<PathBuf>,
 }
 
 impl Default for OpenOptions {
@@ -172,7 +170,6 @@ impl Default for OpenOptions {
             debug_cdp: false,
             no_sandbox: false,
             swiftshader: false,
-            stock_browser: None,
         }
     }
 }
@@ -302,7 +299,7 @@ pub struct Session {
     /// 生产零 CDP 路径的本地代理认证桥（带凭据的 http 上游才起；调试路径为 None）。
     #[serde(skip)]
     pub(crate) proxy_bridge: Option<Arc<whorl_proxybridge::Bridge>>,
-    /// 实际启动的内核二进制（Daily 档是系统 Chrome/Edge；verify 查询 native persona 用）。
+    /// 实际启动的内核二进制（verify 查询 native persona 用）。
     #[serde(skip)]
     pub(crate) kernel_bin: PathBuf,
 }
@@ -357,7 +354,7 @@ impl Session {
     pub fn args(&self) -> &[String] {
         &self.args
     }
-    /// 实际启动的内核二进制路径（Daily 档为系统 Chrome/Edge）。
+    /// 实际启动的内核二进制路径。
     #[must_use]
     pub fn kernel_bin(&self) -> &Path {
         &self.kernel_bin
@@ -757,23 +754,7 @@ impl Manager {
                 "headful 模式需要 DISPLAY（可用 xvfb-run，或改用 headless）".to_string(),
             ));
         }
-        let daily = w.is_daily();
-        let effective_kernel = if daily {
-            let c = cfg
-                .stock_browser
-                .clone()
-                .unwrap_or_else(crate::kernelpath::find_stock_browser);
-            if c.as_os_str().is_empty() || !c.is_file() {
-                return Err(LauncherError::Other(format!(
-                    "{}\n（候选路径: {}）",
-                    crate::kernelpath::stock_browser_missing_help(),
-                    c.display()
-                )));
-            }
-            c
-        } else {
-            self.inner.kernel_path.clone()
-        };
+        let effective_kernel = self.inner.kernel_path.clone();
         let kp = &effective_kernel;
         if kp.as_os_str().is_empty() {
             return Err(LauncherError::Other(
@@ -822,13 +803,6 @@ impl Manager {
         }
         let log_path_s = paths::join(&[&log_dir, &format!("{}.log", crate::safe_name(&w.id))]);
 
-        let flavor = if daily {
-            deps::kernel::KernelFlavor::Stock
-        } else {
-            deps::kernel::detect_flavor_from_path(&self.inner.kernel_path)
-        };
-        let native_flavor = !daily && flavor == deps::kernel::KernelFlavor::AliasModeChromium;
-        let stock_flavor = daily || flavor == deps::kernel::KernelFlavor::Stock;
         let profile_guard = self.lock_profile(&profile_dir_s).await;
 
         if let Some(existing) = self.session_snapshot(&w.id)
@@ -853,17 +827,14 @@ impl Manager {
             tracing::info!(target: "inject", "[inject] 窗口 {}: 已清理陈旧注入扩展残留", w.id);
         }
 
-        // Daily（系统 Chrome/Edge）：不改写 Preferences、不做启动清理，数据目录保持原样。
-        if !daily {
-            crate::prefs::sync_profile_prefs(&profile_dir_s, w);
-            let clean_res = crate::cleanup::startup_clean(&profile_dir_s, w)?;
-            crate::cleanup::log_clean_result(&w.id, w, &clean_res);
-        }
+        crate::prefs::sync_profile_prefs(&profile_dir_s, w);
+        let clean_res = crate::cleanup::startup_clean(&profile_dir_s, w)?;
+        crate::cleanup::log_clean_result(&w.id, w, &clean_res);
 
         let mut ext_dir = String::new();
         // 生产零 CDP 路径：扩展是唯一注入通道，必须带控制面（bridge.js 直接 fetch 本机 extctl）。
         let mut ext_ctl: Option<Arc<whorl_extctl::Server>> = None;
-        if !cfg.no_extension && native_flavor {
+        if !cfg.no_extension {
             // AliasModeChromium：只写薄握手扩展（no-op inject.js + native bridge/sw），
             // 不注入任何 JS monkey-patch。
             if cfg.debug_cdp {
@@ -1009,9 +980,6 @@ impl Manager {
         )?;
         ext_dir = plan.ext_dir.to_string_lossy().into_owned();
         let args = plan.args.clone();
-        if daily {
-            tracing::info!(target: "launcher", "[open] 窗口 {}: Daily 档使用系统浏览器 {}", w.id, effective_kernel.display());
-        }
         let spec = ChildSpec::new(
             effective_kernel.to_string_lossy().into_owned(),
             args.clone(),
@@ -1117,10 +1085,8 @@ impl Manager {
             match Client::connect_port(port).await {
                 Ok(cdp) => {
                     s.cdp = Some(cdp.clone());
-                    if native_flavor {
-                        // AliasModeChromium debug-cdp 路径同样只验证 C++ 原生 persona，不注入 JS。
-                        s.ext_active = !ext_dir.is_empty();
-                    }
+                    // AliasModeChromium debug-cdp 路径同样只验证 C++ 原生 persona，不注入 JS。
+                    s.ext_active = !ext_dir.is_empty();
                     if fatal.is_none()
                         && !cfg.no_proxy_auth
                         && let Some(px) = p
@@ -1145,7 +1111,7 @@ impl Manager {
                             }
                         }
                     }
-                    if fatal.is_none() && native_flavor {
+                    if fatal.is_none() {
                         let res = crate::selfcheck::run_native_self_check(&cdp).await;
                         if res.patched {
                             s.inject_mode = InjectionMode::Native;
@@ -1163,10 +1129,6 @@ impl Manager {
                                 res.detail
                             )));
                         }
-                    } else if fatal.is_none() && stock_flavor {
-                        // Stock（官方 Chrome/Edge）：内核自身就是原生浏览器，不需要注入。
-                        s.inject_mode = InjectionMode::Native;
-                        s.injection_mode = InjectionMode::Native.as_str().to_string();
                     }
                 }
                 Err(e) => {
@@ -1183,61 +1145,53 @@ impl Manager {
             // ---- 生产零 CDP 路径 ----
             // 不连 CDP、不做 CDP 自检；扩展必须通过 extctl 上报 mainApplied=true。
             // 任何环节缺失都是销毁性失败，绝不交出没有补丁的窗口。
-            if stock_flavor {
-                // Stock（官方 Chrome/Edge）：零扩展注入，直接视为原生。
-                s.inject_mode = InjectionMode::Native;
-                s.injection_mode = InjectionMode::Native.as_str().to_string();
-            } else {
-                match (&ext_ctl, ext_dir.is_empty()) {
-                    (None, _) | (_, true) => {
-                        fatal = Some(LauncherError::InjectionUnavailable(
-                            "注入不可用，拒绝启动裸指纹浏览器: 生产注入扩展或本地控制通道未建立"
-                                .to_string(),
-                        ));
-                    }
-                    (Some(ctl), false) => {
-                        match ctl.wait_ready(cfg.ready_timeout).await {
-                            Ok(rep) => match zero_cdp_ready_decision(&rep) {
-                                Ok(()) => {
-                                    s.inject_mode = InjectionMode::Native;
-                                    s.injection_mode = s.inject_mode.as_str().to_string();
-                                    s.ext_active = false;
-                                    tracing::info!(
-                                        target: "inject",
-                                        "[inject] 窗口 {}: native 握手生效（生产零 CDP，extctl 上报 mainApplied=true preWebdriver={}）",
-                                        w.id, rep.pre_webdriver
-                                    );
-                                }
-                                Err(msg) => {
-                                    fatal = Some(LauncherError::InjectionUnavailable(msg));
-                                }
-                            },
-                            Err(e) => {
-                                // 超时/关闭时若已收到扩展的失败上报，或配置的启动页本身就是
-                                // 扩展无法注入的受限页面，把原因和可操作提示写进错误。
-                                let base = format!(
-                                    "注入不可用，拒绝启动裸指纹浏览器: 等待注入扩展就绪失败（生产零 CDP 模式）: {e}"
+            match (&ext_ctl, ext_dir.is_empty()) {
+                (None, _) | (_, true) => {
+                    fatal = Some(LauncherError::InjectionUnavailable(
+                        "注入不可用，拒绝启动裸指纹浏览器: 生产注入扩展或本地控制通道未建立"
+                            .to_string(),
+                    ));
+                }
+                (Some(ctl), false) => {
+                    match ctl.wait_ready(cfg.ready_timeout).await {
+                        Ok(rep) => match zero_cdp_ready_decision(&rep) {
+                            Ok(()) => {
+                                s.inject_mode = InjectionMode::Native;
+                                s.injection_mode = s.inject_mode.as_str().to_string();
+                                s.ext_active = false;
+                                tracing::info!(
+                                    target: "inject",
+                                    "[inject] 窗口 {}: native 握手生效（生产零 CDP，extctl 上报 mainApplied=true preWebdriver={}）",
+                                    w.id, rep.pre_webdriver
                                 );
-                                let restricted = match ctl.latest() {
-                                    Some(r) if !r.main_applied && !r.href.is_empty() => {
-                                        restricted_page_reason(&r.href)
-                                            .map(|reason| (r.href.clone(), reason))
-                                    }
-                                    _ => None,
-                                }
-                                .or_else(|| {
-                                    restricted_page_reason(&launch_w.startup_url)
-                                        .map(|reason| (launch_w.startup_url.clone(), reason))
-                                });
-                                fatal = Some(LauncherError::InjectionUnavailable(
-                                    match restricted {
-                                        Some((href, reason)) => format!(
-                                            "{base}（href={href}；启动页属于受限页面：{reason}，扩展无法注入/无法在 MAIN world 验证；请把 startupUrl 改为普通 http/https 启动页，或加 --debug-cdp 走 CDP 注入）"
-                                        ),
-                                        None => base,
-                                    },
-                                ));
                             }
+                            Err(msg) => {
+                                fatal = Some(LauncherError::InjectionUnavailable(msg));
+                            }
+                        },
+                        Err(e) => {
+                            // 超时/关闭时若已收到扩展的失败上报，或配置的启动页本身就是
+                            // 扩展无法注入的受限页面，把原因和可操作提示写进错误。
+                            let base = format!(
+                                "注入不可用，拒绝启动裸指纹浏览器: 等待注入扩展就绪失败（生产零 CDP 模式）: {e}"
+                            );
+                            let restricted = match ctl.latest() {
+                                Some(r) if !r.main_applied && !r.href.is_empty() => {
+                                    restricted_page_reason(&r.href)
+                                        .map(|reason| (r.href.clone(), reason))
+                                }
+                                _ => None,
+                            }
+                            .or_else(|| {
+                                restricted_page_reason(&launch_w.startup_url)
+                                    .map(|reason| (launch_w.startup_url.clone(), reason))
+                            });
+                            fatal = Some(LauncherError::InjectionUnavailable(match restricted {
+                                Some((href, reason)) => format!(
+                                    "{base}（href={href}；启动页属于受限页面：{reason}，扩展无法注入/无法在 MAIN world 验证；请把 startupUrl 改为普通 http/https 启动页，或加 --debug-cdp 走 CDP 注入）"
+                                ),
+                                None => base,
+                            }));
                         }
                     }
                 }
@@ -2189,23 +2143,6 @@ mod tests {
         assert_eq!(zero_cdp_ready_decision(&rep), Ok(()));
     }
 
-    #[tokio::test]
-    async fn daily_open_missing_stock_browser_returns_actionable_error() {
-        let d = tempfile::tempdir().unwrap();
-        let m = Manager::new(d.path(), d.path().join("kernel-that-does-not-exist.exe"));
-        let mut w = whorl_model::defaults::default_window_fingerprint("windows");
-        w.name = "daily".to_string();
-        w.id = "win_daily_no_stock".to_string();
-        w.profile_mode = "daily".to_string();
-        let opts = OpenOptions {
-            stock_browser: Some(d.path().join("missing-chrome.exe")),
-            ..OpenOptions::default()
-        };
-        let err = m.open(&w, None, opts).await.unwrap_err().to_string();
-        assert!(err.contains("WHORL_STOCK_BROWSER"), "{err}");
-        assert!(err.contains("Chrome"), "{err}");
-    }
-
     #[test]
     fn port_range_defaults_and_clamps() {
         assert_eq!(port_range_for(9400), (9400, 9499));
@@ -2216,28 +2153,33 @@ mod tests {
     }
 
     #[test]
-    fn daily_profile_mode_plan_leaves_prefs_untouched_in_plan() {
+    fn legacy_daily_profile_plan_uses_aliasmode_kernel() {
         let d = tempfile::tempdir().unwrap();
-        let mut w = whorl_model::defaults::default_window_fingerprint("windows");
-        w.name = "daily".to_string();
-        w.id = "win_daily".to_string();
-        w.profile_mode = "daily".to_string();
-        let stock = d.path().join("chrome.exe");
-        std::fs::write(&stock, b"x").unwrap();
-        let m = Manager::new(d.path(), d.path().join("no-kernel"));
+        let w: whorl_model::Window = serde_json::from_value(serde_json::json!({
+            "id": "win_legacy_daily",
+            "name": "legacy",
+            "osType": "windows",
+            "profileMode": "daily"
+        }))
+        .unwrap();
+        w.validate().unwrap();
+        let bin = d
+            .path()
+            .join("aliasmode-chromium-159.0.8154.34-windows-x64")
+            .join("chrome.exe");
+        let m = Manager::new(d.path(), &bin);
         let plan = m
             .plan_launch(
                 &w,
                 &crate::LaunchOpts {
-                    bin: Some(stock.clone()),
+                    bin: Some(bin.clone()),
                     headless: true,
                     ..crate::LaunchOpts::default()
                 },
             )
             .expect("plan");
-        assert_eq!(plan.bin, stock);
-        assert!(plan.args.iter().all(|a| !a.contains("--fingerprint")));
-        assert!(plan.extensions.is_empty());
+        assert_eq!(plan.bin, bin);
+        assert!(plan.args.iter().any(|a| a.starts_with("--fingerprint=")));
     }
 
     /// 起核登记的三态：没起过 → None；仍在飞 → None（不归调用方管）；

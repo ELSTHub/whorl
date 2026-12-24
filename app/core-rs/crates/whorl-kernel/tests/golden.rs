@@ -270,62 +270,58 @@ fn envs_match_go() {
 
 #[test]
 fn startup_url_is_positional_and_last() {
-    for flavor in [KernelFlavor::AliasModeChromium, KernelFlavor::Stock] {
-        let mut w = golden_window("windows", 424242);
-        w.startup_url = "https://example.com/start?a=1".into();
-        let o = Opts {
-            port: 9333,
-            debug_cdp: true,
-            extra_args: vec!["--app=https://x".into()],
-            host_platform: "windows".into(),
-            flavor,
-            ..Opts::default()
-        };
-        let a = args(&w, None, &o);
-        let idx = a
-            .iter()
-            .position(|x| x == &w.startup_url)
-            .expect("bare startup url");
-        assert!(!a[idx].starts_with('-'));
-        assert!(!a.iter().any(|x| x.starts_with("--http")));
-        let app = a
-            .iter()
-            .position(|x| x == "--app=https://x")
-            .expect("extra arg");
-        assert!(idx < app);
-        for tail in &a[app + 1..] {
-            assert!(
-                tail.starts_with("--blink-settings="),
-                "unexpected tail {tail}"
-            );
-        }
-        assert!(a.iter().any(|x| x == "--remote-debugging-port=9333"));
-        w.startup_url = "about:blank".into();
-        let a = args(&w, None, &o);
-        assert!(!a.iter().any(|x| x == "about:blank"));
+    let mut w = golden_window("windows", 424242);
+    w.startup_url = "https://example.com/start?a=1".into();
+    let o = Opts {
+        port: 9333,
+        debug_cdp: true,
+        extra_args: vec!["--app=https://x".into()],
+        host_platform: "windows".into(),
+        flavor: KernelFlavor::AliasModeChromium,
+        ..Opts::default()
+    };
+    let a = args(&w, None, &o);
+    let idx = a
+        .iter()
+        .position(|x| x == &w.startup_url)
+        .expect("bare startup url");
+    assert!(!a[idx].starts_with('-'));
+    assert!(!a.iter().any(|x| x.starts_with("--http")));
+    let app = a
+        .iter()
+        .position(|x| x == "--app=https://x")
+        .expect("extra arg");
+    assert!(idx < app);
+    for tail in &a[app + 1..] {
+        assert!(
+            tail.starts_with("--blink-settings="),
+            "unexpected tail {tail}"
+        );
     }
+    assert!(a.iter().any(|x| x == "--remote-debugging-port=9333"));
+    w.startup_url = "about:blank".into();
+    let a = args(&w, None, &o);
+    assert!(!a.iter().any(|x| x == "about:blank"));
 }
 
 #[test]
 fn flavor_defaults_and_safe_production_flags() {
-    for flavor in [KernelFlavor::AliasModeChromium, KernelFlavor::Stock] {
-        let w = golden_window("windows", 424242);
-        let o = Opts {
-            port: 9300,
-            host_platform: "windows".into(),
-            flavor,
-            ..Opts::default()
-        };
-        let a = args(&w, None, &o).join(" ");
-        for absent in [
-            "--enable-automation",
-            "--no-sandbox",
-            "--enable-unsafe-swiftshader",
-            "--remote-debugging-port",
-            "--remote-allow-origins",
-        ] {
-            assert!(!a.contains(absent), "生产默认不应出现 {absent}: {a}");
-        }
+    let w = golden_window("windows", 424242);
+    let o = Opts {
+        port: 9300,
+        host_platform: "windows".into(),
+        flavor: KernelFlavor::AliasModeChromium,
+        ..Opts::default()
+    };
+    let a = args(&w, None, &o).join(" ");
+    for absent in [
+        "--enable-automation",
+        "--no-sandbox",
+        "--enable-unsafe-swiftshader",
+        "--remote-debugging-port",
+        "--remote-allow-origins",
+    ] {
+        assert!(!a.contains(absent), "生产默认不应出现 {absent}: {a}");
     }
     let w = golden_window("windows", 424242);
     let o_dbg = Opts {
@@ -651,8 +647,7 @@ fn version_accept_lang_env_override_and_explain() {
     for e in &all {
         assert_ne!(e.note, "", "--{} 缺说明", e.name);
     }
-    let stock_all = whorl_kernel::explain_all_for(KernelFlavor::Stock);
-    assert!(stock_all.iter().all(|e| e.name != "fingerprint-locale"));
+    assert!(all.iter().all(|e| e.name != "disable-extensions-except"));
 
     for r in load_json(&d, "kernel/kernel-supports.json")
         .as_array()

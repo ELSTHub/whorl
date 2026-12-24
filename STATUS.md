@@ -1,6 +1,6 @@
 # STATUS · 当前工程状态
 
-> 本文档汇总 Whorl `main`（个人自用 Daily + Stealth 精简基线）的现行状态、CI/Release 策略与已知未闭合项。
+> 本文档汇总 Whorl `main`（本地优先的个人指纹浏览器工作台精简基线）的现行状态、CI/Release 策略与已知未闭合项。
 > 精简前完整版（19 crates / 99 路由 / 15 视图 / Electron 壳 / `native/` / `adryfish 150`）保留在 **`origin/archive/full-v1`**（`54065be`）。
 
 ---
@@ -11,10 +11,10 @@
 |---|---|
 | **开源协议** | `AGPL-3.0-only`（[`LICENSE`](LICENSE)，同步声明于 `app/core-rs/Cargo.toml` 与 `app/desktop-tauri/src-tauri/Cargo.toml`） |
 | **后端实现** | 纯 Rust Cargo workspace（[`app/core-rs/ARCHITECTURE.md`](app/core-rs/ARCHITECTURE.md)，MSRV `1.88`，edition `2024`，**17 crates**，**62 条路由**，**47 条 OpenAPI paths**） |
-| **前端控制台** | 零构建原生 ESM（[`app/ui/README.md`](app/ui/README.md)，**8 视图**、`host.js` 统一桥接、`onboarding.js` 内核引导、Stealth/Daily 切换、出口 IP/时区一键对齐校验） |
+| **前端控制台** | 零构建原生 ESM（[`app/ui/README.md`](app/ui/README.md)，**8 视图**、`host.js` 统一桥接、`onboarding.js` 内核引导、出口 IP/时区一键对齐校验） |
 | **桌面壳** | **Tauri v2 极薄原生壳**（[`app/desktop-tauri/README.md`](app/desktop-tauri/README.md)，27 项单测通过；旧 Electron 壳已从 `main` 移除） |
-| **默认内核** | **`aliasmode/aliasmode-chromium 159.0.8154.34`**（四平台预编译：Windows x64 / Linux x64 `.tar.zst` / macOS arm64 / macOS x64；Daily 档使用宿主机官方 Chrome / Edge） |
-| **默认运行口径** | Stealth 默认**零 CDP**（`port=0`，`whorl-extctl` + 极薄 MV3 `native` 握手 fail-closed）+ 默认无头；Daily 档零注入、不改写 `Preferences` |
+| **默认内核** | **`aliasmode/aliasmode-chromium 159.0.8154.34`**（四平台预编译：Windows x64 / Linux x64 `.tar.zst` / macOS arm64 / macOS x64；`KernelFlavor` 仅保留 `AliasModeChromium`，预留未来 `Camoucat` 扩展） |
+| **默认运行口径** | 默认**零 CDP**（`port=0`，`whorl-extctl` + 极薄 MV3 `native` 握手 fail-closed）；Windows / macOS 桌面端 UI 打开窗口默认**有头**（`Settings.headless = false`），CLI `whorl open`（需 `--headful` 显式有头）、`autoOpen` 与 Linux 无 `DISPLAY` 环境默认无头 |
 | **持久化与并发** | AES-256-GCM 加密存储 + Windows DPAPI / Unix `0600` 密钥保护 + 跨进程排它文件锁 + 便携模式 |
 | **自动化分发** | [`.github/workflows/release.yml`](.github/workflows/release.yml) 已接入 `v*.*.*` tag（当前约定 `v0.0.0-YYYYMMDD.<7位短hash>`）自动构建四目标 CLI 瘦包与 Tauri v2 安装包（NSIS `.exe` / `portable.zip` / `.dmg` / `AppImage` / `.deb` + `latest.json` + `SHA256SUMS.txt`）。流水线按 OS 拆为 3 个互相独立的端到端 job（`build-windows` / `build-linux` / `build-macos`，各自一次编译 `whorl` 再产出 CLI + Desktop）；macOS 合并为**单台 `macos-latest` 机器串行构建 `aarch64` + `x86_64` 双架构**，一次发版只抢 1 次 macOS runner，且 Windows/Linux 不再等待或依赖 macOS。`workflow_dispatch` 支持 `platforms`（`all` / `windows,linux` / `windows` / `linux` / `macos`）按需构建；`publish` 容忍 macOS 排队取消（`cancelled`）或单独跳过，仅发布实际产出的平台并写入 `latest.json` 与 `notes` 缺失说明；若同名 tag 的 GitHub Release 已存在，会自动合并旧 `latest.json` 的其它平台条目与旧 `SHA256SUMS.txt` 中未重传文件的哈希，支持用 `platforms=macos` + 原 `tag` + `dry_run=false` 单独补发 macOS 而不覆盖已有平台 |
 | **自动更新签名** | 已配置 Tauri Updater minisign 密钥对：公钥写入 [`tauri.bundle.conf.json`](app/desktop-tauri/src-tauri/tauri.bundle.conf.json)（`plugins.updater.pubkey` 与官方端点 `https://github.com/ELSTHub/whorl/releases/latest/download/latest.json`）与 GitHub Repository Variable `WHORL_UPDATER_PUBKEY`；私钥存入 GitHub Secrets `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。`tauri.conf.json` 保持开发/单测默认空配置；后续正式发版将自动签名更新包并生成带签名的 `latest.json` |
@@ -45,13 +45,13 @@ GitHub Actions 工作流（[`.github/workflows/ci.yml`](.github/workflows/ci.yml
 
 ## 3. 近期已完成能力
 
-- **移除旧版 JS 指纹注入与 `Adryfish` 内核兼容层**：删除 `whorl inject` 子命令、`whorl open --compat`、旧 monkey-patch 模板与 CDP 暂停点注入器（`whorl-cdp` `inject`/`probe`）；`KernelFlavor` 仅保留 `AliasModeChromium`（默认）与 `Stock`；保留 Linux `fcshield` 字体屏蔽与主线极薄 native 零 CDP 握手扩展及退出痕迹清理。
+- **精简 `Daily` / `Stock` 内核模式与扩展加载限制**：移除宿主机 Chrome/Edge `Daily`/`Stock` 模式、`KernelFlavor` 的 `Stock` 分支、对应浏览器路径覆盖环境变量与 `Window` 档位字段及 UI 切换/徽标，后端与前端统一收口到 `aliasmode-chromium` 原生指纹内核；启动仅保留 `--load-extension`、不再用扩展白名单参数禁用其它扩展，允许在窗口内从 Chrome Web Store 手动安装扩展。
+- **移除旧版 JS 指纹注入与 `Adryfish` 内核兼容层**：删除 `whorl inject` 子命令、`whorl open --compat`、旧 monkey-patch 模板与 CDP 暂停点注入器（`whorl-cdp` `inject`/`probe`）；保留 Linux `fcshield` 字体屏蔽与主线极薄 native 零 CDP 握手扩展及退出痕迹清理。
 
 - **精简个人基线（`561f4b0`）**：移除 `whorl-mail`、`whorl-rpa`、Electron `app/desktop/`、`probe/`、`native/` 及 7 个非核心视图，净减 34,920 行，完整版归档至 `origin/archive/full-v1`。
-- **迁移 `aliasmode-chromium 159.0.8154.34` 与 `Daily` 档（`54065be`、`65f2125`）**：
-  - 支持 `.tar.zst` 解压、macOS `.app` 自动发现与安装后 best-effort `xattr -cr`、`KernelFlavor` 区分 `AliasModeChromium` / `Stock`（旧 `Adryfish` 与 `whorl inject` JS 注入兼容层已移除）；
-  - `whorl verify` 改为解析内核真实 `--fingerprint-explain` 输出（`NativePersona`，含 bytes→GiB 转换），Windows 实测 `10/10` 硬指标通过、零 CDP `open --detach` 419 ms；
-  - 新增向后兼容 `Window.profileMode`（`stealth` / `daily`），UI 支持新建/编辑切换与列表标识。
+- **迁移 `aliasmode-chromium 159.0.8154.34`（`54065be`、`65f2125`）**：
+  - 支持 `.tar.zst` 解压、macOS `.app` 自动发现与安装后 best-effort `xattr -cr`；
+  - `whorl verify` 改为解析内核真实 `--fingerprint-explain` 输出（`NativePersona`，含 bytes→GiB 转换），Windows 实测 `10/10` 硬指标通过、零 CDP `open --detach` 419 ms。
 - **出口 IP / 时区一键对齐校验（`58719c8`）**：
   - 扩展 `POST /windows/{id}/risk-check`（兼容空 body，保持 62 路由与 `golden.rs`），支持 `{ force, align, overrideManual }`，解析 `ip-api` 返回的 `city` / `timezone` / `isp`，严格走代理不泄漏直连 IP；
   - 窗口行操作、`更多` 菜单与风险标签统一接入「出口 IP 与时区对齐」弹窗（自动探测、对比时区与语言、一键对齐、尊重手工时区并提供显式强制覆盖、运行中提示重启生效）。
@@ -65,7 +65,7 @@ GitHub Actions 工作流（[`.github/workflows/ci.yml`](.github/workflows/ci.yml
 - **Windows 平台原生适配**（均已下沉至 `app/core-rs`，替代已移除的 Electron `app/desktop` 与 `scripts/build-win.ps1` / `win-install.ps1`）：
   - `whorl-proc` 提供 Win32 Job Object 进程树管理、跨进程排它锁（`LockFileEx`）、`EnumDisplaySettingsW` 主屏物理像素几何探测 `primary_display_geometry()`（读不到才回落 `cssLeak: "unknown"`）与 detach 子进程 `StdInheritGuard`；`whorl-server` 的 `routes_windows_runtime.rs` 接入 `cssLeak` 判定。
   - `whorl-store` 使用 AES-256-GCM + Windows DPAPI 密钥保护及 `main-store.json.lock` 跨进程排它锁；`whorl-launcher` 提供 `runtime.json` 跨进程文件锁、Windows 有头不要求 `DISPLAY`、`--debug-cdp` 显式开关（零 CDP 会话的 CDP 依赖动作返回 `409 cdp_unavailable`），以及无拉丁字形图标字体（`MS Outlook`、`Segoe Fluent Icons`、`Segoe MDL2 Assets`）单列归类避免误报。
-  - Windows 字体走 DirectWrite（不读取 `FONTCONFIG_FILE`），`whorl-inject` 的 `fcshield` 面向 Linux fontconfig 藏字体并探测宿主字体文件；`Stealth` 默认零 CDP + 默认无头，有头为会话级 opt-in（`whorl open --headful` 或 `WHORL_WINDOWS_HEADFUL=1`）。
+  - Windows 字体走 DirectWrite（不读取 `FONTCONFIG_FILE`），`whorl-inject` 的 `fcshield` 面向 Linux fontconfig 藏字体并探测宿主字体文件；默认零 CDP + UI 默认有头（`Settings.headless = false`），无头通过 `Settings.headless = true`、`WHORL_WINDOWS_HEADFUL=0`、CLI `whorl open` 默认、`autoOpen` 或 Linux 无 `DISPLAY` 触发（`whorl open --headful` 与 `WHORL_WINDOWS_HEADFUL=1` 用于显式有头）。
   - Windows 常用验证：`.\start.ps1 -Mode web` / `.\stop.ps1`、`.\app\core-rs\target\release\whorl.exe open <窗口id> --debug-cdp --detach`、[`scripts/detectprobe-baseline.ps1`](scripts/detectprobe-baseline.ps1)；安装与打包统一走 GitHub Releases 的 NSIS `.exe` / `portable.zip`，不再使用 HKCU 安装脚本。
 
 ---
@@ -76,4 +76,4 @@ GitHub Actions 工作流（[`.github/workflows/ci.yml`](.github/workflows/ci.yml
 2. **macOS 与 Linux 实机验证**：macOS `.dmg` 安装、ad-hoc `xattr -cr`、Widevine EME、`aliasmode-chromium 159` 启动，以及 Linux 无头编解码 / Canvas 均待实机验收。
 3. **OS 级代码签名**：Tauri Updater minisign 密钥对已配置完成（见 §1），后续发版自动签名更新包与 `latest.json`；Windows / Apple OS 级代码签名与公证仍按需延后。
 4. **`openapi.rs` golden 同步**：`POST /windows/{id}/risk-check` 新增的 `force` / `align` / `overrideManual` 目前登记在 `body_spec`，但为保持 `testdata/server/openapi.json` 不变，`enrich` 仍输出空对象 schema（实际运行时已生效）。
-5. **跨平台 `Daily` / `Stealth` 体验细节**：`GET /windows/{id}/args` 的 `explain` 字段在 `Daily` 档仍沿用旧 `explain()`；多屏 Windows 下 `screen.isExtended` 反映宿主机多屏且上游 `#12` 提示 `--force-device-scale-factor` 菜单偏移。
+5. **跨平台多屏体验细节**：多屏 Windows 下 `screen.isExtended` 反映宿主机多屏且上游 `#12` 提示 `--force-device-scale-factor` 菜单偏移。

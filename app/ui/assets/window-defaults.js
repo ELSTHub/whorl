@@ -20,8 +20,6 @@
  * groupId 由调用方按当前分组填，其余一律走这里。 */
 export const NEW_WINDOW_DEFAULTS = {
   remark: '', proxyId: '',
-  /* 运行档位：stealth = aliasmode-chromium 原生指纹；daily = 系统 Chrome/Edge 零注入。 */
-  profileMode: 'stealth',
   platformId: '', pluginId: [], languageView: 'en-US', timezone: 'America/Los_Angeles',
   screenLocation: 'TOP_LEFT', windowWidth: 1280, windowHeight: 800, windowX: 40, windowY: 40,
   startupUrl: 'https://www.google.com', linkEngine: 'linkEngineGoogle', startupWorkbenchSwitch: true,

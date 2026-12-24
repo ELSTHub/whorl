@@ -36,7 +36,7 @@
 7. **WebRTC 本地 ICE 检查（L1.3）**：离线 `RTCPeerConnection` 收集本地候选，确认无非预期私网/公网 IP 泄漏。
 8. **同种子跨重启稳定（L1.4，`full` 模式）**：窗口 A 关闭重开后，Canvas / WebGL / Audio 哈希、UA / Screen / Timezone / Languages 100% 不变，且同源 `localStorage` 持久化保留。
 9. **不同种子跨窗口隔离（L1.5，`full` 模式）**：窗口 B 读不到窗口 A 的 `localStorage` 标记（profile 目录物理隔离），且 A/B 指纹签名可区分。
-10. **生产零 CDP 命令行红线与崩溃恢复（L1.6 + `verify-profile-cycles.ps1`）**：生产 `whorl open --detach` 的 `runtime.json` 中 `port == 0`、命令行无 `--remote-debugging-port` / `--enable-automation`，强杀进程树后重开可自愈，关闭后无残留进程与锁文件。
+10. **生产零 CDP 命令行红线与崩溃恢复（L1.6 + `verify-profile-cycles.ps1`）**：生产 `whorl open --detach` 的 `runtime.json` 中 `port == 0`、命令行无 `--remote-debugging-port` / `--enable-automation`、保留 `--load-extension` 且不携带扩展白名单禁用参数（允许窗口内手动安装 Chrome 商店扩展），强杀进程树后重开可自愈，关闭后无残留进程与锁文件。
 
 ### L2：第三方 5 站基线 Diff（`detectprobe-baseline.ps1`）
 覆盖 `creepjs`、`pixelscan`、`sannysoft`、`browserleaks-canvas`、`browserleaks-webrtc`：
@@ -57,6 +57,8 @@
 5. **目标业务站 + 长期观察**：用 1–2 个测试账号按真实习惯在目标站点使用数天，这是最终金标准。
 
 ---
+
+> **有头 / 无头默认口径说明**：Windows / macOS 桌面端 UI 打开窗口默认有头（`Settings.headless = false`）；上述 L1 脚本通过 CLI `whorl open`（默认无头，需 `--headful` 才有头）或显式 `headless` 参数运行，L3 `open-manual-check.ps1` 则显式拉起有头窗口做人工复核。
 
 ## 3. 改动范围 → 必跑层级速查表
 

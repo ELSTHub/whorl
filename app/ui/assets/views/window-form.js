@@ -45,14 +45,6 @@ const OS_OPTIONS = [
   { code: 'linux', label: 'Linux' }
 ];
 
-/* 运行档位：stealth 走原生指纹内核（aliasmode-chromium），daily 走系统 Chrome/Edge 且零注入。 */
-const PROFILE_MODES = [
-  ['stealth', 'Stealth（养号防关联 · aliasmode-chromium）',
-    '原生 C++ persona：独立指纹、代理、时区与语言对齐；默认零 CDP，数据目录独立。'],
-  ['daily', 'Daily（日常主力 · 系统 Chrome/Edge）',
-    '直接启动本机官方 Chrome / Edge：不加载注入扩展、不输出 --fingerprint*、不改写 Preferences；找不到系统浏览器时打开会给出处理提示。']
-];
-
 const OS_VERSION = {
   windows: ['Windows 11 23H2', 'Windows 11 24H2', 'Windows 10 22H2'],
   macos: ['macOS 15.1 Sequoia', 'macOS 14.5 Sonoma', 'macOS 13.6 Ventura'],
@@ -133,19 +125,6 @@ function bindTouchDevice(root) {
   sel.addEventListener('change', syncHelp);
   syncVisible();
   syncHelp();
-}
-
-/* bindProfileMode 只更新档位说明文字；值本身由 data-field="profileMode" 走通用收集。 */
-function bindProfileMode(root) {
-  const sel = root.querySelector('#f-profilemode');
-  const help = root.querySelector('#profilemode-help');
-  if (!sel || !help) return;
-  const sync = () => {
-    const hit = PROFILE_MODES.find(([v]) => v === sel.value) || PROFILE_MODES[0];
-    help.textContent = hit[2];
-  };
-  sel.addEventListener('change', sync);
-  sync();
 }
 
 /* UA 后缀清洗：把已有 UA 尾部品牌标记摘掉。用于"改品牌后先看一眼会变成什么"，
@@ -257,7 +236,6 @@ export async function openWindowForm(id) {
       bindAnchors(root, model);
       bindFingerprint(root, model);
       bindTouchDevice(root);
-      bindProfileMode(root);
       bindAutoSave(root, model);
 
       const collect = () => {
@@ -390,27 +368,6 @@ function basePane(m, groups, proxies) {
     </fieldset>
 
     <fieldset class="fieldset">
-      <div class="fieldset__head">
-        <span class="fieldset__title">运行档位</span>
-        <span class="fieldset__hint">整窗启动策略</span>
-      </div>
-      <div class="fieldset__grid">
-        <div class="field">
-          <span class="field__label">模式</span>
-          <div class="select-wrap">
-            <select id="f-profilemode" data-field="profileMode" style="width:100%">
-              ${PROFILE_MODES.map(([v, label]) => `<option value="${v}" ${(m.profileMode || 'stealth') === v ? 'selected' : ''}>${esc(label)}</option>`).join('')}
-            </select>
-            ${icon('chevron-down', 16)}
-          </div>
-          <div class="field__desc" id="profilemode-help">${
-            esc((PROFILE_MODES.find(([v]) => v === (m.profileMode || 'stealth')) || PROFILE_MODES[0])[2])
-          }</div>
-        </div>
-      </div>
-    </fieldset>
-
-    <fieldset class="fieldset">
       <div class="fieldset__head"><span class="fieldset__title">资源绑定</span></div>
       <div class="fieldset__grid">
         <div class="field">
@@ -434,7 +391,7 @@ function basePane(m, groups, proxies) {
         <div class="field field--full">
           <span class="field__label">拓展插件</span>
           <div id="f-plugins" class="row row--tight" data-plugins='${esc(JSON.stringify(m.pluginId || []))}'></div>
-          <div class="field__desc">多选；只从本机插件库 <code class="mono">~/plugins/&lt;id&gt;/</code>（需含 manifest.json）加载，与注入扩展一起传给 --load-extension。缺失的插件会被跳过并记日志。<span class="field__desc field__desc--warn">本机版：插件仅支持解压目录，不支持商店包。</span></div>
+          <div class="field__desc">多选；只从本机插件库 <code class="mono">~/plugins/&lt;id&gt;/</code>（需含 manifest.json）加载，与握手扩展一起传给 --load-extension。缺失的插件会被跳过并记日志。<span class="field__desc field__desc--warn">本机版：插件库仅加载解压目录；也可在窗口内从 Chrome Web Store 手动安装扩展。</span></div>
         </div>
       </div>
     </fieldset>

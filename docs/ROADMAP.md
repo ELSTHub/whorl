@@ -1,30 +1,29 @@
 # Whorl 演进路线图与内核选型（ROADMAP）
 
 > 本文档是 Whorl 开源后的统一演进路线图，汇总：**产品定位、内核选型、已完成的基线改造、未实现能力清单与分阶段里程碑**。
-> 当前代码基线：Rust **17-crate** 工作区（`app/core-rs`，**62 路由**）+ 零构建原生 ESM 前端（`app/ui`，**8 视图**）+ **Tauri v2** 极薄原生桌面壳（`app/desktop-tauri`，唯一桌面壳）+ **`aliasmode-chromium 159.0.8154.34`**（Stealth）与宿主机 Chrome / Edge（Daily）双档，协议 `AGPL-3.0-only`。
+> 当前代码基线：Rust **17-crate** 工作区（`app/core-rs`，**62 路由**）+ 零构建原生 ESM 前端（`app/ui`，**8 视图**）+ **Tauri v2** 极薄原生桌面壳（`app/desktop-tauri`，唯一桌面壳）+ **`aliasmode-chromium 159.0.8154.34`** 单一原生 C++ 指纹内核，协议 `AGPL-3.0-only`。
 > 精简前完整版（19 crates / 99 路由 / 15 视图 / 旧 Electron 壳 / `native/` C++ 补丁源包与自编译脚本）已归档至 **`origin/archive/full-v1`**。当前工程状态与未闭合项另见 [`STATUS.md`](../STATUS.md)。
 > 同类开源架构调研与后续开发参考要点见 [`docs/fury-design-notes.md`](fury-design-notes.md)（基于 `furyteamtop/fury-antidetect-browser` 的安全边界、指纹克制原则、8 上下文验证门禁与 MCP 设计取舍）。
 
 ---
 
-## 一、产品定位：双模式内核 + 可演进 Agent 扩展
+## 一、产品定位：本地优先的个人指纹浏览器工作台 + 可演进 Agent 扩展
 
-Whorl 的目标不是单一场景的脚本工具，而是通过**同一套单机 Rust 后端 + 模块化内核能力**支撑个人日常与防关联多环境管理，并在此基础上按需扩展自动化能力：
+Whorl 定位为**本地优先的个人指纹浏览器工作台**，通过**同一套单机 Rust 后端 + `aliasmode-chromium` 原生 C++ 指纹内核**同时覆盖个人隐私日常（支持在窗口内手动安装 Chrome Web Store 扩展）与多账号防关联隔离，并在此基础上按需扩展 Agent / Crawler 自动化能力：
 
-| 档位 | 当前状态 | 默认形态 | 指纹与渲染策略 | 控制面策略 | 典型用途 |
+| 方向 | 当前状态 | 默认形态 | 指纹与渲染策略 | 控制面策略 | 典型用途 |
 |---|---|---|---|---|---|
-| **Daily（日常主力档）** | **已落地**（`profileMode: "daily"`） | 宿主机官方 Chrome / Edge，原生屏幕与硬件加速、完整音视频编解码 | **零伪装注入**、不加载注入扩展、不改 `Preferences` | 零 CDP | 脱离 Chrome 的日常工作/生活分身：Profile 隔离、按环境独立代理 |
-| **Stealth（防关联档）** | **已落地（默认档，`profileMode: "stealth"`）** | 默认无头，有头会话级 opt-in（`--headful` / `WHORL_WINDOWS_HEADFUL=1`） | `aliasmode-chromium 159.0.8154.34` 原生指纹参数 + IP/时区/语言对齐 + 持久 Profile | 默认**零 CDP**（`whorl-extctl` 握手控制面） | 社媒养号、跨境运营、多账号隔离 |
+| **个人隐私日常 + 多账号防关联（统一原生指纹内核）** | **已落地（唯一主力模式）** | Windows / macOS 桌面 UI 默认有头（`Settings.headless = false`）；CLI `whorl open`（需 `--headful`）、`autoOpen`、Linux 无 `DISPLAY` 环境默认无头 | `aliasmode-chromium 159.0.8154.34` 原生 C++ 指纹参数 + IP/时区/语言对齐 + 持久独立 Profile；仅 `--load-extension`，可在窗口内从 Chrome Web Store 手动安装扩展 | 默认**零 CDP**（`whorl-extctl` 握手控制面） | 个人隐私日常分身（独立代理与 Profile）、社媒养号、跨境运营、多账号防关联隔离 |
 | **Agent / Crawler（规划）** | 未实现（路线规划） | 默认无头高并发（可切有头人工接管）+ 临时池 | 按站点风控强度选轻/重指纹 + 代理池健康检查与轮换 | **零 CDP `extctl` 控制面** + **MCP Server** | AI Agent 浏览器工具、结构化提取、抗反爬采集 |
 
 ---
 
 ## 二、内核选型策略
 
-### 1. 主力策略：零自编多平台预编译内核 + `KernelFlavor` 路由
+### 1. 主力策略：零自编多平台预编译内核 + `KernelFlavor` 能力声明层
 
 - **策略调整（2026-12-23 实测确认）**：原计划“基于官方 Chromium 稳定 tag 自建 monolithic 内核并每季度 rebase”维护与编译成本过高（纯自用/开源协作场景回报低），且实测证实旧 `adryfish/fingerprint-chromium 150.0.7871.186` 存在严重已知缺陷（**无头与有头均复现 canvas 读回 12 s 超时挂起**，上游 issue `#104` / `#112` / `#114` / `#115` 均未关闭，**无 macOS 包**，150 补丁源码未公开）。主线已切换为**免自编、可审计的公开预编译多平台内核 + `KernelFlavor` 能力声明层**。
-- **Stealth 主力引擎：`aliasmode/aliasmode-chromium`（`v159.0.8154.34-aliasmode.1`，GPL-3.0，基于 `heretic-tech/apostate` 157 补丁）**
+- **当前主力内核：`aliasmode/aliasmode-chromium`（`v159.0.8154.34-aliasmode.1`，GPL-3.0，基于 `heretic-tech/apostate` 157 补丁）**
   - **四平台预编译齐全**：`windows-x64`（`.zip`）、`macos-arm64`（`.zip`，ad-hoc 签名）、`macos-x64`（`.zip`，ad-hoc 签名）、`linux-x64`（`.tar.zst`），SHA256 与入口已内置在 `whorl-kernel/src/manifest.rs`。
   - **2026-12-23 Windows x64 实测对比（vs `adryfish 150`）**：
     - Canvas `getImageData` / `toDataURL` / `toBlob`：60–66 ms 无卡死/崩溃，子矩形读回差异 `subRectDiffs = 0`（`adryfish 150` 无头与有头均 12 s 超时）；
@@ -38,13 +37,12 @@ Whorl 的目标不是单一场景的脚本工具，而是通过**同一套单机
     - Windows 多屏环境下有头 `screen.isExtended` 会反映宿主机多屏（实测为 `true`）；Windows 多屏 `--force-device-scale-factor` 存在已知菜单偏移（上游 issue `#12`）；
     - macOS 包为 ad-hoc 签名（安装后自动 best-effort `xattr -cr`），存在 Widevine EME 差异（上游 issue `#13`）及 `iphey` 字体过滤已知局限；
     - Linux 归档格式为 **`.tar.zst`**，解压依赖系统 `tar --zstd -xf`。
-- **Daily 日常主力引擎：宿主机官方 Chrome / Edge（`Stock` 档）**
-  - 零编译、零下载、完整专利编解码 / Widevine DRM / 硬件加速与官方签名；Whorl 仅负责 Profile 隔离、独立代理、零扩展注入与不改写 `Preferences`。
+- **扩展安装体验**：启动只通过 `--load-extension` 加载握手扩展与用户绑定扩展，不再用白名单参数限制其它扩展，用户可直接在窗口内从 Chrome Web Store 手动安装扩展。
 - **自研补丁源包（冻结归档，移出主线）**：原 `native/patches/0001..0006` 与自编译脚本仅作为历史档案保存在 `origin/archive/full-v1`，不再随 `main` 分发，也不作为任何阶段的前置依赖。
 
 ### 2. 已清理的旧兼容层
 
-- 旧 `adryfish/fingerprint-chromium 150` 内核风味（`KernelFlavor::Adryfish`）、`core/compat` 参数双层、`whorl open --compat`、旧 monkey-patch JS 模板与 `whorl inject` 子命令、CDP 暂停点脚本注入器均已删除；当前仅保留原生 C++ persona（`AliasModeChromium`，配极薄零 CDP native 握手扩展）与系统官方浏览器（`Stock`）。Linux 字体侧保留 `whorl-inject` 的 fontconfig `fcshield`。
+- 旧 `adryfish/fingerprint-chromium 150` 内核风味（`KernelFlavor::Adryfish`）、`core/compat` 参数双层、`whorl open --compat`、旧 monkey-patch JS 模板与 `whorl inject` 子命令、CDP 暂停点脚本注入器，以及后续移除的宿主机系统浏览器 `Stock` 内核分支均已删除；`KernelFlavor` 当前仅保留 `AliasModeChromium`（配极薄零 CDP native 握手扩展，预留未来 `Camoucat` 扩展）。Linux 字体侧保留 `whorl-inject` 的 fontconfig `fcshield`。
 
 ### 3. AI 与爬虫第二引擎（规划）：`daijro/camoucat`（原 Camoufox，MPL-2.0）
 - 面向 **Linux（`x86_64` 与 `arm64`）/ macOS（`arm64` 与 `x86_64`）** 的 AI Agent 与硬反爬爬虫站点（截至 `2026-12-23` 最新 `v159.0-beta.52`，附全 6 平台预编译包、`manifest.json` 与 `fonts-bundle-v2.tar.xz`），未来通过统一的 `KernelFlavor` / Launcher adapter 按环境选型接入（同生态也可关注 `aliasmode/aliasmode-firefox`）。
@@ -63,9 +61,9 @@ Whorl 的目标不是单一场景的脚本工具，而是通过**同一套单机
 4. **前端一致性与零假成功**：
    - `app/ui` 收敛为 8 个视图，通过 `host.js` 统一桥接 Tauri v2 壳与纯浏览器 HTTP 模式，新增 `onboarding.js` 首次启动内核引导；
    - 后端返回明确 HTTP 4xx/5xx（如零 CDP 下的 `409 cdp_unavailable`）时不误降级 mock；各视图具备过期异步回调守卫（`createViewGuard`）；`views/api.js` 实时渲染 `/openapi.json` 端点。
-5. **内核路由、`Stealth` / `Daily` 双档与验证链路**：
-   - `KernelFlavor` 仅区分 `AliasModeChromium` / `Stock`（旧 `Adryfish` 与 JS 注入兼容层已彻底移除），支持 `.tar.zst` 解压与 macOS `.app` 发现及 `xattr -cr`；内置清单默认指向 `aliasmode-chromium 159.0.8154.34`；
-   - `Window.profileMode` 支持 `stealth` / `daily`，UI 支持新建/编辑切换与徽标展示；
+5. **单一内核参数翻译与验证链路**：
+   - `KernelFlavor` 当前仅保留 `AliasModeChromium`（旧 `Adryfish`、`Stock` 分支与 JS 注入兼容层均已移除，预留未来 `Camoucat` 扩展），支持 `.tar.zst` 解压与 macOS `.app` 发现及 `xattr -cr`；内置清单默认指向 `aliasmode-chromium 159.0.8154.34`；
+   - 移除窗口环境档位字段与 UI 档位切换，统一走原生 C++ 指纹内核；扩展加载仅保留 `--load-extension`，支持窗口内从 Chrome Web Store 手动安装扩展；
    - `whorl verify` 基于内核 `--fingerprint-explain`（`NativePersona`）读回比对，Windows 实测 `10/10` 硬指标通过。
 6. **自动更新签名与 CI 门禁**：
    - Tauri Updater minisign 密钥对已配置：`tauri.bundle.conf.json` 写入公钥与官方 `latest.json` 端点，Repository Variable `WHORL_UPDATER_PUBKEY` 与 Secrets `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 已就位，后续 tag 发版自动签名更新包并生成带签名的 `latest.json`；
@@ -75,8 +73,8 @@ Whorl 的目标不是单一场景的脚本工具，而是通过**同一套单机
 
 ## 四、未实现功能与分阶段开发计划
 
-### 阶段 1：双模式体验收尾与跨平台验证闭环（进行中）
-- [ ] **三档模型中的 `agent` 档与 Profile 增强**：当前已有 `daily` / `stealth`；补齐 Profile 定期自动快照备份、Chrome 书签导入（如产品确认需要）。
+### 阶段 1：统一内核体验收尾与跨平台验证闭环（进行中）
+- [ ] **Profile 增强与 Agent 扩展前置准备**：补齐 Profile 定期自动快照备份、Chrome 书签导入（如产品确认需要），为后续 Agent 自动化控制面演进打基础。
 - [ ] **跨平台与检测基线闭环**：
   - 在 Linux（含编解码/Canvas/无头 Xvfb）与 macOS（`arm64` 实机、WKWebView、ad-hoc 签名与 Widevine 边界）实机验收 `aliasmode-chromium 159`；
   - 完成生产零 CDP 有头 + 真代理出口对齐下的人工复核（L3）与五站基线持续 Diff（见 [`docs/VERIFICATION.md`](VERIFICATION.md)）；

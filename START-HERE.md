@@ -1,9 +1,10 @@
 # Whorl · 快速上手入口
 
-> **Whorl** 是一个开源（`AGPL-3.0-only`）、零云端依赖的个人双模式指纹浏览器工作台：
+> **Whorl** 是一个开源（`AGPL-3.0-only`）、零云端依赖的本地优先个人指纹浏览器工作台：
 > **Rust 单二进制后端（`app/core-rs`，17 个 crate） + 零构建原生 ESM 前端（`app/ui`，8 视图） + Tauri v2 极薄原生桌面壳（`app/desktop-tauri`）**。
 >
-> - **双模式**：`Stealth`（`aliasmode-chromium 159.0.8154.34`，默认零 CDP + 无头）与 `Daily`（宿主机官方 Chrome/Edge，零注入）。
+> - **统一内核与定位**：主力内核为 **`aliasmode-chromium 159.0.8154.34`**（原生 C++ 指纹，默认零 CDP + `native` 握手），同一内核覆盖个人隐私日常（支持窗口内手动安装 Chrome Web Store 扩展）与多账号防关联隔离；后续演进方向为 Agent / Crawler 自动化（零 CDP `extctl` 控制面 + MCP Server）。
+> - **默认有头口径**：Windows / macOS 桌面端 UI 打开窗口默认有头（`Settings.headless = false`）；CLI `whorl open`（需 `--headful`）、`autoOpen` 与 Linux 无 `DISPLAY` 环境默认无头。
 > - **历史归档**：精简前完整版保留在分支 `origin/archive/full-v1`。
 
 ---
@@ -41,7 +42,7 @@ cargo build --manifest-path app/core-rs/Cargo.toml --locked --release --bin whor
 
 | 文档 | 内容 |
 |---|---|
-| [`README.md`](README.md) | 项目主文档：双模式定位、架构、安装与安全模型 |
+| [`README.md`](README.md) | 项目主文档：产品定位、架构、安装与安全模型 |
 | [`SETUP.md`](SETUP.md) | 环境搭建、`aliasmode-chromium 159` 获取校验、指纹验证与探针 |
 | [`STATUS.md`](STATUS.md) | 当前工程基线、Windows 平台说明、CI 策略与未闭合项 |
 | [`app/core-rs/ARCHITECTURE.md`](app/core-rs/ARCHITECTURE.md) | Rust 17-crate 架构契约、62 路由与加密存储 |
@@ -62,9 +63,9 @@ Tauri v2 桌面壳 (app/desktop-tauri)  /  浏览器直接访问
           │ HTTP + Bearer API Key (127.0.0.1:52800)
           ▼
 Rust 后端 (app/core-rs, 17 crates, 62 路由, AES-256-GCM + DPAPI + 跨进程文件锁)
-          │ KernelFlavor 路由与双层参数翻译 (whorl-kernel)
+          │ KernelFlavor 参数翻译 (whorl-kernel)
           ▼
-aliasmode-chromium 159.0.8154.34 (Stealth, 零 CDP native 握手) / 宿主机 Chrome 或 Edge (Daily, 零注入)
+aliasmode-chromium 159.0.8154.34 (原生 C++ 指纹内核, 零 CDP native 握手)
 ```
 
 ---

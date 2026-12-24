@@ -401,9 +401,7 @@ pub async fn cmd_fingerprint(args: &FingerprintArgs) -> Result<()> {
         route: Some(route),
         ..Opts::default()
     };
-    let flavor = if w.is_daily() {
-        whorl_kernel::KernelFlavor::Stock
-    } else if a.kernel.is_empty() {
+    let flavor = if a.kernel.is_empty() {
         whorl_kernel::KernelFlavor::default()
     } else {
         whorl_kernel::detect_flavor_from_path(std::path::Path::new(&a.kernel))
@@ -1029,11 +1027,7 @@ pub async fn cmd_open(args: &OpenArgs) -> Result<()> {
             return Ok(());
         }
         if sess.injection_mode == "native" {
-            let line = if w.is_daily() {
-                "Daily 原生模式（零注入 · 系统 Chrome/Edge）"
-            } else {
-                "原生 persona 生效（无 JS monkey-patch）"
-            };
+            let line = "原生 persona 生效（无 JS monkey-patch）";
             println!("\n后台运行中（{line}，本进程退出后继续有效）。");
             println!("  pid={}  端口={}  注入=native", sess.pid, sess.port);
             println!("  关闭: whorl close {}", w.id);

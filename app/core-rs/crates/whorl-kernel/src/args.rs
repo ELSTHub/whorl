@@ -1,4 +1,4 @@
-//! Chromium 命令行参数：AliasModeChromium 原生 persona 参数、Stock 标准参数与共用启动基线。
+//! Chromium 命令行参数：AliasModeChromium 原生 persona 参数与共用启动基线。
 
 use serde::{Deserialize, Serialize};
 use whorl_model::{Proxy, Window};
@@ -363,7 +363,6 @@ fn common_args(p: &Window, proxy: Option<&Proxy>, o: &Opts, use_proxy: bool) -> 
             .collect::<Vec<_>>()
             .join(",");
         a.extend(kw("load-extension", &list));
-        a.extend(kw("disable-extensions-except", &list));
     }
 
     // 仅 debug_cdp 为 true 时输出调试端口，且只允许本机 origin。
@@ -476,23 +475,11 @@ fn args_aliasmode(p: &Window, proxy: Option<&Proxy>, o: &Opts) -> Vec<String> {
     dedupe(&a)
 }
 
-/// Stock（官方/系统 Chrome、Edge）：不输出任何 `--fingerprint*` / `--disable-spoofing`，
-/// 也不加载 Whorl 注入扩展；保留用户数据目录、代理规则、无头、启动页与额外参数。
-fn args_stock(p: &Window, proxy: Option<&Proxy>, o: &Opts) -> Vec<String> {
-    let use_proxy = proxy.is_some();
-    let mut stock_opts = o.clone();
-    stock_opts.extension_dir = std::path::PathBuf::new();
-    stock_opts.user_extension_dirs = Vec::new();
-    let a = common_args(p, proxy, &stock_opts, use_proxy);
-    dedupe(&a)
-}
-
-/// 统一入口：按 `o.flavor` 分发到 `AliasModeChromium` 或 `Stock` 参数生成。
+/// 统一入口：输出 `AliasModeChromium` 参数。
 #[must_use]
 pub fn args(p: &Window, proxy: Option<&Proxy>, o: &Opts) -> Vec<String> {
     match o.flavor {
         crate::KernelFlavor::AliasModeChromium => args_aliasmode(p, proxy, o),
-        crate::KernelFlavor::Stock => args_stock(p, proxy, o),
     }
 }
 
@@ -534,7 +521,6 @@ fn find_note(name: &str) -> &'static str {
         "enable-unsafe-swiftshader" => "无 GPU 时用 SwiftShader 软渲染（仅显式 opt-in）",
         "disable-features" => "统一关掉会干扰指纹一致性或暴露自动化特征的 feature 集",
         "load-extension" => "加载本环境的临时 MV3 扩展目录",
-        "disable-extensions-except" => "只允许上面的临时扩展，关掉 profile 里其它扩展",
         "ignore-gpu-blocklist" => "忽略 GPU 黑名单，保证无 GPU 环境下 WebGL 可用",
         "mute-audio" => "关闭音频输出时用，避免无声环境成为特征",
         "blink-settings" => "按需改 Blink 行为（如 pictureSwitch=false 时关图片加载）",
@@ -606,7 +592,6 @@ fn is_live_anywhere(name: &str) -> bool {
             | "no-first-run"
             | "no-default-browser-check"
             | "load-extension"
-            | "disable-extensions-except"
             | "dns-over-https-mode"
             | "host-resolver-rules"
             | "test-type"
@@ -636,18 +621,8 @@ fn is_live_aliasmode(name: &str) -> bool {
     ) || is_live_anywhere(name)
 }
 
-fn is_live_on(platform: &str, name: &str) -> bool {
-    if name == "ozone-override-screen-size" {
-        return platform == crate::manifest::PLATFORM_LINUX;
-    }
-    is_live_anywhere(name)
-}
-
-fn is_live_for(flavor: crate::KernelFlavor, platform: &str, name: &str) -> bool {
-    match flavor {
-        crate::KernelFlavor::AliasModeChromium => is_live_aliasmode(name),
-        crate::KernelFlavor::Stock => is_live_on(platform, name),
-    }
+fn is_live_for(_flavor: crate::KernelFlavor, _platform: &str, name: &str) -> bool {
+    is_live_aliasmode(name)
 }
 
 /// 返回每条参数的中文说明（顺序与参数输出一致）；按 flavor 区分语义。
@@ -662,18 +637,11 @@ pub fn explain_for(flavor: crate::KernelFlavor, args: &[String]) -> Vec<Arg> {
             Arg {
                 name: name.to_string(),
                 value: value.to_string(),
-                note: note_for(flavor, name).to_string(),
+                note: find_note_aliasmode(name).to_string(),
                 live: is_live_for(flavor, platform, name),
             }
         })
         .collect()
-}
-
-fn note_for(flavor: crate::KernelFlavor, name: &str) -> &'static str {
-    match flavor {
-        crate::KernelFlavor::AliasModeChromium => find_note_aliasmode(name),
-        crate::KernelFlavor::Stock => find_note(name),
-    }
 }
 
 /// 返回每条参数的中文说明（顺序与输入一致，默认 AliasModeChromium 语义）。
@@ -685,7 +653,7 @@ pub fn explain(args: &[String]) -> Vec<Arg> {
 /// 返回全量 flag 的说明表（按 flag 名排序）；按 flavor 区分语义。
 #[must_use]
 pub fn explain_all_for(flavor: crate::KernelFlavor) -> Vec<Arg> {
-    const COMMON_NAMES: [&str; 38] = [
+    const COMMON_NAMES: [&str; 37] = [
         "fingerprint",
         "fingerprint-platform",
         "fingerprint-noise",
@@ -708,7 +676,6 @@ pub fn explain_all_for(flavor: crate::KernelFlavor) -> Vec<Arg> {
         "enable-unsafe-swiftshader",
         "disable-features",
         "load-extension",
-        "disable-extensions-except",
         "ignore-gpu-blocklist",
         "mute-audio",
         "blink-settings",
@@ -737,8 +704,8 @@ pub fn explain_all_for(flavor: crate::KernelFlavor) -> Vec<Arg> {
     ];
     let platform = crate::manifest::platform();
     let mut names: Vec<&str> = COMMON_NAMES.to_vec();
-    if flavor == crate::KernelFlavor::AliasModeChromium {
-        names.extend(ALIASMODE_NAMES);
+    match flavor {
+        crate::KernelFlavor::AliasModeChromium => names.extend(ALIASMODE_NAMES),
     }
     names.sort_unstable();
     names.dedup();
@@ -747,7 +714,7 @@ pub fn explain_all_for(flavor: crate::KernelFlavor) -> Vec<Arg> {
         .map(|n| Arg {
             name: n.to_string(),
             value: String::new(),
-            note: note_for(flavor, n).to_string(),
+            note: find_note_aliasmode(n).to_string(),
             live: is_live_for(flavor, platform, n),
         })
         .collect()

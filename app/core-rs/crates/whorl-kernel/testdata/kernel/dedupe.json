@@ -41,13 +41,11 @@
   {
     "in": [
       "--load-extension=/x,y",
-      "--window-size=1064,664",
-      "--disable-extensions-except=/x,y"
+      "--window-size=1064,664"
     ],
     "out": [
       "--load-extension=/x,y",
-      "--window-size=1064,664",
-      "--disable-extensions-except=/x,y"
+      "--window-size=1064,664"
     ]
   }
 ]

@@ -37,12 +37,6 @@ fn is_valid_web_rtc(v: &str) -> bool {
     matches!(v, webrtc::PROXY | webrtc::DISABLED | webrtc::REAL)
 }
 
-fn is_valid_profile_mode(v: &str) -> bool {
-    v.is_empty()
-        || v.eq_ignore_ascii_case(crate::profile_mode::STEALTH)
-        || v.eq_ignore_ascii_case(crate::profile_mode::DAILY)
-}
-
 fn is_valid_core_type(v: &str) -> bool {
     matches!(v, core_type::CHROME | core_type::FORWARD)
 }
@@ -103,9 +97,6 @@ impl Window {
         }
         if !is_valid_web_rtc(&self.web_rtc) {
             errs.push("webRtc 必须是 webRtcProxy|webRtcDisabled|webRtcReal".to_string());
-        }
-        if !is_valid_profile_mode(&self.profile_mode) {
-            errs.push("profileMode 必须是 stealth|daily（留空 = stealth）".to_string());
         }
         if self.core_type.is_empty() {
             self.core_type = core_type::CHROME.to_string();

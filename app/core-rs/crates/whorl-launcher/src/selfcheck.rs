@@ -15,7 +15,7 @@ use crate::LauncherError;
 /// 注入模式（对外暴露，JSON 里仍是小写字符串）：只有 native 与 none。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum InjectionMode {
-    /// 内核自带的原生 persona（aliasmode-chromium 或 Stock），无 JS monkey-patch。
+    /// 内核自带的原生 persona（aliasmode-chromium），无 JS monkey-patch。
     #[default]
     Native,
     /// 注入未就绪（成功 Open 永远不会返回它）。
@@ -360,8 +360,9 @@ mod tests {
             "--load-extension 应包含注入扩展 + 全部用户插件: {args:?}"
         );
         assert!(
-            joined.contains(&format!("--disable-extensions-except={list}")),
-            "--disable-extensions-except 必须与 --load-extension 同清单: {args:?}"
+            !args.iter().any(|a| a == "--disable-extensions-except"
+                || a.starts_with("--disable-extensions-except=")),
+            "启动参数不得包含 --disable-extensions-except，以允许手动安装商店扩展: {args:?}"
         );
     }
 

@@ -14,6 +14,7 @@
 | **HTTP API 契约** | 默认监听 `127.0.0.1:52800`，**62 条路由**（`/health` 免鉴权，其余强制 `Authorization: Bearer <api-key>`），`GET /openapi.json` 覆盖 **47 条路径**（真源位于 `whorl-server/src/router.rs`）。 |
 | **CLI 与磁盘布局** | 提供 `serve` / `apikey` / `list` / `create` / `open` / `close` / `verify` / `check` / `explain` / `fingerprint` / `kernel` / `detectprobe` / `fpcanvas` / `version` 等子命令；运行时数据位于 `<home>/{runtime.json,sessions/,profiles/<id>/,extensions/}`。 |
 | **确定性指纹派生** | `whorl-fpgen` 采用 `splitmix64`（`wrapping_mul`）从整型 seed 确定性派生全套基础指纹；同一 seed 在任意平台产出完全一致的基准配置，与会话级抖动严格解耦。 |
+| **有头 / 无头默认口径** | `Settings.headless` 默认 `false`：Windows / macOS 桌面端 UI 打开窗口默认**有头**（macOS 走原生 WindowServer，不读 `DISPLAY`）；CLI `whorl open` 默认无头（需 `--headful` 显式有头）、`autoOpen` 固定无头、Linux 无 `DISPLAY` 或 `DISPLAY` 不可达时自动回落无头（`resolve_open_mode`）。 |
 | **零 CDP 安全默认** | 生产启动默认 `port=0`、无 `--remote-debugging-port` / `--enable-automation` / `--no-sandbox`；通过 `whorl-extctl` + 极薄 MV3 `sw.js` native 握手做 fail-closed 启动校验（不注入任何 JS monkey-patch）；CDP 能力仅在显式 `--debug-cdp` 时启用。 |
 
 ---
@@ -26,13 +27,13 @@
 | `whorl-store` | AES-256-GCM 加密存储、Windows DPAPI / Unix 密钥管理、原子写盘、`.previous` 备份与跨进程排它文件锁（`main-store.json.lock`） |
 | `whorl-fpgen` | `splitmix64` 确定性指纹派生器、多 OS 设备/GPU/字体/时区自洽表 |
 | `whorl-consistency` | 设备 / 网络 / 时区 / 语言四线一致性对齐与摘要检查 |
-| `whorl-kernel` | `KernelFlavor`（`AliasModeChromium` 原生 persona 参数 / `Stock` 标准 Chromium 参数）参数翻译、环境变量构造（含 `FONTCONFIG_FILE`）、七锚点窗口布局计算、内核版本清单与流式校验下载 |
+| `whorl-kernel` | `KernelFlavor`（当前仅 `AliasModeChromium` 原生 persona 参数，预留未来 `Camoucat` 扩展）参数翻译、环境变量构造（含 `FONTCONFIG_FILE`）、七锚点窗口布局计算、内核版本清单与流式校验下载 |
 | `whorl-inject` | 极薄 native 零 CDP 握手扩展构建（`write_native_extension` / `write_native_handshake_extension`）、Linux fontconfig 字体屏蔽（`fcshield`）、只读字体探针模板与时区工具（无任何 JS monkey-patch 脚本） |
 | `whorl-cdp` | 异步 Chrome DevTools Protocol WebSocket 客户端、`/json` 端点与 `LoadWaiter`（仅用于 `--debug-cdp`、verify 与优雅关闭，不做暂停点脚本注入） |
 | `whorl-proc` | 跨平台进程与系统 FFI 封装（Win32 Job Object、`LockFileEx`/`flock`、`EnumDisplaySettingsW` 主屏物理几何、`StdInheritGuard`、端口探测与分配） |
 | `whorl-extctl` | 生产零 CDP 本机一次性 token 握手控制面（配合 MV3 `sw.js` + `bridge.js` 做 fail-closed 就绪校验） |
 | `whorl-proxybridge` | 本地代理认证与转发桥接辅助模块 |
-| `whorl-launcher` | 内核进程生命周期（`open` / `close` / `reattach` / `adopt_or_open`）、`runtime.json` 跨进程锁、偏好设置清理、`verify` 48 行读回比对与内核路径解析 |
+| `whorl-launcher` | 内核进程生命周期（`open` / `close` / `reattach` / `adopt_or_open`）、`PlanLaunch` 扩展参数（仅通过 `--load-extension` 加载握手扩展与用户扩展，不再用白名单参数禁用其它扩展，支持窗口内手动安装 Chrome Web Store 扩展）、`runtime.json` 跨进程锁、偏好设置清理、`verify` 读回比对与内核路径解析 |
 | `whorl-net` | 网络三模式（`direct` / `system` / `relay`）、本地回环 SOCKS5 两跳转发器与代理连通性检测 |
 | `whorl-extmgr` | zip / crx 扩展解包（路径穿越与 zip-bomb 防护）及 Chrome Web Store 下载 |
 | `whorl-detectprobe` | 独立于注入层的 8 项启发式指纹自评探针 + 第三方检测站套件（`sites`） |

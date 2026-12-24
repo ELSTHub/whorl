@@ -356,9 +356,6 @@ pub struct Actual {
     /// 内核 `--fingerprint-explain` 解析结果（AliasModeChromium 且查询成功时存在）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_persona: Option<whorl_kernel::NativePersona>,
-    /// `#[serde(skip)]` 的内存标记：本会话是 Stock / Daily 原生会话（非 AliasMode）。
-    #[serde(skip)]
-    pub stock_native: bool,
 }
 
 impl Actual {
@@ -499,7 +496,7 @@ pub async fn verify_with_client(c: &Client) -> Result<Actual, LauncherError> {
     Ok(act)
 }
 
-/// 与 [`verify_with_client`] 相同，但用于原生 flavor（AliasModeChromium / Stock）：
+/// 与 [`verify_with_client`] 相同，但用于原生 flavor（AliasModeChromium）：
 /// 不注入任何 JS，而是记录 `nativePersona`（原生 persona 就绪）；原生比对行据此判过，
 /// 避免因为"刻意没打 JS 补丁"造成假失败。
 pub async fn verify_native_with_client(c: &Client) -> Result<Actual, LauncherError> {
@@ -631,14 +628,7 @@ pub async fn verify_session(s: &crate::Session) -> Result<Actual, LauncherError>
 /// 给原生 flavor 的读回挂上启动 argv 与 `--fingerprint-explain`（仅 AliasModeChromium）。
 async fn attach_native_context(s: &crate::Session, act: &mut Actual) {
     let bin = s.kernel_bin();
-    let flavor = if bin.as_os_str().is_empty() {
-        whorl_kernel::KernelFlavor::Stock
-    } else {
-        whorl_kernel::detect_flavor_from_path(bin)
-    };
-    if flavor != whorl_kernel::KernelFlavor::AliasModeChromium {
-        // Stock / Daily：同样走原生比对（参数 + 宿主平台），但无需查 explain。
-        act.stock_native = true;
+    if bin.as_os_str().is_empty() {
         return;
     }
     act.launched_args = s.args().to_vec();
@@ -1411,7 +1401,7 @@ pub fn parse_gmt_from_date_string(s: &str) -> Option<i64> {
 /// 把实际值与期望值逐项比对，可带代理出口时区（Go `CompareWithProxy`）。
 #[must_use]
 pub fn compare_with_proxy(w: &Window, fp: &Fingerprint, act: &Actual, proxy_tz: &str) -> Vec<Row> {
-    if !act.launched_args.is_empty() || act.native_persona.is_some() || act.stock_native {
+    if !act.launched_args.is_empty() || act.native_persona.is_some() {
         return compare_native_with_proxy(w, fp, act, proxy_tz);
     }
     let mut rows: Vec<Row> = Vec::with_capacity(60);
@@ -1831,7 +1821,7 @@ fn webgl_matches_persona(hint: &str, vendor: &str, renderer: &str) -> bool {
     vendor_hit || renderer.contains(&token)
 }
 
-/// AliasModeChromium / Stock / Daily 的比对：真源是启动参数 + `--fingerprint-explain`。
+/// AliasModeChromium 的比对：真源是启动参数 + `--fingerprint-explain`。
 ///
 /// 不复用旧 `fpgen` 的 GPU / 屏幕 / `Not;A=Brand` 期望表，避免与原生 persona 打架。
 #[must_use]
@@ -2253,12 +2243,11 @@ pub fn compare_native_with_proxy(
     });
     let inj = act.get("injected");
     let native_val = act.get("nativePersona").and_then(Value::as_bool);
-    let stock_ok = native_val.is_none() && act.stock_native;
-    let inj_ok = inj.and_then(Value::as_bool) == Some(true) || native_val == Some(true) || stock_ok;
+    let inj_ok = inj.and_then(Value::as_bool) == Some(true) || native_val == Some(true);
     rows.push(Row {
         field: "注入脚本 已注入标记".to_string(),
         expected: "true".to_string(),
-        actual: if native_val == Some(true) || stock_ok {
+        actual: if native_val == Some(true) {
             "native".to_string()
         } else {
             bool_str(inj)
@@ -2810,7 +2799,6 @@ mod tests {
             errors: Default::default(),
             launched_args: Vec::new(),
             native_persona: None,
-            stock_native: false,
         }
     }
 

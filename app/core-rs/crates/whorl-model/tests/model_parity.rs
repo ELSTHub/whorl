@@ -36,28 +36,18 @@ fn validate_ok() {
 }
 
 #[test]
-fn profile_mode_defaults_and_json_compatibility() {
-    // 旧 main-store.json 没有 profileMode：反序列化后为空串，序列化时省略，读旧文件不报错。
-    let old = json!({"id":"old","name":"n","osType":"windows","seed":42});
-    let w: Window = serde_json::from_value(old).expect("旧 JSON 必须可读");
-    assert_eq!(w.profile_mode, "");
-    assert!(!w.is_daily());
-    let out = serde_json::to_value(&w).expect("序列化");
-    assert!(
-        out.get("profileMode").is_none(),
-        "空 profileMode 不得写入旧字段"
-    );
-    // 显式 daily / stealth 忽略大小写；空串等同 stealth。
-    let mut w = valid();
-    w.profile_mode = "daily".to_string();
-    assert!(w.is_daily());
-    assert!(w.validate().is_ok());
-    assert_eq!(serde_json::to_value(&w).unwrap()["profileMode"], "daily");
-    w.profile_mode = "STEALTH".to_string();
-    assert!(!w.is_daily());
-    assert!(w.validate().is_ok());
-    w.profile_mode = "other".to_string();
-    assert!(w.validate().is_err());
+fn legacy_profile_mode_field_is_ignored_on_load() {
+    // 旧 main-store.json 残留 profileMode（daily / stealth）：反序列化静默忽略，
+    // 正常加载为普通 Window 并通过 validate()，重新序列化不再输出 profileMode。
+    for legacy in ["daily", "stealth"] {
+        let mut old = serde_json::to_value(valid()).unwrap();
+        old["profileMode"] = json!(legacy);
+        let w: Window = serde_json::from_value(old).expect("含 profileMode 的旧 JSON 必须可读");
+        assert_eq!(w, valid());
+        w.validate().expect("加载后的普通窗口必须通过 validate()");
+        let out = serde_json::to_value(&w).expect("序列化");
+        assert!(out.get("profileMode").is_none(), "不得再写出 profileMode");
+    }
 }
 
 // model_test.go: TestValidateRejects

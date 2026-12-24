@@ -1320,4 +1320,26 @@ mod canonicalize_tests {
         assert_eq!(d.windows.len(), 1);
         assert_eq!(d.windows[0].name, "ok");
     }
+
+    #[test]
+    fn legacy_profile_mode_in_main_store_is_ignored() {
+        for mode in ["daily", "stealth"] {
+            let mut v = json!({
+                "windows": [{
+                    "id": "win_old_1",
+                    "name": "old",
+                    "osType": "windows",
+                    "profileMode": mode
+                }]
+            });
+            canonicalize_data(&mut v);
+            let d: Data = serde_json::from_value(v).expect("残留 profileMode 的旧盘数据必须可读");
+            assert_eq!(d.windows.len(), 1);
+            d.windows[0]
+                .validate()
+                .expect("加载后的普通 Window 必须通过 validate()");
+            let out = serde_json::to_value(&d.windows[0]).unwrap();
+            assert!(out.get("profileMode").is_none());
+        }
+    }
 }

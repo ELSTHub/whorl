@@ -1,6 +1,6 @@
 //! 指纹辅助 crate：主线 native 零 CDP 握手扩展、Linux fontconfig 字体屏蔽（fcshield）、字体只读探针与时区工具。
 //!
-//! 所有指纹维度由内核 C++ 原生 persona（aliasmode-chromium）或系统浏览器（Stock）提供；
+//! 所有指纹维度由内核 C++ 原生 persona（aliasmode-chromium）提供；
 //! 本 crate 不再生成任何 JS monkey-patch 脚本。大段只读探针 JS 原样存放在 `templates/`。
 
 pub mod error;

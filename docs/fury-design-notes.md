@@ -2,7 +2,7 @@
 
 > 调研日期：2026-12-23
 > 参考仓库：`https://github.com/furyteamtop/fury-antidetect-browser`（核心参考文件：`README.md`、`CONTRIBUTING.md`、`docs/01-architecture.md`、`core/patches/series`）
-> 用途：沉淀同类开源防关联浏览器在**安全边界、指纹工程方法论、验证门禁与 AI/MCP 集成**上的成熟实践，作为 Whorl 后续迭代的定向输入；同时明确与 Whorl 当前路线（免自编 `aliasmode-chromium` + 宿主机 `Daily` 双档 + 零 CDP `extctl`）的取舍边界。
+> 用途：沉淀同类开源防关联浏览器在**安全边界、指纹工程方法论、验证门禁与 AI/MCP 集成**上的成熟实践，作为 Whorl 后续迭代的定向输入；同时明确与 Whorl 当前路线（免自编 `aliasmode-chromium` 单一原生指纹内核 + 零 CDP `extctl`）的取舍边界。
 
 ---
 
@@ -53,7 +53,7 @@ Fury 采用 `desktop (Tauri v2)` ↔ `agent (Rust 守护进程)` ↔ `core (Chro
 
 ## 二、对 Whorl 后续开发的落地映射与取舍
 
-结合 Whorl 当前架构（Rust 单二进制 + 零构建 ESM UI + Tauri v2 极薄壳 + 预编译 `aliasmode-chromium` / 宿主机 `Daily` 双档 + 默认零 CDP `extctl`），按优先级拆分为三类：
+结合 Whorl 当前架构（Rust 单二进制 + 零构建 ESM UI + Tauri v2 极薄壳 + 预编译 `aliasmode-chromium` 单一原生指纹内核 + 默认零 CDP `extctl`），按优先级拆分为三类：
 
 ### A. 近期直接吸收（纳入主线迭代）
 
@@ -73,5 +73,5 @@ Fury 采用 `desktop (Tauri v2)` ↔ `agent (Rust 守护进程)` ↔ `core (Chro
 
 ### C. 明确不照搬（保持 Whorl 自身路线）
 
-- **不重启全量自编译 Chromium Fork**：Fury 维护 52 个自研 C++ 补丁与每版本全平台重编/签名，适合专职团队重投入；Whorl 已在 [`docs/ROADMAP.md`](ROADMAP.md) 明确采用**预编译 `aliasmode-chromium` + 宿主机 `Daily` + `camoucat`（规划）** 的 `KernelFlavor` 多引擎路线。上述 C++ 补丁设计（匿名 fd + `SharedMemorySwitch`、独立 `os_crypt` fd、边缘覆盖率噪声、单点拦截等）仅作为阶段 3 冻结方案的**架构蓝图存档**，待未来确需重启自编译时再启用。
+- **不重启全量自编译 Chromium Fork**：Fury 维护 52 个自研 C++ 补丁与每版本全平台重编/签名，适合专职团队重投入；Whorl 已在 [`docs/ROADMAP.md`](ROADMAP.md) 明确采用**预编译 `aliasmode-chromium` + `camoucat`（规划，`KernelFlavor` 预留扩展）** 的内核路线。上述 C++ 补丁设计（匿名 fd + `SharedMemorySwitch`、独立 `os_crypt` fd、边缘覆盖率噪声、单点拦截等）仅作为阶段 3 冻结方案的**架构蓝图存档**，待未来确需重启自编译时再启用。
 - **不引入重量级团队后端**：Whorl 当前定位为本地优先的个人工作台，不因参考 Fury 而提前引入 PostgreSQL / 组织 RBAC / 分布式锁复杂度。

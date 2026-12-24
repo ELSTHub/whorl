@@ -436,11 +436,13 @@ fn explain_table_and_live_filter() {
         .parse()
         .unwrap();
     assert!(live_n > 0 && live_n <= all_n, "live={live_n} all={all_n}");
-    let o = run_in(home, &["explain", "--flavor", "stock"]);
+    let o = run_in(home, &["explain", "--flavor", "aliasmode-chromium"]);
     assert!(o.status.success());
-    let stock = stdout(&o);
-    assert!(stock.contains("--user-data-dir"));
-    assert!(!stock.contains("--fingerprint-locale"));
+    let aliasmode = stdout(&o);
+    assert!(aliasmode.contains("--fingerprint-locale"));
+    let o = run_in(home, &["explain", "--flavor", "stock"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("未知内核 flavor"));
     let o = run_in(home, &["explain", "--flavor", "adryfish"]);
     assert_eq!(o.status.code(), Some(1));
     assert!(stderr(&o).contains("未知内核 flavor"));

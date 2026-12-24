@@ -1,7 +1,7 @@
 //! Window 模型 → Chromium 命令行参数 / 环境变量（Go `internal/kernel`）。
 //!
-//! 按 `KernelFlavor` 分发：`AliasModeChromium` 输出 C++ 原生 persona 参数，
-//! `Stock` 输出标准 Chromium 参数；公开名字与 Go 导出符号对应（snake_case），json 名与 Go tag 一致。
+//! `AliasModeChromium` 输出 C++ 原生 persona 参数；公开名字与 Go 导出符号对应（snake_case），
+//! json 名与 Go tag 一致。
 
 mod anchor;
 pub mod args;
@@ -56,17 +56,13 @@ pub const MIN_MAJOR_MAX_TOUCH_POINTS: i64 = 144;
 /// `--fingerprint-portable-cookies` 的最低内核主版本。
 pub const MIN_MAJOR_PORTABLE_COOKIES: i64 = 144;
 
-/// 内核风味。`AliasModeChromium` 是当前默认（aliasmode-chromium 159 C++ 原生席位），
-/// `Stock` 用于本机官方 Chrome/Edge（不注入任何指纹扩展，也不输出 `--fingerprint*`）。
+/// 内核风味。`AliasModeChromium` 是当前唯一内核（aliasmode-chromium 159 C++ 原生席位）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum KernelFlavor {
     /// aliasmode/aliasmode-chromium（159，C++ 原生 persona）。
     #[default]
     #[serde(rename = "aliasmode-chromium")]
     AliasModeChromium,
-    /// 官方/系统 Chrome、Edge（Playwright 或本机浏览器）。
-    #[serde(rename = "stock")]
-    Stock,
 }
 
 impl KernelFlavor {
@@ -75,7 +71,6 @@ impl KernelFlavor {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::AliasModeChromium => "aliasmode-chromium",
-            Self::Stock => "stock",
         }
     }
 }
@@ -92,7 +87,6 @@ impl std::str::FromStr for KernelFlavor {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.trim().to_ascii_lowercase().as_str() {
             "aliasmode-chromium" => Ok(Self::AliasModeChromium),
-            "stock" => Ok(Self::Stock),
             other => Err(format!("未知内核 flavor: {other:?}")),
         }
     }
@@ -100,24 +94,6 @@ impl std::str::FromStr for KernelFlavor {
 
 /// 显式覆盖 flavor 的环境变量名。
 pub const ENV_KERNEL_FLAVOR: &str = "WHORL_KERNEL_FLAVOR";
-
-/// 路径/目录名启发式（case-insensitive）。
-fn flavor_from_path_str(path: &str) -> Option<KernelFlavor> {
-    let l = path.replace('\\', "/").to_ascii_lowercase();
-    if l.contains("aliasmode") || l.contains("apostate") {
-        return Some(KernelFlavor::AliasModeChromium);
-    }
-    let playwright = l.contains("chromium-")
-        && (l.contains("chrome-win") || l.contains("chrome-linux") || l.contains("chrome-mac"));
-    if playwright
-        || l.contains("google chrome")
-        || l.contains("msedge")
-        || l.contains("microsoft edge")
-    {
-        return Some(KernelFlavor::Stock);
-    }
-    None
-}
 
 /// 在二进制所在目录及其上方最多 3 级（macOS `.app/Contents/MacOS/Chromium` 的
 /// `kernel.json` 位于 `.app` 的上一级安装目录）查找 `"flavor"`。
@@ -139,8 +115,9 @@ fn flavor_from_kernel_json(bin: &std::path::Path) -> Option<KernelFlavor> {
 }
 
 /// 用注入的环境读取器识别内核 flavor：`WHORL_KERNEL_FLAVOR`（合法即优先）→
-/// 二进制目录/上三级 `kernel.json` 的 `"flavor"` → 路径/目录名启发式 → 默认
-/// `AliasModeChromium`。
+/// 二进制目录/上三级 `kernel.json` 的 `"flavor"` → 默认 `AliasModeChromium`。
+///
+/// 旧 `kernel.json` 或环境变量里残留的 `"stock"` 不是合法 flavor，忽略并回落到 `AliasModeChromium`。
 #[must_use]
 pub fn detect_flavor_with_env<F: Fn(&str) -> String>(
     bin: &std::path::Path,
@@ -155,21 +132,12 @@ pub fn detect_flavor_with_env<F: Fn(&str) -> String>(
     if let Some(f) = flavor_from_kernel_json(bin) {
         return f;
     }
-    if let Some(f) = flavor_from_path_str(&bin.to_string_lossy()) {
-        return f;
-    }
     KernelFlavor::AliasModeChromium
 }
 
-/// 安装时根据清单 URL / 目录名决定写进 `kernel.json` 的 `"flavor"`。
-/// 没命中任何特征时回落 `AliasModeChromium`（当前主线）。
+/// 安装时写进 `kernel.json` 的 `"flavor"`：当前固定为 `AliasModeChromium`。
 #[must_use]
-pub fn manifest_flavor_for(url_or_dir: &str, dir_name: &str) -> KernelFlavor {
-    let probe = format!("{url_or_dir} {dir_name}");
-    // 只看路径字符串本身，不受当前进程 `WHORL_KERNEL_FLAVOR` 影响。
-    if let Some(f) = flavor_from_path_str(&probe) {
-        return f;
-    }
+pub fn manifest_flavor_for(_url_or_dir: &str, _dir_name: &str) -> KernelFlavor {
     KernelFlavor::AliasModeChromium
 }
 

@@ -2,16 +2,13 @@
 
 [![License: AGPL-3.0-only](https://img.shields.io/badge/License-AGPL--3.0--only-blue.svg)](LICENSE)
 
-**开源、本地优先（Local-First）的个人双模式指纹浏览器工作台（Windows + macOS，兼顾 Linux）。**
+**开源、本地优先（Local-First）的个人指纹浏览器工作台（Windows + macOS，兼顾 Linux）。**
 
 Whorl 采用 **纯 Rust 单二进制后端（17-crate Cargo workspace） + 零构建原生 ESM 前端（8 视图） + Tauri v2 极薄原生桌面壳** 架构，零云端依赖、零遥测上报，所有环境配置与浏览器 Profile 均保存在本地加密存储中。
 
 > 精简前完整版（19 crates / 15 视图 / Electron 壳 / `native/` C++ 补丁源包）已归档保留在 Git 分支 **`origin/archive/full-v1`**。
 
-当前支持两种环境档位（`profileMode`）：
-
-- **Stealth（默认防关联档）**：基于免自编四平台预编译内核 **`aliasmode/aliasmode-chromium 159.0.8154.34`**，确定性种子派生指纹、设备/网络/时区/语言四线自洽、生产默认**零 CDP** 与 fail-closed `native` 握手校验。
-- **Daily（日常主力档）**：直接启动宿主机官方 **Chrome / Edge**（可用 `WHORL_STOCK_BROWSER` 显式覆盖），不加载注入扩展、不改写 `Preferences`、不输出 `--fingerprint*`，保留完整硬件加速与音视频编解码，仅做独立 Profile 与代理隔离。
+当前统一基于 **`aliasmode/aliasmode-chromium 159.0.8154.34`** 原生 C++ 指纹内核运行，以同一内核覆盖**个人隐私日常**（独立 Profile 与代理隔离，支持在窗口内手动安装 Chrome Web Store 扩展）与**多账号防关联隔离**，具备确定性种子派生指纹、设备/网络/时区/语言四线自洽、生产默认**零 CDP** 与 fail-closed `native` 握手校验。后续演进方向为 **Agent / Crawler 自动化**（零 CDP `extctl` 控制面 + MCP Server）。
 
 ---
 
@@ -27,24 +24,25 @@ Tauri v2 极薄桌面壳 (app/desktop-tauri, Sidecar 模式)  /  任意现代浏
 Rust 核心服务 (app/core-rs, 17 crates, 62 路由 / 47 OpenAPI paths)
   ├── whorl-store        AES-256-GCM 加密存储 + DPAPI/0600 + 跨进程文件锁 + 便携模式
   ├── whorl-fpgen        splitmix64 确定性指纹派生 + 一致性校验 (whorl-consistency)
-  ├── whorl-kernel       KernelFlavor 路由（AliasModeChromium / Stock）+ 参数翻译 + 4 平台清单 (.zip / .tar.zst / .app)
+  ├── whorl-kernel       KernelFlavor（当前仅保留 AliasModeChromium，预留未来 Camoucat 扩展）+ 参数翻译 + 4 平台清单 (.zip / .tar.zst / .app)
   ├── whorl-proc         跨平台进程/端口归属 (Win32/Linux/macOS libproc) + OS 原生窗口枚举/排布
   ├── whorl-launcher     进程监管 + 零 CDP 控制面 (whorl-extctl) + explain 驱动 verify
   ├── whorl-inject       极薄 native 零 CDP 握手扩展 + Linux fontconfig 字体屏蔽 (fcshield)
   └── whorl-net / extmgr / proxybridge / detectprobe  代理三模式、扩展管理、转发、检测探针
           │
           ▼
-aliasmode-chromium 159.0.8154.34 (Stealth, 默认零 CDP + 无头) / 宿主机 Chrome 或 Edge (Daily)
+aliasmode-chromium 159.0.8154.34 (原生 C++ 指纹内核, 默认零 CDP, Windows/macOS 桌面 UI 默认有头)
 ```
 
 ### 已落地核心能力
 
 - **Rust 17-Crate 后端（`app/core-rs`）**：MSRV 1.88（edition 2024），单二进制 `whorl` 同时提供 CLI 与本机 HTTP 服务（**62 条路由**，`/openapi.json` 覆盖 **47 条路径**），支持独立托管静态前端（`--ui app/ui`）与精确 CORS 白名单（`--allow-origin` / `WHORL_ALLOW_ORIGINS`）。
-- **零构建 ESM 前端（`app/ui`）**：纯原生 HTML / CSS / ES Module，无 CDN、无打包链路，覆盖窗口管理、代理中心、网络设置、扩展管理、内核管理、版本更新、系统设置等 8 个视图；支持新建/编辑窗口切换 `Stealth` / `Daily` 档位与列表徽标展示。
+- **零构建 ESM 前端（`app/ui`）**：纯原生 HTML / CSS / ES Module，无 CDN、无打包链路，覆盖窗口管理、代理中心、网络设置、扩展管理、内核管理、版本更新、系统设置等 8 个视图；所有窗口统一运行原生 C++ 指纹内核，可在窗口内手动安装 Chrome Web Store 扩展。
 - **出口 IP / 时区一键对齐校验**：窗口列表操作列、`更多` 菜单及风险弹窗均提供「校验/对齐出口」入口（扩展 `POST /windows/{id}/risk-check`，支持 `force` / `align` / `overrideManual`），严格经绑定代理探测出口 IP / 国家 / 城市 / ISP / IANA 时区（代理失败或 `direct` 模式绝不直连泄漏），校验并一键对齐窗口时区与语言，默认尊重手工时区并支持显式强制覆盖；运行中修改会明确提示重启后生效。
 - **Tauri v2 极薄原生桌面壳（`app/desktop-tauri`）**：独立 Rust 工程，负责 Sidecar 守护、系统托盘、单实例锁、次级控制窗与 Updater 自动更新；[`.github/workflows/release.yml`](.github/workflows/release.yml) 支持按 **`v*.*.*` tag**（当前约定 `v0.0.0-YYYYMMDD.<7位短hash>`）自动构建 Windows NSIS `.exe` / `portable.zip`、macOS `aarch64.dmg` / `x64.dmg`、Linux `AppImage` / `.deb` 与 `latest.json` / `SHA256SUMS.txt`。构建按 OS 拆为 `build-windows` / `build-linux` / `build-macos` 三个独立端到端 job（各自一次编译 CLI 复用为 sidecar），macOS 单台 runner 串行完成 arm64 + x64 双架构（一次发版只抢 1 次 macOS runner），Windows/Linux 不受 macOS 排队超时取消影响；`workflow_dispatch` 支持 `platforms`（`all` / `windows,linux` / `windows` / `linux` / `macos`）按平台筛选与补发，`publish` 在缺少部分平台时仍发布已产出平台（`notes` 与 Step Summary 标注缺失与补发方式），并在同名 Release 已存在时合并旧 `latest.json` 平台条目与 `SHA256SUMS.txt`（补发示例：`platforms=macos`、原 `tag`、`dry_run=false`）。
 - **预编译多平台内核（`aliasmode-chromium 159.0.8154.34`）**：四平台清单（`windows-x64` / `linux-x64` `.tar.zst` / `macos-arm64` / `macos-x64`）与 SHA256 已内置，安装 macOS `.app` 后自动执行 best-effort `xattr -cr`；`whorl verify` 基于内核真实 `--fingerprint-explain` 输出解析 `NativePersona` 并比对硬指标；`--fingerprint-noise` 默认关闭，仅在 `WHORL_KERNEL_NOISE=1` 时以裸参数输出。
-- **代理与扩展管理**：支持 `direct` / `system` / `relay` 三模式（无预置节点或硬编码凭据）及本地 zip/crx 与 Chrome Web Store 扩展绑定。
+- **代理与扩展管理**：支持 `direct` / `system` / `relay` 三模式（无预置节点或硬编码凭据）、本地 zip/crx 扩展绑定，以及窗口内从 Chrome Web Store 手动安装扩展（启动仅传 `--load-extension`）。
+- **有头 / 无头口径**：Windows / macOS 桌面端 UI 打开窗口默认**有头**（`Settings.headless = false`）；仅 CLI `whorl open`（需 `--headful` 显式有头）、`autoOpen` 后台自动打开，以及 Linux 无 `DISPLAY`（或 `DISPLAY` 不可达）环境默认或回落无头。
 
 ---
 
@@ -107,7 +105,7 @@ curl -H "Authorization: Bearer $API_KEY" http://127.0.0.1:52800/windows
 - **纯本地、零遥测**：服务默认仅绑定 `127.0.0.1:52800`，无自有云端，不上报数据。
 - **接口鉴权与脱敏**：除 `/health` 外强制校验 `Authorization: Bearer <api-key>`；日志自动脱敏 API Key 与代理密码。
 - **本地加密与并发锁**：`main-store.json` 采用 AES-256-GCM 加密，密钥在 Windows 用 DPAPI、Unix 用 `0600` 保护；`main-store.json` 与 `runtime.json` 均有跨进程排它文件锁。
-- **生产默认零 CDP（Fail-Closed）**：Stealth 默认 `port=0`、无 `--remote-debugging-port` / `--enable-automation` / `--no-sandbox`，握手失败即销毁进程并返回 `injection_unavailable`。依赖 CDP 的动作（HTTP `/verify`、窗口排列）在零 CDP 会话上返回 `409 cdp_unavailable`。
+- **生产默认零 CDP（Fail-Closed）**：默认 `port=0`、无 `--remote-debugging-port` / `--enable-automation` / `--no-sandbox`，握手失败即销毁进程并返回 `injection_unavailable`。依赖 CDP 的动作（HTTP `/verify`、窗口排列）在零 CDP 会话上返回 `409 cdp_unavailable`。
 - **禁止跨 OS 伪装**：在 `aliasmode-chromium 159` 下 Windows 宿主机传 `--fingerprint-platform=macos` 会触发 GPU 崩溃（`error_code=63`）；Win + Mac 双端使用同账号时，建议两端各自使用宿主 OS persona 并配合同地区代理。
 - **零预置代理节点**：仓库与产物不含任何真实代理或凭据，测试与示例统一使用 RFC 5737 / RFC 2606 保留地址。
 
@@ -115,7 +113,7 @@ curl -H "Authorization: Bearer $API_KEY" http://127.0.0.1:52800/windows
 
 ## 当前状态与诚实已知限制
 
-1. **已实测通过范围（Windows x64，`aliasmode-chromium 159.0.8154.34`）**：`whorl kernel install 159.0.8154.34` 下载校验、`whorl check`、`whorl fingerprint 1`、`whorl open 1 --detach`（零 CDP `native` 握手，419 ms）、`whorl verify 1`（硬指标 `10/10` 通过，fail 0，WebGL 与 persona 对齐）、以及 `Daily` 档 `GET /windows/{id}/args` 零注入验证。
+1. **已实测通过范围（Windows x64，`aliasmode-chromium 159.0.8154.34`）**：`whorl kernel install 159.0.8154.34` 下载校验、`whorl check`、`whorl fingerprint 1`、`whorl open 1 --detach`（零 CDP `native` 握手，419 ms）、`whorl verify 1`（硬指标 `10/10` 通过，fail 0，WebGL 与 persona 对齐）。
 2. **尚未完成实测的部分**：Linux 编解码/无头运行与 macOS 实机（ad-hoc 签名、Widevine EME、`iphey` 字体差异）尚未实机跑通；**`aliasmode-chromium 159` 的第三方五站（creepjs / pixelscan / sannysoft / browserleaks）全量基线尚未采集**（`whorl verify` 仅校验内部自洽与期望值落地，不等价于外部检测站全绿）。
 3. **上游已知限制**：`aliasmode-chromium 159` 存在 `#12`（Windows 多屏 `--force-device-scale-factor` 菜单偏移）、`#13`（macOS Widevine EME 请求差异）及多屏宿主 `screen.isExtended: true`；`--fingerprint-noise` 仅按参数存在性生效，默认关闭。
 4. **Updater 签名与 OS 代码签名**：已配置 Tauri Updater minisign 密钥对（公钥写入 `tauri.bundle.conf.json` 与 GitHub Repository Variable `WHORL_UPDATER_PUBKEY`，私钥存入 GitHub Secrets `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`），后续发版将自动签名更新包并生成带有效签名的 `latest.json`；Windows / Apple OS 级代码签名仍按需延后（未签名安装包首次运行需 SmartScreen「仍要运行」或 `xattr -cr`）。`release.yml` 的 `offline_bundle: true` 解压分支已支持 `.zip` / `.tar.gz` / `.tar.xz` / `.tar.zst`（`all` / `windows,linux` / `windows` / `linux` / `macos` 按需构建与合并发布见 `release.yml` 的 `platforms` 输入）。
@@ -128,7 +126,7 @@ curl -H "Authorization: Bearer $API_KEY" http://127.0.0.1:52800/windows
 | 文档 | 说明 |
 |---|---|
 | [`START-HERE.md`](START-HERE.md) | 30 秒快速上手、架构速览与本地必跑门禁 |
-| [`SETUP.md`](SETUP.md) | 环境搭建、`aliasmode-chromium 159` 获取校验、Daily/Stealth 与检测探针用法 |
+| [`SETUP.md`](SETUP.md) | 环境搭建、`aliasmode-chromium 159` 获取校验、有头/无头运行与检测探针用法 |
 | [`STATUS.md`](STATUS.md) | 当前开源基线工程状态（含 Windows 平台说明）、CI 策略与已知未闭合项 |
 | [`app/core-rs/ARCHITECTURE.md`](app/core-rs/ARCHITECTURE.md) | Rust 17-crate 架构、62 路由与加密存储契约 |
 | [`app/ui/README.md`](app/ui/README.md) | 零构建原生 ESM 前端（8 视图、出口对齐、数据模式） |

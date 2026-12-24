@@ -641,14 +641,6 @@ pub struct Window {
         deserialize_with = "crate::null_as_default"
     )]
     pub brand_version: String,
-    /// 运行档位：`stealth`（默认，空串同义）或 `daily`（系统 Chrome/Edge 零注入）。
-    #[serde(
-        default,
-        rename = "profileMode",
-        skip_serializing_if = "String::is_empty",
-        deserialize_with = "crate::null_as_default"
-    )]
-    pub profile_mode: String,
 }
 
 impl Window {
@@ -733,7 +725,6 @@ impl Window {
         "platformVersion",
         "brand",
         "brandVersion",
-        "profileMode",
     ];
 }
 

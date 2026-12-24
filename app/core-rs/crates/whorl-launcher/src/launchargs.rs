@@ -205,36 +205,14 @@ pub fn plan_launch(
 ) -> Result<LaunchPlan, LauncherError> {
     let profile_dir = profile_dir(home, &w.id);
 
-    // 先解析内核路径：flavor 来自路径/`kernel.json`/`WHORL_KERNEL_FLAVOR`，
-    // 后面的 args/env 与注入扩展与否都依赖它。
-    let daily = w.is_daily();
+    // 先解析内核路径：flavor 来自路径/`kernel.json`/`WHORL_KERNEL_FLAVOR`（收敛为 AliasModeChromium）。
     let explicit_bin = opts.bin.clone().filter(|b| !b.as_os_str().is_empty());
-    let bin = explicit_bin.unwrap_or_else(|| {
-        if daily {
-            crate::kernelpath::find_stock_browser()
-        } else {
-            crate::kernelpath::resolve_kernel()
-        }
-    });
-    if daily && bin.as_os_str().is_empty() {
-        return Err(LauncherError::Other(
-            crate::kernelpath::stock_browser_missing_help(),
-        ));
-    }
-    let flavor = if daily {
-        kernel::KernelFlavor::Stock
-    } else {
-        kernel::detect_flavor_from_path(&bin)
-    };
+    let bin = explicit_bin.unwrap_or_else(crate::kernelpath::resolve_kernel);
+    let flavor = kernel::detect_flavor_from_path(&bin);
     let fingerprint_noise = resolve_fingerprint_noise(w.fingerprint_noise);
-    let stock = flavor == kernel::KernelFlavor::Stock;
 
     let mut ext_dir = opts.ext_dir.clone().unwrap_or_default();
-    if stock {
-        // Stock（官方 Chrome/Edge）：不注入 Whorl 扩展，不带任何指纹 JS。
-        ext_dir = PathBuf::new();
-    }
-    if ext_dir.as_os_str().is_empty() && !opts.no_extension && !stock {
+    if ext_dir.as_os_str().is_empty() && !opts.no_extension {
         // 只在磁盘上确实有可读 manifest 时才认这个目录：否则 /args 会宣称
         // 一个真实启动不会带的参数（内核遇到不存在的扩展目录会丢弃整个列表）。
         let cand = profile_dir.join(DIR_INJECT_EXT);
@@ -266,11 +244,7 @@ pub fn plan_launch(
     kopts.fingerprint_noise = fingerprint_noise;
     let env = kernel::env(w, &kopts);
     let args = kernel::args(w, opts.proxy, &kopts);
-    let extensions = if stock {
-        Vec::new()
-    } else {
-        kernel::extension_load_list(&ext_dir, &user_ext_dirs)
-    };
+    let extensions = kernel::extension_load_list(&ext_dir, &user_ext_dirs);
     let user_data_dir = kopts.user_data_dir.clone();
     Ok(LaunchPlan {
         bin,
@@ -279,7 +253,7 @@ pub fn plan_launch(
         cwd: profile_dir.clone(),
         extensions,
         ext_dir,
-        user_extension_dirs: if stock { Vec::new() } else { user_ext_dirs },
+        user_extension_dirs: user_ext_dirs,
         profile_dir,
         user_data_dir,
     })
@@ -370,12 +344,13 @@ mod tests {
             "--load-extension 值不对: {got}"
         );
         assert!(!got.contains(','), "未配置插件时不该有多项目录: {got}");
-        let except = plan
-            .args
-            .iter()
-            .find_map(|a| a.strip_prefix("--disable-extensions-except="))
-            .expect("两个 flag 必须成对");
-        assert_eq!(except, got);
+        assert!(
+            plan.args
+                .iter()
+                .all(|a| !a.starts_with("--disable-extensions-except")),
+            "启动参数不得包含 --disable-extensions-except: {:?}",
+            plan.args
+        );
         // profile 目录名里的 `/` 被替换成 `_`（safeName），路径仍落在 <home>/profiles 下。
         assert_eq!(pd, home.path().join(DIR_PROFILES).join("win_ext_1"));
         assert_eq!(plan.cwd, pd);
@@ -731,16 +706,22 @@ mod tests {
     }
 
     #[test]
-    fn stock_flavor_skips_inject_extension() {
+    fn legacy_daily_profile_json_still_launches_aliasmode_with_extensions() {
+        // 旧 store 残留 profileMode=daily 的 JSON 反序列化后忽略该字段，仍走指纹内核与注入扩展。
         let home = tempfile::tempdir().unwrap();
-        let w = win("w");
+        let w: Window = serde_json::from_value(serde_json::json!({
+            "id": "daily",
+            "name": "t",
+            "osType": "windows",
+            "profileMode": "daily"
+        }))
+        .unwrap();
+        w.validate().unwrap();
         let pd = profile_dir(home.path(), &w.id);
         write_ext(&pd.join(DIR_INJECT_EXT));
         let bin = home
             .path()
-            .join("ms-playwright")
-            .join("chromium-1200")
-            .join("chrome-win")
+            .join("aliasmode-chromium-159.0.8154.34-windows-x64")
             .join("chrome.exe");
         let plan = plan_launch(
             home.path(),
@@ -752,60 +733,13 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(!plan.args.iter().any(|a| a.contains("fingerprint")));
-        assert!(!plan.args.iter().any(|a| a.starts_with("--load-extension=")));
-        assert!(plan.ext_dir.as_os_str().is_empty());
-        assert!(plan.extensions.is_empty());
-        assert!(plan.user_extension_dirs.is_empty());
-    }
-
-    #[test]
-    fn daily_profile_mode_forces_stock_and_zero_injection() {
-        let home = tempfile::tempdir().unwrap();
-        let mut w = win("daily");
-        w.profile_mode = "daily".to_string();
-        let pd = profile_dir(home.path(), &w.id);
-        write_ext(&pd.join(DIR_INJECT_EXT));
-        let bin = home
-            .path()
-            .join("Google")
-            .join("Chrome")
-            .join("Application")
-            .join("chrome.exe");
-        let plan = plan_launch(
-            home.path(),
-            &w,
-            &LaunchOpts {
-                bin: Some(bin),
-                headless: true,
-                ..LaunchOpts::default()
-            },
-        )
-        .unwrap();
-        assert!(!plan.args.iter().any(|a| a.contains("fingerprint")));
-        assert!(!plan.args.iter().any(|a| a.contains("disable-spoofing")));
-        assert!(!plan.args.iter().any(|a| a.starts_with("--load-extension=")));
-        assert!(plan.ext_dir.as_os_str().is_empty());
-        assert!(plan.extensions.is_empty());
-        assert!(plan.user_extension_dirs.is_empty());
-        // 空 profileMode / stealth 仍走指纹内核（默认行为不回归）。
-        let mut stealth = win("stealth");
-        stealth.profile_mode = String::new();
-        let plan2 = plan_launch(
-            home.path(),
-            &stealth,
-            &LaunchOpts {
-                bin: Some(
-                    home.path()
-                        .join("aliasmode-chromium-159.0.8154.34-windows-x64")
-                        .join("chrome.exe"),
-                ),
-                headless: true,
-                ..LaunchOpts::default()
-            },
-        )
-        .unwrap();
-        assert!(plan2.args.iter().any(|a| a.starts_with("--fingerprint=")));
+        assert!(plan.args.iter().any(|a| a.starts_with("--fingerprint=")));
+        assert!(plan.args.iter().any(|a| a.starts_with("--load-extension=")));
+        assert!(
+            plan.args
+                .iter()
+                .all(|a| !a.starts_with("--disable-extensions-except"))
+        );
     }
 
     #[test]

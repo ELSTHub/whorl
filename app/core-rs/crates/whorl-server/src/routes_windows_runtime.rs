@@ -841,11 +841,7 @@ pub async fn args_window(State(app): State<SharedApp>, req: Request) -> Response
         }
     };
     let core = plan.args;
-    let plan_flavor = if win.is_daily() {
-        whorl_kernel::KernelFlavor::Stock
-    } else {
-        whorl_kernel::detect_flavor_from_path(Path::new(&app.kernel_path))
-    };
+    let plan_flavor = whorl_kernel::detect_flavor_from_path(Path::new(&app.kernel_path));
     let explain = whorl_kernel::explain_for(plan_flavor, &core);
     let proxy_v = match &px {
         Some(p) => Value::Object(crate::wire::new_proxy_view(p)),

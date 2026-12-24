@@ -277,8 +277,8 @@ function Assert-Cmdline($checkBase, [string]$cmdline, [string]$extDir, [string]$
         }
         $foundExt = [bool]($cmdline -like "*--load-extension=$extDir*")
         [void](Check "$checkBase.cmdline-load-extension-exact" $foundExt "--load-extension=$extDir")
-        $foundExcept = [bool]($cmdline -like "*--disable-extensions-except=$extDir*")
-        [void](Check "$checkBase.cmdline-disable-extensions-except" $foundExcept "--disable-extensions-except=$extDir")
+        $hasExcept = [bool]($cmdline -match [regex]::Escape('--disable-extensions-except'))
+        [void](Check "$checkBase.cmdline-no-disable-extensions-except" (-not $hasExcept) $(if ($hasExcept) { "FOUND --disable-extensions-except in cmdline" } else { 'absent' }))
         $portZero = ($null -ne $rec -and [int]$rec.port -eq 0)
         [void](Check "$checkBase.runtime-port-zero" $portZero $(if ($rec) { "port=$($rec.port) pid=$($rec.pid) injectionMode=$($rec.injectionMode)" } else { 'no runtime record' }))
     } elseif ($mode -eq 'debug-cdp') {

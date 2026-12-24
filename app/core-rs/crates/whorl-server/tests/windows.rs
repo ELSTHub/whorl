@@ -1184,9 +1184,9 @@ async fn placeholder_routes_are_501_with_envelope() {
 }
 
 #[tokio::test]
-async fn profile_mode_roundtrips_and_validates() {
+async fn legacy_profile_mode_requests_are_ignored() {
     let s = new_test_server();
-    // 缺省 profileMode：stealth（空串兼容旧 store）。
+    // 旧客户端 POST / PUT 携带 profileMode：不再报错或写入响应，窗口按普通指纹窗口创建/更新。
     let r = do_req(
         &s,
         "POST",
@@ -1196,11 +1196,11 @@ async fn profile_mode_roundtrips_and_validates() {
     )
     .await;
     assert_eq!(r.code(), 201, "{}", r.raw);
-    assert_eq!(r.json["profileMode"], "daily");
+    assert!(r.json.get("profileMode").is_none(), "{}", r.raw);
     let id = r.json["id"].as_str().unwrap().to_string();
     let got = do_req(&s, "GET", &format!("/windows/{id}"), &s.key, None).await;
-    assert_eq!(got.json["profileMode"], "daily");
-    // PUT 改回 stealth 与非法值。
+    assert!(got.json.get("profileMode").is_none(), "{}", got.raw);
+
     let r = do_req(
         &s,
         "PUT",
@@ -1210,14 +1210,5 @@ async fn profile_mode_roundtrips_and_validates() {
     )
     .await;
     assert_eq!(r.code(), 200, "{}", r.raw);
-    assert_eq!(r.json["profileMode"], "stealth");
-    let r = do_req(
-        &s,
-        "PUT",
-        &format!("/windows/{id}"),
-        &s.key,
-        Some(json!({"profileMode": "nope"})),
-    )
-    .await;
-    assert_eq!(r.code(), 400, "{}", r.raw);
+    assert!(r.json.get("profileMode").is_none(), "{}", r.raw);
 }

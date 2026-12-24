@@ -30,15 +30,23 @@ fn has(args: &[String], needle: &str) -> bool {
 #[test]
 fn flavor_env_override_wins() {
     let p = Path::new("/x/ungoogled-chromium-150.0.7871.186-1-x86_64_linux/chrome");
-    let env = |k: &str| {
+    let env_ok = |k: &str| {
         if k == ENV_KERNEL_FLAVOR {
-            "stock".to_string()
+            "aliasmode-chromium".to_string()
         } else {
             String::new()
         }
     };
-    assert_eq!(detect_flavor_with_env(p, env), KernelFlavor::Stock);
-    // 非法 env 忽略后走默认 AliasModeChromium（旧 adryfish 路径不再特殊识别）。
+    assert_eq!(
+        detect_flavor_with_env(p, env_ok),
+        KernelFlavor::AliasModeChromium
+    );
+    // 旧 stock flavor 字符串与非法值不再被解析，忽略后回落 AliasModeChromium。
+    let env_stock = |_: &str| "stock".to_string();
+    assert_eq!(
+        detect_flavor_with_env(p, env_stock),
+        KernelFlavor::AliasModeChromium
+    );
     let env_bad = |_: &str| "bogus".to_string();
     assert_eq!(
         detect_flavor_with_env(p, env_bad),
@@ -47,7 +55,7 @@ fn flavor_env_override_wins() {
 }
 
 #[test]
-fn flavor_kernel_json_wins_over_path_heuristics() {
+fn flavor_kernel_json_only_accepts_aliasmode() {
     let tmp = tempfile::tempdir().unwrap();
     // macOS .app: kernel.json 位于安装目录（可执行文件上三级）。
     let app_dir = tmp
@@ -56,71 +64,46 @@ fn flavor_kernel_json_wins_over_path_heuristics() {
     let bin = app_dir.join("Chromium.app/Contents/MacOS/Chromium");
     std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
     std::fs::write(&bin, b"macho").unwrap();
+    std::fs::write(
+        app_dir.join("kernel.json"),
+        r#"{"flavor":"aliasmode-chromium"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        detect_flavor_from_path(&bin),
+        KernelFlavor::AliasModeChromium
+    );
+    // 旧 stock / adryfish flavor 字符串不再被解析，忽略后回落 AliasModeChromium。
     std::fs::write(app_dir.join("kernel.json"), r#"{"flavor":"stock"}"#).unwrap();
-    assert_eq!(detect_flavor_from_path(&bin), KernelFlavor::Stock);
-    // 旧 adryfish flavor 字符串不再被解析，忽略后回落路径启发式。
+    assert_eq!(
+        detect_flavor_from_path(&bin),
+        KernelFlavor::AliasModeChromium
+    );
     std::fs::write(app_dir.join("kernel.json"), r#"{"flavor":"adryfish"}"#).unwrap();
     assert_eq!(
         detect_flavor_from_path(&bin),
         KernelFlavor::AliasModeChromium
     );
-
-    // kernel.json 的 flavor 覆盖目录名（目录名看起来像 aliasmode）。
-    let tmp2 = tempfile::tempdir().unwrap();
-    let bin2 = tmp2.path().join("aliasmode-159").join("chrome");
-    std::fs::create_dir_all(bin2.parent().unwrap()).unwrap();
-    std::fs::write(&bin2, b"elf").unwrap();
-    std::fs::write(
-        tmp2.path().join("aliasmode-159/kernel.json"),
-        r#"{"flavor":"stock"}"#,
-    )
-    .unwrap();
-    assert_eq!(detect_flavor_from_path(&bin2), KernelFlavor::Stock);
 }
 
 #[test]
-fn flavor_path_heuristics() {
+fn flavor_path_always_converges_to_aliasmode() {
     let env_empty = |_: &str| String::new();
-    for (path, want) in [
-        (
-            "/opt/aliasmode-chromium-159.0.8154.34-linux-x64/chrome",
-            KernelFlavor::AliasModeChromium,
-        ),
-        ("/opt/apostate/chrome", KernelFlavor::AliasModeChromium),
-        (
-            "/vendor/ungoogled-chromium-150.0.7871.186-1-x86_64_linux/chrome",
-            KernelFlavor::AliasModeChromium,
-        ),
-        ("/vendor/adryfish/chrome", KernelFlavor::AliasModeChromium),
-        (
-            "/vendor/fingerprint-chromium/chrome",
-            KernelFlavor::AliasModeChromium,
-        ),
-        (
-            "C:\\ms-playwright\\chromium-1200\\chrome-win\\chrome.exe",
-            KernelFlavor::Stock,
-        ),
-        (
-            "/ms-playwright/chromium-1200/chrome-linux/chrome",
-            KernelFlavor::Stock,
-        ),
-        (
-            "/ms-playwright/chromium-1200/chrome-mac/Chromium.app/Contents/MacOS/Chromium",
-            KernelFlavor::Stock,
-        ),
-        (
-            "C:\\Program Files\\Google Chrome\\Application\\chrome.exe",
-            KernelFlavor::Stock,
-        ),
-        (
-            "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
-            KernelFlavor::Stock,
-        ),
-        ("/some/unknown/dir/chrome", KernelFlavor::AliasModeChromium),
+    for path in [
+        "/opt/aliasmode-chromium-159.0.8154.34-linux-x64/chrome",
+        "/opt/apostate/chrome",
+        "/vendor/ungoogled-chromium-150.0.7871.186-1-x86_64_linux/chrome",
+        "/vendor/adryfish/chrome",
+        "/vendor/fingerprint-chromium/chrome",
+        "C:\\ms-playwright\\chromium-1200\\chrome-win\\chrome.exe",
+        "/ms-playwright/chromium-1200/chrome-linux/chrome",
+        "C:\\Program Files\\Google Chrome\\Application\\chrome.exe",
+        "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+        "/some/unknown/dir/chrome",
     ] {
         assert_eq!(
             detect_flavor_with_env(Path::new(path), env_empty),
-            want,
+            KernelFlavor::AliasModeChromium,
             "{path}"
         );
     }
@@ -349,38 +332,13 @@ fn explain_is_flavor_aware() {
 }
 
 #[test]
-fn stock_flavor_has_no_fingerprint_flags() {
-    let win = w("windows");
-    let ext = tempfile::tempdir().unwrap().path().join("whorl-inject-ext");
-    let a = args(
-        &win,
-        None,
-        &Opts {
-            flavor: KernelFlavor::Stock,
-            headless: true,
-            user_data_dir: std::path::PathBuf::from("/tmp/stock-profile"),
-            extension_dir: ext,
-            ..Opts::default()
-        },
+fn flavor_from_str_only_accepts_aliasmode() {
+    assert_eq!(
+        "aliasmode-chromium".parse::<KernelFlavor>(),
+        Ok(KernelFlavor::AliasModeChromium)
     );
-    assert!(!a.iter().any(|x| x.contains("fingerprint")), "{a:?}");
-    assert!(!a.iter().any(|x| x == "--disable-spoofing"));
-    assert!(!a.iter().any(|x| x == "--load-extension"));
-    assert!(a.iter().any(|x| x == "--headless=new"));
-    assert!(
-        a.iter().any(|x| x == "--user-data-dir=/tmp/stock-profile"),
-        "{a:?}"
-    );
-    let exp = explain_for(KernelFlavor::Stock, &a);
-    assert_eq!(exp.len(), a.len());
-    let locale_exp = explain_for(
-        KernelFlavor::Stock,
-        &[
-            "--accept-lang=fr-FR,fr".to_string(),
-            "--timezone=UTC".to_string(),
-        ],
-    );
-    assert!(locale_exp.iter().all(|r| r.live));
+    assert!("stock".parse::<KernelFlavor>().is_err());
+    assert!(serde_json::from_str::<KernelFlavor>("\"stock\"").is_err());
 }
 
 // ---------------------------------------------------------------------------------------------

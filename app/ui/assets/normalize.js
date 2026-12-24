@@ -138,8 +138,6 @@ function normWindow(w, idx) {
   if (out.running === true) out.status = 'running';
 
   if (!Array.isArray(out.pluginId)) out.pluginId = [];
-  /* 运行档位：旧 store 没有该字段，空串统一归一成 stealth（与后端 is_daily 判据一致）。 */
-  out.profileMode = String(out.profileMode || '').trim().toLowerCase() === 'daily' ? 'daily' : 'stealth';
   fixTimes(out, WINDOW_TIME_KEYS);
   /* risk 是后端的可选风险摘要（无风险时字段缺省）：
      {count, last:{type,from,to,at,message,exitIp}}。整个对象原样保留，

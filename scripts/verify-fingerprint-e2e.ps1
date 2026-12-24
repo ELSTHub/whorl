@@ -532,7 +532,6 @@ try {
     $closeZero = Close-WindowClean $whorlExe $script:RunHome $winA
     [void](Add-Check 'l1.6.zero-cdp-close-clean' $closeZero.Ok $closeZero.Detail)
 
-    # Informational note for Daily mode CLI boundary (whorl create CLI currently creates Stealth profiles; Daily is switched via API/UI)
     $fpDump = Invoke-Proc -FilePath $whorlExe -ProcArgs @('fingerprint', $winA) -TimeoutMs 15000
     [void](Add-Check 'l1.6.fingerprint-dump-has-native-flags' ($fpDump.ExitCode -eq 0 -and $fpDump.StdOut -match '--fingerprint') "exit=$($fpDump.ExitCode)")
 } catch {

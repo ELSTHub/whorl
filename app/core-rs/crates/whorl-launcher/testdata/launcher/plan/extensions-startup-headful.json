@@ -114,7 +114,6 @@
       "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
       "--disable-features=AvoidUnnecessaryBeforeUnloadCheckSync,BoundaryEventDispatchTracksNodeRemoval,DestroyProfileOnBrowserClose,DialMediaRouteProvider,GlobalMediaControls,HttpsUpgrades,LensOverlay,MediaRouter,PaintHolding,ThirdPartyStoragePartitioning,BlockOriginHeaderModificationOnRedirect,Translate,AutoDeElevate,OptimizationHints,msForceBrowserSignIn,msEdgeUpdateLaunchServicesPreferredVersion",
       "--load-extension=<HOME>\\profiles\\win_plan_ext\\whorl-inject-ext,<HOME>\\plugins\\ext-alpha,<HOME>\\plugins\\ext-beta",
-      "--disable-extensions-except=<HOME>\\profiles\\win_plan_ext\\whorl-inject-ext,<HOME>\\plugins\\ext-alpha,<HOME>\\plugins\\ext-beta",
       "https://example.com/start?a=1&b=2",
       "--app=https://example.com/app",
       "--start-maximized"

@@ -96,7 +96,7 @@ Whorl 的目标不是单一场景的脚本工具，而是通过**同一套单机
 
 ### 阶段 4：分发成熟化与代码健康（持续）
 - [ ] 拆分 `whorl-launcher/src/{open.rs,verify.rs}` 与 `whorl-server/src/routes_misc.rs` 等超大单文件。
-- [ ] 补齐 `release.yml` 的 `offline_bundle: true` 对 `.tar.zst` Linux 内核归档的解压支持。
+- [x] 补齐 `release.yml` 的 `offline_bundle: true` 对 `.tar.zst` Linux 内核归档的解压支持（已同步覆盖 Windows / macOS）。
 - [ ] 评估桌面壳 ↔ 本地 Rust 后端改用 **Unix Socket / Windows Named Pipe**（减少默认本地 TCP 端口暴露面），以及纯客户端加密的可迁移 Profile Bundle 备份方案。
 - [ ] 跨环境指纹相似度/防碰撞策略与模板继承。
 - [ ] 按需配置 OS 级 Windows Authenticode 与 Apple 代码签名 / 公证（Tauri Updater minisign 自动更新签名已配置），并完成三端安装包实机升级链路验收（`latest.json` → 下载 → 验签 → 安装）。

@@ -99,6 +99,8 @@ git push origin v0.0.0-20261223.<short-hash>
 
 > 未配置 OS 级签名 secrets（`WINDOWS_CERTIFICATE` / `APPLE_*`）也能正常构建未签名的 OS 安装包；macOS 首次打开执行一次 `xattr -cr /Applications/Whorl.app`。Tauri Updater minisign 密钥对已配置（`tauri.bundle.conf.json` 公钥 + Repository Variable `WHORL_UPDATER_PUBKEY` + Secrets `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`），正式 tag 发版会自动生成并签名 `latest.json`。
 
+> **平台筛选与补发（防 macOS 排队拖死整次发版）**：`release.yml` 拆为独立的 `build-windows` / `build-linux` / `build-macos` 三个 job，macOS 单台 runner 一次完成 arm64 + x64。若 macOS 排队超时被取消，Windows / Linux 仍会正常发布到 Release（`latest.json` 的 `notes` 与 Step Summary 会列出缺失平台和补发指引）。手动触发（`workflow_dispatch`）选择 `platforms=macos`、填写同一个 `tag`、设 `dry_run=false` 即可只补跑 macOS 并合并进已有 Release 的 `latest.json` 与 `SHA256SUMS.txt`（也可选 `windows` / `linux` / `windows,linux` / `all`）。`offline_bundle=true` 支持 `.zip` / `.tar.gz` / `.tar.xz` / `.tar.zst` 内核包。
+
 ---
 
 ## 四、测试、第三方检测探针与 CI 门禁

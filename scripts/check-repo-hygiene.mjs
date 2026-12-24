@@ -115,6 +115,7 @@ const targets = listTargetFiles();
 const FORBIDDEN_PATH_RES = [
   { name: 'dist-or-vendor-or-logs', re: /^(?:dist|vendor|data|data-[^/]+|profiles|logs|app\/evidence|\.tmp|artifacts)\//i },
   { name: 'build-or-deps', re: /(?:^|\/)(?:node_modules|target)\//i },
+  { name: 'frontend-dist-build-output', re: /^app\/ui\/dist\//i },
   { name: 'binary-artifact', re: /\.(?:exe|dll|so|dylib|pdb|7z|zip|tar|gz|asar)$/i },
   {
     name: 'sensitive-runtime-or-key-file',
@@ -223,7 +224,7 @@ const SAFE_PLACEHOLDER_USERS = new Set([
 const USER_HOME_RE = /(?:C:\\Users\\|\/Users\/|\/home\/)([A-Za-z0-9._-]+)(?:\\|\/)/gi;
 
 const ACTIVE_SCAN_PREFIXES = [
-  'app/ui/assets/',
+  'app/ui/src/',
   'app/desktop-tauri/src-tauri/src/',
   'app/core-rs/crates/',
   'docs/',
@@ -321,16 +322,20 @@ if (activeLeakHits.length === 0) {
 const jsTargets = targets.filter((f) => {
   if (!/\.(?:js|mjs|cjs)$/i.test(f)) return false;
   return (
-    f.startsWith('app/ui/assets/') ||
+    f.startsWith('app/ui/') ||
     f.startsWith('app/desktop-tauri/') ||
     f.startsWith('scripts/')
   );
 });
 
 const syntaxErrors = [];
+let syntaxChecked = 0;
 for (const rel of jsTargets) {
+  const abs = path.join(REPO_ROOT, rel);
+  if (!fs.existsSync(abs)) continue;
+  syntaxChecked += 1;
   try {
-    execFileSync(process.execPath, ['--check', path.join(REPO_ROOT, rel)], {
+    execFileSync(process.execPath, ['--check', abs], {
       cwd: REPO_ROOT,
       stdio: 'pipe',
       windowsHide: true,
@@ -341,7 +346,7 @@ for (const rel of jsTargets) {
   }
 }
 if (syntaxErrors.length === 0) {
-  pass(`JS/MJS syntax check OK (${jsTargets.length} files)`);
+  pass(`JS/MJS syntax check OK (${syntaxChecked} files)`);
 } else {
   fail('JS/MJS syntax check', syntaxErrors.join('; '));
 }

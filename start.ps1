@@ -1,6 +1,6 @@
 # start.ps1 —— Whorl Windows 启动脚本（对应 start.sh）
 #
-#   .\start.ps1                 # Web 控制台（whorl serve --ui app\ui）
+#   .\start.ps1                 # Web 控制台（whorl serve --ui app\ui\dist）
 #   .\start.ps1 -Mode desktop   # Tauri v2 桌面壳（app\desktop-tauri 存在时）
 #   .\start.ps1 -Mode serve     # 只起 Rust 服务（前台，Ctrl-C 退出）
 #   .\start.ps1 -Port 52800     # 指定 API 端口（占用则顺延）
@@ -28,7 +28,8 @@ $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Core = Join-Path $Root "app\core-rs"
 $CoreBin = Join-Path $Core "target\release\whorl.exe"
 if (-not (Test-Path $CoreBin)) { $CoreBin = Join-Path $Core "target\debug\whorl.exe" }
-$UiDir = Join-Path $Root "app\ui"
+$UiSrcDir = Join-Path $Root "app\ui"
+$UiDir = Join-Path $UiSrcDir "dist"
 $DesktopDir = Join-Path $Root "app\desktop-tauri"
 $LogDir = Join-Path $Root "logs"
 $DataDir = if ($DataDir) { $DataDir } elseif ($env:WHORL_HOME) { $env:WHORL_HOME } else { Join-Path $Root "data" }
@@ -76,6 +77,24 @@ switch ($Mode) {
     }
 
     "web" {
+        $indexHtml = Join-Path $UiDir "index.html"
+        if (-not (Test-Path -LiteralPath $indexHtml)) {
+            $npmCmd = Get-Command npm, npm.cmd -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $npmCmd) {
+                Fail "缺少前端产物 $indexHtml 且本机未找到 npm；请安装 Node.js 后执行：npm --prefix app/ui install && npm --prefix app/ui run build"
+            }
+            if (-not (Test-Path -LiteralPath (Join-Path $UiSrcDir "node_modules"))) {
+                Fail "缺少前端产物 $indexHtml 且未安装前端依赖（$UiSrcDir\node_modules 不存在）；请先运行：npm --prefix app/ui install && npm --prefix app/ui run build"
+            }
+            Say "未找到 $indexHtml，自动执行 npm --prefix app/ui run build ..."
+            & $npmCmd.Source --prefix $UiSrcDir run build
+            if ($LASTEXITCODE -ne 0) {
+                Fail "前端构建失败（exit $LASTEXITCODE）；可手动排查：npm --prefix app/ui run build"
+            }
+            if (-not (Test-Path -LiteralPath $indexHtml)) {
+                Fail "前端构建后仍未生成 $indexHtml"
+            }
+        }
         Say "Rust 服务 + 静态前端"
         # Rust 服务自己托管静态前端（--ui），不需要额外的静态服务器
         $url = "http://127.0.0.1:$apiPort/index.html?base=http%3A%2F%2F127.0.0.1%3A$apiPort&key=$key"

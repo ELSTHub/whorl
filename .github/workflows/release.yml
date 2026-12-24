@@ -120,6 +120,12 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Build frontend (app/ui/dist)
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm --prefix app/ui ci && npm --prefix app/ui run typecheck && npm --prefix app/ui run build
+
       - name: Install Rust stable
         shell: bash
         run: |
@@ -184,8 +190,8 @@ jobs:
           $stage = Join-Path 'stage' $env:PKG_NAME
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item -LiteralPath "app/core-rs/target/$($env:TARGET)/release/whorl.exe" -Destination (Join-Path $stage 'whorl.exe') -Force
-          New-Item -ItemType Directory -Force -Path (Join-Path $stage 'app') | Out-Null
-          Copy-Item -LiteralPath 'app/ui' -Destination (Join-Path $stage 'app') -Recurse -Force
+          New-Item -ItemType Directory -Force -Path (Join-Path $stage 'app\ui') | Out-Null
+          Copy-Item -LiteralPath 'app/ui/dist' -Destination (Join-Path $stage 'app\ui\dist') -Recurse -Force
           Copy-Item -LiteralPath 'LICENSE' -Destination (Join-Path $stage 'LICENSE') -Force
           Copy-Item -LiteralPath 'README.md' -Destination (Join-Path $stage 'README.md') -Force
           New-Item -ItemType Directory -Force -Path 'dist' | Out-Null
@@ -372,8 +378,8 @@ jobs:
           if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
           New-Item -ItemType Directory -Force -Path $vendor | Out-Null
           Copy-Item -LiteralPath "app/core-rs/target/$($env:TARGET)/release/whorl.exe" -Destination (Join-Path $stage 'whorl.exe') -Force
-          New-Item -ItemType Directory -Force -Path (Join-Path $stage 'app') | Out-Null
-          Copy-Item -LiteralPath 'app/ui' -Destination (Join-Path $stage 'app') -Recurse -Force
+          New-Item -ItemType Directory -Force -Path (Join-Path $stage 'app\ui') | Out-Null
+          Copy-Item -LiteralPath 'app/ui/dist' -Destination (Join-Path $stage 'app\ui\dist') -Recurse -Force
           Copy-Item -LiteralPath 'LICENSE' -Destination (Join-Path $stage 'LICENSE') -Force
           Copy-Item -LiteralPath 'README.md' -Destination (Join-Path $stage 'README.md') -Force
           $archive = Join-Path $env:RUNNER_TEMP "whorl-kernel-cli-$($env:KERNEL_KEY).bin"
@@ -504,6 +510,12 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Build frontend (app/ui/dist)
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm --prefix app/ui ci && npm --prefix app/ui run typecheck && npm --prefix app/ui run build
+
       - name: Install Rust stable
         shell: bash
         run: |
@@ -579,7 +591,8 @@ jobs:
           mkdir -p "$stage/app"
           cp "app/core-rs/target/${TARGET}/release/whorl" "$stage/whorl"
           chmod +x "$stage/whorl"
-          cp -R app/ui "$stage/app/ui"
+          mkdir -p "$stage/app/ui"
+          cp -R app/ui/dist "$stage/app/ui/dist"
           cp LICENSE "$stage/LICENSE"
           cp README.md "$stage/README.md"
           mkdir -p dist
@@ -712,7 +725,8 @@ jobs:
           mkdir -p "$stage/app" "$stage/vendor" dist
           cp "app/core-rs/target/${TARGET}/release/whorl" "$stage/whorl"
           chmod +x "$stage/whorl"
-          cp -R app/ui "$stage/app/ui"
+          mkdir -p "$stage/app/ui"
+          cp -R app/ui/dist "$stage/app/ui/dist"
           cp LICENSE "$stage/LICENSE"
           cp README.md "$stage/README.md"
           archive="${RUNNER_TEMP:-/tmp}/whorl-kernel-cli-${KERNEL_KEY}.bin"
@@ -826,6 +840,12 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Build frontend (app/ui/dist)
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm --prefix app/ui ci && npm --prefix app/ui run typecheck && npm --prefix app/ui run build
+
       - name: Install Rust stable
         shell: bash
         run: |
@@ -929,7 +949,8 @@ jobs:
           mkdir -p "$stage/app"
           cp "$bin_arm" "$stage/whorl"
           chmod +x "$stage/whorl"
-          cp -R app/ui "$stage/app/ui"
+          mkdir -p "$stage/app/ui"
+          cp -R app/ui/dist "$stage/app/ui/dist"
           cp LICENSE "$stage/LICENSE"
           cp README.md "$stage/README.md"
           tar -czf "dist/${PKG_ARM64}.tar.gz" -C stage "$PKG_ARM64"
@@ -941,7 +962,8 @@ jobs:
           mkdir -p "$stage/app"
           cp "$bin_x64" "$stage/whorl"
           chmod +x "$stage/whorl"
-          cp -R app/ui "$stage/app/ui"
+          mkdir -p "$stage/app/ui"
+          cp -R app/ui/dist "$stage/app/ui/dist"
           cp LICENSE "$stage/LICENSE"
           cp README.md "$stage/README.md"
           tar -czf "dist/${PKG_X64}.tar.gz" -C stage "$PKG_X64"
@@ -1120,7 +1142,8 @@ jobs:
             mkdir -p "$stage/app" "$stage/vendor" dist
             cp "app/core-rs/target/${target}/release/whorl" "$stage/whorl"
             chmod +x "$stage/whorl"
-            cp -R app/ui "$stage/app/ui"
+            mkdir -p "$stage/app/ui"
+            cp -R app/ui/dist "$stage/app/ui/dist"
             cp LICENSE "$stage/LICENSE"
             cp README.md "$stage/README.md"
             extract_kernel "$url" "$sha" "$stage/vendor" "${key}_cli"

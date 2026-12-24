@@ -15,7 +15,8 @@ APP="$ROOT/app"
 CORE="$APP/core-rs"
 CORE_BIN="$CORE/target/release/whorl"
 if [[ ! -x "$CORE_BIN" && -x "$CORE/target/debug/whorl" ]]; then CORE_BIN="$CORE/target/debug/whorl"; fi
-UI_DIR="$APP/ui"
+UI_SRC_DIR="$APP/ui"
+UI_DIR="$UI_SRC_DIR/dist"
 DESKTOP_DIR="$APP/desktop-tauri"
 # 数据目录：显式 WHORL_HOME，否则仓库 data/。
 DATA_DIR="${WHORL_HOME:-$ROOT/data}"
@@ -268,6 +269,13 @@ case "$MODE" in
     ;;
 
   web)
+    if [[ ! -f "$UI_DIR/index.html" ]]; then
+      command -v npm >/dev/null 2>&1 || die "缺少前端产物 $UI_DIR/index.html 且本机无 npm；请先安装 Node.js 后执行：npm --prefix app/ui install && npm --prefix app/ui run build"
+      [[ -d "$UI_SRC_DIR/node_modules" ]] || die "缺少前端产物 $UI_DIR/index.html 且未安装前端依赖（$UI_SRC_DIR/node_modules 不存在）；请先执行：npm --prefix app/ui install && npm --prefix app/ui run build"
+      say "未找到 $UI_DIR/index.html，自动执行 npm --prefix app/ui run build ..."
+      npm --prefix "$UI_SRC_DIR" run build || die "前端构建失败（可手动执行 npm --prefix app/ui run build）"
+      [[ -f "$UI_DIR/index.html" ]] || die "前端构建后仍未生成 $UI_DIR/index.html"
+    fi
     # web 模式没有壳、不提供"看得见的浏览器窗口"，显式声明会话级无头，
     # 免得 store 里 `--headful-windows` 留下的 headless=false 又被捡起来。
     export WHORL_WINDOWS_HEADFUL=0

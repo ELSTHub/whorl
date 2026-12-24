@@ -3,40 +3,22 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark">
-  <!-- 内联 favicon：静态站下没有 /favicon.ico，浏览器会打一条 404 到 console，
-       而冒烟测试要求 console error 计数为 0。data URI 顺手把这个请求消掉。 -->
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2314181c'/%3E%3Ctext x='16' y='21' font-family='system-ui,sans-serif' font-size='13' font-weight='600' fill='%23e8eaed' text-anchor='middle'%3ENB%3C/text%3E%3C/svg%3E">
-  <title>Whorl · 指纹浏览器环境管理器</title>
-  <meta name="description" content="本地指纹浏览器环境管理器：窗口环境、代理出口、内核版本与多窗口同步的统一控制台。">
-  <link rel="stylesheet" href="assets/tokens.css">
-  <link rel="stylesheet" href="assets/app.css">
-</head>
-<body>
-  <div class="app" id="app">
-    <aside class="nav" id="nav"></aside>
-    <header class="topbar" id="topbar"></header>
-    <main class="main" id="main">
-      <div id="view"></div>
-    </main>
-  </div>
-  <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
-  <!-- 首帧前定折叠态：模块脚本是异步的，等它跑完再设 dataset 会先画一帧 216px。
-       这段同步执行，dataset 在第一次布局前就位；no-anim 保证这一跳不带 --d2 过渡。 -->
+  <meta name="color-scheme" content="light dark">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23004AC6'/%3E%3Cpath d='M16 16c0-1.66 1.34-3 3-3s3 1.34 3 3c0 3.31-2.69 6-6 6s-6-2.69-6-6c0-4.97 4.03-9 9-9' fill='none' stroke='%23fff' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E">
+  <title>Whorl — 指纹浏览器工作台</title>
+  <meta name="description" content="本地指纹浏览器环境管理控制台：窗口环境与指纹参数配置、系统设置。">
   <script>
     (function () {
-      var app = document.getElementById('app');
-      app.classList.add('no-anim');
-      try {
-        app.dataset.nav = localStorage.getItem('whorl.navCollapsed') === '1' ? 'collapsed' : 'wide';
-      } catch (e) {
-        app.dataset.nav = 'wide';   /* 存储不可用：默认展开，交给 app.js 兜底 */
-      }
-      requestAnimationFrame(function () {
-        requestAnimationFrame(function () { app.classList.remove('no-anim'); });
-      });
+      var mode = 'light';
+      try { var raw = localStorage.getItem('whorl.theme'); if (raw === 'light' || raw === 'dark' || raw === 'system') mode = raw; } catch (e) {}
+      var dark = mode === 'dark' || (mode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      document.documentElement.classList.toggle('dark', dark);
+      document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
     })();
   </script>
-  <script type="module" src="assets/app.js"></script>
+</head>
+<body class="bg-surface text-on-surface font-sans antialiased">
+  <div id="root"></div>
+  <script type="module" src="/src/main.tsx"></script>
 </body>
 </html>

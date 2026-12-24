@@ -115,6 +115,28 @@ fn safe_join(root: &Path, url_path: &str) -> Option<PathBuf> {
     Some(out)
 }
 
+/// 静态资源缓存策略：
+/// - `/assets/` 目录下的非 HTML 静态资源（构建指纹命名的 js/css/svg/woff2/png 等）：
+///   `public, max-age=31536000, immutable`；
+/// - `.html`（含 `index.html` 与 SPA fallback）以及其它静态文件：`no-cache`。
+fn cache_control_for(path: &Path) -> &'static str {
+    let in_assets = path
+        .components()
+        .any(|c| matches!(c, Component::Normal(seg) if seg == "assets"));
+    if !in_assets {
+        return "no-cache";
+    }
+    let ext = path
+        .extension()
+        .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if ext == "html" || ext == "htm" {
+        "no-cache"
+    } else {
+        "public, max-age=31536000, immutable"
+    }
+}
+
 /// 输出一个静态文件（不存在 → 404）。绕开 `ServeFile` 的 `/index.html` 301 行为。
 async fn serve_file(path: &Path) -> Response {
     let Ok(bytes) = tokio::fs::read(path).await else {
@@ -129,6 +151,10 @@ async fn serve_file(path: &Path) -> Response {
     headers.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static(content_type_of(&name)),
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(cache_control_for(path)),
     );
     resp
 }
@@ -233,6 +259,93 @@ mod tests {
         let r = serve_static(root.to_str().unwrap(), "/../../etc/passwd").await;
         let body = axum::body::to_bytes(r.into_body(), 4096).await.unwrap();
         assert_eq!(&body[..], b"<html>root</html>");
+    }
+
+    #[test]
+    fn cache_control_rules_match_asset_types() {
+        assert_eq!(
+            cache_control_for(Path::new("/srv/ui/assets/app-8f3a2b.js")),
+            "public, max-age=31536000, immutable"
+        );
+        assert_eq!(
+            cache_control_for(Path::new("/srv/ui/assets/style-123.css")),
+            "public, max-age=31536000, immutable"
+        );
+        assert_eq!(
+            cache_control_for(Path::new("/srv/ui/assets/logo.svg")),
+            "public, max-age=31536000, immutable"
+        );
+        assert_eq!(
+            cache_control_for(Path::new("/srv/ui/assets/font.woff2")),
+            "public, max-age=31536000, immutable"
+        );
+        assert_eq!(
+            cache_control_for(Path::new("/srv/ui/assets/icon.png")),
+            "public, max-age=31536000, immutable"
+        );
+        assert_eq!(
+            cache_control_for(Path::new("/srv/ui/assets/inner/page.html")),
+            "no-cache"
+        );
+        assert_eq!(
+            cache_control_for(Path::new("/srv/ui/index.html")),
+            "no-cache"
+        );
+        assert_eq!(
+            cache_control_for(Path::new("/srv/ui/favicon.ico")),
+            "no-cache"
+        );
+        assert_eq!(
+            cache_control_for(Path::new("/srv/ui/manifest.json")),
+            "no-cache"
+        );
+        assert_eq!(
+            cache_control_for(Path::new("/srv/ui/assetss/app.js")),
+            "no-cache"
+        );
+    }
+
+    #[tokio::test]
+    async fn cache_control_headers_are_sent_on_static_and_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("index.html"), b"<html>root</html>").unwrap();
+        std::fs::create_dir_all(root.join("assets")).unwrap();
+        std::fs::write(root.join("assets/app-abc123.js"), b"console.log(1)").unwrap();
+        std::fs::write(root.join("assets/app.css"), b"body{}").unwrap();
+        std::fs::write(root.join("favicon.ico"), b"ico").unwrap();
+
+        let immutable = "public, max-age=31536000, immutable";
+        for url in ["/assets/app-abc123.js", "/assets/app.css"] {
+            let r = serve_static(root.to_str().unwrap(), url).await;
+            assert_eq!(r.status(), StatusCode::OK);
+            assert_eq!(
+                r.headers().get(header::CACHE_CONTROL).unwrap(),
+                immutable,
+                "{url} 应带 immutable 缓存头"
+            );
+        }
+
+        for url in [
+            "/",
+            "/index.html",
+            "/favicon.ico",
+            "/settings/anything",
+            "/assets/nonexistent.js.map.deep/path",
+        ] {
+            let r = serve_static(root.to_str().unwrap(), url).await;
+            assert_eq!(r.status(), StatusCode::OK);
+            assert_eq!(
+                r.headers().get(header::CACHE_CONTROL).unwrap(),
+                "no-cache",
+                "{url} 应为 no-cache"
+            );
+        }
+
+        // 直接调 serve_file 验证 404 不误带缓存头。
+        let r = serve_file(&root.join("missing.js")).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        assert!(r.headers().get(header::CACHE_CONTROL).is_none());
     }
 
     #[tokio::test]

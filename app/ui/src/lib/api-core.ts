@@ -1,0 +1,345 @@
+/* api-core.ts — API 请求底座：连接状态、query 注入、8s 超时 + AbortSignal、防假成功守卫。 */
+
+import * as seed from './mock';
+import { normalize } from './normalize';
+import { shellKind, getBackendInfo } from './host';
+import type { ApiError, ExportTypeDef, MockMode } from './types';
+
+export const LS_BASE = 'whorl.baseUrl';
+export const LS_KEY = 'whorl.apiKey';
+export const LS_MOCK = 'whorl.mockPreferred';
+export const DEFAULT_BASE = 'http://127.0.0.1:52800';
+export const TIMEOUT = 8000;
+
+export interface ApiState {
+  baseUrl: string;
+  apiKey: string;
+  mockMode: MockMode;
+  degraded: boolean;
+  lastError: unknown;
+  backendVersion: string | null;
+  workspace: string;
+  role: string;
+  [key: string]: unknown;
+}
+
+function qs(name: string): string | null {
+  if (typeof window === 'undefined' || !window.location) return null;
+  return new URLSearchParams(window.location.search).get(name);
+}
+
+function storageGet(k: string): string | null {
+  try { return localStorage.getItem(k); } catch { return null; }
+}
+function storageSet(k: string, v: string): void {
+  try { localStorage.setItem(k, v); } catch { /* 存储不可用忽略 */ }
+}
+function storageRemove(k: string): void {
+  try { localStorage.removeItem(k); } catch { /* ignore */ }
+}
+
+export const state: ApiState = {
+  baseUrl: storageGet(LS_BASE) || DEFAULT_BASE,
+  apiKey: storageGet(LS_KEY) || seed.apiKey.value,
+  mockMode: 'auto',
+  degraded: false,
+  lastError: null,
+  backendVersion: null,
+  workspace: 'default',
+  role: 'owner'
+};
+
+type StateListener = (snapshot: ApiState) => void;
+const stateListeners = new Set<StateListener>();
+
+export function subscribeApiState(listener: StateListener): () => void {
+  stateListeners.add(listener);
+  return () => stateListeners.delete(listener);
+}
+
+export function emitApiState(): void {
+  stateListeners.forEach((fn) => { try { fn(state); } catch { /* 隔离监听器异常 */ } });
+}
+
+/** 解析 ?base=&key=&mock= 注入参数并持久化（模块加载与宿主重注入均可调用）。 */
+export function applyQueryParams(): void {
+  const forced = qs('mock');
+  const qBase = qs('base');
+  const qKey = qs('key');
+  if (qBase) {
+    state.baseUrl = qBase.replace(/\/+$/, '');
+    storageSet(LS_BASE, state.baseUrl);
+  }
+  if (qKey) {
+    state.apiKey = qKey;
+    storageSet(LS_KEY, qKey);
+  }
+  if (forced === '0') {
+    state.mockMode = 'off';
+    storageSet(LS_MOCK, '0');
+  } else if (forced === '1') {
+    state.mockMode = 'on';
+  } else {
+    state.mockMode = storageGet(LS_MOCK) === '0' ? 'off' : 'auto';
+  }
+}
+
+applyQueryParams();
+
+export function setBaseUrl(v: string): void {
+  state.baseUrl = (v || DEFAULT_BASE).replace(/\/+$/, '');
+  storageSet(LS_BASE, state.baseUrl);
+  emitApiState();
+}
+
+export function setApiKey(v: string): void {
+  state.apiKey = v;
+  storageSet(LS_KEY, v);
+  emitApiState();
+}
+
+export function setMockMode(mode: MockMode): void {
+  state.mockMode = mode;
+  if (mode === 'off') storageSet(LS_MOCK, '0');
+  else storageRemove(LS_MOCK);
+  state.degraded = false;
+  emitApiState();
+}
+
+const HOST_HANDSHAKE_ATTEMPTS = 20;
+const HOST_HANDSHAKE_DELAY_MS = 300;
+
+export async function initHostConnection(): Promise<boolean> {
+  if (shellKind() !== 'tauri') return false;
+  for (let i = 0; i < HOST_HANDSHAKE_ATTEMPTS; i += 1) {
+    let info = null;
+    try { info = await getBackendInfo(); } catch { info = null; }
+    if (info && info.running && info.baseUrl) {
+      setBaseUrl(info.baseUrl);
+      if (info.apiKey) setApiKey(info.apiKey);
+      state.degraded = false;
+      state.lastError = null;
+      emitApiState();
+      return true;
+    }
+    if (i < HOST_HANDSHAKE_ATTEMPTS - 1) {
+      await new Promise((r) => setTimeout(r, HOST_HANDSHAKE_DELAY_MS));
+    }
+  }
+  return false;
+}
+
+export function isMock(): boolean {
+  return state.mockMode === 'on' || state.degraded || state.mockMode === 'auto';
+}
+
+export const EXPORT_TYPES: ExportTypeDef[] = [
+  { name: 'bookmarks', key: 'bookSyncSwitch', label: '书签' },
+  { name: 'history', key: 'historySyncSwitch', label: '历史记录' },
+  { name: 'tabs', key: 'labelSyncSwitch', label: '活动标签' },
+  { name: 'cookies', key: 'cookieSyncSwitch', label: 'Cookie' },
+  { name: 'passwords', key: 'passwordSyncSwitch', label: '密码/表单' },
+  { name: 'indexeddb', key: 'dbSyncSwitch', label: 'IndexedDB' },
+  { name: 'storage', key: 'storageSyncSwitch', label: 'Local Storage' },
+  { name: 'session', key: 'sessionSyncSwitch', label: 'Session' }
+];
+
+export function workspaceHeaders(): Record<string, string> {
+  return state.workspace ? { 'X-Workspace': state.workspace } : {};
+}
+
+export function authHeaders(extra?: Record<string, string>): Record<string, string> {
+  return Object.assign({ Authorization: 'Bearer ' + state.apiKey }, extra || {});
+}
+
+export function makeHttpError(message: string, status: number, body?: unknown): ApiError {
+  const err: ApiError = new Error(message);
+  err.status = status;
+  if (body !== undefined) err.body = body;
+  const b = body as { error?: { code?: string; message?: string } } | string | null | undefined;
+  if (b && typeof b === 'object' && b.error) {
+    if (b.error.code) err.code = b.error.code;
+    if (b.error.message) err.message = b.error.message;
+  }
+  return err;
+}
+
+function combineSignal(ctrl: AbortController, external?: AbortSignal | null): () => void {
+  if (!external) return () => {};
+  if (external.aborted) { ctrl.abort(external.reason); return () => {}; }
+  const onAbort = () => ctrl.abort(external.reason);
+  external.addEventListener('abort', onAbort, { once: true });
+  return () => external.removeEventListener('abort', onAbort);
+}
+
+export interface RequestOpts {
+  method?: string;
+  body?: unknown;
+  headers?: Record<string, string>;
+  signal?: AbortSignal | null;
+  rawBody?: boolean;
+}
+
+export async function request<T = any>(path: string, { method = 'GET', body, signal }: RequestOpts = {}): Promise<T> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), TIMEOUT);
+  const detach = combineSignal(ctrl, signal);
+  try {
+    const res = await fetch(state.baseUrl + path, {
+      method,
+      headers: Object.assign({
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer ' + state.apiKey
+      }, workspaceHeaders()),
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: ctrl.signal
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw makeHttpError(`HTTP ${res.status} ${method} ${path}${text ? ' · ' + text.slice(0, 120) : ''}`, res.status);
+    }
+    const ct = res.headers.get('content-type') || '';
+    return (ct.includes('json') ? res.json() : res.text()) as Promise<T>;
+  } finally {
+    clearTimeout(timer);
+    detach();
+  }
+}
+
+export async function rawRequest<T = any>(path: string, { method = 'GET', body, headers, signal }: RequestOpts = {}): Promise<T> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), TIMEOUT);
+  const detach = combineSignal(ctrl, signal);
+  try {
+    const res = await fetch(state.baseUrl + path, {
+      method,
+      headers: Object.assign({
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer ' + state.apiKey
+      }, workspaceHeaders(), headers || {}),
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: ctrl.signal
+    });
+    const text = await res.text().catch(() => '');
+    let data: unknown = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+    if (!res.ok) throw makeHttpError(`HTTP ${res.status} ${method} ${path}`, res.status, data);
+    return data as T;
+  } finally {
+    clearTimeout(timer);
+    detach();
+  }
+}
+
+/** 裸 fetch：统一 8s 超时 + 外部 AbortSignal 透传，不自动改 Content-Type（上传 multipart/字节流可用）。 */
+export async function bareFetch(path: string, opts: RequestInit = {}): Promise<Response> {
+  if (!state.baseUrl) throw new Error('未配置 API 地址');
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), TIMEOUT);
+  const detach = combineSignal(ctrl, opts.signal || null);
+  try {
+    return await fetch(state.baseUrl + path, Object.assign({}, opts, { signal: ctrl.signal }));
+  } finally {
+    clearTimeout(timer);
+    detach();
+  }
+}
+
+export async function realJson<T = any>(path: string, opts: RequestInit = {}): Promise<T> {
+  const res = await bareFetch(path, opts);
+  const ct = res.headers.get('content-type') || '';
+  const data = ct.includes('json') ? await res.json().catch(() => null) : null;
+  if (!res.ok) {
+    const be = (data as { error?: { message?: string; code?: string } } | null)?.error;
+    const msg = (be && be.message) || (data as { message?: string } | null)?.message || `HTTP ${res.status} ${opts.method || 'GET'} ${path}`;
+    throw makeHttpError(msg, res.status, data);
+  }
+  return (data === null ? {} : data) as T;
+}
+
+export const q = (o?: Record<string, unknown> | null): string => {
+  const p = new URLSearchParams();
+  Object.entries(o || {}).forEach(([k, v]) => { if (v !== undefined && v !== null && v !== '') p.set(k, String(v)); });
+  const s = p.toString();
+  return s ? '?' + s : '';
+};
+
+export const J = (): Record<string, string> => Object.assign({ 'Content-Type': 'application/json' }, authHeaders());
+export const jsonOpts = (method: string, body: unknown, signal?: AbortSignal | null): RequestInit => ({
+  method, headers: J(), body: JSON.stringify(body === undefined ? {} : body), signal: signal || undefined
+});
+
+export function degraded(err: unknown): { mock: true; degraded: string } {
+  return { mock: true, degraded: String(err instanceof Error ? err.message : err) };
+}
+
+const isHttpAnswered = (err: unknown): err is ApiError =>
+  Boolean(err && typeof (err as ApiError).status === 'number');
+
+/** 防假成功核心：HTTP 4xx/5xx 明确拒绝时绝不回落 mock；仅网络不可达/超时在 auto 模式降级。 */
+export async function call<T = any>(
+  path: string,
+  opts: RequestOpts,
+  mockFn: () => Promise<any>,
+  shape?: string | null,
+  transform?: (data: any, raw: any) => any
+): Promise<T> {
+  if (state.mockMode === 'on') {
+    state.degraded = true;
+    emitApiState();
+    return mockFn();
+  }
+  try {
+    const raw = await request(path, opts);
+    state.degraded = false;
+    state.lastError = null;
+    const data = shape ? normalize(shape, raw) : raw;
+    emitApiState();
+    return transform ? transform(data, raw) : data as T;
+  } catch (err) {
+    state.lastError = err;
+    emitApiState();
+    if (isHttpAnswered(err)) throw err;
+    if (state.mockMode === 'off') throw err;
+    state.degraded = true;
+    emitApiState();
+    return mockFn();
+  }
+}
+
+export async function realOr<T = any>(path: string, opts: RequestOpts, mockFn: () => Promise<T>): Promise<T> {
+  if (state.mockMode === 'on') return mockFn();
+  try {
+    const data = await rawRequest<T>(path, opts);
+    state.degraded = false;
+    state.lastError = null;
+    emitApiState();
+    return data;
+  } catch (err) {
+    state.lastError = err;
+    const isWrite = Boolean(opts && opts.method && String(opts.method).toUpperCase() !== 'GET');
+    if (isWrite && isHttpAnswered(err)) throw err;
+    if (state.mockMode === 'off') throw err;
+    state.degraded = true;
+    emitApiState();
+    return mockFn();
+  }
+}
+
+export async function mutateJson<T = any>(path: string, opts: RequestInit, mockFn: () => Promise<T>): Promise<T> {
+  if (state.mockMode === 'on') return mockFn();
+  try {
+    const d = await realJson<T>(path, opts);
+    state.degraded = false;
+    state.lastError = null;
+    emitApiState();
+    return d;
+  } catch (err) {
+    state.lastError = err;
+    if (isHttpAnswered(err)) throw err;
+    if (state.mockMode === 'off') throw err;
+    state.degraded = true;
+    emitApiState();
+    return Object.assign({}, (await mockFn()) as object, degraded(err)) as T;
+  }
+}

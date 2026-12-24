@@ -50,6 +50,18 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Frontend install (ci)
+        run: npm --prefix app/ui ci
+
+      - name: Frontend typecheck
+        run: npm --prefix app/ui run typecheck
+
+      - name: Frontend test
+        run: npm --prefix app/ui run test
+
+      - name: Frontend build (app/ui/dist)
+        run: npm --prefix app/ui run build
+
       - name: Rust format gate
         shell: pwsh
         run: cargo fmt --manifest-path app/core-rs/Cargo.toml --all -- --check
@@ -130,6 +142,18 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Frontend install (ci)
+        run: npm --prefix app/ui ci
+
+      - name: Frontend typecheck
+        run: npm --prefix app/ui run typecheck
+
+      - name: Frontend test
+        run: npm --prefix app/ui run test
+
+      - name: Frontend build (app/ui/dist)
+        run: npm --prefix app/ui run build
+
       - name: Rust format gate
         run: cargo fmt --manifest-path app/core-rs/Cargo.toml --all -- --check
 
@@ -203,6 +227,18 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: '24'
+
+      - name: Frontend install (ci)
+        run: npm --prefix app/ui ci
+
+      - name: Frontend typecheck
+        run: npm --prefix app/ui run typecheck
+
+      - name: Frontend test
+        run: npm --prefix app/ui run test
+
+      - name: Frontend build (app/ui/dist)
+        run: npm --prefix app/ui run build
 
       - name: Rust format gate
         run: cargo fmt --manifest-path app/core-rs/Cargo.toml --all -- --check

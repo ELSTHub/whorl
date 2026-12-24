@@ -58,7 +58,7 @@ GitHub Actions 工作流（[`.github/workflows/ci.yml`](.github/workflows/ci.yml
 
 ## 4. 已知未闭合项
 
-1. **第三方检测站基线重采（核心验证缺口）**：`aliasmode-chromium 159` 尚未采集 `whorl-detectprobe sites`（creepjs / pixelscan / sannysoft / browserleaks-canvas / browserleaks-webrtc）五站全量基线，也尚未在生产零 CDP 口径下对比人工浏览结果。
+1. **第三方检测站与零 CDP 复核**：`aliasmode-chromium 159.0.8154.34` 已完成 L1 离线 E2E（32/32 通过）、`verify-profile-cycles`（250/250 通过）及首轮 debug-CDP 五站基线采集（CreepJS `lies=0` / `headless=0%` / `stealth=0%`、PixelScan `Browser`/`Fingerprint`/`Bot` 全绿、Sannysoft `31/31`、BrowserLeaks Canvas 正常、WebRTC `No Leak`；仅无代理随机时区触发 PixelScan Location/Proxy 红项，以及 CreepJS `fonts 12/51` 较 13/51 基线少 1 个字体待复核）；**尚未完成**生产零 CDP 有头 + 真代理出口对齐下的人工复核。
 2. **macOS 与 Linux 实机验证**：macOS `.dmg` 安装、ad-hoc `xattr -cr`、Widevine EME、`aliasmode-chromium 159` 启动，以及 Linux 无头编解码 / Canvas 均待实机验收。
 3. **代码签名与离线包尾项**：尚未配置 Windows/Apple 代码签名及 Tauri Updater 签名密钥；`release.yml` 的 `offline_bundle: true` 解压分支待补 `.tar.zst`（普通在线下载内核模式不受影响）。
 4. **`openapi.rs` golden 同步**：`POST /windows/{id}/risk-check` 新增的 `force` / `align` / `overrideManual` 目前登记在 `body_spec`，但为保持 `testdata/server/openapi.json` 不变，`enrich` 仍输出空对象 schema（实际运行时已生效）。

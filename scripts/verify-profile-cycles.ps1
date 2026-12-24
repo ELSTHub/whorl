@@ -356,8 +356,9 @@ function Invoke-OpenAndInspect {
         injectionMode = if ($rec) { $rec.injectionMode } else { $null }; runtimeVersion = if ($rec) { $rec.version } else { $null }
         recordArgsCount = if ($rec -and $rec.args) { @($rec.args).Count } else { 0 }
     }
+    $expectedInjMode = if ($script:IsAliasModeKernel) { 'native' } else { 'extension' }
     [void](Check "$RoundLabel.ready-process-and-runtime" ($round.readiness.ok) "waitedMs=$($ready.ElapsedMs) runtimePid=$(if ($rec) {$rec.pid} else {'none'}) browserPid=$browserPid children=$($windows.Children.Count)")
-    [void](Check "$RoundLabel.injection-mode-extension" ($null -ne $rec -and $rec.injectionMode -eq 'extension') $(if ($rec) { "injectionMode=$($rec.injectionMode)" } else { 'no record' }))
+    [void](Check "$RoundLabel.injection-mode-expected" ($null -ne $rec -and $rec.injectionMode -eq $expectedInjMode) $(if ($rec) { "injectionMode=$($rec.injectionMode) expected=$expectedInjMode" } else { 'no record' }))
     [void](Check "$RoundLabel.runtime-version-kernel" ($null -ne $rec -and -not [string]::IsNullOrWhiteSpace([string]$rec.version) -and ($script:KernelMajor -eq '' -or $rec.version -match "^$([regex]::Escape($script:KernelMajor))\." -or $rec.version -match [regex]::Escape($script:KernelMajor))) $(if ($rec) { "version=$($rec.version) expectedMajor=$($script:KernelMajor)" } else { 'no record' }))
     $round.cmdline = [ordered]@{
         raw = $cmdline; hasRemoteDebuggingPort = [bool]($cmdline -match '--remote-debugging-port'); hasEnableAutomation = [bool]($cmdline -match '--enable-automation')
@@ -668,7 +669,8 @@ try {
         [void](Check 'crash-recovery.stderr-empty' (-not $retryCr.StdErr) $(if ($retryCr.StdErr) { Get-Tail $retryCr.StdErr 6 } else { 'no stderr' }))
         $retrySwOk = if ($script:IsAliasModeKernel) { $retryExt.swSize -gt 20 } else { $retryExt.swHasExecuteScript }
         [void](Check 'crash-recovery.stale-trace-scrubbed-or-rebuilt' ($retryRec -and $retryExt.files -contains 'inject.js' -and $retryExt.files -contains 'bridge.js' -and $retryExt.files -contains 'sw.js' -and $retryExt.files -contains 'manifest.json' -and $retrySwOk) "files=[$($retryExt.files -join ',')] swSize=$($retryExt.swSize) swHasExecuteScript=$($retryExt.swHasExecuteScript) oldPid=$crashPid newPid=$retryBrowserPid")
-        [void](Check 'crash-recovery.new-pid-and-zero-cdp' ($retryBrowserPid -ne $crashPid -and $retryRec -and [int]$retryRec.port -eq 0 -and $retryRec.injectionMode -eq 'extension' -and $retryCmd -notmatch '--remote-debugging-port|--remote-allow-origins|--enable-automation|--no-sandbox|--enable-unsafe-swiftshader') "oldPid=$crashPid newPid=$retryBrowserPid port=$($crash.retry.runtimePort) mode=$($crash.retry.injectionMode)")
+        $expectedRetryInjMode = if ($script:IsAliasModeKernel) { 'native' } else { 'extension' }
+        [void](Check 'crash-recovery.new-pid-and-zero-cdp' ($retryBrowserPid -ne $crashPid -and $retryRec -and [int]$retryRec.port -eq 0 -and $retryRec.injectionMode -eq $expectedRetryInjMode -and $retryCmd -notmatch '--remote-debugging-port|--remote-allow-origins|--enable-automation|--no-sandbox|--enable-unsafe-swiftshader') "oldPid=$crashPid newPid=$retryBrowserPid port=$($crash.retry.runtimePort) mode=$($crash.retry.injectionMode) expected=$expectedRetryInjMode")
         if ($retryReady) {
             # Clean close without re-injecting synthetic prefs; close itself must still scrub.
             $crc = Invoke-Whorl -CommandArgs @('close', $id) -TimeoutMs ($CloseTimeoutSec * 1000)

@@ -511,8 +511,12 @@ try {
     $summary = Get-Prop $report 'summary'
     $redCount = Read-Count $summary 'red' 'report.summary'
     $errorsProp = $report.PSObject.Properties['errors']
-    $errors = if ($null -ne $errorsProp -and $null -ne $errorsProp.Value) { @($errorsProp.Value) } else { @() }
-    $errorCount = $errors.Count
+    if ($null -ne $errorsProp -and $null -ne $errorsProp.Value) {
+        $errors = @($errorsProp.Value)
+    } else {
+        $errors = @()
+    }
+    $errorCount = @($errors).Count
     if ($run.ExitCode -eq 0 -and ($redCount -gt 0 -or $errorCount -gt 0)) {
         throw "detectprobe 退出码与报告不一致（exit=0 但 red=$redCount errors=$errorCount），未写入证据文件。"
     }
@@ -564,17 +568,20 @@ try {
         $diff = Compare-Reports $report $baselineReport
         Write-Output ''
         Write-Output "baseline diff vs: $baselinePath"
-        Write-Output ("  NEW RED:   {0}" -f $diff.NewRed.Count)
-        foreach ($x in $diff.NewRed) { Write-Output ("    [NEW RED]   {0} — {1}" -f $x.Key, $x.Detail) }
-        Write-Output ("  KNOWN RED: {0}" -f $diff.KnownRed.Count)
-        foreach ($x in $diff.KnownRed) { Write-Output ("    [KNOWN RED] {0} — {1}" -f $x.Key, $x.Detail) }
-        Write-Output ("  FIXED:     {0}" -f $diff.Fixed.Count)
-        foreach ($x in $diff.Fixed) { Write-Output ("    [FIXED]     {0} — {1}" -f $x.Key, $x.Detail) }
-        if ($diff.NewRed.Count -eq 0 -and $errorCount -eq 0) {
+        $newRedList = @($diff.NewRed)
+        $knownRedList = @($diff.KnownRed)
+        $fixedList = @($diff.Fixed)
+        Write-Output ("  NEW RED:   {0}" -f $newRedList.Count)
+        foreach ($x in $newRedList) { Write-Output ("    [NEW RED]   {0} — {1}" -f $x.Key, $x.Detail) }
+        Write-Output ("  KNOWN RED: {0}" -f $knownRedList.Count)
+        foreach ($x in $knownRedList) { Write-Output ("    [KNOWN RED] {0} — {1}" -f $x.Key, $x.Detail) }
+        Write-Output ("  FIXED:     {0}" -f $fixedList.Count)
+        foreach ($x in $fixedList) { Write-Output ("    [FIXED]     {0} — {1}" -f $x.Key, $x.Detail) }
+        if ($newRedList.Count -eq 0 -and $errorCount -eq 0) {
             Write-Output 'verdict: PASS (baseline diff: 0 NEW RED, 0 site errors)'
             $finalExit = 0
         } else {
-            Write-Output ("verdict: REGRESSION (NEW RED={0}, site errors={1}; exit=1)" -f $diff.NewRed.Count, $errorCount)
+            Write-Output ("verdict: REGRESSION (NEW RED={0}, site errors={1}; exit=1)" -f $newRedList.Count, $errorCount)
             $finalExit = 1
         }
     } else {

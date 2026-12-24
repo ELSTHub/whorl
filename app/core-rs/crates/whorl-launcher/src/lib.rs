@@ -40,7 +40,7 @@ pub mod zerocdp;
 use std::path::PathBuf;
 
 pub use adopt::{RecordOwnership, adopt_or_open};
-pub use launchargs::{LaunchOpts, LaunchPlan, plan_launch};
+pub use launchargs::{LaunchOpts, LaunchPlan, plan_launch, resolve_fingerprint_noise};
 pub use open::{Manager, OpenOptions, Session};
 pub use openmode::{OpenMode, resolve_open_mode};
 pub use runtime::{

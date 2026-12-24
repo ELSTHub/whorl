@@ -409,6 +409,7 @@ pub async fn cmd_fingerprint(args: &FingerprintArgs) -> Result<()> {
         whorl_kernel::detect_flavor_from_path(std::path::Path::new(&a.kernel))
     };
     opts.flavor = flavor;
+    opts.fingerprint_noise = whorl_launcher::resolve_fingerprint_noise(w.fingerprint_noise);
     let core = whorl_kernel::args(&w, px.as_ref(), Mode::Core, &opts);
     let compat = whorl_kernel::args(&w, px.as_ref(), Mode::Compat, &opts);
     let mut no_route_opts = opts.clone();

@@ -246,7 +246,7 @@ pub fn plan_launch(
     } else {
         kernel::detect_flavor_from_path(&bin)
     };
-    let fingerprint_noise = noise_opt_in();
+    let fingerprint_noise = resolve_fingerprint_noise(w.fingerprint_noise);
     let stock = flavor == kernel::KernelFlavor::Stock;
 
     let script = if opts.script.is_empty() {
@@ -314,20 +314,29 @@ pub fn plan_launch(
     })
 }
 
-/// `--fingerprint-noise` opt-in：仅当显式设置 `WHORL_KERNEL_NOISE=1/true/on/yes` 才开启。
+/// 解析 aliasmode-chromium 的 `--fingerprint-noise`（仅存在性开关）最终布尔值。
 ///
-/// `Window.fingerprint_noise` 默认 true 是给旧 adryfish compat 层和 JS 注入都用的历史开关；
-/// aliasmode-chromium 的 `--fingerprint-noise` 是**仅存在性**开关（传 `=false` 仍会开启），
-/// 且上游提示跨缩放后噪声可被检测，因此不能对所有既有 profile 默认打开。
-fn noise_opt_in() -> bool {
-    std::env::var("WHORL_KERNEL_NOISE")
-        .map(|v| {
-            matches!(
-                v.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "on" | "yes"
-            )
-        })
-        .unwrap_or(false)
+/// 优先级：
+/// 1. 环境变量 `WHORL_KERNEL_NOISE` 显式覆盖（`1/true/on/yes` 强制开，`0/false/off/no` 强制关）；
+/// 2. 未设置环境变量时，遵循单窗口配置 `Window.fingerprint_noise`（新建窗口默认 `true`，
+///    用户可在单窗口面板里按需关闭）。
+#[must_use]
+pub fn resolve_fingerprint_noise(window_noise: bool) -> bool {
+    resolve_fingerprint_noise_with(
+        window_noise,
+        std::env::var("WHORL_KERNEL_NOISE").ok().as_deref(),
+    )
+}
+
+fn resolve_fingerprint_noise_with(window_noise: bool, env_val: Option<&str>) -> bool {
+    let Some(raw) = env_val else {
+        return window_noise;
+    };
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "on" | "yes" => true,
+        "0" | "false" | "off" | "no" => false,
+        _ => window_noise,
+    }
 }
 
 #[cfg(test)]
@@ -699,6 +708,57 @@ mod tests {
                 .any(|a| a.starts_with("--fingerprint-noise"))
         );
         assert!(plan.args.iter().any(|a| a.starts_with("--load-extension=")));
+    }
+
+    #[test]
+    fn aliasmode_wires_window_fingerprint_noise_as_bare_flag() {
+        let home = tempfile::tempdir().unwrap();
+        let mut w = win("noisy");
+        w.fingerprint_noise = true;
+        let pd = profile_dir(home.path(), &w.id);
+        write_ext(&pd.join(DIR_INJECT_EXT));
+        let bin = home
+            .path()
+            .join("aliasmode-chromium-159.0.8154.34-windows-x64")
+            .join("chrome.exe");
+        let plan = plan_launch(
+            home.path(),
+            &w,
+            &LaunchOpts {
+                bin: Some(bin),
+                headless: true,
+                ..LaunchOpts::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            plan.args.iter().any(|a| a == "--fingerprint-noise"),
+            "expected bare --fingerprint-noise when window.fingerprint_noise=true: {:?}",
+            plan.args
+        );
+        assert!(
+            !plan
+                .args
+                .iter()
+                .any(|a| a.starts_with("--fingerprint-noise=")),
+            "must never emit =true/=false form: {:?}",
+            plan.args
+        );
+    }
+
+    #[test]
+    fn resolve_fingerprint_noise_env_overrides_window_setting() {
+        assert!(resolve_fingerprint_noise_with(true, None));
+        assert!(!resolve_fingerprint_noise_with(false, None));
+        assert!(resolve_fingerprint_noise_with(true, Some("")));
+        assert!(!resolve_fingerprint_noise_with(true, Some("0")));
+        assert!(!resolve_fingerprint_noise_with(true, Some("false")));
+        assert!(!resolve_fingerprint_noise_with(true, Some("OFF")));
+        assert!(!resolve_fingerprint_noise_with(true, Some("no")));
+        assert!(resolve_fingerprint_noise_with(false, Some("1")));
+        assert!(resolve_fingerprint_noise_with(false, Some("true")));
+        assert!(resolve_fingerprint_noise_with(false, Some("on")));
+        assert!(resolve_fingerprint_noise_with(false, Some("YES")));
     }
 
     #[test]

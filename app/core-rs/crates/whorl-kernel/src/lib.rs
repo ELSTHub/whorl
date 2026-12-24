@@ -261,8 +261,8 @@ pub struct Opts {
     pub route: Option<Route>,
     /// 内核 flavor；默认 `AliasModeChromium`。
     pub flavor: KernelFlavor,
-    /// aliasmode 的 `--fingerprint-noise`（仅存在性开关）。默认 false；
-    /// 只有显式 opt-in（launcher: `WHORL_KERNEL_NOISE=1`）才输出裸 flag。
+    /// aliasmode 的 `--fingerprint-noise`（仅存在性开关）。
+    /// 由 launcher 按 `WHORL_KERNEL_NOISE` 覆盖或 `Window.fingerprint_noise` 传入。
     pub fingerprint_noise: bool,
     /// 显式配置屏幕宽（`<=0` 或小于窗口尺寸时不输出，让内核按 seed 抽取）。
     pub screen_width: i64,

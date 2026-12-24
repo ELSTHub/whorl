@@ -5,6 +5,7 @@
 >
 > - **统一内核与定位**：主力内核为 **`aliasmode-chromium 159.0.8154.34`**（原生 C++ 指纹，默认零 CDP + `native` 握手），同一内核覆盖个人隐私日常（支持窗口内手动安装 Chrome Web Store 扩展）与多账号防关联隔离；后续演进方向为 Agent / Crawler 自动化（零 CDP `extctl` 控制面 + MCP Server）。
 > - **默认有头与逐窗口覆盖口径**：Windows / macOS 桌面端 UI 打开窗口默认有头（`Settings.headless = false`），可在窗口「显示模式」或 `Window.headless` 单独指定有头/无头（`null` 跟随全局）；CLI `whorl open`（需 `--headful`）、`autoOpen` 与 Linux 无 `DISPLAY` 环境默认无头。
+> - **开发模式与自动更新**：`tauri dev` 标题栏与设置页显示「开发模式」（不显示版本号，HMR 实时热更新）；正式安装包版本号跟随 release tag（`v...`）。「设置 → 内核与更新」可开启「自动更新桌面客户端」（启动时自动检查/下载/验签/安装并重启）或手动「检查更新 → 下载并更新」。
 > - **历史归档**：精简前完整版保留在分支 `origin/archive/full-v1`。
 
 ---
@@ -59,7 +60,7 @@ cargo build --manifest-path app/core-rs/Cargo.toml --locked --release --bin whor
 Tauri v2 桌面壳 (app/desktop-tauri)  /  浏览器直接访问
           │
           ▼
-原生 ESM 前端 (app/ui, 8 视图 + 出口 IP/时区一键对齐)
+React 19 + Vite 前端 (app/ui，3 个页面：窗口管理 / 窗口配置 / 系统设置)
           │ HTTP + Bearer API Key (127.0.0.1:52800)
           ▼
 Rust 后端 (app/core-rs, 17 crates, 62 路由, AES-256-GCM + DPAPI + 跨进程文件锁)

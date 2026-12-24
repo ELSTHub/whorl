@@ -62,14 +62,14 @@ Whorl 定位为**本地优先的个人指纹浏览器工作台**，通过**同�
    - `whorl-store` 具备 `<home>/main-store.json.lock` 跨进程排它文件锁（Windows `LockFileEx` / Unix `flock`）与 AES-256-GCM + DPAPI / `0600` 密钥保护；
    - `whorl-proc` 暴露 `primary_display_geometry()`（Windows `EnumDisplaySettingsW`）与 `StdInheritGuard`，`whorl-launcher` 具备 `runtime.json` 跨进程锁。
 4. **前端一致性与零假成功**：
-   - `app/ui` 收敛为 8 个视图，通过 `host.js` 统一桥接 Tauri v2 壳与纯浏览器 HTTP 模式，新增 `onboarding.js` 首次启动内核引导；
-   - 后端返回明确 HTTP 4xx/5xx（如零 CDP 下的 `409 cdp_unavailable`）时不误降级 mock；各视图具备过期异步回调守卫（`createViewGuard`）；`views/api.js` 实时渲染 `/openapi.json` 端点。
+   - `app/ui` 已迁移至 React 19 + TypeScript + Vite + Tailwind + TanStack Query（原 8 视图原生 ESM 已收敛为 3 个开放页面：窗口管理、窗口配置工作台、系统设置，其余未开放 hash 路由静默回落窗口管理），通过 `src/lib/host.ts` 统一桥接 Tauri v2 IPC 与纯浏览器 HTTP 模式，首次启动内核引导为 `KernelOnboardingModal.tsx`；
+   - 后端返回明确 HTTP 4xx/5xx（如零 CDP 下的 `409 cdp_unavailable`）时不误降级 mock；异步查询统一由 TanStack Query 管理缓存与失效；本地 API 文档可由后端 `/openapi.json` 生成。
 5. **单一内核参数翻译与验证链路**：
    - `KernelFlavor` 当前仅保留 `AliasModeChromium`（旧 `Adryfish`、`Stock` 分支与 JS 注入兼容层均已移除，预留未来 `Camoucat` 扩展），支持 `.tar.zst` 解压与 macOS `.app` 发现及 `xattr -cr`；内置清单默认指向 `aliasmode-chromium 159.0.8154.34`；
    - 移除窗口环境档位字段与 UI 档位切换，统一走原生 C++ 指纹内核；扩展加载仅保留 `--load-extension`，支持窗口内从 Chrome Web Store 手动安装扩展；
    - `whorl verify` 基于内核 `--fingerprint-explain`（`NativePersona`）读回比对，Windows 实测 `10/10` 硬指标通过。
 6. **自动更新签名与 CI 门禁**：
-   - Tauri Updater minisign 密钥对已配置：`tauri.bundle.conf.json` 写入公钥与官方 `latest.json` 端点，Repository Variable `WHORL_UPDATER_PUBKEY` 与 Secrets `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 已就位，后续 tag 发版自动签名更新包并生成带签名的 `latest.json`；
+   - Tauri Updater minisign 密钥对已配置：`tauri.bundle.conf.json` 写入公钥与官方 `latest.json` 端点，Repository Variable `WHORL_UPDATER_PUBKEY` 与 Secrets `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 已就位，tag 发版自动签名更新包并生成带签名的 `latest.json`；桌面壳已实现手动「检查更新 → 下载并更新」（`install_update` IPC + 进度事件）与「自动更新桌面客户端」开关（`shell-config.json` 的 `autoUpdate` 开启时，正式包启动 5 秒后自动检查、下载、验签、停后端并安装重启；Windows NSIS 安装前显式停止 sidecar 防文件占用）。开发模式（`tauri::is_dev()`）永不自动安装更新，且版本号位置只显示「开发模式」；正式包版本号取 `app.package_info().version`（对应 `tauri.ci.conf.json` 注入的 tag 版本）；
    - CI（`.github/workflows/ci.yml`）覆盖 Windows / Linux（必过）与 macOS（PR / tag / 手动，`continue-on-error: true`）上的 `cargo fmt --check`、`cargo clippy -D warnings`、全量单测、PowerShell AST 校验与开源卫生门禁；另有 `.github/workflows/fingerprint-verify.yml` 执行 L1/L2 指纹验证。
 
 ---

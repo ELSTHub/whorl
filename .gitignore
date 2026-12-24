@@ -23,6 +23,7 @@
 !start.sh
 !stop.sh
 !/*.ps1
+!/env.local.example
 !/scripts/
 /scripts/*
 !/scripts/*.ps1

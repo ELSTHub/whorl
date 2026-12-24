@@ -26,6 +26,7 @@ param(
     [string]$Sites = '',
     [string]$Baseline = '',
     [switch]$DiffLatest,
+    [switch]$NoTestProxy,
     [switch]$KeepHome,
     [switch]$Help
 )
@@ -46,7 +47,9 @@ detectprobe-baseline.ps1 —— 采集第三方检测站原始 JSON（支持 -Au
 
 参数:
   -Auto           全自动隔离模式：建临时 WHORL_HOME -> 创建窗口 -> --debug-cdp 打开 -> 采集 -> 自动关闭清理。
-                  与 -Port / -Window 互斥。
+                  若进程环境或仓库根 .env.local / .env 存在 WHORL_TEST_PROXY，自动通过临时 serve relay
+                  走该代理并按出口自动对齐时区与语言（可用 -NoTestProxy 跳过）。与 -Port / -Window 互斥。
+  -NoTestProxy    仅 -Auto 使用：忽略 WHORL_TEST_PROXY（不读 .env.local / .env）。
   -KernelVersion  内核版本标签，用于默认输出目录；默认 159.0.8154.34（-Auto 下若找到 -Kernel 且未显式指定，自动取 chrome.exe 版本）。
   -Kernel         仅 -Auto 使用：chrome.exe 路径（默认优先 data\kernel\aliasmode-* / vendor\aliasmode-*，回退 ungoogled-chromium_*）。
   -Whorl          仅 -Auto 使用：whorl.exe 路径（默认 target\release 后 target\debug）。
@@ -241,6 +244,99 @@ function Resolve-AutoKernel([string]$Explicit) {
     throw '未找到可用 Chromium 内核。请先执行 whorl kernel install 159.0.8154.34 或传入 -Kernel <chrome.exe>'
 }
 
+function Resolve-TestProxy([switch]$Disabled) {
+    if ($Disabled) { return $null }
+    $raw = $env:WHORL_TEST_PROXY
+    if ([string]::IsNullOrWhiteSpace($raw)) {
+        foreach ($name in @('.env.local', '.env')) {
+            $envFile = Join-Path $script:RepoRoot $name
+            if (-not (Test-Path -LiteralPath $envFile -PathType Leaf)) { continue }
+            foreach ($line in (Get-Content -LiteralPath $envFile -Encoding UTF8)) {
+                $t = $line.Trim()
+                if ($t -eq '' -or $t.StartsWith('#')) { continue }
+                if ($t -match '^\s*(?:export\s+)?WHORL_TEST_PROXY\s*=\s*(.*)$') {
+                    $val = $Matches[1].Trim()
+                    if (($val.StartsWith('"') -and $val.EndsWith('"') -and $val.Length -ge 2) -or
+                        ($val.StartsWith("'") -and $val.EndsWith("'") -and $val.Length -ge 2)) {
+                        $val = $val.Substring(1, $val.Length - 2)
+                    }
+                    if (-not [string]::IsNullOrWhiteSpace($val)) {
+                        $raw = $val.Trim()
+                        break
+                    }
+                }
+            }
+            if (-not [string]::IsNullOrWhiteSpace($raw)) { break }
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($raw)) { return $null }
+    $uri = $null
+    if (-not [Uri]::TryCreate($raw.Trim(), [UriKind]::Absolute, [ref]$uri)) {
+        throw 'WHORL_TEST_PROXY 格式无效（期望 scheme://[user:pass@]host:port）'
+    }
+    $proto = $uri.Scheme.ToLowerInvariant()
+    if ($proto -eq 'socks5h') { $proto = 'socks5' }
+    if ($proto -notin @('http', 'https', 'socks5', 'socks4')) {
+        throw "WHORL_TEST_PROXY 协议不支持: $proto（仅支持 http/https/socks5/socks4）"
+    }
+    if ([string]::IsNullOrWhiteSpace($uri.Host) -or $uri.Port -lt 1 -or $uri.Port -gt 65535) {
+        throw 'WHORL_TEST_PROXY 缺少合法的 host 或 port'
+    }
+    $user = ''
+    $pass = ''
+    if (-not [string]::IsNullOrWhiteSpace($uri.UserInfo)) {
+        $idx = $uri.UserInfo.IndexOf(':')
+        if ($idx -ge 0) {
+            $user = [Uri]::UnescapeDataString($uri.UserInfo.Substring(0, $idx))
+            $pass = [Uri]::UnescapeDataString($uri.UserInfo.Substring($idx + 1))
+        } else {
+            $user = [Uri]::UnescapeDataString($uri.UserInfo)
+        }
+    }
+    $hostPort = "$($uri.Host):$($uri.Port)"
+    $masked = if ($user -ne '') { "${proto}://${user}:***@$hostPort" } else { "${proto}://$hostPort" }
+    return [pscustomobject]@{
+        Protocol  = $proto
+        Host      = $uri.Host
+        Port      = [int]$uri.Port
+        Username  = $user
+        Password  = $pass
+        MaskedUrl = $masked
+    }
+}
+
+function Start-AutoServe {
+    param(
+        [string]$WhorlExe,
+        [int]$ApiPort,
+        [string]$HomeDir,
+        [hashtable]$EnvOverrides
+    )
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $WhorlExe
+    foreach ($a in @('serve', '--port', "$ApiPort", '--home', $HomeDir, '--debug-cdp')) {
+        $psi.ArgumentList.Add($a)
+    }
+    $psi.WorkingDirectory = $script:RepoRoot
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    foreach ($drop in @('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy')) {
+        [void]$psi.Environment.Remove($drop)
+    }
+    foreach ($k in $EnvOverrides.Keys) {
+        $v = $EnvOverrides[$k]
+        if ($null -eq $v) {
+            [void]$psi.Environment.Remove($k)
+        } else {
+            $psi.Environment[$k] = [string]$v
+        }
+    }
+    $proc = [System.Diagnostics.Process]::new()
+    $proc.StartInfo = $psi
+    if (-not $proc.Start()) { throw "无法启动临时 whorl serve: $WhorlExe" }
+    return $proc
+}
+
 function Build-ItemIndex($Report) {
     $map = @{}
     foreach ($site in @($Report.sites)) {
@@ -292,6 +388,9 @@ $autoHome = ''
 $autoWhorlExe = ''
 $autoWinId = ''
 $autoEnv = @{}
+$autoServeProc = $null
+$autoApiBase = ''
+$autoApiHeaders = @{}
 
 try {
     $Window = $Window.Trim()
@@ -327,40 +426,119 @@ try {
             WHORL_KERNEL     = $autoKernelExe
             WHORL_KERNEL_DIR = $null
         }
-        $cr = Invoke-ExeCapture -FilePath $autoWhorlExe -ArgumentList @('create', '--name', 'detectprobe-auto', '--os', 'windows', '--json') -WorkingDirectory $script:RepoRoot -EnvOverrides $autoEnv
-        if ($cr.ExitCode -ne 0) {
-            throw "-Auto 创建临时窗口失败 (exit=$($cr.ExitCode)): $($cr.StdErr)"
-        }
-        $created = @($cr.StdOut | ConvertFrom-Json)
-        if ($created.Count -eq 0 -or [string]::IsNullOrWhiteSpace([string]$created[0].id)) {
-            throw "-Auto create 未返回窗口 id: $($cr.StdOut)"
-        }
-        $autoWinId = [string]$created[0].id
-        $op = Invoke-ExeCapture -FilePath $autoWhorlExe -ArgumentList @('open', $autoWinId, '--debug-cdp', '--detach') -WorkingDirectory $script:RepoRoot -EnvOverrides $autoEnv
-        if ($op.ExitCode -ne 0) {
-            throw "-Auto 启动 --debug-cdp 窗口失败 (exit=$($op.ExitCode)): $($op.StdErr)"
-        }
-        $rtFile = Join-Path $autoHome 'runtime.json'
-        $deadline = [DateTime]::UtcNow.AddSeconds(30)
-        while ([DateTime]::UtcNow -lt $deadline) {
-            if (Test-Path -LiteralPath $rtFile -PathType Leaf) {
-                try {
-                    $rt = Get-Content -LiteralPath $rtFile -Raw -Encoding UTF8 | ConvertFrom-Json
-                    $sessions = Get-Prop $rt 'sessions'
-                    $sess = if ($sessions) { Get-Prop $sessions $autoWinId } else { $null }
-                    $p = if ($sess) { Get-Prop $sess 'port' } else { $null }
-                    if ($null -ne $p -and [int]$p -gt 0) {
-                        $resolvedPort = [int]$p
-                        break
-                    }
-                } catch {}
+        $testProxy = Resolve-TestProxy -Disabled:$NoTestProxy
+        if ($null -ne $testProxy) {
+            $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+            $listener.Start()
+            $apiPort = $listener.LocalEndpoint.Port
+            $listener.Stop()
+            $keyRun = Invoke-ExeCapture -FilePath $autoWhorlExe -ArgumentList @('apikey') -WorkingDirectory $script:RepoRoot -EnvOverrides $autoEnv
+            if ($keyRun.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($keyRun.StdOut)) {
+                throw "-Auto 读取临时 api-key 失败 (exit=$($keyRun.ExitCode)): $($keyRun.StdErr)"
             }
-            Start-Sleep -Milliseconds 200
+            $autoApiBase = "http://127.0.0.1:$apiPort"
+            $autoApiHeaders = @{ Authorization = "Bearer $($keyRun.StdOut.Trim())" }
+            $autoServeProc = Start-AutoServe -WhorlExe $autoWhorlExe -ApiPort $apiPort -HomeDir $autoHome -EnvOverrides $autoEnv
+            $srvReady = $false
+            $srvDeadline = [DateTime]::UtcNow.AddSeconds(15)
+            while ([DateTime]::UtcNow -lt $srvDeadline) {
+                if ($autoServeProc.HasExited) {
+                    throw "-Auto 临时 whorl serve 提前退出 (exit=$($autoServeProc.ExitCode))"
+                }
+                try {
+                    $health = Invoke-RestMethod -Uri "$autoApiBase/health" -TimeoutSec 2 -NoProxy -ErrorAction Stop
+                    if ($health -and (Get-Prop $health 'ok')) { $srvReady = $true; break }
+                } catch {}
+                Start-Sleep -Milliseconds 200
+            }
+            if (-not $srvReady) { throw "-Auto 临时 whorl serve 未在 15s 内就绪: $autoApiBase" }
+
+            $netBody = @{
+                mode  = 'relay'
+                relay = @{
+                    id       = 'test-proxy'
+                    protocol = $testProxy.Protocol
+                    host     = $testProxy.Host
+                    port     = $testProxy.Port
+                    username = $testProxy.Username
+                    password = $testProxy.Password
+                }
+            } | ConvertTo-Json -Depth 4
+            $null = Invoke-RestMethod -Method Put -Uri "$autoApiBase/network" -Headers $autoApiHeaders -ContentType 'application/json' -Body $netBody -TimeoutSec 15 -NoProxy -ErrorAction Stop
+
+            $pxBody = @{
+                name     = 'test-proxy'
+                protocol = $testProxy.Protocol
+                host     = $testProxy.Host
+                port     = $testProxy.Port
+                username = $testProxy.Username
+                password = $testProxy.Password
+            } | ConvertTo-Json -Depth 3
+            $px = Invoke-RestMethod -Method Post -Uri "$autoApiBase/proxies" -Headers $autoApiHeaders -ContentType 'application/json' -Body $pxBody -TimeoutSec 15 -NoProxy -ErrorAction Stop
+            $pxId = [string](Get-Prop $px 'id')
+            $chk = Invoke-RestMethod -Method Post -Uri "$autoApiBase/proxies/$pxId/check" -Headers $autoApiHeaders -TimeoutSec 45 -NoProxy -ErrorAction Stop
+            if (-not [bool](Get-Prop $chk 'ok')) {
+                $chkErr = [string](Get-Prop $chk 'error')
+                throw "-Auto 测试代理 $($testProxy.MaskedUrl) 探测失败: $chkErr"
+            }
+            $chkProxy = Get-Prop $chk 'proxy'
+            $exitCountry = [string](Get-Prop $chkProxy 'country')
+            $exitTz = [string](Get-Prop $chkProxy 'timezone')
+
+            $wBody = @{
+                name    = 'detectprobe-auto'
+                osType  = 'windows'
+                proxyId = $pxId
+            } | ConvertTo-Json -Depth 3
+            $win = Invoke-RestMethod -Method Post -Uri "$autoApiBase/windows" -Headers $autoApiHeaders -ContentType 'application/json' -Body $wBody -TimeoutSec 15 -NoProxy -ErrorAction Stop
+            $autoWinId = [string](Get-Prop $win 'id')
+            if ([string]::IsNullOrWhiteSpace($autoWinId)) { throw '-Auto POST /windows 未返回窗口 id' }
+            # 保留已对齐的时区/语言，同时清空窗口级 proxyId 避免与 relay 形成双跳自环
+            $null = Invoke-RestMethod -Method Put -Uri "$autoApiBase/windows/$autoWinId" -Headers $autoApiHeaders -ContentType 'application/json' -Body '{"proxyId":""}' -TimeoutSec 15 -NoProxy -ErrorAction Stop
+
+            $opened = Invoke-RestMethod -Method Post -Uri "$autoApiBase/windows/$autoWinId/open" -Headers $autoApiHeaders -ContentType 'application/json' -Body '{}' -TimeoutSec 60 -NoProxy -ErrorAction Stop
+            $openPort = Get-Prop $opened 'port'
+            if ($null -eq $openPort -or [int]$openPort -le 0) {
+                throw "-Auto 打开窗口 $autoWinId 未返回有效 debug-CDP 端口"
+            }
+            $resolvedPort = [int]$openPort
+            $sourceLabel = "auto window $autoWinId (kernel=$autoKernelExe, home=$autoHome, proxy=$($testProxy.MaskedUrl), exit=$exitCountry/$exitTz)"
+        } else {
+            $cr = Invoke-ExeCapture -FilePath $autoWhorlExe -ArgumentList @('create', '--name', 'detectprobe-auto', '--os', 'windows', '--json') -WorkingDirectory $script:RepoRoot -EnvOverrides $autoEnv
+            if ($cr.ExitCode -ne 0) {
+                throw "-Auto 创建临时窗口失败 (exit=$($cr.ExitCode)): $($cr.StdErr)"
+            }
+            $created = @($cr.StdOut | ConvertFrom-Json)
+            if ($created.Count -eq 0 -or [string]::IsNullOrWhiteSpace([string]$created[0].id)) {
+                throw "-Auto create 未返回窗口 id: $($cr.StdOut)"
+            }
+            $autoWinId = [string]$created[0].id
+            $op = Invoke-ExeCapture -FilePath $autoWhorlExe -ArgumentList @('open', $autoWinId, '--debug-cdp', '--detach') -WorkingDirectory $script:RepoRoot -EnvOverrides $autoEnv
+            if ($op.ExitCode -ne 0) {
+                throw "-Auto 启动 --debug-cdp 窗口失败 (exit=$($op.ExitCode)): $($op.StdErr)"
+            }
+            $rtFile = Join-Path $autoHome 'runtime.json'
+            $deadline = [DateTime]::UtcNow.AddSeconds(30)
+            while ([DateTime]::UtcNow -lt $deadline) {
+                if (Test-Path -LiteralPath $rtFile -PathType Leaf) {
+                    try {
+                        $rt = Get-Content -LiteralPath $rtFile -Raw -Encoding UTF8 | ConvertFrom-Json
+                        $sessions = Get-Prop $rt 'sessions'
+                        $sess = if ($sessions) { Get-Prop $sessions $autoWinId } else { $null }
+                        $p = if ($sess) { Get-Prop $sess 'port' } else { $null }
+                        if ($null -ne $p -and [int]$p -gt 0) {
+                            $resolvedPort = [int]$p
+                            break
+                        }
+                    } catch {}
+                }
+                Start-Sleep -Milliseconds 200
+            }
+            if ($resolvedPort -le 0) {
+                throw "-Auto 未在 $rtFile 中等到窗口 $autoWinId 的 debug-CDP 端口"
+            }
+            $sourceLabel = "auto window $autoWinId (kernel=$autoKernelExe, home=$autoHome)"
         }
-        if ($resolvedPort -le 0) {
-            throw "-Auto 未在 $rtFile 中等到窗口 $autoWinId 的 debug-CDP 端口"
-        }
-        $sourceLabel = "auto window $autoWinId (kernel=$autoKernelExe, home=$autoHome)"
     } elseif ($hasPort) {
         if ($Port -lt 1 -or $Port -gt 65535) { throw "-Port 必须在 1..65535，收到 $Port" }
         $resolvedPort = $Port
@@ -602,7 +780,20 @@ try {
 } finally {
     if ($Auto -and -not [string]::IsNullOrWhiteSpace($autoHome)) {
         try {
-            if (-not [string]::IsNullOrWhiteSpace($autoWinId) -and -not [string]::IsNullOrWhiteSpace($autoWhorlExe)) {
+            if ($null -ne $autoServeProc) {
+                if (-not [string]::IsNullOrWhiteSpace($autoWinId) -and -not [string]::IsNullOrWhiteSpace($autoApiBase)) {
+                    try {
+                        $null = Invoke-RestMethod -Method Post -Uri "$autoApiBase/windows/$autoWinId/close" -Headers $autoApiHeaders -TimeoutSec 15 -NoProxy -ErrorAction SilentlyContinue
+                    } catch {}
+                }
+                try {
+                    if (-not $autoServeProc.HasExited) {
+                        $autoServeProc.Kill($true)
+                        [void]$autoServeProc.WaitForExit(5000)
+                    }
+                } catch {}
+                try { $autoServeProc.Dispose() } catch {}
+            } elseif (-not [string]::IsNullOrWhiteSpace($autoWinId) -and -not [string]::IsNullOrWhiteSpace($autoWhorlExe)) {
                 [void](Invoke-ExeCapture -FilePath $autoWhorlExe -ArgumentList @('close', $autoWinId) -WorkingDirectory $script:RepoRoot -EnvOverrides $autoEnv)
             }
             $norm = $autoHome.TrimEnd('\')

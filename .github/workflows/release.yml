@@ -5,13 +5,13 @@
 #     whorl-<ver>-windows-x64.zip            | Whorl_<ver>_x64-setup.exe (+.sig), Whorl_<ver>_x64-portable.zip
 #   build-linux   (ubuntu-22.04,   artifact dist-linux-x64):
 #     whorl-<ver>-linux-x64.tar.gz           | Whorl_<ver>_amd64.AppImage (+.sig), Whorl_<ver>_amd64.deb (+.sig)
-#   build-macos   (macos-15-intel,  artifact dist-macos, Intel host for both arches, avoids macos-latest queue):
-#     whorl-<ver>-macos-arm64.tar.gz         | Whorl_<ver>_aarch64.dmg, Whorl_<ver>_aarch64.app.tar.gz (+.sig)
-#     whorl-<ver>-macos-x64.tar.gz           | Whorl_<ver>_x64.dmg, Whorl_<ver>_x64.app.tar.gz (+.sig)
+#   build-macos   (matrix of 2 parallel native jobs, artifacts dist-macos-arm64 / dist-macos-x64):
+#     arm64 (macos-15):       whorl-<ver>-macos-arm64.tar.gz | Whorl_<ver>_aarch64.dmg, Whorl_<ver>_aarch64.app.tar.gz (+.sig)
+#     x64   (macos-15-intel): whorl-<ver>-macos-x64.tar.gz   | Whorl_<ver>_x64.dmg, Whorl_<ver>_x64.app.tar.gz (+.sig)
 #
 # Resilience & manual dispatch:
-#   - Windows, Linux and macOS jobs are independent (no cross-OS `needs`). macOS queue cancellation
-#     does not block Windows/Linux Release publishing; each platform compiles `whorl` only once.
+#   - Windows, Linux and both macOS arch jobs are independent (no cross-OS `needs`). One arch's queue
+#     or failure does not block the other platforms; each arch compiles natively on its own runner.
 #   - `workflow_dispatch` input `platforms` (`all` | `windows,linux` | `windows` | `linux` | `macos`)
 #     filters which build jobs run. To backfill macOS onto an existing tag:
 #     platforms=macos, tag=v<ver>, dry_run=false.
@@ -807,9 +807,23 @@ jobs:
           retention-days: 7
 
   build-macos:
-    name: Build macOS (CLI + Desktop, arm64 + x64)
+    name: Build macOS ${{ matrix.arch_label }} (CLI + Desktop)
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.platforms == 'all' || contains(inputs.platforms, 'macos') }}
-    runs-on: macos-15-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            arch_label: aarch64
+            pkg_arch: arm64
+            kernel_key: MACOS_ARM64
+            os: macos-15
+          - target: x86_64-apple-darwin
+            arch_label: x64
+            pkg_arch: x64
+            kernel_key: MACOS_X64
+            os: macos-15-intel
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     permissions:
       contents: read
@@ -851,10 +865,9 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          rustup target add ${{ matrix.target }}
           rustc --version
           cargo --version
-          rustup target list --installed
 
       - name: Cache cargo registry and targets
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -862,7 +875,7 @@ jobs:
           workspaces: |
             app/core-rs -> target
             app/desktop-tauri/src-tauri -> target
-          key: release-macos-${{ runner.os }}-${{ runner.arch }}-dual
+          key: release-macos-${{ matrix.target }}
 
       - name: Resolve release version
         shell: bash
@@ -888,88 +901,34 @@ jobs:
             exit 1
           fi
           echo "VERSION=$tag" >> "$GITHUB_ENV"
-          echo "PKG_ARM64=whorl-${tag}-macos-arm64" >> "$GITHUB_ENV"
-          echo "PKG_X64=whorl-${tag}-macos-x64" >> "$GITHUB_ENV"
+          echo "PKG_NAME=whorl-${tag}-macos-${{ matrix.pkg_arch }}" >> "$GITHUB_ENV"
 
-      - name: Build whorl CLI (aarch64 + x86_64)
+      - name: Build whorl CLI (${{ matrix.target }})
         shell: bash
         run: |
           set -euo pipefail
-          for target in aarch64-apple-darwin x86_64-apple-darwin; do
-            cargo build --manifest-path app/core-rs/Cargo.toml --release --locked --bin whorl --target "$target"
-          done
+          cargo build --manifest-path app/core-rs/Cargo.toml --release --locked --bin whorl --target "${{ matrix.target }}"
 
-      - name: Smoke test binaries and stage CLI slim packages
+      - name: Smoke test binary and stage CLI slim package
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p app/desktop-tauri/src-tauri/binaries dist
+          bin="app/core-rs/target/${{ matrix.target }}/release/whorl"
+          file "$bin"
+          "$bin" --version
+          "$bin" --help > /dev/null
 
-          host_arch=$(uname -m)
-          echo "macOS host arch: $host_arch"
-          bin_arm="app/core-rs/target/aarch64-apple-darwin/release/whorl"
-          bin_x64="app/core-rs/target/x86_64-apple-darwin/release/whorl"
-          file "$bin_arm"
-          file "$bin_x64"
-
-          case "$host_arch" in
-            arm64)
-              # aarch64: native smoke test
-              "$bin_arm" --version
-              "$bin_arm" --help > /dev/null
-
-              # x86_64: file / lipo validation (+ Rosetta best-effort)
-              lipo -info "$bin_x64"
-              lipo -info "$bin_x64" | grep -q 'x86_64'
-              if "$bin_x64" --version 2>/dev/null; then
-                echo "native execution via Rosetta succeeded"
-              else
-                file "$bin_x64" | grep -q 'x86_64'
-                echo "cross-arch smoke validated via file(1)"
-              fi
-              ;;
-            x86_64)
-              # x86_64: native smoke test
-              "$bin_x64" --version
-              "$bin_x64" --help > /dev/null
-
-              # aarch64: file / lipo validation confirming arm64 slice
-              lipo -info "$bin_arm"
-              lipo -info "$bin_arm" | grep -q 'arm64'
-              file "$bin_arm" | grep -q 'arm64'
-              echo "aarch64 cross-arch smoke validated via file(1)/lipo"
-              ;;
-            *)
-              echo "unsupported macOS host architecture: $host_arch" >&2
-              exit 1
-              ;;
-          esac
-
-          stage="stage/${PKG_ARM64}"
-          mkdir -p "$stage/app"
-          cp "$bin_arm" "$stage/whorl"
-          chmod +x "$stage/whorl"
+          stage="stage/${PKG_NAME}"
           mkdir -p "$stage/app/ui"
+          cp "$bin" "$stage/whorl"
+          chmod +x "$stage/whorl"
           cp -R app/ui/dist "$stage/app/ui/dist"
           cp LICENSE "$stage/LICENSE"
           cp README.md "$stage/README.md"
-          tar -czf "dist/${PKG_ARM64}.tar.gz" -C stage "$PKG_ARM64"
-          cp "$bin_arm" "app/desktop-tauri/src-tauri/binaries/whorl-aarch64-apple-darwin"
-          chmod +x "app/desktop-tauri/src-tauri/binaries/whorl-aarch64-apple-darwin"
-
-          # x86_64: stage CLI slim package and sidecar
-          stage="stage/${PKG_X64}"
-          mkdir -p "$stage/app"
-          cp "$bin_x64" "$stage/whorl"
-          chmod +x "$stage/whorl"
-          mkdir -p "$stage/app/ui"
-          cp -R app/ui/dist "$stage/app/ui/dist"
-          cp LICENSE "$stage/LICENSE"
-          cp README.md "$stage/README.md"
-          tar -czf "dist/${PKG_X64}.tar.gz" -C stage "$PKG_X64"
-          cp "$bin_x64" "app/desktop-tauri/src-tauri/binaries/whorl-x86_64-apple-darwin"
-          chmod +x "app/desktop-tauri/src-tauri/binaries/whorl-x86_64-apple-darwin"
-
+          tar -czf "dist/${PKG_NAME}.tar.gz" -C stage "$PKG_NAME"
+          cp "$bin" "app/desktop-tauri/src-tauri/binaries/whorl-${{ matrix.target }}"
+          chmod +x "app/desktop-tauri/src-tauri/binaries/whorl-${{ matrix.target }}"
           ls -l dist app/desktop-tauri/src-tauri/binaries
 
       - name: Install Tauri v2 CLI
@@ -1040,66 +999,51 @@ jobs:
           JS
           cat app/desktop-tauri/src-tauri/tauri.ci.conf.json
 
-      - name: Build Tauri desktop bundles (aarch64-apple-darwin)
+      - name: Build Tauri desktop bundles (${{ matrix.target }})
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         with:
           projectPath: app/desktop-tauri
           tauriScript: tauri
           includeUpdaterJson: false
           args: |
-            --target aarch64-apple-darwin
+            --target ${{ matrix.target }}
             --bundles app,dmg
             --config src-tauri/tauri.bundle.conf.json
             --config src-tauri/tauri.ci.conf.json
 
-      - name: Build Tauri desktop bundles (x86_64-apple-darwin)
-        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
-        with:
-          projectPath: app/desktop-tauri
-          tauriScript: tauri
-          includeUpdaterJson: false
-          args: |
-            --target x86_64-apple-darwin
-            --bundles app,dmg
-            --config src-tauri/tauri.bundle.conf.json
-            --config src-tauri/tauri.ci.conf.json
-
-      - name: Collect desktop artifacts (both arches)
+      - name: Collect desktop artifacts (${{ matrix.arch_label }})
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p dist
-          for spec in "aarch64-apple-darwin:aarch64" "x86_64-apple-darwin:x64"; do
-            target="${spec%%:*}"
-            arch_label="${spec##*:}"
-            bundle="app/desktop-tauri/src-tauri/target/${target}/release/bundle"
-            echo "bundle dir: $bundle"
-            if [ -d "$bundle" ]; then find "$bundle" -maxdepth 2 | sort; else echo "bundle dir missing: $bundle" >&2; exit 1; fi
-            dmg=$(find "$bundle/dmg" -maxdepth 1 -name '*.dmg' | head -n 1)
-            [ -n "$dmg" ] || { echo "dmg not found under $bundle/dmg" >&2; exit 1; }
-            cp "$dmg" "dist/Whorl_${VERSION}_${arch_label}.dmg"
-            app="$bundle/macos/Whorl.app"
-            tgz="$bundle/macos/Whorl.app.tar.gz"
-            out="dist/Whorl_${VERSION}_${arch_label}.app.tar.gz"
-            if [ -f "$tgz" ]; then
-              cp "$tgz" "$out"
-            else
-              [ -d "$app" ] || { echo "Whorl.app not found under $bundle/macos" >&2; exit 1; }
-              tar -czf "$out" -C "$(dirname "$app")" "$(basename "$app")"
-            fi
-            if [ -f "${tgz}.sig" ]; then
-              cp "${tgz}.sig" "${out}.sig"
-            fi
-            if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ] && [ ! -f "${tgz}.sig" ]; then
-              echo "bundle tree: $bundle" >&2
-              find "$bundle" -maxdepth 4 | sort >&2
-              echo "updater signing is enabled but ${tgz}.sig was not found" >&2
-              exit 1
-            fi
-          done
+          bundle="app/desktop-tauri/src-tauri/target/${{ matrix.target }}/release/bundle"
+          arch_label="${{ matrix.arch_label }}"
+          echo "bundle dir: $bundle"
+          if [ -d "$bundle" ]; then find "$bundle" -maxdepth 2 | sort; else echo "bundle dir missing: $bundle" >&2; exit 1; fi
+          dmg=$(find "$bundle/dmg" -maxdepth 1 -name '*.dmg' | head -n 1)
+          [ -n "$dmg" ] || { echo "dmg not found under $bundle/dmg" >&2; exit 1; }
+          cp "$dmg" "dist/Whorl_${VERSION}_${arch_label}.dmg"
+          app="$bundle/macos/Whorl.app"
+          tgz="$bundle/macos/Whorl.app.tar.gz"
+          out="dist/Whorl_${VERSION}_${arch_label}.app.tar.gz"
+          if [ -f "$tgz" ]; then
+            cp "$tgz" "$out"
+          else
+            [ -d "$app" ] || { echo "Whorl.app not found under $bundle/macos" >&2; exit 1; }
+            tar -czf "$out" -C "$(dirname "$app")" "$(basename "$app")"
+          fi
+          if [ -f "${tgz}.sig" ]; then
+            cp "${tgz}.sig" "${out}.sig"
+          fi
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ] && [ ! -f "${tgz}.sig" ]; then
+            echo "bundle tree: $bundle" >&2
+            find "$bundle" -maxdepth 4 | sort >&2
+            echo "updater signing is enabled but ${tgz}.sig was not found" >&2
+            exit 1
+          fi
           ls -l dist
 
-      - name: Build offline bundles (CLI + Desktop, both arches)
+      - name: Build offline bundles (CLI + Desktop)
         if: inputs.offline_bundle == true
         shell: bash
         run: |
@@ -1126,53 +1070,51 @@ jobs:
               *) echo "unsupported kernel archive type: $url" >&2; exit 1 ;;
             esac
           }
-          for spec in "aarch64-apple-darwin:macos-arm64:MACOS_ARM64:aarch64" "x86_64-apple-darwin:macos-x64:MACOS_X64:x64"; do
-            IFS=':' read -r target artifact key arch_label <<< "$spec"
-            url_var="WHORL_KERNEL_URL_${key}"
-            sha_var="WHORL_KERNEL_SHA256_${key}"
-            url="${!url_var:-}"
-            sha="${!sha_var:-}"
-            if [ -z "$url" ]; then echo "offline_bundle=true but repository variable ${url_var} is not set" >&2; exit 1; fi
-            if [ -z "$sha" ]; then echo "offline_bundle=true but repository variable ${sha_var} is not set" >&2; exit 1; fi
+          target="${{ matrix.target }}"
+          arch_label="${{ matrix.arch_label }}"
+          artifact="macos-${{ matrix.pkg_arch }}"
+          url_var="WHORL_KERNEL_URL_${{ matrix.kernel_key }}"
+          sha_var="WHORL_KERNEL_SHA256_${{ matrix.kernel_key }}"
+          url="${!url_var:-}"
+          sha="${!sha_var:-}"
+          if [ -z "$url" ]; then echo "offline_bundle=true but repository variable ${url_var} is not set" >&2; exit 1; fi
+          if [ -z "$sha" ]; then echo "offline_bundle=true but repository variable ${sha_var} is not set" >&2; exit 1; fi
 
-            # CLI offline bundle
-            name="whorl-offline-${VERSION}-${artifact}"
-            stage="stage/${name}"
-            rm -rf "$stage"
-            mkdir -p "$stage/app" "$stage/vendor" dist
-            cp "app/core-rs/target/${target}/release/whorl" "$stage/whorl"
-            chmod +x "$stage/whorl"
-            mkdir -p "$stage/app/ui"
-            cp -R app/ui/dist "$stage/app/ui/dist"
-            cp LICENSE "$stage/LICENSE"
-            cp README.md "$stage/README.md"
-            extract_kernel "$url" "$sha" "$stage/vendor" "${key}_cli"
-            tar -czf "dist/${name}.tar.gz" -C stage "$name"
+          name="whorl-offline-${VERSION}-${artifact}"
+          stage="stage/${name}"
+          rm -rf "$stage"
+          mkdir -p "$stage/app" "$stage/vendor" dist
+          cp "app/core-rs/target/${target}/release/whorl" "$stage/whorl"
+          chmod +x "$stage/whorl"
+          mkdir -p "$stage/app/ui"
+          cp -R app/ui/dist "$stage/app/ui/dist"
+          cp LICENSE "$stage/LICENSE"
+          cp README.md "$stage/README.md"
+          extract_kernel "$url" "$sha" "$stage/vendor" "${{ matrix.kernel_key }}_cli"
+          tar -czf "dist/${name}.tar.gz" -C stage "$name"
 
-            # Desktop offline bundle
-            dname="whorl-offline-desktop-${VERSION}-${artifact}"
-            dstage="stage/${dname}"
-            rm -rf "$dstage"
-            mkdir -p "$dstage/vendor" dist
-            chosen=()
-            for f in "dist/Whorl_${VERSION}_${arch_label}.dmg" "dist/Whorl_${VERSION}_${arch_label}.app.tar.gz"; do
-              if [ -f "$f" ]; then chosen+=("$f"); fi
-            done
-            if [ "${#chosen[@]}" -eq 0 ]; then
-              echo "offline desktop bundle: none found for ${artifact} under dist/" >&2
-              ls -l dist >&2 || true
-              exit 1
-            fi
-            for f in "${chosen[@]}"; do cp "$f" "$dstage/"; echo "offline desktop artifact: $f"; done
-            extract_kernel "$url" "$sha" "$dstage/vendor" "${key}_desktop"
-            tar -czf "dist/${dname}.tar.gz" -C stage "$dname"
+          dname="whorl-offline-desktop-${VERSION}-${artifact}"
+          dstage="stage/${dname}"
+          rm -rf "$dstage"
+          mkdir -p "$dstage/vendor" dist
+          chosen=()
+          for f in "dist/Whorl_${VERSION}_${arch_label}.dmg" "dist/Whorl_${VERSION}_${arch_label}.app.tar.gz"; do
+            if [ -f "$f" ]; then chosen+=("$f"); fi
           done
+          if [ "${#chosen[@]}" -eq 0 ]; then
+            echo "offline desktop bundle: none found for ${artifact} under dist/" >&2
+            ls -l dist >&2 || true
+            exit 1
+          fi
+          for f in "${chosen[@]}"; do cp "$f" "$dstage/"; echo "offline desktop artifact: $f"; done
+          extract_kernel "$url" "$sha" "$dstage/vendor" "${{ matrix.kernel_key }}_desktop"
+          tar -czf "dist/${dname}.tar.gz" -C stage "$dname"
           ls -l "dist/whorl-offline-"*
 
       - name: Upload macOS artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: dist-macos
+          name: dist-macos-${{ matrix.pkg_arch }}
           path: |
             dist/Whorl_*
             dist/whorl-*
@@ -1515,7 +1457,7 @@ jobs:
           lines.push('| Platform | Job result |', '|---|---|');
           lines.push(`| Windows (build-windows) | ${icon(meta.buildResults.windows)} |`);
           lines.push(`| Linux (build-linux) | ${icon(meta.buildResults.linux)} |`);
-          lines.push(`| macOS arm64 + x64 (build-macos) | ${icon(meta.buildResults.macos)} |`);
+          lines.push(`| macOS arm64 + x64 (build-macos matrix) | ${icon(meta.buildResults.macos)} |`);
           lines.push('', `Target tag: \`${meta.tag}\` (uploaded to GitHub Release when tag push or dry_run=false).`, '');
           lines.push('### latest.json platform coverage', '');
           lines.push(`- Total platform keys in latest.json: ${meta.totalPlatforms} / ${meta.canonical.length}`);

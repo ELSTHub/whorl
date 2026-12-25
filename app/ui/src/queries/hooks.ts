@@ -18,10 +18,19 @@ export function useHostVersions(): UseQueryResult<HostVersions, Error> {
   });
 }
 
+const WINDOWS_RUNNING_POLL_MS = 2_000;
+
 export function useWindows(filter?: WindowFilter) {
   return useQuery({
     queryKey: queryKeys.windows.list(filter),
-    queryFn: () => api.listWindows(filter)
+    queryFn: () => api.listWindows(filter),
+    refetchInterval: (query) => {
+      const list = query.state.data;
+      return Array.isArray(list) && list.some((w) => w.running === true || w.status === 'running')
+        ? WINDOWS_RUNNING_POLL_MS
+        : false;
+    },
+    refetchOnWindowFocus: 'always'
   });
 }
 

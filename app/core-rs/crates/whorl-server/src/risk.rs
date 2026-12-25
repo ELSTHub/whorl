@@ -275,7 +275,7 @@ async fn probe_exit_inner(
         if p.host.is_empty() || p.port <= 0 {
             return fail("代理配置无效: 缺少 host/port".to_string());
         }
-        let proxy_url = p.url();
+        let proxy_url = whorl_net::proxy::reqwest_proxy_url(&p.url());
         let mut proxy = match reqwest::Proxy::all(&proxy_url) {
             Ok(px) => px,
             Err(e) => return fail(format!("代理配置无效: {e}")),
@@ -306,7 +306,9 @@ async fn probe_exit_inner(
     };
     let mut resp = match tokio::time::timeout(req_timeout, client.execute(req)).await {
         Ok(Ok(r)) => r,
-        Ok(Err(e)) => return fail(format!("请求失败: {e}")),
+        Ok(Err(e)) => {
+            return fail(format!("请求失败: {}", whorl_net::proxy::error_chain(&e)));
+        }
         Err(_) => return fail("请求失败: 操作超时".to_string()),
     };
     let status = resp.status().as_u16();

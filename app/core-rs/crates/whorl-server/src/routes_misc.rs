@@ -2782,6 +2782,7 @@ pub async fn risk_check(State(app): State<SharedApp>, req: Request) -> Response 
                 && whorl_consistency::is_valid_timezone(&exit_tz)
             {
                 w.timezone_manual = false;
+                w.language_manual = false;
                 w.set_auto_timezone(true);
             }
             let ar = whorl_consistency::align(w, Some(&fresh_px));
@@ -2811,6 +2812,7 @@ pub async fn risk_check(State(app): State<SharedApp>, req: Request) -> Response 
         "declaredTimezone": current_win.timezone, "timezoneMatch": timezone_match,
         "declaredLocale": current_win.language_view, "localeMatch": locale_match,
         "timezoneManual": current_win.timezone_manual,
+        "languageManual": current_win.language_manual,
         "autoTimezoneFromProxy": current_win.auto_timezone_on(),
         "aligned": aligned, "localeRepaired": locale_repaired,
         "restartRequired": restart_required, "alignNote": align_note,

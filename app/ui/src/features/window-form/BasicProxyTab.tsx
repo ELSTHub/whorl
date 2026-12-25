@@ -78,7 +78,7 @@ export function BasicProxyTab({ form, update, editId, nameError, probe, setProbe
         setProbe({ loading: false, result: res });
         onExitObserved?.({ exitTimezone: res.exitTimezone || undefined, exitIp: res.exitIp || undefined });
         if (res.declaredTimezone && res.aligned) update({ timezone: res.declaredTimezone, timezoneAuto: true });
-        if (!res.error && res.declaredLocale) update({ languageView: res.declaredLocale });
+        if (!res.error && res.localeRepaired && res.declaredLocale) update({ languageView: res.declaredLocale });
         void qc.invalidateQueries({ queryKey: queryKeys.windows.all });
         void qc.invalidateQueries({ queryKey: queryKeys.proxies.all });
         toast(res.error ? '出口探测未通过' : '出口校验完成', { desc: res.error || res.alignNote || `出口 IP: ${res.exitIp || '未返回'}`, type: res.error ? 'warning' : 'ok' });
@@ -251,6 +251,20 @@ export function BasicProxyTab({ form, update, editId, nameError, probe, setProbe
           </div>
           <span className="font-mono text-mono-sm text-tertiary tabular-nums">{proxyRightText}</span>
         </div>
+        {!form.languageAuto && (
+          <div role="status" className="rounded bg-surface-container-low border border-warning/40 px-gutter-md py-gutter-sm flex flex-wrap items-center justify-between gap-gutter-sm">
+            <span className="font-body text-body-sm text-on-surface">
+              语言已手动锁定为 <span className="font-mono text-mono-sm">{form.languageView}</span>，切换直连或代理出口时不会自动跟随。
+            </span>
+            <button
+              type="button"
+              onClick={() => update({ languageAuto: true })}
+              className="rounded-full border border-outline-variant bg-surface-container-lowest px-gutter-md py-1 font-label text-label-sm text-primary hover:border-primary transition-colors duration-state-change"
+            >
+              切回自动跟随
+            </button>
+          </div>
+        )}
       </div>
 
       {/* 卡片 3：安全与防关联默认策略 */}

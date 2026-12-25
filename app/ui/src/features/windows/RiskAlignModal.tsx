@@ -109,8 +109,11 @@ export function RiskAlignModal({ open, windowId, windowName, onClose, onChanged 
   const geo = [data.country, data.city, data.isp].filter((v) => v != null && String(v).trim() !== '').map(String);
   const warning = (data.warning || null) as NonNullable<RiskWarning>;
   const canForce = Boolean(
-    !data.aligned && data.checked && !data.error && !data.timezoneMatch
-    && (data.timezoneManual || data.autoTimezoneFromProxy === false)
+    !data.aligned && data.checked && !data.error
+    && (
+      (!data.timezoneMatch && (data.timezoneManual || data.autoTimezoneFromProxy === false))
+      || (!data.localeMatch && data.languageManual)
+    )
   );
 
   return (
@@ -174,12 +177,13 @@ export function RiskAlignModal({ open, windowId, windowName, onClose, onChanged 
                       )
                     ) : <Badge variant="neutral-pill">未校验</Badge>}
                   </dd>
-                  {data.timezoneManual || data.autoTimezoneFromProxy === false ? (
+                  {data.timezoneManual || data.languageManual || data.autoTimezoneFromProxy === false ? (
                     <>
-                      <dt className="text-on-surface-variant">时区设置</dt>
+                      <dt className="text-on-surface-variant">手工锁定</dt>
                       <dd className="text-on-surface-variant">
                         {[
                           data.timezoneManual ? '手工设置时区' : '',
+                          data.languageManual ? '手工锁定语言' : '',
                           data.autoTimezoneFromProxy === false ? '已关闭自动对齐' : ''
                         ].filter(Boolean).join(' · ')}
                       </dd>
@@ -214,7 +218,7 @@ export function RiskAlignModal({ open, windowId, windowName, onClose, onChanged 
                   >
                     强制对齐（覆盖手工设置）
                   </Button>
-                  <span className="text-body-sm text-on-surface-variant">将清除手工时区标记并恢复按代理自动对齐</span>
+                  <span className="text-body-sm text-on-surface-variant">将清除手工时区/语言标记并恢复按出口自动对齐</span>
                 </div>
               ) : null}
             </div>

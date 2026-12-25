@@ -121,6 +121,7 @@ export interface RiskCheckResult {
   declaredLocale?: string;
   localeMatch?: boolean;
   timezoneManual?: boolean;
+  languageManual?: boolean;
   autoTimezoneFromProxy?: boolean;
   aligned?: boolean;
   localeRepaired?: boolean;

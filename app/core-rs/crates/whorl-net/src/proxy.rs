@@ -188,7 +188,7 @@ async fn check_once(p: &Proxy) -> CheckResult {
 /// 检测实现本体：`url` 可注入，便于用本地 mock 服务器验证各响应分支。
 pub(crate) async fn check_once_at(p: &Proxy, url: &str) -> CheckResult {
     let start = Instant::now();
-    let proxy = match reqwest::Proxy::all(p.url()) {
+    let proxy = match reqwest::Proxy::all(reqwest_proxy_url(&p.url())) {
         Ok(px) => {
             if p.username.is_empty() {
                 px
@@ -296,11 +296,26 @@ fn elapsed_ms(start: Instant) -> i64 {
     i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX)
 }
 
+/// 将代理 URL 转为适合 `reqwest::Proxy::all` 的形式。
+///
+/// Chromium 将 `socks5://` 视为远端 DNS 解析，而 reqwest 的 `socks5://` 默认本地解析域名，
+/// 既泄漏 DNS 又会在本地 DNS 污染/分流下导致握手失败；转为 `socks5h://` 可强制远端解析。
+#[must_use]
+pub fn reqwest_proxy_url(url: &str) -> String {
+    const SOCKS5: &str = "socks5://";
+    if url.len() >= SOCKS5.len()
+        && url.as_bytes()[..SOCKS5.len()].eq_ignore_ascii_case(SOCKS5.as_bytes())
+    {
+        return format!("socks5h://{}", &url[SOCKS5.len()..]);
+    }
+    url.to_string()
+}
+
 /// 把错误的 source chain 逐层拼出来：reqwest 的 `Display` 只给最外层
 /// （`error sending request for url (...)`），而 Go 的 `net.OpError` 会把底层带出来
 /// （`proxyconnect tcp: dial tcp 127.0.0.1:11082: connectex: ...`）。
 /// 这里按 `source()` 逐层展开，重复片段只拼一次。
-fn error_chain(e: &(dyn std::error::Error + 'static)) -> String {
+pub fn error_chain(e: &(dyn std::error::Error + 'static)) -> String {
     let mut out = e.to_string();
     let mut src = e.source();
     while let Some(s) = src {
@@ -465,3 +480,29 @@ pub fn parse_batch(text: &str, default_scheme: &str) -> (Vec<Proxy>, Vec<ImportL
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod remote_dns_tests {
+    use super::reqwest_proxy_url;
+
+    #[test]
+    fn upgrades_socks5_to_socks5h_without_touching_other_schemes() {
+        assert_eq!(
+            reqwest_proxy_url("socks5://127.0.0.1:7897"),
+            "socks5h://127.0.0.1:7897"
+        );
+        assert_eq!(
+            reqwest_proxy_url("SOCKS5://proxy.example.com:1080"),
+            "socks5h://proxy.example.com:1080"
+        );
+        assert_eq!(
+            reqwest_proxy_url("socks5h://127.0.0.1:7897"),
+            "socks5h://127.0.0.1:7897"
+        );
+        assert_eq!(
+            reqwest_proxy_url("http://127.0.0.1:8080"),
+            "http://127.0.0.1:8080"
+        );
+        assert_eq!(reqwest_proxy_url("中文代理"), "中文代理");
+    }
+}

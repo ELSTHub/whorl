@@ -189,18 +189,27 @@ function combineSignal(ctrl: AbortController, external?: AbortSignal | null): ()
   return () => external.removeEventListener('abort', onAbort);
 }
 
+function timeoutError(ms: number): Error {
+  const err = new Error(`请求超时（${Math.round(ms / 1000)}s），请稍后重试或检查代理连通性`);
+  err.name = 'AbortError';
+  return err;
+}
+
 export interface RequestOpts {
   method?: string;
   body?: unknown;
   headers?: Record<string, string>;
   signal?: AbortSignal | null;
   rawBody?: boolean;
+  timeoutMs?: number;
 }
 
-export async function request<T = any>(path: string, { method = 'GET', body, signal }: RequestOpts = {}): Promise<T> {
+export async function request<T = any>(path: string, { method = 'GET', body, signal, timeoutMs }: RequestOpts = {}): Promise<T> {
   await waitForHostConnection();
+  const limit = timeoutMs && timeoutMs > 0 ? timeoutMs : TIMEOUT;
+  let timedOut = false;
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), TIMEOUT);
+  const timer = setTimeout(() => { timedOut = true; ctrl.abort(timeoutError(limit)); }, limit);
   const detach = combineSignal(ctrl, signal);
   try {
     const res = await fetch(state.baseUrl + path, {
@@ -214,20 +223,29 @@ export async function request<T = any>(path: string, { method = 'GET', body, sig
     });
     if (!res.ok) {
       const text = await res.text().catch(() => '');
-      throw makeHttpError(`HTTP ${res.status} ${method} ${path}${text ? ' · ' + text.slice(0, 120) : ''}`, res.status);
+      let data: unknown = undefined;
+      if (text) {
+        try { data = JSON.parse(text); } catch { data = undefined; }
+      }
+      throw makeHttpError(`HTTP ${res.status} ${method} ${path}${text ? ' · ' + text.slice(0, 240) : ''}`, res.status, data);
     }
     const ct = res.headers.get('content-type') || '';
     return (ct.includes('json') ? res.json() : res.text()) as Promise<T>;
+  } catch (err) {
+    if (timedOut) throw timeoutError(limit);
+    throw err;
   } finally {
     clearTimeout(timer);
     detach();
   }
 }
 
-export async function rawRequest<T = any>(path: string, { method = 'GET', body, headers, signal }: RequestOpts = {}): Promise<T> {
+export async function rawRequest<T = any>(path: string, { method = 'GET', body, headers, signal, timeoutMs }: RequestOpts = {}): Promise<T> {
   await waitForHostConnection();
+  const limit = timeoutMs && timeoutMs > 0 ? timeoutMs : TIMEOUT;
+  let timedOut = false;
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), TIMEOUT);
+  const timer = setTimeout(() => { timedOut = true; ctrl.abort(timeoutError(limit)); }, limit);
   const detach = combineSignal(ctrl, signal);
   try {
     const res = await fetch(state.baseUrl + path, {
@@ -244,24 +262,33 @@ export async function rawRequest<T = any>(path: string, { method = 'GET', body, 
     try { data = text ? JSON.parse(text) : null; } catch { data = text; }
     if (!res.ok) throw makeHttpError(`HTTP ${res.status} ${method} ${path}`, res.status, data);
     return data as T;
+  } catch (err) {
+    if (timedOut) throw timeoutError(limit);
+    throw err;
   } finally {
     clearTimeout(timer);
     detach();
   }
 }
 
-/** 裸 fetch：统一 8s 超时 + 外部 AbortSignal 透传，不自动改 Content-Type（上传 multipart/字节流可用）。 */
-export async function bareFetch(path: string, opts: RequestInit = {}): Promise<Response> {
+/** 裸 fetch：统一超时（默认 8s）+ 外部 AbortSignal 透传，不自动改 Content-Type（上传 multipart/字节流可用）。 */
+export async function bareFetch(path: string, opts: RequestInit & { timeoutMs?: number } = {}): Promise<Response> {
   await waitForHostConnection();
   if (!state.baseUrl) throw new Error('未配置 API 地址');
-  const headers = new Headers(opts.headers || undefined);
+  const { timeoutMs, ...fetchOpts } = opts;
+  const limit = timeoutMs && timeoutMs > 0 ? timeoutMs : TIMEOUT;
+  let timedOut = false;
+  const headers = new Headers(fetchOpts.headers || undefined);
   const auth = headers.get('Authorization');
   if (auth && /^Bearer /i.test(auth)) headers.set('Authorization', 'Bearer ' + state.apiKey);
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), TIMEOUT);
-  const detach = combineSignal(ctrl, opts.signal || null);
+  const timer = setTimeout(() => { timedOut = true; ctrl.abort(timeoutError(limit)); }, limit);
+  const detach = combineSignal(ctrl, fetchOpts.signal || null);
   try {
-    return await fetch(state.baseUrl + path, Object.assign({}, opts, { headers, signal: ctrl.signal }));
+    return await fetch(state.baseUrl + path, Object.assign({}, fetchOpts, { headers, signal: ctrl.signal }));
+  } catch (err) {
+    if (timedOut) throw timeoutError(limit);
+    throw err;
   } finally {
     clearTimeout(timer);
     detach();

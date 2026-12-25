@@ -95,9 +95,7 @@ export function VerifyModal({ open, windowId, onClose }: VerifyModalProps) {
       .then((v) => { if (alive) setResult(v as VerifyResult); })
       .catch((e) => {
         if (!alive) return;
-        const msg = formatApiError(e);
-        setError(msg);
-        toast('校验失败', { desc: msg, type: 'error', dedupeKey: `verify-err-${windowId}` });
+        setError(formatApiError(e));
       })
       .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };

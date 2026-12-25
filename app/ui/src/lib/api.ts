@@ -231,7 +231,7 @@ export const api = {
   updateWindow: (id: string, p: Record<string, unknown>) => call('/windows/' + id, { method: 'PUT', body: bodyFor('window', p) },
     () => mock.updateWindow(id, p), 'window'),
   deleteWindow: (id: string) => call('/windows/' + id, { method: 'DELETE' }, () => mock.deleteWindow(id)),
-  openWindow: (id: string) => call('/windows/' + id + '/open', { method: 'POST' }, () => mock.openWindow(id)),
+  openWindow: (id: string) => call('/windows/' + id + '/open', { method: 'POST', timeoutMs: 50_000 }, () => mock.openWindow(id)),
   closeWindow: (id: string) => call('/windows/' + id + '/close', { method: 'POST' }, () => mock.closeWindow(id)),
   positionWindow: (id: string, rect?: PositionRect) => mutateJson('/windows/' + encodeURIComponent(id) + '/position',
     jsonOpts('POST', rect || {}), () => mock.positionWindow(id, rect)),
@@ -245,7 +245,7 @@ export const api = {
   windowArgs: (id: string): Promise<string[]> => call('/windows/' + id + '/args', {}, () => mock.windowArgs(id), null,
     (d) => (Array.isArray(d) ? d : (d.core || d.compat || []))),
 
-  verify: (id: string) => call('/windows/' + id + '/verify', {}, () => mock.verify(id), 'verify',
+  verify: (id: string) => call('/windows/' + id + '/verify', { timeoutMs: 95_000 }, () => mock.verify(id), 'verify',
     (v: Record<string, unknown>) => Object.assign({}, v, { windowId: id })),
 
   listProxies: (signal?: AbortSignal | null) => call('/proxies', { signal }, () => mock.listProxies(), 'proxyList'),
@@ -258,7 +258,7 @@ export const api = {
     { method: 'POST', body: { text: toProxyText(list) } },
     () => mock.importProxies(list), 'proxyList',
     (d: Record<string, unknown>) => (Array.isArray(d) ? d : (Array.isArray(d?.imported) ? d.imported : []))),
-  checkProxy: (id: string) => call('/proxies/' + id + '/check', { method: 'POST' }, () => mock.checkProxy(id), 'proxy',
+  checkProxy: (id: string) => call('/proxies/' + id + '/check', { method: 'POST', timeoutMs: 45_000 }, () => mock.checkProxy(id), 'proxy',
     (p: Record<string, unknown>, raw: { ok?: boolean; error?: string }) => {
       if (raw && raw.ok === false && raw.error) p.lastError = raw.error;
       return p;
@@ -295,7 +295,7 @@ export const api = {
   riskEvents: (windowId: string, signal?: AbortSignal | null): Promise<RiskEventsResult> => realOr('/windows/' + encodeURIComponent(windowId) + '/risk-events', { signal },
     async () => ({ windowId, count: 0, events: [], lastCountry: '', lastExitIp: '', mock: true })),
   riskCheck: (windowId: string, opts?: Record<string, unknown>): Promise<RiskCheckResult> => realOr('/windows/' + encodeURIComponent(windowId) + '/risk-check',
-    { method: 'POST', body: opts && typeof opts === 'object' ? opts : {} },
+    { method: 'POST', body: opts && typeof opts === 'object' ? opts : {}, timeoutMs: 25_000 },
     async () => ({
       checked: false, exitIp: '', warning: null, baseline: false, from: '', to: '', country: '', city: '', isp: '',
       exitTimezone: '', declaredTimezone: '', timezoneMatch: false, declaredLocale: '', localeMatch: false,

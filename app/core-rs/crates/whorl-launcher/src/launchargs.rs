@@ -55,6 +55,10 @@ pub struct LaunchOpts<'a> {
     pub ephemeral_profile_dir: Option<PathBuf>,
     /// 本机 `whorl-extctl` 回调端口（>0 时在代理模式下放行 `127.0.0.1:<port>` 绕过远端代理）。
     pub extctl_port: u16,
+    /// 宿主机逻辑 CPU 核心数（`<=0` 表示不做上限 clamp；真实启动/规划由调用方填入）。
+    pub host_cpu_cores: i64,
+    /// 宿主机物理内存总字节数（`0` 表示不做上限校验；真实启动/规划由调用方填入）。
+    pub host_memory_bytes: u64,
 }
 
 impl std::fmt::Debug for LaunchOpts<'_> {
@@ -292,6 +296,8 @@ pub fn plan_launch(
         swiftshader: opts.swiftshader,
         no_activate: opts.no_activate,
         extctl_port: opts.extctl_port,
+        host_cpu_cores: opts.host_cpu_cores,
+        host_memory_bytes: opts.host_memory_bytes,
         ..kernel::Opts::default()
     };
     kopts.flavor = flavor;
@@ -313,6 +319,14 @@ pub fn plan_launch(
     })
 }
 
+fn parse_env_bool(env_val: Option<&str>) -> Option<bool> {
+    match env_val?.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "on" | "yes" => Some(true),
+        "0" | "false" | "off" | "no" => Some(false),
+        _ => None,
+    }
+}
+
 /// 解析 aliasmode-chromium 的 `--fingerprint-noise`（仅存在性开关）最终布尔值。
 ///
 /// 优先级：
@@ -328,14 +342,24 @@ pub fn resolve_fingerprint_noise(window_noise: bool) -> bool {
 }
 
 fn resolve_fingerprint_noise_with(window_noise: bool, env_val: Option<&str>) -> bool {
-    let Some(raw) = env_val else {
-        return window_noise;
-    };
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "1" | "true" | "on" | "yes" => true,
-        "0" | "false" | "off" | "no" => false,
-        _ => window_noise,
-    }
+    parse_env_bool(env_val).unwrap_or(window_noise)
+}
+
+/// 解析 `--enable-unsafe-swiftshader` 最终布尔值。
+///
+/// 优先级：
+/// 1. 单次调用显式指定（HTTP body `swiftshader` / 查询参数 `?swiftshader=` / CLI `--swiftshader`）；
+/// 2. 环境变量 `WHORL_SWIFTSHADER`（`1/true/on/yes` 开启，`0/false/off/no` 关闭）；
+/// 3. 默认 `false`（桌面有 GPU 机器不输出该降级参数）。
+#[must_use]
+pub fn resolve_swiftshader(explicit: Option<bool>) -> bool {
+    resolve_swiftshader_with(explicit, std::env::var("WHORL_SWIFTSHADER").ok().as_deref())
+}
+
+fn resolve_swiftshader_with(explicit: Option<bool>, env_val: Option<&str>) -> bool {
+    explicit
+        .or_else(|| parse_env_bool(env_val))
+        .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -804,6 +828,17 @@ mod tests {
         assert!(resolve_fingerprint_noise_with(false, Some("true")));
         assert!(resolve_fingerprint_noise_with(false, Some("on")));
         assert!(resolve_fingerprint_noise_with(false, Some("YES")));
+    }
+
+    #[test]
+    fn resolve_swiftshader_priority_explicit_then_env_then_false() {
+        assert!(!resolve_swiftshader_with(None, None));
+        assert!(!resolve_swiftshader_with(None, Some("invalid")));
+        assert!(resolve_swiftshader_with(None, Some("1")));
+        assert!(resolve_swiftshader_with(None, Some("TRUE")));
+        assert!(!resolve_swiftshader_with(None, Some("0")));
+        assert!(!resolve_swiftshader_with(Some(false), Some("1")));
+        assert!(resolve_swiftshader_with(Some(true), Some("0")));
     }
 
     #[test]

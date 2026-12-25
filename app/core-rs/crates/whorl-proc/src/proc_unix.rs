@@ -381,3 +381,72 @@ fn read_i32(buf: &[u8], off: usize) -> i32 {
 pub fn primary_display_geometry() -> Option<(i64, i64)> {
     None
 }
+
+/// 解析 Linux `/proc/meminfo` 的 `MemTotal` 行，换算为字节数。
+#[cfg(any(not(target_os = "macos"), test))]
+fn parse_meminfo_total_bytes(text: &str) -> u64 {
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            let mut parts = rest.split_whitespace();
+            let Some(val) = parts.next().and_then(|s| s.parse::<u64>().ok()) else {
+                continue;
+            };
+            let unit = parts.next().unwrap_or("kB");
+            let mult = match unit {
+                "B" | "b" => 1u64,
+                "kB" | "KB" | "KiB" => 1024u64,
+                "mB" | "MB" | "MiB" => 1024u64 * 1024,
+                "gB" | "GB" | "GiB" => 1024u64 * 1024 * 1024,
+                _ => 1024u64,
+            };
+            return val.saturating_mul(mult);
+        }
+    }
+    0
+}
+
+/// 读取宿主机物理内存总字节数（Linux 读 `/proc/meminfo`）；失败返回 0。
+#[cfg(not(target_os = "macos"))]
+#[must_use]
+pub fn host_memory_bytes() -> u64 {
+    fs::read_to_string("/proc/meminfo")
+        .map(|s| parse_meminfo_total_bytes(&s))
+        .unwrap_or(0)
+}
+
+/// 读取宿主机物理内存总字节数（macOS 调 `sysctl(CTL_HW, HW_MEMSIZE)`）；失败返回 0。
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn host_memory_bytes() -> u64 {
+    let mut mib = [libc::CTL_HW, libc::HW_MEMSIZE];
+    let mut mem: u64 = 0;
+    let mut len: libc::size_t = std::mem::size_of::<u64>();
+    // SAFETY: mib 为有效的 sysctl 键，mem 容量为 size_of::<u64>() 字节，len 与之一致。
+    let r = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as libc::c_uint,
+            (&raw mut mem).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if r == 0 && len == std::mem::size_of::<u64>() {
+        mem
+    } else {
+        0
+    }
+}
+
+#[cfg(test)]
+mod host_mem_tests {
+    use super::parse_meminfo_total_bytes;
+
+    #[test]
+    fn parses_linux_memtotal_in_bytes() {
+        let sample = "MemTotal:        2021168 kB\nMemFree:          135000 kB\n";
+        assert_eq!(parse_meminfo_total_bytes(sample), 2_069_676_032);
+        assert_eq!(parse_meminfo_total_bytes("MemFree: 100 kB\n"), 0);
+    }
+}

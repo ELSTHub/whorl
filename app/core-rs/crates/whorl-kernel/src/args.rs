@@ -401,6 +401,45 @@ pub fn clamp_aliasmode_device_memory(m: i64) -> i64 {
     m.clamp(1, 32)
 }
 
+/// 按宿主逻辑核心数 clamp `--fingerprint-hardware-concurrency`；`host_cpu_cores <= 0` 不限。
+fn effective_aliasmode_cpu(requested: i64, host_cpu_cores: i64) -> Option<i64> {
+    if requested <= 0 {
+        return None;
+    }
+    if host_cpu_cores > 0 && requested > host_cpu_cores {
+        tracing::warn!(
+            target: "kernel",
+            requested,
+            enforced = host_cpu_cores,
+            "aliasmode-chromium: 声明 CPU 核数超过宿主逻辑核数，已 clamp 以防启动失败"
+        );
+        return Some(host_cpu_cores);
+    }
+    Some(requested)
+}
+
+/// 按宿主物理内存校验 `--fingerprint-device-memory`：超限时省略参数让内核继承宿主有效值
+/// （例如 1.93 GiB 云主机传 `2` 会被内核直接 exit 1 拒绝启动）。
+fn effective_aliasmode_device_memory(requested: i64, host_memory_bytes: u64) -> Option<i64> {
+    if requested <= 0 {
+        return None;
+    }
+    let clamped = clamp_aliasmode_device_memory(requested);
+    if host_memory_bytes > 0 {
+        let req_bytes = u64::try_from(clamped).ok()?.saturating_mul(1 << 30);
+        if req_bytes > host_memory_bytes {
+            tracing::warn!(
+                target: "kernel",
+                requested_gib = clamped,
+                host_memory_bytes,
+                "aliasmode-chromium: 声明设备内存超过宿主物理内存，已省略 --fingerprint-device-memory 改由内核继承宿主值"
+            );
+            return None;
+        }
+    }
+    Some(clamped)
+}
+
 /// 宿主 OS 对齐后的 persona：Windows / Linux 宿主必须用 `windows`，macOS 宿主用
 /// `macos`。aliasmode-chromium 在 Windows 上收到 `--fingerprint-platform=macos`
 /// 会直接让 GPU 进程启动失败（`error_code=63`）。
@@ -443,17 +482,11 @@ fn args_aliasmode(p: &Window, proxy: Option<&Proxy>, o: &Opts) -> Vec<String> {
     if !exp.timezone.is_empty() {
         a.extend(kw("fingerprint-timezone", &exp.timezone));
     }
-    if exp.cpu_cores > 0 {
-        a.extend(kw(
-            "fingerprint-hardware-concurrency",
-            &exp.cpu_cores.to_string(),
-        ));
+    if let Some(cpu) = effective_aliasmode_cpu(exp.cpu_cores, o.host_cpu_cores) {
+        a.extend(kw("fingerprint-hardware-concurrency", &cpu.to_string()));
     }
-    if exp.device_memory > 0 {
-        a.extend(kw(
-            "fingerprint-device-memory",
-            &clamp_aliasmode_device_memory(exp.device_memory).to_string(),
-        ));
+    if let Some(mem) = effective_aliasmode_device_memory(exp.device_memory, o.host_memory_bytes) {
+        a.extend(kw("fingerprint-device-memory", &mem.to_string()));
     }
 
     // 屏幕尺寸：显式选择 screenPreset 时固定下发（与 DPR 配对）；未选预设时保留 Opts 显式覆盖入口，

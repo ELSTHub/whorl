@@ -558,6 +558,16 @@ pub struct OpenArgs {
         value_parser = BoolishValueParser::new()
     )]
     pub debug_cdp: bool,
+    /// 启用 SwiftShader 软渲染（--enable-unsafe-swiftshader；省略时读 WHORL_SWIFTSHADER，默认关）
+    #[arg(
+        long,
+        action = ArgAction::Set,
+        num_args = 0..=1,
+        default_missing_value = "true",
+        require_equals = true,
+        value_parser = BoolishValueParser::new()
+    )]
+    pub swiftshader: Option<bool>,
     #[arg(value_name = "ID")]
     pub query: Vec<String>,
 }
@@ -623,6 +633,16 @@ pub struct FingerprintArgs {
         value_parser = BoolishValueParser::new()
     )]
     pub json: bool,
+    /// 启用 SwiftShader 软渲染（--enable-unsafe-swiftshader；省略时读 WHORL_SWIFTSHADER，默认关）
+    #[arg(
+        long,
+        action = ArgAction::Set,
+        num_args = 0..=1,
+        default_missing_value = "true",
+        require_equals = true,
+        value_parser = BoolishValueParser::new()
+    )]
+    pub swiftshader: Option<bool>,
     #[arg(value_name = "ID")]
     pub query: Vec<String>,
 }

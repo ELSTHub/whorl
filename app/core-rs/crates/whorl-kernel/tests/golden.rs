@@ -432,6 +432,62 @@ fn flavor_defaults_and_safe_production_flags() {
 }
 
 #[test]
+fn aliasmode_clamps_cpu_and_omits_memory_exceeding_host_limits() {
+    let mut w = golden_window("windows", 424242);
+    w.device_cpu = 8;
+    w.device_memory = 2;
+
+    // 模拟 2 核 / 1.93 GiB（2069676032 B）低配无卡云主机：CPU clamp 到 2，内存省略（避免 2 GiB > 1.93 GiB 被内核拒启）。
+    let o_small = Opts {
+        host_platform: "linux".into(),
+        host_cpu_cores: 2,
+        host_memory_bytes: 2_069_676_032,
+        ..Opts::default()
+    };
+    let a_small = args(&w, None, &o_small);
+    assert!(
+        a_small
+            .iter()
+            .any(|s| s == "--fingerprint-hardware-concurrency=2"),
+        "expected cpu clamped to 2: {a_small:?}"
+    );
+    assert!(
+        !a_small
+            .iter()
+            .any(|s| s.starts_with("--fingerprint-device-memory=")),
+        "expected device-memory omitted when 2 GiB > host bytes: {a_small:?}"
+    );
+
+    // 宿主足够大（16 核 / 16 GiB）时保留原值。
+    let o_big = Opts {
+        host_platform: "linux".into(),
+        host_cpu_cores: 16,
+        host_memory_bytes: 16 * (1 << 30),
+        ..Opts::default()
+    };
+    let a_big = args(&w, None, &o_big);
+    assert!(
+        a_big
+            .iter()
+            .any(|s| s == "--fingerprint-hardware-concurrency=8")
+    );
+    assert!(a_big.iter().any(|s| s == "--fingerprint-device-memory=2"));
+
+    // 0 = 不限（保持离线/golden 纯函数行为）。
+    let o_zero = Opts {
+        host_platform: "linux".into(),
+        ..Opts::default()
+    };
+    let a_zero = args(&w, None, &o_zero);
+    assert!(
+        a_zero
+            .iter()
+            .any(|s| s == "--fingerprint-hardware-concurrency=8")
+    );
+    assert!(a_zero.iter().any(|s| s == "--fingerprint-device-memory=2"));
+}
+
+#[test]
 fn host_resolver_rules_keep_dns_block_but_exempt_only_the_proxy_host() {
     let base = "MAP * ~NOTFOUND , EXCLUDE 127.0.0.1";
     let cases = [

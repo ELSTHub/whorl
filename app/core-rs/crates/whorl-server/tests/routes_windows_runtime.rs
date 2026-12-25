@@ -628,6 +628,26 @@ async fn args_window_default_runtime_plans_core_compat_noproxy() {
         None,
     )
     .await;
+    // 查询参数 ?swiftshader=1 显式透传软渲染开关（默认仍关闭）。
+    let rs = send(
+        &s.router,
+        Method::GET,
+        &format!("/windows/{id}/args?swiftshader=1"),
+        Some(&s.key),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(rs.code(), 200, "{}", rs.raw);
+    assert!(
+        rs.json["core"]
+            .as_array()
+            .expect("core")
+            .iter()
+            .any(|v| v.as_str() == Some("--enable-unsafe-swiftshader")),
+        "显式 ?swiftshader=1 应输出 --enable-unsafe-swiftshader: {}",
+        rs.json["core"]
+    );
     assert_eq!(rd.code(), 200, "{}", rd.raw);
     let dbg_s: Vec<String> = rd.json["core"]
         .as_array()

@@ -22,18 +22,27 @@ use crate::runtime::{
 use crate::util::{decode_struct, ok, path_segment, query_get, read_body};
 use crate::wire::proxy_of_window;
 
-/// open 请求体：只认 `display`（per-window 覆盖）与 `ignoreRisk`（出口归属地闸门确认重试）；
-/// 未知字段拒绝（Go `DisallowUnknownFields`）。
+/// open 请求体：只认 `display`（per-window 覆盖）、`ignoreRisk`（出口归属地闸门确认重试）
+/// 与 `swiftshader`（无 GPU 服务器显式开启软渲染）；未知字段拒绝（Go `DisallowUnknownFields`）。
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct OpenInput {
     display: Option<String>,
     #[serde(rename = "ignoreRisk")]
     ignore_risk: bool,
+    swiftshader: Option<bool>,
 }
 
 impl OpenInput {
-    const JSON_KEYS: &'static [&'static str] = &["display", "ignoreRisk"];
+    const JSON_KEYS: &'static [&'static str] = &["display", "ignoreRisk", "swiftshader"];
+}
+
+fn parse_query_bool(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "on" | "yes" => Some(true),
+        "0" | "false" | "off" | "no" => Some(false),
+        _ => None,
+    }
 }
 
 // ---- 宿主 display 探测（Go displaygeom_windows.go / displaygeom_other.go） ----
@@ -288,6 +297,7 @@ pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response
         enable_control: false,
         suppress_cleanup: false,
         no_activate: false,
+        swiftshader: whorl_launcher::resolve_swiftshader(input.swiftshader),
     };
     let open_fut = app.runtime().open(oreq);
     let sess: SessionView = match tokio::time::timeout(Duration::from_secs(45), open_fut).await {
@@ -837,6 +847,8 @@ pub async fn args_window(State(app): State<SharedApp>, req: Request) -> Response
     // Go `strconv.Atoi(q.Get("port"))`：缺省 / 非数字 → 0（不输出 --remote-debugging-port）。
     let port: i64 = query_get(&query, "port").trim().parse().unwrap_or(0);
     let headless = query_get(&query, "headless") != "false";
+    let swiftshader =
+        whorl_launcher::resolve_swiftshader(parse_query_bool(&query_get(&query, "swiftshader")));
 
     let (res, net_err) = runtime::ensure_network(app.store.network_state(), px.clone()).await;
 
@@ -850,6 +862,7 @@ pub async fn args_window(State(app): State<SharedApp>, req: Request) -> Response
         display: String::new(),
         route: Some(route.clone()),
         debug_cdp: app.debug_cdp,
+        swiftshader,
     };
     let plan = match app.runtime().plan_launch(core_req.clone()) {
         Ok(p) => p,
@@ -1103,6 +1116,7 @@ async fn verify_inner(
             enable_control: false,
             suppress_cleanup: false,
             no_activate: false,
+            swiftshader: whorl_launcher::resolve_swiftshader(None),
         };
         match app.runtime().open(oreq).await {
             Ok(s) => {

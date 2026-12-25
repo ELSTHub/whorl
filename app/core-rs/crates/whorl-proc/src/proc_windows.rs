@@ -397,3 +397,20 @@ pub fn primary_display_geometry() -> Option<(i64, i64)> {
     }
     Some((i64::from(dm.dmPelsWidth), i64::from(dm.dmPelsHeight)))
 }
+
+/// 读取宿主机物理内存总字节数（`GlobalMemoryStatusEx`）；失败返回 0。
+#[must_use]
+pub fn host_memory_bytes() -> u64 {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+
+    let mut ms = MEMORYSTATUSEX {
+        dwLength: u32::try_from(std::mem::size_of::<MEMORYSTATUSEX>()).unwrap_or(0),
+        ..Default::default()
+    };
+    if ms.dwLength == 0 {
+        return 0;
+    }
+    // SAFETY: ms.dwLength 已初始化为 MEMORYSTATUSEX 结构体字节大小，指针有效且独占。
+    let ok = unsafe { GlobalMemoryStatusEx(&raw mut ms) };
+    if ok.is_ok() { ms.ullTotalPhys } else { 0 }
+}

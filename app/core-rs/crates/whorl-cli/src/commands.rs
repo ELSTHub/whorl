@@ -439,6 +439,9 @@ pub async fn cmd_fingerprint(args: &FingerprintArgs) -> Result<()> {
     };
     opts.flavor = flavor;
     opts.fingerprint_noise = whorl_launcher::resolve_fingerprint_noise(w.fingerprint_noise);
+    opts.swiftshader = whorl_launcher::resolve_swiftshader(args.swiftshader);
+    opts.host_cpu_cores = whorl_proc::host_cpu_cores();
+    opts.host_memory_bytes = whorl_proc::host_memory_bytes();
     let core = if flavor == whorl_kernel::KernelFlavor::MiniBlink {
         // MiniBlink 无 Chromium 命令行：列出宿主实际被拉起的 argv。
         vec![
@@ -1132,6 +1135,7 @@ pub async fn cmd_open(args: &OpenArgs) -> Result<()> {
     // detach：内核不挂 Job，CLI 退出后继续存活（注入由扩展维持）。
     opts = opts.with_detach(args.detach);
     opts = opts.with_debug_cdp(args.debug_cdp);
+    opts = opts.with_swiftshader(whorl_launcher::resolve_swiftshader(args.swiftshader));
     opts.route = Some(res.kernel_route());
     if !args.display.is_empty() && !cfg!(windows) {
         opts = opts.with_display(args.display.clone());

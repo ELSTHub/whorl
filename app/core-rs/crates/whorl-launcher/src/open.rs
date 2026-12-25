@@ -1114,6 +1114,8 @@ impl Manager {
                 no_activate: cfg.no_activate,
                 ephemeral_profile_dir: ephemeral_dir.clone(),
                 extctl_port: ext_ctl.as_ref().map_or(0, |c| c.port()),
+                host_cpu_cores: whorl_proc::host_cpu_cores(),
+                host_memory_bytes: whorl_proc::host_memory_bytes(),
             },
         )?;
         ext_dir = plan.ext_dir.to_string_lossy().into_owned();

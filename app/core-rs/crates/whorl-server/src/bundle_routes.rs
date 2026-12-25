@@ -96,6 +96,7 @@ fn silent_open_request(app: &App, win: &Window) -> OpenRequest {
         enable_control: true,
         suppress_cleanup: true,
         no_activate: true,
+        swiftshader: whorl_launcher::resolve_swiftshader(None),
     }
 }
 async fn close_silent_session(app: &App, id: &str) {

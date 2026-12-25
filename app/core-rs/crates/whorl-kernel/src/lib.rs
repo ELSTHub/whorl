@@ -228,6 +228,10 @@ pub struct Opts {
     pub screen_width: i64,
     /// 显式配置屏幕高。
     pub screen_height: i64,
+    /// 宿主机逻辑 CPU 核心数（`<=0` 表示不做上限 clamp；实际启动由 launcher 填入）。
+    pub host_cpu_cores: i64,
+    /// 宿主机物理内存总字节数（`0` 表示不做上限校验；超限时省略 `--fingerprint-device-memory`）。
+    pub host_memory_bytes: u64,
     /// 有头模式下无焦点后台启动（`no_activate && !headless` 时追加 `--start-minimized`）。默认 false。
     pub no_activate: bool,
     /// 本机 `whorl-extctl` 回调端口（>0 且走代理时仅将该回环端口加入 `--proxy-bypass-list`，

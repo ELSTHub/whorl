@@ -54,9 +54,18 @@ pub use proc_platform::pid_alive;
 pub use proc_platform::port_owner_pid;
 pub use proc_platform::process_image_name;
 #[cfg(not(windows))]
-pub use proc_unix::primary_display_geometry;
+pub use proc_unix::{host_memory_bytes, primary_display_geometry};
 #[cfg(windows)]
-pub use proc_windows::primary_display_geometry;
+pub use proc_windows::{host_memory_bytes, primary_display_geometry};
+
+/// 宿主机逻辑 CPU 核心数（失败返回 0，表示不限）。
+#[must_use]
+pub fn host_cpu_cores() -> i64 {
+    std::thread::available_parallelism()
+        .ok()
+        .and_then(|n| i64::try_from(n.get()).ok())
+        .unwrap_or(0)
+}
 
 /// 对应 Go `PIDAlive(pid int) bool`：pid <= 2 一律不存活。
 #[inline]

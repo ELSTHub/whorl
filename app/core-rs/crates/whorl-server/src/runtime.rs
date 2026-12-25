@@ -210,6 +210,8 @@ pub struct OpenRequest {
     pub suppress_cleanup: bool,
     /// 有头窗口启动后不抢桌面焦点。默认 false。
     pub no_activate: bool,
+    /// 显式允许 `--enable-unsafe-swiftshader`（无 GPU 服务器软渲染）。默认 false。
+    pub swiftshader: bool,
 }
 
 /// verify 的"先认领、再新建"输入（Go `AdoptOrOpen`）。
@@ -246,6 +248,8 @@ pub struct PlanRequest {
     pub route: Option<whorl_kernel::Route>,
     /// 显式打开 CDP 调试端口（/args?debug=1 或服务 DebugCDP）。生产默认零 CDP。
     pub debug_cdp: bool,
+    /// 显式允许 `--enable-unsafe-swiftshader`（无 GPU 服务器软渲染）。默认 false。
+    pub swiftshader: bool,
 }
 
 /// `kernel.Route` 在 `kernel.Opts` 里的 Go JSON 形态（字段无 tag → 原名大写）。
@@ -513,7 +517,8 @@ impl WindowRuntime for LauncherRuntime {
                 .with_debug_cdp(req.debug_cdp)
                 .with_control(req.enable_control)
                 .with_suppress_cleanup(req.suppress_cleanup)
-                .with_no_activate(req.no_activate);
+                .with_no_activate(req.no_activate)
+                .with_swiftshader(req.swiftshader);
             opts.route = req.route.clone();
             let s = self
                 .manager
@@ -614,6 +619,9 @@ impl WindowRuntime for LauncherRuntime {
             bound_extensions: Some(&hook),
             bin: Some(self.manager.kernel_path().to_path_buf()),
             debug_cdp: req.debug_cdp,
+            swiftshader: req.swiftshader,
+            host_cpu_cores: whorl_proc::host_cpu_cores(),
+            host_memory_bytes: whorl_proc::host_memory_bytes(),
             ..LaunchOpts::default()
         };
         let plan = whorl_launcher::plan_launch(Path::new(self.manager.home()), &req.window, &opts)
@@ -1161,6 +1169,7 @@ async fn auto_open_inner(app: &App, id: &str) {
         enable_control: false,
         suppress_cleanup: false,
         no_activate: false,
+        swiftshader: whorl_launcher::resolve_swiftshader(None),
     };
     match app.runtime().open(req).await {
         Ok(_) => {

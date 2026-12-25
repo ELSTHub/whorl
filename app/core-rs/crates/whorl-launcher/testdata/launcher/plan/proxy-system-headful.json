@@ -125,6 +125,7 @@
       "--ignore-certificate-errors",
       "--ignore-gpu-blocklist",
       "--proxy-server=socks5://127.0.0.1:1080",
+      "--proxy-bypass-list=<-loopback>",
       "--dns-over-https-mode=off",
       "--test-type",
       "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",

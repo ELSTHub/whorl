@@ -17,8 +17,8 @@ use whorl_golden::{load_json, testdata_dir};
 use whorl_kernel::download::{
     Cancel, FetchOptions, InstallOptions, KERNEL_MANIFEST_FILE, KernelError, KernelMeta,
     PROGRESS_EVERY, StageFn, default_archive_name, expected_digest, extract_archive,
-    extract_tar_xz, fetch, file_name_of, file_sha256, install, integrity_of, normalize_sha256,
-    sha256_reader, verify_file, version_from_meta, within_dir, write_kernel_meta,
+    extract_tar_gz, extract_tar_xz, fetch, file_name_of, file_sha256, install, integrity_of,
+    normalize_sha256, sha256_reader, verify_file, version_from_meta, within_dir, write_kernel_meta,
 };
 use whorl_kernel::{alt_exec_name, exec_name};
 
@@ -242,6 +242,43 @@ fn fetch_size_mismatch_reports_expected_and_got() {
 }
 
 #[test]
+fn fetch_oversize_aborts_early_and_cleans_part() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let body: Vec<u8> = (0..(2 * 1024 * 1024)).map(|i| (i % 251) as u8).collect();
+    let srv = FakeServer::start(200, body);
+    let dest = tmp.path().join("dl");
+    let expected = 64 * 1024;
+    let opt = FetchOptions {
+        url: srv.url("/oversize.zip"),
+        sha256: "0".repeat(64),
+        size_bytes: expected,
+        dest_dir: dest.clone(),
+        ..FetchOptions::default()
+    };
+    let err = fetch(&opt).expect_err("超过 size_bytes 必须报错");
+    let msg = err.to_string();
+    assert!(
+        msg.starts_with(&format!("大小不符: expected={expected} got=")),
+        "unexpected: {msg}"
+    );
+    let got: i64 = msg
+        .rsplit('=')
+        .next()
+        .and_then(|s| s.parse().ok())
+        .expect("got 数字");
+    assert!(
+        got > expected && got < 2 * 1024 * 1024,
+        "应提前熔断: got={got}"
+    );
+    assert!(dest.exists(), "下载目录应已创建");
+    assert!(
+        dir_entries(&dest).is_empty(),
+        "失败后 .part 必须清理: {:?}",
+        dir_entries(&dest)
+    );
+}
+
+#[test]
 fn fetch_canceled_before_request() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let cancel = Arc::new(Cancel::new());
@@ -440,6 +477,112 @@ fn extract_tar_xz_via_system_tar() {
         err.to_string().starts_with("tar 解压失败: "),
         "unexpected: {err}"
     );
+}
+
+/// 纯手写 ustar 头拼 `.tar`（支持任意 typeflag，无需建符号链接权限），再用 `gzip -c` 压成 `.tar.gz`。
+fn write_tar_gz_entries(path: &Path, entries: &[(&str, u8, &str, &[u8])]) -> bool {
+    let mut raw = Vec::new();
+    for (name, typeflag, link, data) in entries {
+        let mut h = [0u8; 512];
+        h[..name.len()].copy_from_slice(name.as_bytes());
+        h[100..108].copy_from_slice(b"0000644\0");
+        h[108..116].copy_from_slice(b"0000000\0");
+        h[116..124].copy_from_slice(b"0000000\0");
+        h[124..136].copy_from_slice(format!("{:011o}\0", data.len()).as_bytes());
+        h[136..148].copy_from_slice(b"00000000000\0");
+        h[148..156].copy_from_slice(b"        ");
+        h[156] = *typeflag;
+        if !link.is_empty() {
+            h[157..157 + link.len()].copy_from_slice(link.as_bytes());
+        }
+        h[257..263].copy_from_slice(b"ustar\0");
+        h[263..265].copy_from_slice(b"00");
+        let sum: u32 = h.iter().map(|b| u32::from(*b)).sum();
+        h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        raw.extend_from_slice(&h);
+        raw.extend_from_slice(data);
+        let pad = (512 - (data.len() % 512)) % 512;
+        raw.resize(raw.len() + pad, 0);
+    }
+    raw.resize(raw.len() + 1024, 0);
+    let tmp_tar = path.with_extension("raw.tar");
+    if fs::write(&tmp_tar, &raw).is_err() {
+        return false;
+    }
+    let Ok(out) = File::create(path) else {
+        return false;
+    };
+    let st = Command::new("gzip")
+        .arg("-c")
+        .arg(&tmp_tar)
+        .stdin(std::process::Stdio::null())
+        .stdout(out)
+        .stderr(std::process::Stdio::null())
+        .status();
+    let _ = fs::remove_file(&tmp_tar);
+    matches!(st, Ok(s) if s.success())
+}
+
+#[test]
+fn extract_tar_gz_rejects_symlink_hardlink_and_traversal() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let parent = tmp.path().join("out");
+
+    // 正常普通文件 + 目录：不误拒（顺带确认路径含空格/点号但不是 `..` 分段时正常放行）。
+    let ok_archive = tmp.path().join("ok.tar.gz");
+    if write_tar_gz_entries(
+        &ok_archive,
+        &[
+            ("kernel-1.0/", b'5', "", b""),
+            ("kernel-1.0/a b.txt", b'0', "", b"hi"),
+        ],
+    ) {
+        let got = extract_tar_gz(&ok_archive, &parent).expect("正常 tar.gz 不应被误拒");
+        assert_eq!(fs::read(got.join("a b.txt")).unwrap(), b"hi");
+    } else {
+        eprintln!("gzip 不可用，跳过 tar.gz 正向用例");
+        return;
+    }
+
+    // 符号链接条目：预检直接拒绝，不落盘、不留临时壳目录。
+    let sl_archive = tmp.path().join("symlink.tar.gz");
+    assert!(write_tar_gz_entries(
+        &sl_archive,
+        &[
+            ("kernel-1.0/", b'5', "", b""),
+            ("kernel-1.0/evil", b'2', "../../../../Windows/win.ini", b""),
+        ],
+    ));
+    let err = extract_tar_gz(&sl_archive, &parent).expect_err("symlink 必须拒绝");
+    assert!(err.to_string().contains("符号链接"), "unexpected: {err}");
+    assert!(!tmp.path().join("Windows").exists());
+
+    // 硬链接条目同样拒绝。
+    let hl_archive = tmp.path().join("hardlink.tar.gz");
+    assert!(write_tar_gz_entries(
+        &hl_archive,
+        &[("kernel-1.0/hl", b'1', "target.txt", b"")],
+    ));
+    let err = extract_tar_gz(&hl_archive, &parent).expect_err("hardlink 必须拒绝");
+    assert!(err.to_string().contains("硬链接"), "unexpected: {err}");
+
+    // 穿越 / 绝对路径 / 盘符路径全部拒绝。
+    for (fname, member) in [
+        ("trav.tar.gz", "../evil-out.txt"),
+        ("abs.tar.gz", "/evil-abs.txt"),
+        ("drive.tar.gz", "C:/evil-drive.txt"),
+    ] {
+        let arc = tmp.path().join(fname);
+        assert!(write_tar_gz_entries(&arc, &[(member, b'0', "", b"evil")]));
+        extract_tar_gz(&arc, &parent).expect_err(member);
+    }
+    assert!(
+        !tmp.path().join("evil-out.txt").exists(),
+        "穿越成员不得写出解压目录"
+    );
+    let left = dir_entries(&parent);
+    assert_eq!(left.len(), 1, "拒绝后不得残留新临时壳目录: {left:?}");
+    assert!(left[0].starts_with(".whorl-extract-"));
 }
 
 #[test]

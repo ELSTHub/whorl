@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use whorl_consistency::{AlignResult, Summary, align, summarize};
+use whorl_consistency::{AlignResult, Summary, align, is_valid_timezone, summarize};
 use whorl_golden::{load_json, testdata_dir};
 use whorl_model::{Proxy, Window, defaults::default_window_fingerprint};
 
@@ -155,6 +155,19 @@ fn align_no_proxy_and_unchecked_and_invalid() {
     assert!(!res.applied);
     assert!(res.note.contains("GMT+8"));
     assert_eq!(res.proxy_timezone, "GMT+8");
+    assert_eq!(w.timezone, "Asia/Seoul");
+}
+
+#[test]
+fn local_timezone_is_rejected() {
+    assert!(!is_valid_timezone("Local"));
+    assert!(is_valid_timezone("UTC"));
+    assert!(is_valid_timezone("Asia/Shanghai"));
+    assert!(!is_valid_timezone("Not/AZone"));
+
+    let mut w = mk_window("Asia/Seoul", "ko-KR");
+    let res = align(&mut w, Some(&mk_proxy("Local")));
+    assert!(!res.applied, "Local 不得写入窗口时区: {res:?}");
     assert_eq!(w.timezone, "Asia/Seoul");
 }
 

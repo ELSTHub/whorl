@@ -993,6 +993,10 @@ async fn verify_inner(
         .into_response();
     }
     let live = runtime::live_session(app, id).await;
+    // 非调试模式下未运行窗口不允许临时起核：直接 409，不冷启动一个零 CDP 内核再关掉。
+    if live.is_none() && !app.debug_cdp {
+        return verify_cdp_unavailable();
+    }
     // 运行中的生产零 CDP 会话没有调试端口：直接 409，不读回、不拨端口、不关别人的会话。
     if let Some(s) = &live
         && s.port == 0
@@ -1011,6 +1015,37 @@ async fn verify_inner(
             format!("网络链路未就绪，拒绝启动以防泄露真实 IP: {err}"),
         )
         .into_response();
+    }
+
+    // 允许新建临时内核时，起核前执行与 open_window 一致的归属地闸门（verify 无 ignoreRisk 参数）。
+    if live.is_none()
+        && win.ip_location_pause_switch
+        && px.is_some()
+        && net_state.mode != whorl_model::network::DIRECT
+    {
+        let risk_res = crate::risk::risk_detect_with_timeout(app, win, px.as_ref()).await;
+        if !risk_res.error.is_empty() {
+            return AppError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                codes::OPEN_FAILED,
+                format!(
+                    "出口归属地探测失败，已暂停打开以防泄露真实 IP: {}",
+                    risk_res.error
+                ),
+            )
+            .into_response();
+        }
+        if !risk_res.baseline
+            && let Some(w) = &risk_res.warning
+        {
+            return AppError::new(
+                StatusCode::CONFLICT,
+                codes::INVALID_PROXY,
+                "出口归属地发生变化，已暂停打开",
+            )
+            .with("warning", w.clone())
+            .into_response();
+        }
     }
 
     let route = res.kernel_route();
@@ -1211,12 +1246,20 @@ mod tests {
     }
 
     fn app_with(rt: Arc<dyn WindowRuntime>) -> (tempfile::TempDir, SharedApp) {
+        app_with_debug(rt, true)
+    }
+
+    fn app_with_debug(
+        rt: Arc<dyn WindowRuntime>,
+        debug_cdp: bool,
+    ) -> (tempfile::TempDir, SharedApp) {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = Store::open(dir.path()).expect("store open");
         let key = store.ensure_api_key().expect("api key");
         let mut cfg = Config::new(store, key);
         cfg.kernel_path = "/x/chrome".to_string();
         cfg.runtime = Some(rt);
+        cfg.debug_cdp = debug_cdp;
         (dir, Arc::new(App::new(cfg)))
     }
 
@@ -1422,6 +1465,23 @@ mod tests {
             *closed,
             vec![(WINDOW_ID.to_string(), 5150)],
             "所有权已返回的那台由槽位路径收掉，且只收一次"
+        );
+    }
+
+    #[tokio::test]
+    async fn verify_stopped_window_without_debug_cdp_returns_409_without_start() {
+        let rt = Arc::new(StartCutOff::default());
+        let (_dir, app) = app_with_debug(rt.clone(), false);
+        let win = window_of(&app, WINDOW_ID);
+
+        let resp = verify_with_budget(&app, WINDOW_ID, &win, Duration::from_secs(5)).await;
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        let v = body_json(resp).await;
+        assert_eq!(v["error"]["code"], codes::CDP_UNAVAILABLE);
+        assert_eq!(
+            rt.starts.load(Ordering::SeqCst),
+            0,
+            "零 CDP 不得冷启动临时内核"
         );
     }
 

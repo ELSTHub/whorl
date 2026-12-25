@@ -58,7 +58,11 @@ async fn serves_on_loopback_only_and_answers_http() {
         lower.contains("content-type: application/json; charset=utf-8"),
         "{resp}"
     );
-    assert!(resp.contains("\"service\":\"whorl\""), "{resp}");
+    assert!(resp.contains("\"ok\":true"), "{resp}");
+    assert!(
+        !resp.contains("\"kernel\""),
+        "/health 不暴露内核路径: {resp}"
+    );
     assert!(resp.ends_with('\n'), "JSON 响应末尾带换行");
 
     // 无 key → 401

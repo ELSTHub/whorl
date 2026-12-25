@@ -79,13 +79,14 @@ pub fn normalize_route(raw: Option<&str>) -> String {
     format!("#/{stripped}")
 }
 
-/// Builds the `app/ui` entry path with base URL, API key, and optional route hash.
+/// Builds the `app/ui` entry path with base URL and optional route hash.
+///
+/// The API key is never placed in the URL; the UI reads it via the `backend_info` IPC.
 #[must_use]
-pub fn build_ui_entry_path(base_url: &str, api_key: &str, route: Option<&str>) -> String {
+pub fn build_ui_entry_path(base_url: &str, route: Option<&str>) -> String {
     let mut path = format!(
-        "index.html?mock=0&base={}&key={}",
-        percent_encode(base_url.trim_end_matches('/')),
-        percent_encode(api_key)
+        "index.html?mock=0&base={}",
+        percent_encode(base_url.trim_end_matches('/'))
     );
     let hash = normalize_route(route);
     if !hash.is_empty() {
@@ -239,7 +240,7 @@ pub async fn open_aux_window<R: Runtime>(
     build_aux_window(
         &app,
         &label,
-        &info,
+        &info.base_url,
         cfg.port,
         route.as_deref(),
         title.as_deref(),
@@ -262,7 +263,7 @@ pub fn create_aux_window<R: Runtime>(
         if let Err(e) = build_aux_window(
             &handle,
             &label,
-            &info,
+            &info.base_url,
             port,
             route.as_deref(),
             title.as_deref(),
@@ -276,12 +277,12 @@ pub fn create_aux_window<R: Runtime>(
 fn build_aux_window<R: Runtime>(
     app: &AppHandle<R>,
     label: &str,
-    info: &crate::sidecar::BackendInfo,
+    base_url: &str,
     port: u16,
     route: Option<&str>,
     title: Option<&str>,
 ) -> Result<serde_json::Value, String> {
-    let path = build_ui_entry_path(&info.base_url, &info.api_key, route);
+    let path = build_ui_entry_path(base_url, route);
     let window_title = title
         .filter(|t| !t.is_empty())
         .map_or_else(|| format!("Whorl 控制窗 {label} :{port}"), str::to_string);
@@ -673,17 +674,18 @@ mod tests {
 
     #[test]
     fn ui_entry_path_encodes_query_and_appends_route() {
-        let path = build_ui_entry_path("http://127.0.0.1:52800/", "whorl_test_key", Some("sync"));
+        let path = build_ui_entry_path("http://127.0.0.1:52800/", Some("sync"));
         assert_eq!(
             path,
-            "index.html?mock=0&base=http%3A%2F%2F127.0.0.1%3A52800&key=whorl_test_key#/sync"
+            "index.html?mock=0&base=http%3A%2F%2F127.0.0.1%3A52800#/sync"
         );
+        assert!(!path.contains("key="));
     }
 
     #[test]
     fn ui_entry_path_without_route_has_no_hash() {
-        let path = build_ui_entry_path("http://127.0.0.1:1", "", None);
+        let path = build_ui_entry_path("http://127.0.0.1:1", None);
         assert!(!path.contains('#'));
-        assert!(path.ends_with("&key="));
+        assert_eq!(path, "index.html?mock=0&base=http%3A%2F%2F127.0.0.1%3A1");
     }
 }

@@ -131,12 +131,24 @@ pub fn inject_ext_ready(dir: &Path) -> bool {
 ///
 /// Chromium 对 `--load-extension` 里的坏路径会丢弃整个扩展加载，所以"配置错了"必须
 /// 降级成"这个插件不装"。非绝对路径按"插件库 id"解释：`<home>/plugins/<id>`。
+/// 硬拒绝 UNC（`\\` / `//`）与任何含 `..` 成分的路径，防远程目录与越界注入。
 #[must_use]
 pub fn usable_plugin_dirs(home: &Path, dirs: &[String]) -> Vec<PathBuf> {
     let mut out = Vec::with_capacity(dirs.len());
     for d in dirs {
         let d = d.trim();
         if d.is_empty() {
+            continue;
+        }
+        if d.starts_with(r"\\")
+            || d.starts_with("//")
+            || d.split(['/', '\\']).any(|seg| seg == "..")
+        {
+            tracing::info!(
+                target: "inject",
+                plugin = %d,
+                "忽略非法插件路径 {d:?}（UNC 或含 .. 成分）"
+            );
             continue;
         }
         let path = if crate::paths::is_abs(d) {
@@ -489,6 +501,49 @@ mod tests {
         let list = kernel::extension_load_list(&inject, &dirs);
         assert_eq!(list.len(), 3);
         assert_eq!(list[0], inject);
+    }
+
+    /// `usable_plugin_dirs` 硬拒绝 UNC（\\ / //）与 `..` 成分，即使目标磁盘上确实存在 manifest.json。
+    #[test]
+    fn usable_plugin_dirs_rejects_unc_and_dotdot() {
+        let home = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("manifest.json"), "{}").unwrap();
+
+        // 在 home 根也放 manifest，旧代码对 ".." 会拼出 <home>/plugins/.. 从而误命中 home。
+        std::fs::write(home.path().join("manifest.json"), "{}").unwrap();
+
+        // `..` 拼回原目录：磁盘上存在 manifest，但必须被拒绝
+        let with_dotdot = format!(
+            "{}/sub/..",
+            outside.path().to_string_lossy().replace('\\', "/")
+        );
+        assert!(usable_plugin_dirs(home.path(), &[with_dotdot]).is_empty());
+        assert!(usable_plugin_dirs(home.path(), &["..".to_string()]).is_empty());
+        assert!(usable_plugin_dirs(home.path(), &["demo/../../other".to_string()]).is_empty());
+
+        // 常规 UNC 形态
+        let unc = vec![
+            r"\\server\share\plugin".to_string(),
+            "//server/share/plugin".to_string(),
+            r"\\127.0.0.1\C$\plugin".to_string(),
+        ];
+        assert!(usable_plugin_dirs(home.path(), &unc).is_empty());
+
+        // 磁盘上确实存在的路径换成 UNC/双斜杠前缀后也必须被拒绝
+        let outside_str = outside.path().to_string_lossy().into_owned();
+        let double_slash = format!("//{}", outside_str.trim_start_matches('/'));
+        assert!(usable_plugin_dirs(home.path(), &[double_slash]).is_empty());
+        #[cfg(windows)]
+        {
+            let verbatim = format!(r"\\?\{outside_str}");
+            assert!(outside.path().join("manifest.json").exists());
+            assert!(usable_plugin_dirs(home.path(), &[verbatim]).is_empty());
+        }
+
+        // 非 UNC 本地绝对路径（home 外部 tempdir）仍按既有特征兼容
+        let ok = usable_plugin_dirs(home.path(), &[outside_str]);
+        assert_eq!(ok, vec![outside.path().to_path_buf()]);
     }
 
     #[test]

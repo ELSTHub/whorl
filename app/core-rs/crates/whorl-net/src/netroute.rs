@@ -398,6 +398,13 @@ fn plan_system(st: &NetworkState, target: Option<&Proxy>, getenv: GetEnv<'_>) ->
         if !warn.is_empty() {
             res.warnings.push(warn);
         }
+        if let Some(t) = target.filter(|t| !t.host.is_empty()) {
+            res.warnings.push(format!(
+                "窗口绑定了代理（{}），但当前 system 模式优先使用环境代理 {key}（{}），窗口绑定代理已被覆盖",
+                proxy_url(t),
+                res.proxy_server
+            ));
+        }
         return res;
     }
     if let Some(t) = target.filter(|t| !t.host.is_empty() && t.port > 0) {

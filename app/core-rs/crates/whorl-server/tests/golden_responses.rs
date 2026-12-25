@@ -60,7 +60,12 @@ golden_tests! {
     (core_method_not_allowed_health, "core", "method_not_allowed_health"),
     (core_unknown_path, "core", "unknown_path"),
     (runtime_record_create_window, "runtime_record", "create_window"),
-    (runtime_record_verify_already_running, "runtime_record", "verify_already_running"),
+    (
+        runtime_record_verify_already_running,
+        "runtime_record",
+        "verify_already_running",
+        "verify 在非调试模式下对未运行窗口提前返回 409 cdp_unavailable（不再冷启动内核）"
+    ),
 }
 
 /// `index.json` 里登记的步骤必须都有对应的测试（新增导出步骤时这里会失败）。

@@ -791,14 +791,22 @@ pub fn pick_icon(dir: &Path, icons: &BTreeMap<String, String>) -> String {
         let Some(rel) = icons.get(&n.to_string()) else {
             continue;
         };
-        if rel.is_empty() || rel.contains("..") || rel.starts_with('/') {
+        // 拒绝反斜杠 / 盘符或冒号 / NUL / 绝对路径 / `..`：防 Windows 下 `C:\...`、`\Windows\...`
+        // 与 UNC `\\host\share`（NTLM 凭据外发）绕过目录约束，其余口径与 zip 条目名校验一致。
+        if check_entry_name(rel).is_err() {
             continue;
         }
         let Some(relp) = safe_relative_path(rel) else {
             continue;
         };
         let p = dir.join(&relp);
-        let Ok(st) = fs::metadata(&p) else { continue };
+        if !path_within(dir, &p) {
+            continue;
+        }
+        // `symlink_metadata` 不跟随链接，避免图标符号链接指向目录外文件。
+        let Ok(st) = fs::symlink_metadata(&p) else {
+            continue;
+        };
         if !st.is_file() || st.len() > 64 << 10 || st.len() == 0 {
             continue;
         }

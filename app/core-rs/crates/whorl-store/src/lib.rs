@@ -1088,11 +1088,14 @@ impl Store {
         let main = self.dir.join(FILE_STORE);
         let prev = self.dir.join(FILE_PREVIOUS);
         {
-            let mut f = OpenOptions::new()
-                .create(true)
-                .truncate(true)
-                .write(true)
-                .open(&tmp)?;
+            let mut opts = OpenOptions::new();
+            opts.create(true).truncate(true).write(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut f = opts.open(&tmp)?;
             f.write_all(&enc)?;
             f.sync_all()?;
         }
@@ -1198,21 +1201,57 @@ fn load_or_create_key(dir: &Path) -> Result<[u8; KEY_BYTES], StoreError> {
     if let Ok(b) = fs::read(&p)
         && b.len() >= KEY_BYTES
     {
+        // 存量 key 顺手收紧为 0600（尽力而为，忽略失败）。
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o600));
+        }
         let mut key = [0u8; KEY_BYTES];
         key.copy_from_slice(&b[..KEY_BYTES]);
         return Ok(key);
     }
     let mut key = [0u8; KEY_BYTES];
     getrandom::fill(&mut key).map_err(StoreError::GenerateKey)?;
-    fs::write(&p, key).map_err(StoreError::WriteKey)?;
-    // Go `os.WriteFile(p, key, 0o600)`：密钥文件必须是 0600。`fs::write` 用的是默认权限
-    // （Unix 上受 umask 影响，可能是 0644），写完必须自己收紧；尽力而为，忽略失败。
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o600));
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        // `create_new` + `mode(0o600)`：内核创建时原子给权限，避免先 0644 落盘再 chmod 的窗口。
+        let open_new = || {
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&p)
+        };
+        match open_new() {
+            Ok(mut f) => {
+                f.write_all(&key).map_err(StoreError::WriteKey)?;
+                return Ok(key);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                // 并发下另一进程已创建：复用其 key 并收紧权限。
+                if let Ok(b) = fs::read(&p)
+                    && b.len() >= KEY_BYTES
+                {
+                    let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o600));
+                    key.copy_from_slice(&b[..KEY_BYTES]);
+                    return Ok(key);
+                }
+                // 残留短文件：删旧后重建（对齐原 `fs::write` 覆盖语义）。
+                fs::remove_file(&p).map_err(StoreError::WriteKey)?;
+            }
+            Err(e) => return Err(StoreError::WriteKey(e)),
+        }
+        let mut f = open_new().map_err(StoreError::WriteKey)?;
+        f.write_all(&key).map_err(StoreError::WriteKey)?;
+        Ok(key)
     }
-    Ok(key)
+    #[cfg(not(unix))]
+    {
+        fs::write(&p, key).map_err(StoreError::WriteKey)?;
+        Ok(key)
+    }
 }
 
 #[cfg(windows)]

@@ -56,8 +56,10 @@ async fn unauthorized_body_and_headers() {
         "Authorization,Content-Type,X-Workspace"
     );
     assert_eq!(r.header("access-control-max-age"), "600");
-    // 无 Authorization 头时 ?api_key= 可用（curl / 浏览器直接点）。
-    let ok = send(
+    assert_eq!(r.header("x-content-type-options"), "nosniff");
+    assert_eq!(r.header("referrer-policy"), "no-referrer");
+    // `?api_key=` 不再作为鉴权凭据（防止查询串泄露 token），GET/HEAD 同样 401。
+    let q = send(
         &s.router,
         Method::GET,
         &format!("/windows?api_key={}", s.key),
@@ -66,7 +68,28 @@ async fn unauthorized_body_and_headers() {
         None,
     )
     .await;
-    assert_eq!(ok.code(), 200);
+    assert_eq!(q.code(), 401);
+    let h = send(
+        &s.router,
+        Method::HEAD,
+        &format!("/windows?api_key={}", s.key),
+        None,
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(h.code(), 401);
+    // 带正确 Bearer 头时即使查询串里带 `?api_key=` 也正常放行。
+    let ok_with_bearer = send(
+        &s.router,
+        Method::GET,
+        &format!("/windows?api_key={}", s.key),
+        Some(&s.key),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(ok_with_bearer.code(), 200);
     // Authorization 头优先于查询参数（头里是错的就 401，不回落到 query）。
     let bad = send(
         &s.router,
@@ -324,25 +347,12 @@ async fn role_header_is_ignored() {
 
 #[tokio::test]
 async fn health_shape_and_unauthenticated() {
-    // Go handleHealth：ok/service/version/windows/proxies/groups/kernel/time/running。
+    // 未鉴权 `/health` 收敛为 `{"ok": true}`，不回显 kernel 路径、计数或实例数。
     let s = new_test_server();
     let r = do_req(&s, "GET", "/health", "", None).await;
     assert_eq!(r.code(), 200);
-    let j = &r.json;
-    assert_eq!(j["ok"], true);
-    assert_eq!(j["service"], "whorl");
-    assert_eq!(j["version"], "0.1.0");
-    assert_eq!(j["windows"], 0);
-    assert_eq!(j["proxies"], 0);
-    assert_eq!(j["groups"], 0);
-    assert_eq!(j["kernel"], "/x/chrome");
-    assert_eq!(j["running"], 0);
-    let t = j["time"].as_str().expect("time 字符串");
-    // RFC3339：YYYY-MM-DDTHH:MM:SS(Z|±HH:MM)
-    assert!(t.len() >= 20, "time={t}");
-    assert_eq!(&t[4..5], "-");
-    assert_eq!(&t[10..11], "T");
-    // 建一个窗口 + 代理 + 分组后计数变化。
+    assert_eq!(r.json, json!({"ok": true}));
+
     let _ = do_req(&s, "POST", "/windows", &s.key, Some(json!({"name": "h"}))).await;
     let _ = do_req(
         &s,
@@ -354,9 +364,7 @@ async fn health_shape_and_unauthenticated() {
     .await;
     let _ = do_req(&s, "POST", "/groups", &s.key, Some(json!({"name": "g"}))).await;
     let r = do_req(&s, "GET", "/health", "", None).await;
-    assert_eq!(r.json["windows"], 1);
-    assert_eq!(r.json["proxies"], 1);
-    assert_eq!(r.json["groups"], 1);
+    assert_eq!(r.json, json!({"ok": true}));
 }
 
 #[tokio::test]
@@ -706,7 +714,7 @@ async fn write_requests_reject_query_api_key() {
     .await;
     assert_eq!(post_auth.code(), 201, "{}", post_auth.raw);
 
-    // GET 仍支持 ?api_key=。
+    // GET 也不再支持 `?api_key=`。
     let get_q = send(&s.router, Method::GET, &q, None, &[], None).await;
-    assert_eq!(get_q.code(), 200, "{}", get_q.raw);
+    assert_eq!(get_q.code(), 401, "{}", get_q.raw);
 }

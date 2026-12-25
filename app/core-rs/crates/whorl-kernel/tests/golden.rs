@@ -305,6 +305,93 @@ fn startup_url_is_positional_and_last() {
 }
 
 #[test]
+fn startup_url_protocol_allowlist_blocks_flag_injection() {
+    let mut w = golden_window("windows", 424242);
+    let o = Opts {
+        host_platform: "windows".into(),
+        ..Opts::default()
+    };
+    for bad in [
+        "--no-sandbox",
+        "--gpu-launcher=cmd /c calc",
+        "-no-sandbox",
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "data:text/html,x",
+        "about:srcdoc",
+        "about:config",
+        "about:blank",
+        "HTTP://example.com",
+        "",
+    ] {
+        w.startup_url = bad.into();
+        let a = args(&w, None, &o);
+        assert!(
+            !a.contains(&bad.to_string()),
+            "startup_url {bad:?} 不得进入 argv: {a:?}"
+        );
+    }
+    for good in ["http://example.com/a", "https://example.com/start?a=1"] {
+        w.startup_url = good.into();
+        let a = args(&w, None, &o);
+        assert!(
+            a.iter().any(|x| x == good),
+            "{good} 应作为位置参数下发: {a:?}"
+        );
+    }
+}
+
+#[test]
+fn proxy_bypass_loopback_added_with_proxy_server() {
+    let w = golden_window("windows", 424242);
+    let p = Proxy {
+        protocol: "socks5".into(),
+        host: "127.0.0.1".into(),
+        port: 7897,
+        ..Proxy::default()
+    };
+    // 1) route 分支
+    let o = Opts {
+        host_platform: "windows".into(),
+        route: Some(Route {
+            mode: "system".into(),
+            proxy_server: "http://5.6.7.8:3128".into(),
+            source: "env:HTTP_PROXY".into(),
+            no_proxy: false,
+        }),
+        ..Opts::default()
+    };
+    let a = args(&w, None, &o);
+    assert!(a.iter().any(|x| x == "--proxy-server=http://5.6.7.8:3128"));
+    assert!(a.iter().any(|x| x == "--proxy-bypass-list=<-loopback>"));
+
+    // 2) legacy proxy 分支
+    let o = Opts {
+        host_platform: "windows".into(),
+        ..Opts::default()
+    };
+    let a = args(&w, Some(&p), &o);
+    assert!(
+        a.iter()
+            .any(|x| x == "--proxy-server=socks5://127.0.0.1:7897")
+    );
+    assert!(a.iter().any(|x| x == "--proxy-bypass-list=<-loopback>"));
+
+    // 直连 / no-proxy 分支不输出
+    let a = args(&w, None, &o);
+    assert!(!a.iter().any(|x| x.starts_with("--proxy-bypass-list")));
+
+    // explain 全量表与参数说明均覆盖 proxy-bypass-list
+    let exp = explain(&args(&w, Some(&p), &o));
+    assert!(exp.iter().any(|e| e.name == "proxy-bypass-list" && e.live));
+    assert!(
+        explain_all()
+            .iter()
+            .any(|e| e.name == "proxy-bypass-list" && e.live)
+    );
+}
+
+#[test]
 fn flavor_defaults_and_safe_production_flags() {
     let w = golden_window("windows", 424242);
     let o = Opts {

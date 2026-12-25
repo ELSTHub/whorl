@@ -1024,6 +1024,23 @@ fn empty_home_and_legacy_key_prefix() {
     assert_eq!(s2.list_windows()[0].name, "legacy");
 }
 
+/// 存量 `main-store.key` 权限过宽时重新打开收紧为 0600。
+#[cfg(unix)]
+#[test]
+fn existing_key_permissions_tightened_to_0600() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new().expect("tempdir");
+    let kp = dir.path().join(FILE_KEY);
+    fs::write(&kp, [0x5Au8; 32]).expect("write key");
+    fs::set_permissions(&kp, fs::Permissions::from_mode(0o644)).expect("chmod 0644");
+    let s = open(&dir);
+    s.add_window(win("perm")).expect("add window");
+    drop(s);
+    let mode = fs::metadata(&kp).expect("stat key").permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "已存在的 0644 key 必须收紧为 0600");
+}
+
 #[test]
 fn corrupt_main_falls_back_to_previous_and_both_corrupt_reports_corrupt() {
     let dir = TempDir::new().expect("tempdir");

@@ -16,8 +16,8 @@ use crate::archive::{
 use crate::error::{AppError, codes};
 use crate::model_ext::{align, summarize};
 use crate::util::{
-    decode_struct, json_response, now_rfc3339, ok, parse_raw_map, path_segment, query_get,
-    raw_bool, raw_i64, raw_int, raw_str, raw_strings, read_body, rfc3339_from_millis, val,
+    decode_struct, json_response, ok, parse_raw_map, path_segment, query_get, raw_bool, raw_i64,
+    raw_int, raw_str, raw_strings, read_body, rfc3339_from_millis, val,
 };
 use crate::wire::proxy_of_window;
 use crate::wire::{decorate_one, new_decorator, with_runtime};
@@ -27,20 +27,9 @@ pub const PORT_SPAN: i64 = 100;
 
 // ---- /health ----
 
-/// Go `handleHealth`：探活（不鉴权）。`running` = 本进程内存里的实例数（Go `len(s.cfg.Manager.List())`）。
-pub async fn health(State(app): State<SharedApp>) -> Response {
-    let st = app.store.data();
-    ok(&json!({
-        "ok": true,
-        "service": "whorl",
-        "version": "0.1.0",
-        "windows": st.windows.len(),
-        "proxies": st.proxies.len(),
-        "groups": st.groups.len(),
-        "kernel": app.kernel_path,
-        "time": now_rfc3339(),
-        "running": crate::runtime::running_count(&app),
-    }))
+/// 未鉴权 `GET /health`：仅返回 `{"ok": true}`，不泄露内核路径、计数或实例数。
+pub async fn health(State(_app): State<SharedApp>) -> Response {
+    ok(&json!({"ok": true}))
 }
 
 // ---- /windows ----

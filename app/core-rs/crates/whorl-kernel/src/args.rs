@@ -319,6 +319,7 @@ fn common_args(p: &Window, proxy: Option<&Proxy>, o: &Opts, use_proxy: bool) -> 
     if let Some(r) = &o.route {
         if !r.proxy_server.is_empty() {
             a.extend(kw("proxy-server", &r.proxy_server));
+            a.extend(kw("proxy-bypass-list", "<-loopback>"));
             a.extend(kw("dns-over-https-mode", "off"));
             a.push("--test-type".into());
             a.extend(kw(
@@ -330,17 +331,16 @@ fn common_args(p: &Window, proxy: Option<&Proxy>, o: &Opts, use_proxy: bool) -> 
         } else if r.no_proxy {
             a.push("--no-proxy-server".into());
         }
-    } else if use_proxy {
-        if let Some(px) = proxy {
-            a.extend(kw("proxy-server", &proxy_url(px)));
-            a.extend(kw("dns-over-https-mode", "off"));
-            a.push("--test-type".into());
-            a.extend(kw(
-                "host-resolver-rules",
-                &host_resolver_rules(&proxy_url(px)),
-            ));
-            a.push("--disable-quic".into());
-        }
+    } else if use_proxy && let Some(px) = proxy {
+        a.extend(kw("proxy-server", &proxy_url(px)));
+        a.extend(kw("proxy-bypass-list", "<-loopback>"));
+        a.extend(kw("dns-over-https-mode", "off"));
+        a.push("--test-type".into());
+        a.extend(kw(
+            "host-resolver-rules",
+            &host_resolver_rules(&proxy_url(px)),
+        ));
+        a.push("--disable-quic".into());
     }
 
     // WebRTC：仅在「禁用候选」或「真实网络但走了代理（防泄漏回落）」时硬禁非代理 UDP；
@@ -373,8 +373,8 @@ fn common_args(p: &Window, proxy: Option<&Proxy>, o: &Opts, use_proxy: bool) -> 
         ));
     }
 
-    // 位置参数（启动页 URL）最后追加、不带任何前缀。
-    if !p.startup_url.is_empty() && p.startup_url != "about:blank" {
+    // 位置参数（启动页 URL）最后追加、不带任何前缀；协议白名单兜底防 `-` 开头混入 flag。
+    if p.startup_url.starts_with("http://") || p.startup_url.starts_with("https://") {
         a.push(p.startup_url.clone());
     }
     a.extend(o.extra_args.iter().cloned());
@@ -542,6 +542,7 @@ fn find_note(name: &str) -> &'static str {
         "accept-lang" => "Accept-Language 与 navigator.languages",
         "timezone" => "IANA 时区（标准 Chromium 参数）",
         "proxy-server" => "代理地址 scheme://host:port",
+        "proxy-bypass-list" => "<-loopback>：禁止隐式绕过代理访问本机回环地址",
         "no-proxy-server" => "显式禁用一切代理（含系统代理）",
     }
 }
@@ -581,6 +582,7 @@ fn is_live_anywhere(name: &str) -> bool {
             | "accept-lang"
             | "timezone"
             | "proxy-server"
+            | "proxy-bypass-list"
             | "no-proxy-server"
             | "disable-non-proxied-udp"
             | "disable-quic"
@@ -660,13 +662,14 @@ pub fn explain(args: &[String]) -> Vec<Arg> {
 /// 返回全量 flag 的说明表（按 flag 名排序）；按 flavor 区分语义。
 #[must_use]
 pub fn explain_all_for(flavor: crate::KernelFlavor) -> Vec<Arg> {
-    const COMMON_NAMES: [&str; 37] = [
+    const COMMON_NAMES: [&str; 38] = [
         "fingerprint",
         "fingerprint-platform",
         "fingerprint-noise",
         "ozone-override-screen-size",
         "force-device-scale-factor",
         "proxy-server",
+        "proxy-bypass-list",
         "no-proxy-server",
         "disable-non-proxied-udp",
         "disable-quic",

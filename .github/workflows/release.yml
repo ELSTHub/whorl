@@ -111,12 +111,12 @@ jobs:
       WHORL_KERNEL_SHA256_WINDOWS_X64: ${{ vars.WHORL_KERNEL_SHA256_WINDOWS_X64 }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24'
 
@@ -135,7 +135,7 @@ jobs:
           cargo --version
 
       - name: Cache cargo registry and targets
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: |
             app/core-rs -> target
@@ -208,7 +208,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          npm install -g @tauri-apps/cli@^2
+          npm install -g @tauri-apps/cli@2.13.1
           tauri --version
 
       - name: Export signing env
@@ -288,7 +288,7 @@ jobs:
           cat app/desktop-tauri/src-tauri/tauri.ci.conf.json
 
       - name: Build Tauri desktop bundles
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         with:
           projectPath: app/desktop-tauri
           tauriScript: tauri
@@ -472,7 +472,7 @@ jobs:
           Get-ChildItem -Recurse -Depth 2 $vendor | Select-Object FullName
 
       - name: Upload Windows artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: dist-windows-x64
           path: |
@@ -501,12 +501,12 @@ jobs:
       WHORL_KERNEL_SHA256_LINUX_X64: ${{ vars.WHORL_KERNEL_SHA256_LINUX_X64 }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24'
 
@@ -525,7 +525,7 @@ jobs:
           cargo --version
 
       - name: Cache cargo registry and targets
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: |
             app/core-rs -> target
@@ -611,7 +611,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          npm install -g @tauri-apps/cli@^2
+          npm install -g @tauri-apps/cli@2.13.1
           tauri --version
 
       - name: Export signing env
@@ -669,7 +669,7 @@ jobs:
           cat app/desktop-tauri/src-tauri/tauri.ci.conf.json
 
       - name: Build Tauri desktop bundles
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         with:
           projectPath: app/desktop-tauri
           tauriScript: tauri
@@ -797,7 +797,7 @@ jobs:
           ls -l "dist/${name}.tar.gz"
 
       - name: Upload Linux artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: dist-linux-x64
           path: |
@@ -831,12 +831,12 @@ jobs:
       WHORL_KERNEL_SHA256_MACOS_X64: ${{ vars.WHORL_KERNEL_SHA256_MACOS_X64 }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24'
 
@@ -857,7 +857,7 @@ jobs:
           rustup target list --installed
 
       - name: Cache cargo registry and targets
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: |
             app/core-rs -> target
@@ -976,7 +976,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          npm install -g @tauri-apps/cli@^2
+          npm install -g @tauri-apps/cli@2.13.1
           tauri --version
 
       - name: Export signing env
@@ -1041,7 +1041,7 @@ jobs:
           cat app/desktop-tauri/src-tauri/tauri.ci.conf.json
 
       - name: Build Tauri desktop bundles (aarch64-apple-darwin)
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         with:
           projectPath: app/desktop-tauri
           tauriScript: tauri
@@ -1053,7 +1053,7 @@ jobs:
             --config src-tauri/tauri.ci.conf.json
 
       - name: Build Tauri desktop bundles (x86_64-apple-darwin)
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         with:
           projectPath: app/desktop-tauri
           tauriScript: tauri
@@ -1170,7 +1170,7 @@ jobs:
           ls -l "dist/whorl-offline-"*
 
       - name: Upload macOS artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: dist-macos
           path: |
@@ -1193,12 +1193,12 @@ jobs:
       RESULT_MACOS: ${{ needs.build-macos.result }}
     steps:
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24'
 
       - name: Download built packages
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: dist-*
           path: dist
@@ -1428,7 +1428,7 @@ jobs:
           cat dist/SHA256SUMS.txt
 
       - name: Upload checksums artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: dist-checksums
           path: |

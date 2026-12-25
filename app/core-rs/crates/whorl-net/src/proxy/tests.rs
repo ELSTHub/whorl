@@ -236,10 +236,8 @@ fn check_result_json_shape() {
     .expect("ip-api json");
     assert_eq!(api.region_name, "Tokyo");
     assert_eq!(api.query, "5.6.7.8");
-    assert_eq!(
-        CHECK_URL,
-        "http://ip-api.com/json/?fields=status,message,country,regionName,city,timezone,query,isp,lat,lon"
-    );
+    assert_eq!(api.timezone_str(), "Asia/Tokyo");
+    assert_eq!(CHECK_URL, "https://ipwho.is/");
 }
 
 /// apply_result：ok=true 时回填全部字段并清空 lastError。
@@ -372,10 +370,10 @@ async fn check_once_success_via_proxy_and_ua() {
         password: "p".into(),
         ..Proxy::default()
     };
-    let r = check_once_at(&proxy, CHECK_URL).await;
+    let r = check_once_at(&proxy, "http://ip-api.com/json/").await;
     let seen = rx.recv().await.expect("mock should receive request");
     assert!(
-        seen.starts_with("GET http://ip-api.com/json/?fields=status,message,country,regionName,city,timezone,query,isp,lat,lon HTTP/1.1"),
+        seen.starts_with("GET http://ip-api.com/json/ HTTP/1.1"),
         "应经代理发 absolute-form GET: {seen:?}"
     );
     assert!(
@@ -489,7 +487,6 @@ async fn check_once_connect_failure_reports_request_failed() {
     assert!(!r.ok);
     assert!(r.error.starts_with("请求失败: "), "{}", r.error);
 }
-
 #[tokio::test]
 async fn check_cancellable_stops_immediately_when_cancelled() {
     let ln = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -513,4 +510,121 @@ async fn check_cancellable_stops_immediately_when_cancelled() {
     .expect("cancel 应立即返回");
     assert!(!r.ok);
     drop(ln);
+}
+
+#[test]
+fn ipwho_is_response_parses_object_timezone_and_connection() {
+    let body = r#"{"ip":"203.0.113.9","success":true,"type":"IPv4","country":"Japan","country_code":"JP","region":"Tokyo","city":"Chiyoda","latitude":35.69,"longitude":139.75,"connection":{"asn":64500,"org":"Example","isp":"Example ISP"},"timezone":{"id":"Asia/Tokyo","utc":"+09:00"}}"#;
+    let api: IpApiResponse = serde_json::from_str(body).expect("ipwho.is json");
+    assert_eq!(api.timezone_str(), "Asia/Tokyo");
+    let r = api.into_check_result(12);
+    assert!(r.ok, "{r:?}");
+    assert_eq!(r.exit_ip, "203.0.113.9");
+    assert_eq!(r.country, "Japan");
+    assert_eq!(r.region, "Tokyo");
+    assert_eq!(r.city, "Chiyoda");
+    assert_eq!(r.timezone, "Asia/Tokyo");
+    assert_eq!(r.isp, "Example ISP");
+    assert_eq!((r.lat, r.lon), (35.69, 139.75));
+
+    // ipwho.is 也接受字符串形式的 timezone
+    let s: IpApiResponse =
+        serde_json::from_str(r#"{"success":true,"ip":"2001:db8::1","timezone":"Asia/Tokyo"}"#)
+            .expect("string tz");
+    assert_eq!(s.timezone_str(), "Asia/Tokyo");
+
+    // success=false 透传 message，缺 message 走兜底文案
+    let fail: IpApiResponse =
+        serde_json::from_str(r#"{"success":false,"message":"Invalid IP"}"#).unwrap();
+    let r = fail.into_check_result(5);
+    assert!(!r.ok && r.error == "Invalid IP");
+    let fail: IpApiResponse = serde_json::from_str(r#"{"success":false}"#).unwrap();
+    assert_eq!(fail.into_check_result(5).error, "ip-api 返回失败");
+}
+
+#[tokio::test]
+async fn check_once_ipwho_is_format_via_mock_and_rejects_bad_ip() {
+    let body = r#"{"success":true,"ip":"198.51.100.23","country":"Germany","region":"Berlin","city":"Berlin","timezone":{"id":"Europe/Berlin"},"connection":{"isp":"Mock ISP"},"latitude":52.52,"longitude":13.405}"#;
+    let (url, _rx) = spawn_fake_api(200, body).await;
+    let port: i64 = url.rsplit(':').next().and_then(|s| s.parse().ok()).unwrap();
+    let proxy = Proxy {
+        protocol: "http".into(),
+        host: "127.0.0.1".into(),
+        port,
+        ..Proxy::default()
+    };
+    let r = check_once_at(&proxy, &url).await;
+    assert!(r.ok, "{r:?}");
+    assert_eq!(r.exit_ip, "198.51.100.23");
+    assert_eq!(r.timezone, "Europe/Berlin");
+    assert_eq!(r.isp, "Mock ISP");
+    assert_eq!((r.lat, r.lon), (52.52, 13.405));
+
+    let bad_ip = r#"{"success":true,"ip":"<script>alert(1)</script>","timezone":{"id":"UTC"}}"#;
+    let (url, _rx) = spawn_fake_api(200, bad_ip).await;
+    let port: i64 = url.rsplit(':').next().and_then(|s| s.parse().ok()).unwrap();
+    let proxy = Proxy {
+        protocol: "http".into(),
+        host: "127.0.0.1".into(),
+        port,
+        ..Proxy::default()
+    };
+    let r = check_once_at(&proxy, &url).await;
+    assert!(r.ok);
+    assert_eq!(r.exit_ip, "", "非 IP 字面量必须清空");
+
+    // 经 HTTP 代理访问 https:// 目标时应先发 CONNECT
+    let (url, mut rx) = spawn_fake_api(200, "{}").await;
+    let port: i64 = url.rsplit(':').next().and_then(|s| s.parse().ok()).unwrap();
+    let proxy = Proxy {
+        protocol: "http".into(),
+        host: "127.0.0.1".into(),
+        port,
+        ..Proxy::default()
+    };
+    let _ = check_once_at(&proxy, CHECK_URL).await;
+    let seen = rx.recv().await.expect("mock should see CONNECT");
+    assert!(
+        seen.starts_with("CONNECT ipwho.is:443 HTTP/1.1"),
+        "HTTPS CHECK_URL 应通过 CONNECT 建隧道: {seen:?}"
+    );
+}
+
+#[test]
+fn apply_result_filters_invalid_timezone_and_exit_ip() {
+    let mut p = Proxy {
+        timezone: "Asia/Seoul".into(),
+        exit_ip: "1.1.1.1".into(),
+        ..Proxy::default()
+    };
+    let mut r = CheckResult {
+        ok: true,
+        exit_ip: "not-an-ip".into(),
+        timezone: "Not/AZone".into(),
+        ..Default::default()
+    };
+    apply_result(&mut p, &r);
+    assert_eq!(p.exit_ip, "", "非法 exit_ip 不写入");
+    assert_eq!(p.timezone, "Asia/Seoul", "非法 timezone 不覆盖旧值");
+
+    r.exit_ip = "2001:db8::42".into();
+    r.timezone = "Local".into();
+    apply_result(&mut p, &r);
+    assert_eq!(p.exit_ip, "2001:db8::42");
+    assert_eq!(p.timezone, "Asia/Seoul", "Local 不写入");
+
+    r.timezone = " Europe/Berlin ".into();
+    apply_result(&mut p, &r);
+    assert_eq!(p.timezone, "Europe/Berlin");
+
+    // query 非 IP 经 ip-api 格式解析后同样被清空
+    let api: IpApiResponse =
+        serde_json::from_str(r#"{"status":"success","query":"evil`id`","timezone":"UTC"}"#)
+            .unwrap();
+    let res = api.into_check_result(1);
+    assert_eq!(res.exit_ip, "");
+    let api: IpApiResponse =
+        serde_json::from_str(r#"{"status":"success","query":"203.0.113.5","timezone":"UTC"}"#)
+            .unwrap();
+    assert_eq!(api.into_check_result(1).exit_ip, "203.0.113.5");
 }

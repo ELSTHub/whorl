@@ -4,9 +4,6 @@
 //! `auto_timezone_from_proxy` 两个用户意图）与 `summarize`（只读摘要，不阻断）。
 //! 两者都不做网络：数据全部来自已经归一到 `Proxy` 上的检测结果。
 
-use std::str::FromStr;
-
-use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use whorl_model::{Proxy, Window};
 
@@ -62,9 +59,10 @@ pub struct AlignResult {
     pub note: String,
 }
 
-/// 时区是否是合法 IANA 名。Go 用 `time.LoadLocation`：它还放行 `Local`。
+/// 时区是否是合法 IANA 名：统一走 `whorl_model::valid_iana_timezone`，
+/// 额外排除 `Local`（它依赖宿主本地时区，不是确定 IANA 名）。
 fn valid_location(tz: &str) -> bool {
-    tz == "Local" || Tz::from_str(tz).is_ok()
+    tz != "Local" && whorl_model::valid_iana_timezone(tz)
 }
 
 /// `valid_location` 的公开入口：供 risk-check 在覆盖手工时区前校验出口时区。

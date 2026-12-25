@@ -117,18 +117,17 @@ fn spawn_main_window<R: Runtime>(app: &AppHandle<R>, entry: &str) -> tauri::Resu
     Ok(())
 }
 
-/// Starts the sidecar in the background, then opens the main window with the
-/// real API key on the UI thread.
+/// Starts the sidecar in the background, then opens the main window on the UI thread.
 fn start_backend_and_open_main<R: Runtime>(app: AppHandle<R>, sidecar: Arc<Sidecar>) {
     tauri::async_runtime::spawn(async move {
-        let (base_url, api_key) = match sidecar.start().await {
-            Ok(info) => (info.base_url, info.api_key),
+        let base_url = match sidecar.start().await {
+            Ok(info) => info.base_url,
             Err(e) => {
                 tracing::warn!("sidecar start failed: {e}");
-                (sidecar.base_url().to_string(), String::new())
+                sidecar.base_url().to_string()
             }
         };
-        let entry = build_ui_entry_path(&base_url, &api_key, None);
+        let entry = build_ui_entry_path(&base_url, None);
         let window_handle = app.clone();
         let _ = app.run_on_main_thread(move || {
             if let Err(e) = spawn_main_window(&window_handle, &entry) {

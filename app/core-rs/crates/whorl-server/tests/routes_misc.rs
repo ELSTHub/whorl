@@ -214,6 +214,150 @@ async fn export_clears_api_key_and_import_replaces_only_provided_collections() {
     assert_eq!(r.json["proxies"], 1, "未提供的集合不动");
 }
 
+// ---- import 安全加固 ----
+
+#[tokio::test]
+async fn import_validates_windows_resets_tls_ignore_and_preserves_api_key() {
+    let s = new_test_server();
+    let orig_key = s.app.current_key();
+    let orig_api_addr = s.app.store.settings().api_addr;
+
+    // 1) startupUrl: "--no-sandbox" 绕过模型校验 → 400，且不落库。
+    let r = call(
+        &s,
+        "POST",
+        "/import",
+        Some(json!({
+            "version": 1,
+            "data": {
+                "windows": [{"id": "win_evil", "name": "evil", "startupUrl": "--no-sandbox"}]
+            }
+        })),
+    )
+    .await;
+    assert_eq!(r.code(), 400, "{}", r.raw);
+    assert_eq!(r.err_code(), "invalid", "{}", r.raw);
+    assert!(s.app.store.list_windows().is_empty());
+
+    // 2) 非空 settings.apiKey 不得篡改本地持久化 apiKey / settings；deviceTlsErrorIgnoreSwitch 强制 false。
+    let r = call(
+        &s,
+        "POST",
+        "/import",
+        Some(json!({
+            "version": 1,
+            "data": {
+                "windows": [{
+                    "id": "win_good-1",
+                    "name": "ok",
+                    "startupUrl": "https://example.com/",
+                    "deviceTlsErrorIgnoreSwitch": true
+                }],
+                "proxies": [{"id": "px_ok", "host": "1.2.3.4", "port": 8080, "protocol": "socks5h"}],
+                "settings": {
+                    "apiKey": "whorl_attacker_supplied_key_123456",
+                    "apiAddr": "0.0.0.0:9999"
+                }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(s.app.current_key(), orig_key, "内存当前 key 不变");
+    assert_eq!(
+        s.app.store.settings().api_key,
+        orig_key,
+        "持久化 apiKey 不被 /import 覆写"
+    );
+    assert_eq!(
+        s.app.store.settings().api_addr,
+        orig_api_addr,
+        "/import 不得覆写 settings"
+    );
+    let wins = s.app.store.list_windows();
+    assert_eq!(wins.len(), 1);
+    assert!(!wins[0].device_tls_error_ignore_switch);
+    assert_eq!(s.app.store.get_proxy("px_ok").unwrap().protocol, "socks5");
+
+    // 旧 key 与攻击者 key 分别验证 HTTP 鉴权行为。
+    let with_new_key = send(
+        &s.router,
+        Method::GET,
+        "/windows",
+        Some("whorl_attacker_supplied_key_123456"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(with_new_key.code(), 401);
+
+    // 3) 非法 id / 重复 profile / pluginId 路径 / 非法代理 → 400。
+    for bad_win in [
+        json!({"id": "", "name": "a"}),
+        json!({"id": "a/b", "name": "a"}),
+        json!({"id": "x".repeat(65), "name": "a"}),
+        json!({"id": "bad\nid", "name": "a"}),
+        json!({"id": "win_p", "name": "a", "pluginId": ["\\\\evil\\share"]}),
+        json!({"id": "win_p", "name": "a", "pluginId": ["//evil/share"]}),
+        json!({"id": "win_p", "name": "a", "pluginId": ["..\\evil"]}),
+        json!({"id": "win_p", "name": "a", "pluginId": ["D:\\evil"]}),
+    ] {
+        let r = call(
+            &s,
+            "POST",
+            "/import",
+            Some(json!({"version": 1, "data": {"windows": [bad_win]}})),
+        )
+        .await;
+        assert_eq!(r.code(), 400, "{}", r.raw);
+        assert_eq!(r.err_code(), "invalid", "{}", r.raw);
+    }
+
+    for bad_px in [
+        json!({"host": "", "port": 8080}),
+        json!({"host": "1.2.3.4", "port": 0}),
+        json!({"host": "1.2.3.4", "port": 8080, "protocol": "http; rm -rf"}),
+    ] {
+        let r = call(
+            &s,
+            "POST",
+            "/import",
+            Some(json!({"version": 1, "data": {"proxies": [bad_px]}})),
+        )
+        .await;
+        assert_eq!(r.code(), 400, "{}", r.raw);
+        assert_eq!(r.err_code(), "invalid_input", "{}", r.raw);
+    }
+
+    // 本地已登记的扩展路径允许作为 pluginId 导入。
+    let ext_dir = s.dir.path().join("plugins").join("ext_local");
+    std::fs::create_dir_all(&ext_dir).unwrap();
+    s.app
+        .store
+        .add_extension(whorl_model::Extension {
+            path: ext_dir.to_string_lossy().into_owned(),
+            ..whorl_model::Extension::default()
+        })
+        .unwrap();
+    let r = call(
+        &s,
+        "POST",
+        "/import",
+        Some(json!({
+            "version": 1,
+            "data": {
+                "windows": [{
+                    "id": "win_ext",
+                    "name": "with-ext",
+                    "pluginId": [ext_dir.to_string_lossy()]
+                }]
+            }
+        })),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+}
+
 // ---- updates ----
 
 #[tokio::test]
@@ -1013,7 +1157,24 @@ async fn risk_check_end_to_end_align_and_override_manual_via_mock_proxy() {
     let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let port = spawn_ip_api_mock_proxy(body, std::sync::Arc::clone(&hits)).await;
 
-    let s = new_test_server();
+    // 默认探测地址已切到 https://ipwho.is/，这里用 App 级端点覆盖指向本地回环 mock 端点。
+    let endpoint = format!("http://127.0.0.1:{port}/json");
+    let s = {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = whorl_store::Store::open(dir.path()).expect("store");
+        let key = store.ensure_api_key().expect("api key");
+        let mut cfg = whorl_server::Config::new(store, key.clone());
+        cfg.kernel_path = "/x/chrome".to_string();
+        cfg.risk_check_endpoint = endpoint;
+        let app = std::sync::Arc::new(whorl_server::App::new(cfg));
+        let router = whorl_server::build_router(app.clone());
+        TestServer {
+            app,
+            router,
+            key,
+            dir,
+        }
+    };
     let px = call(
         &s,
         "POST",

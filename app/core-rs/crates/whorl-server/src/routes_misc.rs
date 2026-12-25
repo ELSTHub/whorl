@@ -241,7 +241,40 @@ pub async fn export_all(State(app): State<SharedApp>, _req: Request) -> Response
     }))
 }
 
-/// `POST /import`：Replace 语义（仅覆盖提供的集合；非空 Settings.APIKey 才覆盖设置）。
+/// 导入窗口 `pluginId` 路径安全校验：拒绝 UNC（`\\`/`//`）、`..` 段与外部盘符绝对路径。
+///
+/// 相对路径（含 `/`）会与 `e.path` / `id` 匹配本地已入库扩展目录；
+/// 绝对路径仅限本数据目录内的路径，或本地已登记扩展的 `e.path`。
+fn valid_import_plugin_id(home: &Path, plugin_ids: &[String], store: &whorl_store::Store) -> bool {
+    let exts = store.list_extensions();
+    let home_canon = fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+    plugin_ids.iter().all(|raw| {
+        let s = raw.trim();
+        if s.is_empty() || s.starts_with("\\\\") || s.starts_with("//") || s.contains("..") {
+            return false;
+        }
+        let b = s.as_bytes();
+        let drive_abs = b.len() >= 3
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && (b[2] == b'\\' || b[2] == b'/');
+        let drive_rel = b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':';
+        if drive_rel && !drive_abs {
+            return false;
+        }
+        if !drive_abs && !s.starts_with('/') && !s.starts_with('\\') {
+            return true;
+        }
+        let p = Path::new(s);
+        let canon = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        canon.starts_with(&home_canon)
+            || exts
+                .iter()
+                .any(|e| !e.path.is_empty() && Path::new(&e.path) == p)
+    })
+}
+
+/// `POST /import`：Replace 语义（仅覆盖提供的 windows/proxies/groups 集合，不覆盖 settings/apiKey）。
 pub async fn import_all(State(app): State<SharedApp>, req: Request) -> Response {
     let body = match read_bytes(req, crate::util::BODY_LIMIT).await {
         Ok(b) => b,
@@ -273,10 +306,59 @@ pub async fn import_all(State(app): State<SharedApp>, req: Request) -> Response 
     let replace_windows = has("windows");
     let replace_proxies = has("proxies");
     let replace_groups = has("groups");
-    let d: whorl_store::Data = match serde_json::from_value(data_value) {
+    let mut d: whorl_store::Data = match serde_json::from_value(data_value) {
         Ok(d) => d,
         Err(e) => return parse_err(e).into_response(),
     };
+    if replace_windows {
+        let mut seen_ids = HashSet::new();
+        let mut seen_profiles = HashSet::new();
+        for w in &mut d.windows {
+            if w.id.is_empty()
+                || w.id.len() > 64
+                || !w
+                    .id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            {
+                return AppError::invalid(format!(
+                    "导入窗口 id 非法（须非空、≤64 字节且仅含字母数字 _ -）: {:?}",
+                    w.id
+                ))
+                .into_response();
+            }
+            if !seen_ids.insert(w.id.clone()) {
+                return AppError::invalid(format!("导入窗口 id 重复: {}", w.id)).into_response();
+            }
+            if !seen_profiles.insert(crate::archive::sanitize_profile_name(&w.id)) {
+                return AppError::invalid(format!("导入窗口 profile 目录名冲突: {}", w.id))
+                    .into_response();
+            }
+            if !valid_import_plugin_id(app.home(), &w.plugin_id, &app.store) {
+                return AppError::invalid(format!(
+                    "导入窗口 {} 的 pluginId 含非法路径（禁止 UNC / .. / 外部绝对路径）",
+                    w.id
+                ))
+                .into_response();
+            }
+            w.device_tls_error_ignore_switch = false;
+            if let Err(e) = w.validate_in_place() {
+                return AppError::invalid(e.to_string()).into_response();
+            }
+        }
+    }
+    if replace_proxies {
+        for p in &mut d.proxies {
+            if let Err(msg) = crate::proxyvalidate::validate_proxy(p) {
+                return AppError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_input",
+                    format!("导入代理非法: {msg}"),
+                )
+                .into_response();
+            }
+        }
+    }
     if let Err(e) = app.store.update(|cur| {
         if replace_windows {
             cur.windows = d.windows.clone();
@@ -286,9 +368,6 @@ pub async fn import_all(State(app): State<SharedApp>, req: Request) -> Response 
         }
         if replace_groups {
             cur.groups = d.groups.clone();
-        }
-        if !d.settings.api_key.is_empty() {
-            cur.settings = d.settings.clone();
         }
         if d.seq > cur.seq {
             cur.seq = d.seq;
@@ -2662,10 +2741,14 @@ pub async fn risk_check(State(app): State<SharedApp>, req: Request) -> Response 
         crate::risk::risk_detect_with_options_timeout(&app, &win, px.as_ref(), ignore_switch).await;
     let probed_ok = res.checked && res.error.is_empty();
     if probed_ok && let Some(mut p) = px.clone() {
-        non_empty_into(&mut p.exit_ip, &res.exit_ip);
+        if res.exit_ip.parse::<std::net::IpAddr>().is_ok() {
+            non_empty_into(&mut p.exit_ip, &res.exit_ip);
+        }
         non_empty_into(&mut p.country, &res.country);
         non_empty_into(&mut p.city, &res.city);
-        non_empty_into(&mut p.timezone, &res.exit_timezone);
+        if whorl_model::valid_iana_timezone(res.exit_timezone.trim()) {
+            non_empty_into(&mut p.timezone, res.exit_timezone.trim());
+        }
         non_empty_into(&mut p.isp, &res.isp);
         p.last_check_ok = true;
         p.last_check_at = now_ms();
@@ -2682,10 +2765,14 @@ pub async fn risk_check(State(app): State<SharedApp>, req: Request) -> Response 
             id: current_win.proxy_id.clone(),
             ..Proxy::default()
         });
-        non_empty_into(&mut fresh_px.exit_ip, &res.exit_ip);
+        if res.exit_ip.parse::<std::net::IpAddr>().is_ok() {
+            non_empty_into(&mut fresh_px.exit_ip, &res.exit_ip);
+        }
         non_empty_into(&mut fresh_px.country, &res.country);
         non_empty_into(&mut fresh_px.city, &res.city);
-        non_empty_into(&mut fresh_px.timezone, &res.exit_timezone);
+        if whorl_model::valid_iana_timezone(res.exit_timezone.trim()) {
+            non_empty_into(&mut fresh_px.timezone, res.exit_timezone.trim());
+        }
         non_empty_into(&mut fresh_px.isp, &res.isp);
         let override_manual = input.override_manual;
         let exit_tz = res.exit_timezone.trim().to_string();

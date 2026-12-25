@@ -1,6 +1,6 @@
 //! IP 归属地保护（Go `risk.go`）：出口国家基线 / 变化事件落盘 `<home>/risk-events.json`。
 //!
-//! 状态落盘是因为归属地变化跨会话；`WHORL_IPCHECK_URL` 是测试钩子（默认 ip-api）。
+//! 状态落盘是因为归属地变化跨会话；`WHORL_IPCHECK_URL` 是测试钩子（默认 HTTPS ipwho.is）。
 //! 本模块由 server-runtime 的 open 路径与 `with_runtime` 直接调用，签名见各 `pub fn`。
 
 use std::collections::HashMap;
@@ -14,9 +14,8 @@ use whorl_model::{Proxy, Window};
 use crate::app::{App, SharedApp};
 use crate::wire::country_code;
 
-/// 默认出口探测地址（与 Go `defaultIPCheckURL` 逐字一致）。
-pub const DEFAULT_IP_CHECK_URL: &str =
-    "http://ip-api.com/json/?fields=status,country,query,timezone,city,isp";
+/// 默认出口探测地址（HTTPS，ipwho.is）。
+pub const DEFAULT_IP_CHECK_URL: &str = "https://ipwho.is/";
 /// 单窗口保留的事件条数上限。
 pub const MAX_RISK_EVENTS: usize = 200;
 const RISK_FILE_VERSION: i64 = 1;
@@ -117,10 +116,21 @@ pub fn ip_check_endpoint() -> String {
     }
 }
 
+/// `WHORL_IPCHECK_URL` 或默认地址；`override_url` 非空时优先（供 `App` / `Config` 注入本地 mock）。
+#[must_use]
+pub fn ip_check_endpoint_with(override_url: &str) -> String {
+    if !override_url.trim().is_empty() {
+        return override_url.trim().to_string();
+    }
+    ip_check_endpoint()
+}
+
 #[derive(Debug, Default, serde::Deserialize)]
 struct ExitInfo {
     #[serde(default)]
     status: String,
+    #[serde(default)]
+    success: Option<bool>,
     #[serde(default)]
     message: String,
     #[serde(default)]
@@ -128,11 +138,71 @@ struct ExitInfo {
     #[serde(default)]
     query: String,
     #[serde(default)]
+    ip: String,
+    #[serde(default)]
     city: String,
     #[serde(default)]
-    timezone: String,
+    timezone: Value,
     #[serde(default)]
     isp: String,
+    #[serde(default)]
+    connection: Option<ExitConnection>,
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct ExitConnection {
+    #[serde(default)]
+    isp: String,
+}
+
+impl ExitInfo {
+    fn exit_ip(&self) -> String {
+        if self.ip.trim().is_empty() {
+            self.query.trim().to_string()
+        } else {
+            self.ip.trim().to_string()
+        }
+    }
+
+    fn timezone_str(&self) -> String {
+        match &self.timezone {
+            Value::String(s) => s.clone(),
+            Value::Object(m) => m
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            _ => String::new(),
+        }
+    }
+
+    fn isp_str(&self) -> String {
+        if self.isp.is_empty() {
+            self.connection
+                .as_ref()
+                .map(|c| c.isp.clone())
+                .unwrap_or_default()
+        } else {
+            self.isp.clone()
+        }
+    }
+
+    fn into_probe(self, error: Option<String>) -> ExitProbe {
+        let mut exit_ip = self.exit_ip();
+        if !exit_ip.is_empty() && exit_ip.parse::<std::net::IpAddr>().is_err() {
+            exit_ip.clear();
+        }
+        let timezone = self.timezone_str();
+        let isp = self.isp_str();
+        ExitProbe {
+            country: self.country,
+            exit_ip,
+            city: self.city,
+            timezone,
+            isp,
+            error,
+        }
+    }
 }
 
 /// 一次出口探测的完整结果。
@@ -190,11 +260,14 @@ async fn probe_exit_inner(
         error: Some(msg),
         ..ExitProbe::default()
     };
-    let endpoint = if endpoint.is_empty() {
+    let endpoint = if endpoint.trim().is_empty() {
         DEFAULT_IP_CHECK_URL
     } else {
-        endpoint
+        endpoint.trim()
     };
+    if !endpoint_scheme_allowed(endpoint) {
+        return fail("出口探测端点必须使用 HTTPS".to_string());
+    }
     let mut builder = reqwest::Client::builder()
         .connect_timeout(connect_timeout)
         .timeout(req_timeout);
@@ -259,41 +332,40 @@ async fn probe_exit_inner(
         Ok(r) => r,
         Err(e) => return fail(format!("解析响应失败: {e}")),
     };
-    if !r.status.is_empty() && r.status != "success" {
+    if (!r.status.is_empty() && r.status != "success") || r.success == Some(false) {
         let msg = if r.message.is_empty() {
             "探测服务返回失败".to_string()
         } else {
-            r.message
+            r.message.clone()
         };
-        // Go `return r.Country, r.Query, fmt.Errorf("%s", msg)`：失败也带国家与出口 IP。
-        return ExitProbe {
-            country: r.country,
-            exit_ip: r.query,
-            city: r.city,
-            timezone: r.timezone,
-            isp: r.isp,
-            error: Some(msg),
-        };
+        return r.into_probe(Some(msg));
     }
     if r.country.trim().is_empty() {
         // Go `return "", r.Query, fmt.Errorf(...)`：国家空，但出口 IP 照样带。
-        return ExitProbe {
-            country: String::new(),
-            exit_ip: r.query,
-            city: r.city,
-            timezone: r.timezone,
-            isp: r.isp,
-            error: Some("探测响应没有 country 字段".to_string()),
-        };
+        return r.into_probe(Some("探测响应没有 country 字段".to_string()));
     }
-    ExitProbe {
-        country: r.country,
-        exit_ip: r.query,
-        city: r.city,
-        timezone: r.timezone,
-        isp: r.isp,
-        error: None,
+    r.into_probe(None)
+}
+
+/// 出口探测端点白名单：`https://`，或本机回环 `http://`（本地 mock 测试用）。
+fn endpoint_scheme_allowed(endpoint: &str) -> bool {
+    if endpoint.starts_with("https://") {
+        return true;
     }
+    let Some(rest) = endpoint.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let hostport = authority.rsplit('@').next().unwrap_or("");
+    let host = if let Some(h) = hostport.strip_prefix('[') {
+        h.split(']').next().unwrap_or("")
+    } else {
+        hostport.split(':').next().unwrap_or("")
+    };
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 /// Go `CheckExit` 的 `Result` 形态（只需要成功/失败两态的调用方用这个）。
@@ -585,7 +657,7 @@ pub async fn risk_detect_with_options(
     res.checked = true;
     // Go `risk.go:428-433`：`res.ExitIP = exitIP` 先赋值、再判 err —— 探测失败（status 非
     // success / country 缺失）时响应里照样带 exitIp，UI 的「出口变化」事件表才拿得到出口 IP。
-    let probe = probe_exit(px, &ip_check_endpoint()).await;
+    let probe = probe_exit(px, &ip_check_endpoint_with(&app.risk_check_endpoint)).await;
     res.exit_ip = probe.exit_ip;
     if let Some(e) = probe.error {
         res.error = e;
@@ -696,11 +768,7 @@ pub async fn align_for_launch(
     if !tz_auto && !lang_auto {
         return win.clone();
     }
-    let endpoint = if app.preopen_align_endpoint.is_empty() {
-        ip_check_endpoint()
-    } else {
-        app.preopen_align_endpoint.clone()
-    };
+    let endpoint = ip_check_endpoint_with(&app.preopen_align_endpoint);
     let probe = if !via_direct && px.is_some_and(|p| !p.host.is_empty() && p.port > 0) {
         probe_exit_inner(
             px,
@@ -960,13 +1028,14 @@ mod tests {
     async fn probe_and_detect_via_local_mock_proxy() {
         let body = r#"{"status":"success","country":"United States","query":"203.0.113.7","timezone":"America/Los_Angeles","city":"Los Angeles","isp":"Example Net"}"#;
         let (port, handle) = spawn_mock_http_proxy(body).await;
+        let endpoint = format!("http://127.0.0.1:{port}/json");
         let px = Proxy {
             protocol: "http".into(),
             host: "127.0.0.1".into(),
             port: i64::from(port),
             ..Proxy::default()
         };
-        let probed = probe_exit(&px, DEFAULT_IP_CHECK_URL).await;
+        let probed = probe_exit(&px, &endpoint).await;
         assert_eq!(probed.error, None);
         assert_eq!(probed.country, "United States");
         assert_eq!(probed.exit_ip, "203.0.113.7");
@@ -976,7 +1045,8 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("tempdir");
         let store = whorl_store::Store::open(dir.path()).expect("store");
-        let cfg = crate::Config::new(store, "k".to_string());
+        let mut cfg = crate::Config::new(store, "k".to_string());
+        cfg.risk_check_endpoint = endpoint;
         let app = App::new(cfg);
         let win = Window {
             id: "w-risk-proxy".into(),
@@ -996,6 +1066,61 @@ mod tests {
         assert_eq!(res.exit_timezone, "America/Los_Angeles");
         assert_eq!(res.to, "US");
         handle.abort();
+    }
+
+    #[tokio::test]
+    async fn probe_exit_supports_ipwho_is_and_rejects_non_loopback_http() {
+        assert_eq!(DEFAULT_IP_CHECK_URL, "https://ipwho.is/");
+        let body = r#"{"ip":"198.51.100.23","success":true,"country":"Germany","city":"Berlin","timezone":{"id":"Europe/Berlin"},"connection":{"isp":"Example DE"}}"#;
+        let (port, handle) = spawn_mock_http_proxy(body).await;
+        let endpoint = format!("http://127.0.0.1:{port}/");
+        let px = Proxy {
+            protocol: "http".into(),
+            host: "127.0.0.1".into(),
+            port: i64::from(port),
+            ..Proxy::default()
+        };
+        let probed = probe_exit(&px, &endpoint).await;
+        assert_eq!(probed.error, None, "{probed:?}");
+        assert_eq!(probed.exit_ip, "198.51.100.23");
+        assert_eq!(probed.country, "Germany");
+        assert_eq!(probed.city, "Berlin");
+        assert_eq!(probed.timezone, "Europe/Berlin");
+        assert_eq!(probed.isp, "Example DE");
+        handle.abort();
+
+        // 非回环 http:// 直接拒绝，不发请求。
+        for bad in [
+            "http://example.com/",
+            "http://8.8.8.8/json",
+            "http://127.0.0.1.evil.com/",
+            "ftp://127.0.0.1/",
+        ] {
+            let p = probe_exit(&px, bad).await;
+            assert_eq!(
+                p.error.as_deref(),
+                Some("出口探测端点必须使用 HTTPS"),
+                "{bad}: {p:?}"
+            );
+        }
+        // 字符串 timezone 与非 IP 字符串 exit_ip：timezone 兼容，exit_ip 置空。
+        let body2 = r#"{"ip":"not-an-ip","success":true,"country":"Japan","timezone":"Asia/Tokyo","connection":{"isp":"X"}}"#;
+        let (port2, handle2) = spawn_mock_http_proxy(body2).await;
+        let endpoint2 = format!("http://localhost:{port2}/");
+        let probed2 = probe_direct_exit(&endpoint2).await;
+        assert_eq!(probed2.error, None, "{probed2:?}");
+        assert_eq!(probed2.exit_ip, "");
+        assert_eq!(probed2.timezone, "Asia/Tokyo");
+        assert_eq!(probed2.isp, "X");
+        handle2.abort();
+
+        // success: false 视为失败。
+        let body3 = r#"{"success":false,"message":"invalid query","ip":"192.0.2.1"}"#;
+        let (port3, handle3) = spawn_mock_http_proxy(body3).await;
+        let endpoint3 = format!("http://127.0.0.1:{port3}/");
+        let probed3 = probe_direct_exit(&endpoint3).await;
+        assert_eq!(probed3.error.as_deref(), Some("invalid query"));
+        handle3.abort();
     }
 
     #[tokio::test]

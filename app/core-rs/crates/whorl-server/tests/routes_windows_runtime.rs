@@ -24,12 +24,20 @@ use whorl_server::{App, Config, SharedApp, build_router};
 use whorl_store::Store;
 
 fn server_with(runtime: Arc<dyn WindowRuntime>) -> (SharedApp, Router, String, tempfile::TempDir) {
+    server_with_debug(runtime, false)
+}
+
+fn server_with_debug(
+    runtime: Arc<dyn WindowRuntime>,
+    debug_cdp: bool,
+) -> (SharedApp, Router, String, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = Store::open(dir.path()).expect("store");
     let key = store.ensure_api_key().expect("api key");
     let mut cfg = Config::new(store, key.clone());
     cfg.kernel_path = String::new();
     cfg.runtime = Some(runtime);
+    cfg.debug_cdp = debug_cdp;
     let app = Arc::new(App::new(cfg));
     let router = build_router(app.clone());
     (app, router, key, dir)
@@ -906,7 +914,7 @@ async fn verify_window_lock_held_is_409_with_retry_after_and_per_window() {
     assert_eq!(r.err_code(), "verify_in_progress");
     assert_eq!(r.header("retry-after"), "1");
     assert!(r.err_msg().contains("verify 正在进行"), "{}", r.err_msg());
-    // 另一窗口不被 A 的锁挡住（锁粒度 = windowId）：默认运行时无可起内核 → 500 open_failed，绝不是 409
+    // 另一窗口不被 A 的锁挡住（锁粒度 = windowId）：非 verify_in_progress（默认零 CDP 未运行 → 409 cdp_unavailable）
     let r = send(
         &s.router,
         Method::GET,
@@ -916,9 +924,14 @@ async fn verify_window_lock_held_is_409_with_retry_after_and_per_window() {
         None,
     )
     .await;
-    assert_ne!(r.code(), 409, "B 被 A 的锁挡住了: {}", r.raw);
-    assert_ne!(r.err_code(), "verify_in_progress");
-    // 释放后可再次进入：A 仍被占着 → 409；释放后不再 409
+    assert_ne!(
+        r.err_code(),
+        "verify_in_progress",
+        "B 被 A 的锁挡住了: {}",
+        r.raw
+    );
+    assert_eq!(r.err_code(), "cdp_unavailable");
+    // 释放后 A 不再 409 verify_in_progress（未运行窗口在非调试模式直接 409 cdp_unavailable）
     drop(guard);
     let r = send(
         &s.router,
@@ -929,13 +942,18 @@ async fn verify_window_lock_held_is_409_with_retry_after_and_per_window() {
         None,
     )
     .await;
-    assert_ne!(r.code(), 409, "锁释放后不应再 409: {}", r.raw);
+    assert_ne!(
+        r.err_code(),
+        "verify_in_progress",
+        "锁释放后不应再占锁: {}",
+        r.raw
+    );
 }
 
 #[tokio::test]
 async fn verify_window_ephemeral_session_runs_compare_and_closes() {
     let fake = Arc::new(FakeRuntime::default());
-    let (app, router, key, _dir) = server_with(fake.clone());
+    let (app, router, key, _dir) = server_with_debug(fake.clone(), true);
     let id = create_window(&router, &key, "verify-ok").await;
     let mut actual = Actual::default();
     actual
@@ -1014,7 +1032,7 @@ async fn verify_window_reuses_running_session_and_does_not_close() {
 #[tokio::test]
 async fn verify_window_port_owner_mismatch_is_409() {
     let fake = Arc::new(FakeRuntime::default());
-    let (_app, router, key, _dir) = server_with(fake.clone());
+    let (_app, router, key, _dir) = server_with_debug(fake.clone(), true);
     let id = create_window(&router, &key, "verify-mismatch").await;
     {
         let mut g = fake.inner.lock().unwrap();
@@ -1044,7 +1062,7 @@ async fn verify_window_port_owner_mismatch_is_409() {
 #[tokio::test]
 async fn verify_window_adopt_path_owned_false_is_not_closed() {
     let fake = Arc::new(FakeRuntime::default());
-    let (_app, router, key, _dir) = server_with(fake.clone());
+    let (_app, router, key, _dir) = server_with_debug(fake.clone(), true);
     let id = create_window(&router, &key, "verify-adopt").await;
     {
         let mut g = fake.inner.lock().unwrap();
@@ -1113,6 +1131,7 @@ async fn verify_window_adopt_path_owned_false_is_not_closed() {
 
 #[tokio::test]
 async fn verify_window_noop_runtime_is_500_open_failed() {
+    // 非调试模式：未运行窗口直接 409 cdp_unavailable，不触碰运行时。
     let (app, router, key, _dir) = server_with(Arc::new(NoopRuntime));
     let id = create_window(&router, &key, "verify-noop").await;
     let r = send(
@@ -1124,20 +1143,27 @@ async fn verify_window_noop_runtime_is_500_open_failed() {
         None,
     )
     .await;
-    assert_eq!(r.code(), 500, "{}", r.raw);
-    assert_eq!(r.err_code(), "open_failed");
-    // 锁已释放：再打一次仍是 500 open_failed，不是 409
-    let r = send(
-        &router,
-        Method::GET,
-        &format!("/windows/{id}/verify"),
-        Some(&key),
-        &[],
-        None,
-    )
-    .await;
-    assert_eq!(r.code(), 500);
-    assert_eq!(r.err_code(), "open_failed");
+    assert_eq!(r.code(), 409, "{}", r.raw);
+    assert_eq!(r.err_code(), "cdp_unavailable");
+    drop(router);
+    drop(app);
+
+    // 调试模式允许临时起核：NoopRuntime → 500 open_failed，锁释放后再次仍是 500。
+    let (app, router, key, _dir) = server_with_debug(Arc::new(NoopRuntime), true);
+    let id = create_window(&router, &key, "verify-noop").await;
+    for _ in 0..2 {
+        let r = send(
+            &router,
+            Method::GET,
+            &format!("/windows/{id}/verify"),
+            Some(&key),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(r.code(), 500, "{}", r.raw);
+        assert_eq!(r.err_code(), "open_failed");
+    }
     let _ = app;
 }
 
@@ -1237,13 +1263,13 @@ async fn with_runtime_projects_running_port_injection_mode_from_runtime_json() {
     assert!(r.json.get("port").is_none());
     assert!(r.json.get("injectionMode").is_none());
     assert!(r.json.get("injectionLost").is_none());
-    // health.running = 内存实例数（Noop 为空 → 0；与 runtime.json 无关）
+    // /health 已收敛为 {"ok": true}，不暴露运行实例数。
     let h = send(&router, Method::GET, "/health", None, &[], None).await;
-    assert_eq!(h.json["running"], 0);
+    assert_eq!(h.json, json!({"ok": true}));
 }
 
 #[tokio::test]
-async fn health_running_counts_in_memory_sessions_and_delete_closes_first() {
+async fn health_is_minimal_and_delete_closes_running_window_first() {
     let fake = Arc::new(FakeRuntime::default());
     let (app, router, key, _dir) = server_with(fake.clone());
     let id = create_window(&router, &key, "h-run").await;
@@ -1253,7 +1279,9 @@ async fn health_running_counts_in_memory_sessions_and_delete_closes_first() {
         .sessions
         .push(view(&id, std::process::id(), 9488, "extension"));
     let h = send(&router, Method::GET, "/health", None, &[], None).await;
-    assert_eq!(h.json["running"], 1);
+    assert_eq!(h.json, json!({"ok": true}));
+    assert_eq!(h.header("x-content-type-options"), "nosniff");
+    assert_eq!(h.header("referrer-policy"), "no-referrer");
     {
         let mut g = fake.inner.lock().unwrap();
         g.close_result = Some(Ok(()));
@@ -1528,10 +1556,83 @@ async fn open_and_verify_with_relay_network_error_refuse_to_start() {
         None,
     )
     .await;
+    // 非调试模式下未运行窗口先被零 CDP 闸门拦截为 409，不发起链路/起核。
+    assert_eq!(v.code(), 409, "{}", v.raw);
+    assert_eq!(v.err_code(), "cdp_unavailable");
+
+    // 调试模式允许临时起核时，verify 同样执行网络链路 fail-closed 检查。
+    let (app_dbg, router_dbg, key_dbg, _dir_dbg) = server_with_debug(fake.clone(), true);
+    app_dbg
+        .store
+        .put_network(whorl_model::NetworkState {
+            mode: whorl_model::network::RELAY.to_string(),
+            relay: whorl_model::Relay {
+                host: String::new(),
+                port: 0,
+                protocol: "socks5".to_string(),
+                ..whorl_model::Relay::default()
+            },
+            updated_at: String::new(),
+        })
+        .expect("put_network");
+    let id_dbg = create_window(&router_dbg, &key_dbg, "relay-verify").await;
+    let v = send(
+        &router_dbg,
+        Method::GET,
+        &format!("/windows/{id_dbg}/verify"),
+        Some(&key_dbg),
+        &[],
+        None,
+    )
+    .await;
     assert_eq!(v.code(), 500, "{}", v.raw);
     assert_eq!(v.err_code(), "open_failed", "{}", v.raw);
     assert!(v.err_msg().contains("网络链路未就绪"), "{}", v.err_msg());
     assert_eq!(fake.opens(), 0);
+}
+
+#[tokio::test]
+async fn verify_ephemeral_ip_location_pause_gate_blocks_before_open() {
+    // debug_cdp=true 时 verify 新建临时内核前也必须跑 ipLocationPauseSwitch 闸门。
+    let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let dead_port = l.local_addr().expect("local_addr").port();
+    drop(l);
+
+    let fake = fake_ok_open("verify-pause-dead", 9461);
+    let (app, router, key, _dir) = server_with_debug(fake.clone(), true);
+    let px = app
+        .store
+        .add_proxy(whorl_model::Proxy {
+            protocol: "http".to_string(),
+            host: "127.0.0.1".to_string(),
+            port: i64::from(dead_port),
+            ..whorl_model::Proxy::default()
+        })
+        .expect("add_proxy");
+    let id = create_window(&router, &key, "verify-pause-dead").await;
+    app.store
+        .patch_window(&id, |w| {
+            w.proxy_id = px.id.clone();
+            w.ip_location_pause_switch = true;
+        })
+        .expect("patch_window");
+
+    let r = send(
+        &router,
+        Method::GET,
+        &format!("/windows/{id}/verify"),
+        Some(&key),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(r.code(), 500, "{}", r.raw);
+    assert!(
+        r.err_msg().contains("出口归属地探测失败，已暂停打开"),
+        "{}",
+        r.err_msg()
+    );
+    assert_eq!(fake.opens(), 0, "归属地探测失败不得起临时内核");
 }
 
 #[tokio::test]
@@ -1659,11 +1760,10 @@ async fn spawn_mock_exit_proxy(
 
 #[tokio::test]
 async fn open_ip_location_pause_records_baseline_then_blocks_country_change() {
-    // 默认 WHORL_IPCHECK_URL 未设时端点是 http://ip-api.com/...（明文 HTTP），
-    // reqwest 对 http:// 目标走正向代理绝对 URI，直接打到 mock 代理即可，无需改进程环境变量。
+    // 通过 App 级 risk_check_endpoint 注入本地回环 mock 端点（默认端点已是 https://ipwho.is/）。
     let (port, country, srv) = spawn_mock_exit_proxy("US").await;
     let fake = fake_ok_open("pause-change", 9454);
-    let (app, router, key, _dir) = server_with(fake.clone());
+    let (app, _router0, key, _dir) = server_with(fake.clone());
     app.store
         .patch_settings(|st| st.headless = true)
         .expect("patch_settings");
@@ -1677,13 +1777,21 @@ async fn open_ip_location_pause_records_baseline_then_blocks_country_change() {
             ..whorl_model::Proxy::default()
         })
         .expect("add_proxy");
-    let id = create_window(&router, &key, "pause-change").await;
+    let id = create_window(&_router0, &key, "pause-change").await;
     app.store
         .patch_window(&id, |w| {
             w.proxy_id = px.id.clone();
             w.ip_location_pause_switch = true;
         })
         .expect("patch_window");
+
+    let mut cfg = Config::new(app.store.clone(), key.clone());
+    cfg.kernel_path = String::new();
+    cfg.debug_cdp = true;
+    cfg.runtime = Some(fake.clone());
+    cfg.risk_check_endpoint = format!("http://127.0.0.1:{port}/json");
+    let app2 = Arc::new(App::new(cfg));
+    let router = build_router(app2);
 
     // 第一次：首次采样打基线，放行启动（200），并在响应里给出 baseline warning。
     let r = send(

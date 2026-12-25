@@ -109,24 +109,41 @@ export function setMockMode(mode: MockMode): void {
 const HOST_HANDSHAKE_ATTEMPTS = 20;
 const HOST_HANDSHAKE_DELAY_MS = 300;
 
-export async function initHostConnection(): Promise<boolean> {
-  if (shellKind() !== 'tauri') return false;
-  for (let i = 0; i < HOST_HANDSHAKE_ATTEMPTS; i += 1) {
-    let info = null;
-    try { info = await getBackendInfo(); } catch { info = null; }
-    if (info && info.running && info.baseUrl) {
-      setBaseUrl(info.baseUrl);
-      if (info.apiKey) setApiKey(info.apiKey);
-      state.degraded = false;
-      state.lastError = null;
-      emitApiState();
-      return true;
+let hostHandshakePromise: Promise<boolean> | null = null;
+
+/** Tauri 壳在握手拿到真实 apiKey 前阻塞真实后端请求，避免 localStorage 旧 key 触发 401 或外泄。 */
+export async function waitForHostConnection(): Promise<void> {
+  if (shellKind() !== 'tauri') return;
+  const ok = await initHostConnection();
+  if (!ok) throw new Error('Tauri 宿主连接握手失败，未获取到后端 apiKey');
+}
+
+export function initHostConnection(): Promise<boolean> {
+  if (shellKind() !== 'tauri') return Promise.resolve(false);
+  if (hostHandshakePromise) return hostHandshakePromise;
+  hostHandshakePromise = (async () => {
+    for (let i = 0; i < HOST_HANDSHAKE_ATTEMPTS; i += 1) {
+      let info = null;
+      try { info = await getBackendInfo(); } catch { info = null; }
+      if (info && info.running && info.baseUrl && info.apiKey) {
+        setBaseUrl(info.baseUrl);
+        setApiKey(info.apiKey);
+        state.degraded = false;
+        state.lastError = null;
+        emitApiState();
+        return true;
+      }
+      if (i < HOST_HANDSHAKE_ATTEMPTS - 1) {
+        await new Promise((r) => setTimeout(r, HOST_HANDSHAKE_DELAY_MS));
+      }
     }
-    if (i < HOST_HANDSHAKE_ATTEMPTS - 1) {
-      await new Promise((r) => setTimeout(r, HOST_HANDSHAKE_DELAY_MS));
-    }
-  }
-  return false;
+    hostHandshakePromise = null;
+    return false;
+  })().catch((err) => {
+    hostHandshakePromise = null;
+    throw err;
+  });
+  return hostHandshakePromise;
 }
 
 export function isMock(): boolean {
@@ -181,6 +198,7 @@ export interface RequestOpts {
 }
 
 export async function request<T = any>(path: string, { method = 'GET', body, signal }: RequestOpts = {}): Promise<T> {
+  await waitForHostConnection();
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), TIMEOUT);
   const detach = combineSignal(ctrl, signal);
@@ -207,6 +225,7 @@ export async function request<T = any>(path: string, { method = 'GET', body, sig
 }
 
 export async function rawRequest<T = any>(path: string, { method = 'GET', body, headers, signal }: RequestOpts = {}): Promise<T> {
+  await waitForHostConnection();
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), TIMEOUT);
   const detach = combineSignal(ctrl, signal);
@@ -233,12 +252,16 @@ export async function rawRequest<T = any>(path: string, { method = 'GET', body, 
 
 /** 裸 fetch：统一 8s 超时 + 外部 AbortSignal 透传，不自动改 Content-Type（上传 multipart/字节流可用）。 */
 export async function bareFetch(path: string, opts: RequestInit = {}): Promise<Response> {
+  await waitForHostConnection();
   if (!state.baseUrl) throw new Error('未配置 API 地址');
+  const headers = new Headers(opts.headers || undefined);
+  const auth = headers.get('Authorization');
+  if (auth && /^Bearer /i.test(auth)) headers.set('Authorization', 'Bearer ' + state.apiKey);
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), TIMEOUT);
   const detach = combineSignal(ctrl, opts.signal || null);
   try {
-    return await fetch(state.baseUrl + path, Object.assign({}, opts, { signal: ctrl.signal }));
+    return await fetch(state.baseUrl + path, Object.assign({}, opts, { headers, signal: ctrl.signal }));
   } finally {
     clearTimeout(timer);
     detach();

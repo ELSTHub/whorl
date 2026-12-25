@@ -225,6 +225,41 @@ describe('query 参数注入（?base=&key=&mock=）与宿主连接', () => {
       delete (window as Window & { __TAURI__?: unknown }).__TAURI__;
     }
   });
+
+  it('Tauri 壳 URL 不带 ?key= 时，首个请求等待 backend_info 拿到真实 key 后再发出', async () => {
+    localStorage.setItem('whorl.apiKey', 'stale-local-key');
+    let releaseInfo: ((value: unknown) => void) | undefined;
+    const invoke = vi.fn((cmd: string) => {
+      if (cmd === 'backend_info') {
+        return new Promise((resolve) => { releaseInfo = resolve; });
+      }
+      return Promise.resolve({});
+    });
+    (window as Window & { __TAURI__?: unknown }).__TAURI__ = { core: { invoke } };
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      const headers = init.headers as Record<string, string>;
+      expect(headers.Authorization).toBe('Bearer tauri-real-key');
+      return new Response(JSON.stringify({ items: [] }), {
+        status: 200, headers: { 'content-type': 'application/json' }
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const mod = await loadApi('?mock=0&base=http%3A%2F%2F127.0.0.1%3A52800');
+    try {
+      const pending = mod.api.listWindows();
+      await Promise.resolve();
+      expect(fetchMock).not.toHaveBeenCalled();
+      releaseInfo?.({ baseUrl: 'http://127.0.0.1:53211', apiKey: 'tauri-real-key', port: 53211, running: true, error: '' });
+      await pending;
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls[0]?.[0]).toBe('http://127.0.0.1:53211/windows');
+      const infoCalls = invoke.mock.calls.filter((c) => c[0] === 'backend_info');
+      expect(infoCalls.length).toBe(1);
+      expect(localStorage.getItem('whorl.apiKey')).toBe('tauri-real-key');
+    } finally {
+      delete (window as Window & { __TAURI__?: unknown }).__TAURI__;
+    }
+  });
 });
 
 describe('Toast 去重与刷屏抑制', () => {

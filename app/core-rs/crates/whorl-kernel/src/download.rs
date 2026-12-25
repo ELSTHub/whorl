@@ -330,6 +330,12 @@ pub fn fetch(opt: &FetchOptions) -> Result<(PathBuf, String), KernelError> {
             }
             h.update(&buf[..n]);
             done += n as i64;
+            if total > 0 && done > total {
+                return Err(KernelError::Other(format!(
+                    "大小不符: expected={} got={}",
+                    total, done
+                )));
+            }
             if let Some(cb) = &opt.progress
                 && (done - last >= PROGRESS_EVERY || (total > 0 && done == total))
             {
@@ -620,8 +626,9 @@ pub fn extract_tar_gz_with(
 /// 系统 tar 解包的共用实现：`compress_flag` 是 `-x` 后的压缩后缀字母（`J` = xz，`z` = gzip），
 /// 或长选项（`--zstd`，此时以 `-xf` 形式调用）。
 ///
-/// 安全口径：`tar --no-same-owner` 默认拒绝成员名以 `/` 开头或含 `..` 的归档（zip slip），
-/// 解包后 [`finish_extract`] 再要求顶层目录唯一且 realpath 未逃逸。
+/// 安全口径：落盘前先跑一次只读 `tar -tvf` 列表预检，拒绝 symlink / hardlink / 设备与管道条目
+/// 以及绝对路径、盘符路径、`..` 分段（zip slip）；随后 `tar --no-same-owner` 只保留文件属主为
+/// 当前用户，`finish_extract` 再要求顶层目录唯一且 realpath 未逃逸。
 fn extract_tar_with(
     archive: &Path,
     dest_parent: &Path,
@@ -639,6 +646,7 @@ fn extract_tar_with(
                 "解压 {label} 需要系统 tar，但 PATH 里找不到它（{look}）：请安装 tar/liblzma（zstd）后重试，或改用 .zip 归档"
             )));
         }
+        check_tar_members(archive, compress_flag)?;
         let mut cmd = Command::new("tar");
         cmd.arg("--no-same-owner");
         if compress_flag.starts_with("--") {
@@ -693,6 +701,92 @@ fn extract_tar_with(
         let _ = fs::remove_dir_all(&tmp_dir);
     }
     result
+}
+
+/// 解压前只读执行 `tar [压缩参数] -tvf <archive>`（查条目类型首字符）与 `tar [压缩参数] -tf <archive>`
+/// （查原始成员名），拒绝链接 / 设备 / 管道条目以及绝对路径、盘符、`..` 分段。
+fn check_tar_members(archive: &Path, compress_flag: &str) -> Result<(), KernelError> {
+    let run_list = |flag: &str| -> Result<Vec<u8>, KernelError> {
+        let mut cmd = Command::new("tar");
+        if compress_flag.starts_with("--") {
+            cmd.arg(compress_flag);
+        } else {
+            cmd.arg(format!("-{compress_flag}"));
+        }
+        cmd.arg(flag).arg(archive);
+        let out = cmd
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(|e| KernelError::Other(format!("tar 解压失败: {e}: ")))?;
+        if !out.status.success() {
+            let text = String::from_utf8_lossy(&out.stderr);
+            let trimmed = trim_tail_800(text.trim());
+            return Err(KernelError::Other(format!(
+                "tar 解压失败: {}: {}",
+                exit_status_text(&out.status),
+                trimmed
+            )));
+        }
+        Ok(out.stdout)
+    };
+
+    // `-tvf` 逐行首字符为权限类型：普通文件 `-` 与目录 `d` 放行，其余（含 `l` symlink、`h` hardlink、
+    // `b`/`c` 设备、`p` 管道等）全部拒绝。
+    let verbose = run_list("-tvf")?;
+    for line in verbose.split(|b| *b == b'\n') {
+        let line = trim_ascii_end(line);
+        if line.is_empty() {
+            continue;
+        }
+        if line[0] != b'-' && line[0] != b'd' {
+            let kind = match line[0] {
+                b'l' => "符号链接 symlink",
+                b'h' => "硬链接 hardlink",
+                b'b' | b'c' => "设备文件",
+                b'p' => "命名管道",
+                _ => "特殊类型条目",
+            };
+            return Err(KernelError::Other(format!(
+                "tar 归档包含{kind}条目，拒绝解压: {}",
+                String::from_utf8_lossy(line)
+            )));
+        }
+    }
+
+    // `-tf` 输出纯成员名（不带 `-tvf` 的权限前缀与 ` -> target` 后缀），逐行核对路径合法性。
+    let names = run_list("-tf")?;
+    for name in names.split(|b| *b == b'\n') {
+        let name = trim_ascii_end(name);
+        if name.is_empty() {
+            continue;
+        }
+        check_tar_member_name(&String::from_utf8_lossy(name))?;
+    }
+    Ok(())
+}
+
+fn trim_ascii_end(mut b: &[u8]) -> &[u8] {
+    while b.last().is_some_and(|c| matches!(c, b' ' | b'\t' | b'\r')) {
+        b = &b[..b.len() - 1];
+    }
+    b
+}
+
+fn check_tar_member_name(name: &str) -> Result<(), KernelError> {
+    if name.starts_with('/') || name.starts_with('\\') || name.contains(':') {
+        return Err(KernelError::Other(format!(
+            "tar 成员使用绝对路径或含盘符/冒号，拒绝解压: {name}"
+        )));
+    }
+    if name.split(['/', '\\']).any(|seg| seg == "..") {
+        return Err(KernelError::Other(format!(
+            "tar 成员路径含上级目录，拒绝解压: {name}"
+        )));
+    }
+    Ok(())
 }
 
 /// 用 `zip` crate 把 `.zip` 解到 `dest_parent` 下的临时目录。

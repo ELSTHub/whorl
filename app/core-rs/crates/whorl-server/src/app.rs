@@ -11,7 +11,6 @@ use whorl_store::Store;
 
 use crate::error::{AppError, codes};
 use crate::runtime::{InjectionLostList, LauncherRuntime, VerifyLocks, WindowRuntime, record_of};
-use crate::util::query_get;
 
 /// 服务配置（Go `server.Config` 的本轮子集）。
 #[derive(Clone)]
@@ -20,7 +19,7 @@ pub struct Config {
     pub store: Store,
     /// 构造时生效的 api-key（`POST /apiKey/reset` 会改写运行期的当前值）。
     pub api_key: String,
-    /// 本机内核可执行文件路径（`GET /health`、`/settings` 回显用）。
+    /// 本机内核可执行文件路径（`/settings` 回显用）。
     pub kernel_path: String,
     /// 监听地址；只允许回环地址。默认 `127.0.0.1:52800`。
     pub addr: String,
@@ -41,8 +40,10 @@ pub struct Config {
     pub debug_cdp: bool,
     /// 启动窗口前实时探测出口 IP 并按需对齐时区/语言；生产 `serve` 开启，测试默认关闭避免外网请求。
     pub preopen_locale_align: bool,
-    /// 启动前对齐探测地址覆盖（空 = `WHORL_IPCHECK_URL` 或默认 ip-api）；供测试注入本地 mock。
+    /// 启动前对齐探测地址覆盖（空 = `WHORL_IPCHECK_URL` 或默认 `DEFAULT_IP_CHECK_URL`）；供测试注入本地 mock。
     pub preopen_align_endpoint: String,
+    /// 出口风险检测的端点覆盖（空 = `WHORL_IPCHECK_URL` 或默认 `DEFAULT_IP_CHECK_URL`）；供测试注入本地 mock。
+    pub risk_check_endpoint: String,
 }
 
 impl Config {
@@ -60,6 +61,7 @@ impl Config {
             debug_cdp: false,
             preopen_locale_align: false,
             preopen_align_endpoint: String::new(),
+            risk_check_endpoint: String::new(),
         }
     }
 }
@@ -83,6 +85,7 @@ pub struct App {
     /// 启动窗口前按出口 IP 自动对齐非手工时区/语言（来自 `Config::preopen_locale_align`）。
     pub preopen_locale_align: bool,
     pub preopen_align_endpoint: String,
+    pub risk_check_endpoint: String,
 }
 
 impl App {
@@ -114,6 +117,7 @@ impl App {
             debug_cdp: cfg.debug_cdp,
             preopen_locale_align: cfg.preopen_locale_align,
             preopen_align_endpoint: cfg.preopen_align_endpoint,
+            risk_check_endpoint: cfg.risk_check_endpoint,
         }
     }
 
@@ -253,6 +257,14 @@ pub(crate) fn set_cors_headers(resp: &mut Response) {
         header::ACCESS_CONTROL_MAX_AGE,
         HeaderValue::from_static("600"),
     );
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
 }
 
 /// 请求 `Origin` 命中精确白名单时回显该 Origin（绝不回显 `*`）。
@@ -328,12 +340,7 @@ pub async fn auth_mw(State(app): State<SharedApp>, req: Request, next: Next) -> 
         .unwrap_or("")
         .trim()
         .to_string();
-    let tok =
-        if header_tok.is_empty() && (req.method() == Method::GET || req.method() == Method::HEAD) {
-            query_get(req.uri().query().unwrap_or(""), "api_key")
-        } else {
-            header_tok
-        };
+    let tok = header_tok;
     let cur = app.current_key();
     if !cur.is_empty() && !api_key_matches(&cur, &tok) {
         return AppError::new(

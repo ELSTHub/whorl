@@ -1243,6 +1243,26 @@ fn pick_icon_selection_and_limits() {
     icons.insert("0".to_string(), "icons/16.png".to_string());
     assert_eq!(pick_icon(p, &icons), "");
     assert_eq!(pick_icon(p, &std::collections::BTreeMap::new()), "");
+    // Windows 盘符 / 根相对 / UNC / 目录穿越必须全部忽略返回空串，正常相对路径仍返回 data URI。
+    for bad in [
+        r"C:\Windows\win.ini",
+        r"\Windows\win.ini",
+        r"\\127.0.0.1\share\x.png",
+        "../secret.png",
+    ] {
+        let mut m = std::collections::BTreeMap::new();
+        m.insert("128".to_string(), bad.to_string());
+        assert_eq!(pick_icon(p, &m), "", "恶意图标路径必须被拒绝: {bad}");
+    }
+    let mut ok_icons = std::collections::BTreeMap::new();
+    ok_icons.insert("16".to_string(), "icons/16.png".to_string());
+    assert_eq!(
+        pick_icon(p, &ok_icons),
+        format!("data:image/png;base64,{}", {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD.encode(b"small")
+        })
+    );
     // manifest 声称 icons 但文件不存在 → IconURL 空
     let home = tempfile::tempdir().expect("t");
     let raw = build_zip(&[

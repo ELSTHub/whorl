@@ -393,9 +393,10 @@ pub async fn cmd_fingerprint(args: &FingerprintArgs) -> Result<()> {
     let route = res.kernel_route();
     let (start_port, _) = port_range_for(a.st.settings().start_port);
     let mut opts = Opts {
-        user_data_dir: std::path::Path::new(&a.home)
-            .join(whorl_launcher::DIR_PROFILES)
-            .join(&w.id),
+        user_data_dir: whorl_launcher::launchargs::profile_dir(
+            std::path::Path::new(&a.home),
+            &w.id,
+        ),
         port: start_port,
         headless: true,
         route: Some(route),
@@ -961,20 +962,98 @@ async fn cmd_kernel_install(args: &KernelInstallArgs) -> Result<()> {
     Ok(())
 }
 
+/// 校验窗口绑定的代理真实存在（悬空 `proxyId` 拒绝无代理降级直连）。
+fn ensure_proxy_binding(w: &Window, px: &Option<whorl_model::Proxy>) -> Result<()> {
+    if !w.proxy_id.is_empty() && px.is_none() {
+        return Err(anyhow!(
+            "窗口绑定的代理不存在: {}，拒绝无代理启动以防泄露真实 IP",
+            w.proxy_id
+        ));
+    }
+    Ok(())
+}
+
+/// `reg.ensure` 失败时 fail-closed：relay 模式或绑了代理一律拒绝启动，绝不退回直连。
+fn ensure_network_ready(
+    st_net: &whorl_model::NetworkState,
+    px: &Option<whorl_model::Proxy>,
+    net_err: Option<&dyn std::fmt::Display>,
+) -> Result<()> {
+    if let Some(e) = net_err
+        && (st_net.mode == whorl_model::network::RELAY || px.is_some())
+    {
+        return Err(anyhow!("网络链路未就绪，拒绝启动以防泄露真实 IP: {e}"));
+    }
+    Ok(())
+}
+
+/// CLI 侧 `ip_location_pause_switch` 归属地前置闸门（与服务端 open 路径同一套探测与基线记录）。
+#[cfg(feature = "server-runtime")]
+async fn cli_ip_location_gate(
+    st: &whorl_store::Store,
+    w: &Window,
+    px: Option<&whorl_model::Proxy>,
+    mode: &str,
+) -> Result<()> {
+    if !w.ip_location_pause_switch || px.is_none() || mode == whorl_model::network::DIRECT {
+        return Ok(());
+    }
+    let mut cfg = whorl_server::Config::new(st.clone(), String::new());
+    cfg.kernel_path.clear();
+    let app = whorl_server::App::new(cfg);
+    let risk_res = whorl_server::risk::risk_detect_with_timeout(&app, w, px).await;
+    if !risk_res.error.is_empty() {
+        return Err(anyhow!(
+            "出口归属地探测失败，已暂停打开以防泄露真实 IP: {}",
+            risk_res.error
+        ));
+    }
+    if !risk_res.baseline && risk_res.warning.is_some() {
+        return Err(anyhow!(
+            "出口归属地发生变化（{} → {}），已暂停打开以防泄露真实 IP",
+            risk_res.from,
+            risk_res.to
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "server-runtime"))]
+async fn cli_ip_location_gate(
+    _st: &whorl_store::Store,
+    w: &Window,
+    px: Option<&whorl_model::Proxy>,
+    mode: &str,
+) -> Result<()> {
+    if w.ip_location_pause_switch && px.is_some() && mode != whorl_model::network::DIRECT {
+        return Err(anyhow!(
+            "此构建未启用 server-runtime，无法执行出口归属地探测，拒绝启动以防泄露真实 IP"
+        ));
+    }
+    Ok(())
+}
+
 /// `open`：真实接 whorl_launcher::Manager::open（超时、端口段、路由、代理出口 IP）。
 pub async fn cmd_open(args: &OpenArgs) -> Result<()> {
     let a = boot()?;
     let w = resolve_window(&a.st, args.query.first().map(String::as_str).unwrap_or(""))?;
     let px = proxy_of(&a.st, &w);
+    ensure_proxy_binding(&w, &px)?;
     let st_net = a.st.network_state();
     let reg = whorl_net::default_registry();
-    let (res, net_err) = match reg.ensure(st_net, px.as_ref(), None).await {
+    let (res, net_err) = match reg.ensure(st_net.clone(), px.as_ref(), None).await {
         Ok(r) => (r, None),
         Err((r, e)) => (r, Some(e)),
     };
+    ensure_network_ready(
+        &st_net,
+        &px,
+        net_err.as_ref().map(|e| e as &dyn std::fmt::Display),
+    )?;
     if let Some(e) = &net_err {
         println!("警告（网络链路）: {e}");
     }
+    cli_ip_location_gate(&a.st, &w, px.as_ref(), &st_net.mode).await?;
     let (start, end) = port_range_for(a.st.settings().start_port);
     let mut opts = whorl_launcher::OpenOptions::default()
         .with_headless(!args.headful)
@@ -1123,6 +1202,7 @@ pub async fn cmd_verify(args: &VerifyArgs) -> Result<i32> {
     let w = resolve_window(&a.st, args.query.first().map(String::as_str).unwrap_or(""))?;
     let fp = whorl_fpgen::from_window(&w);
     let px = proxy_of(&a.st, &w);
+    ensure_proxy_binding(&w, &px)?;
     let progress = |line: &str| {
         if args.json {
             eprint!("{line}");
@@ -1135,6 +1215,26 @@ pub async fn cmd_verify(args: &VerifyArgs) -> Result<i32> {
         w.id, w.seq, w.name, w.seed
     ));
     progress(&format!("（{VERIFY_DEBUG_MODE_NOTICE}）\n"));
+    let st_net = a.st.network_state();
+    let reg = whorl_net::default_registry();
+    let (res, net_err) = match reg.ensure(st_net.clone(), px.as_ref(), None).await {
+        Ok(r) => (r, None),
+        Err((r, e)) => (r, Some(e)),
+    };
+    ensure_network_ready(
+        &st_net,
+        &px,
+        net_err.as_ref().map(|e| e as &dyn std::fmt::Display),
+    )?;
+    if let Some(e) = &net_err {
+        progress(&format!("警告（网络链路）: {e}\n"));
+    }
+    // 窗口当前未运行（无存活运行态记录）时，verify 会临时起核，同样执行归属地闸门。
+    let is_running = whorl_launcher::record_of(&a.home, &w.id)
+        .is_some_and(|rec| whorl_launcher::runtime::pid_alive(rec.pid));
+    if !is_running {
+        cli_ip_location_gate(&a.st, &w, px.as_ref(), &st_net.mode).await?;
+    }
     let (start, end) = port_range_for(a.st.settings().start_port);
     let timeout_ns = args.timeout.nanos();
     let timeout = if timeout_ns <= 0 {
@@ -1143,11 +1243,12 @@ pub async fn cmd_verify(args: &VerifyArgs) -> Result<i32> {
         std::time::Duration::from_nanos(timeout_ns as u64)
     };
     // verify 靠 CDP 读回，是显式验收入口，必须带调试端口。
-    let opts = whorl_launcher::OpenOptions::default()
+    let mut opts = whorl_launcher::OpenOptions::default()
         .with_headless(true)
         .with_debug_cdp(true)
         .with_ready_timeout(timeout)
         .with_port_range(start, end);
+    opts.route = Some(res.kernel_route());
     let mgr = crate::app::manager(&a);
     let open_start = std::time::Instant::now();
     let open_future = mgr.adopt_or_open(&w, px.as_ref(), opts);
@@ -1409,6 +1510,51 @@ pub async fn cmd_serve(args: &crate::cli::ServeArgs) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cli_fail_closed_gates_reject_dangling_proxy_and_relay_failure() {
+        let mut w = Window {
+            id: "win_cli1".into(),
+            proxy_id: "px_missing".into(),
+            ..Window::default()
+        };
+        let err = ensure_proxy_binding(&w, &None).unwrap_err().to_string();
+        assert!(err.contains("窗口绑定的代理不存在: px_missing"), "{err}");
+        assert!(err.contains("拒绝无代理启动"), "{err}");
+
+        w.proxy_id.clear();
+        ensure_proxy_binding(&w, &None).expect("未绑代理允许");
+        let px = whorl_model::Proxy {
+            id: "px_1".into(),
+            host: "127.0.0.1".into(),
+            port: 8080,
+            ..whorl_model::Proxy::default()
+        };
+        ensure_proxy_binding(&w, &Some(px.clone())).expect("代理存在时放行");
+
+        let relay_st = whorl_model::NetworkState {
+            mode: whorl_model::network::RELAY.into(),
+            ..whorl_model::NetworkState::default()
+        };
+        let e = std::io::Error::other("relay 节点缺少 host/port");
+        let msg = ensure_network_ready(&relay_st, &None, Some(&e))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            msg.contains("网络链路未就绪，拒绝启动以防泄露真实 IP"),
+            "{msg}"
+        );
+
+        // 系统代理模式绑了代理但链路失败：同样拒绝。
+        let sys_st = whorl_model::NetworkState {
+            mode: whorl_model::network::SYSTEM.into(),
+            ..whorl_model::NetworkState::default()
+        };
+        assert!(ensure_network_ready(&sys_st, &Some(px), Some(&e)).is_err());
+        // 系统模式未绑代理：仅告警降级，不阻断。
+        ensure_network_ready(&sys_st, &None, Some(&e)).expect("无代理 system 模式不阻断");
+        ensure_network_ready(&relay_st, &None, None).expect("relay 就绪时放行");
+    }
 
     #[test]
     fn verify_debug_mode_annotation_is_explicit() {

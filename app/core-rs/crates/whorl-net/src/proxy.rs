@@ -1,7 +1,7 @@
 //! 代理的 CRUD 辅助 + 连通性检测 + 批量导入解析（Go `internal/proxy` 的直译）。
 //!
-//! 检测走 `http://ip-api.com/json`（免费、无需 key），能一次拿到出口 IP / 归属地 / 时区 / ISP，
-//! 这正好是指纹一致性工程需要的那几个字段：代理时区必须和环境时区对得上，否则是硬矛盾。
+//! 检测走 `https://ipwho.is/`（HTTPS、免费、无需 key），同时兼容解析 `ip-api.com` JSON，
+//! 能一次拿到出口 IP / 归属地 / 时区 / ISP。代理时区必须和环境时区对得上，否则是硬矛盾。
 
 use std::future::Future;
 use std::sync::OnceLock;
@@ -32,9 +32,11 @@ pub struct CheckResult {
     pub error: String,
 }
 
-/// ip-api.com 的返回结构（只取用到的字段）。
+/// 出口探测返回结构：同时兼容 `ipwho.is` 与 `ip-api.com` 两种 JSON。
 #[derive(Debug, Default, Deserialize)]
 struct IpApiResponse {
+    #[serde(default)]
+    success: Option<bool>,
     #[serde(default)]
     status: String,
     #[serde(default)]
@@ -44,21 +46,101 @@ struct IpApiResponse {
     #[serde(default, rename = "regionName")]
     region_name: String,
     #[serde(default)]
+    region: String,
+    #[serde(default)]
     city: String,
     #[serde(default)]
-    timezone: String,
+    timezone: serde_json::Value,
+    #[serde(default)]
+    ip: String,
     #[serde(default)]
     query: String,
     #[serde(default)]
     isp: String,
     #[serde(default)]
+    connection: Option<IpApiConnection>,
+    #[serde(default)]
     lat: f64,
     #[serde(default)]
     lon: f64,
+    #[serde(default)]
+    latitude: Option<f64>,
+    #[serde(default)]
+    longitude: Option<f64>,
 }
 
-/// 检测地址（与 Go 的 `checkURL` 逐字一致）。
-pub const CHECK_URL: &str = "http://ip-api.com/json/?fields=status,message,country,regionName,city,timezone,query,isp,lat,lon";
+#[derive(Debug, Default, Deserialize)]
+struct IpApiConnection {
+    #[serde(default)]
+    isp: String,
+}
+
+impl IpApiResponse {
+    /// `ipwho.is` 的 `timezone` 是 `{"id": "..."}` 对象，`ip-api` 是字符串。
+    fn timezone_str(&self) -> String {
+        match &self.timezone {
+            serde_json::Value::String(s) => s.clone(),
+            serde_json::Value::Object(m) => m
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            _ => String::new(),
+        }
+    }
+
+    fn into_check_result(self, latency_ms: i64) -> CheckResult {
+        let ok = self.success.unwrap_or(self.status == "success");
+        if !ok {
+            let error = if self.message.is_empty() {
+                "ip-api 返回失败".to_string()
+            } else {
+                self.message
+            };
+            return CheckResult {
+                latency_ms,
+                error,
+                ..CheckResult::default()
+            };
+        }
+        let raw_ip = if self.ip.trim().is_empty() {
+            self.query.trim()
+        } else {
+            self.ip.trim()
+        };
+        let exit_ip = if raw_ip.is_empty() || raw_ip.parse::<std::net::IpAddr>().is_ok() {
+            raw_ip.to_string()
+        } else {
+            String::new()
+        };
+        let timezone = self.timezone_str();
+        let region = if self.region_name.is_empty() {
+            self.region
+        } else {
+            self.region_name
+        };
+        let isp = match self.connection {
+            Some(c) if self.isp.is_empty() => c.isp,
+            _ => self.isp,
+        };
+        CheckResult {
+            ok: true,
+            exit_ip,
+            country: self.country,
+            region,
+            city: self.city,
+            timezone,
+            isp,
+            lat: self.latitude.unwrap_or(self.lat),
+            lon: self.longitude.unwrap_or(self.lon),
+            latency_ms,
+            error: String::new(),
+        }
+    }
+}
+
+/// 检测地址：默认走 HTTPS `ipwho.is`。
+pub const CHECK_URL: &str = "https://ipwho.is/";
 
 /// 单次检测超时（Go `context.WithTimeout(ctx, 15*time.Second)`）。
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
@@ -67,7 +149,7 @@ pub const RETRY_DELAY: Duration = Duration::from_secs(1);
 /// 响应体读取上限（Go `io.LimitReader(resp.Body, 64*1024)`）。
 pub const MAX_BODY_BYTES: usize = 64 * 1024;
 
-/// `Check` 通过该代理请求 ip-api.com，返回出口信息。超时 15s，失败重试 1 次。
+/// `Check` 通过该代理请求 `CHECK_URL`，返回出口信息。超时 15s，失败重试 1 次。
 pub async fn check(p: &Proxy) -> CheckResult {
     check_cancellable(p, std::future::pending::<()>()).await
 }
@@ -207,31 +289,7 @@ pub(crate) async fn check_once_at(p: &Proxy, url: &str) -> CheckResult {
             };
         }
     };
-    if r.status != "success" {
-        let msg = if r.message.is_empty() {
-            "ip-api 返回失败".to_string()
-        } else {
-            r.message
-        };
-        return CheckResult {
-            latency_ms: latency,
-            error: msg,
-            ..Default::default()
-        };
-    }
-    CheckResult {
-        ok: true,
-        exit_ip: r.query,
-        country: r.country,
-        region: r.region_name,
-        city: r.city,
-        timezone: r.timezone,
-        isp: r.isp,
-        lat: r.lat,
-        lon: r.lon,
-        latency_ms: latency,
-        error: String::new(),
-    }
+    r.into_check_result(latency)
 }
 
 fn elapsed_ms(start: Instant) -> i64 {
@@ -262,11 +320,18 @@ pub fn apply_result(p: &mut Proxy, r: &CheckResult) {
     p.last_check_ok = r.ok;
     p.latency_ms = r.latency_ms;
     if r.ok {
-        p.exit_ip.clone_from(&r.exit_ip);
+        if r.exit_ip.is_empty() || r.exit_ip.parse::<std::net::IpAddr>().is_ok() {
+            p.exit_ip.clone_from(&r.exit_ip);
+        } else {
+            p.exit_ip.clear();
+        }
         p.country.clone_from(&r.country);
         p.region.clone_from(&r.region);
         p.city.clone_from(&r.city);
-        p.timezone.clone_from(&r.timezone);
+        let tz = r.timezone.trim();
+        if tz != "Local" && whorl_model::valid_iana_timezone(tz) {
+            p.timezone = tz.to_string();
+        }
         p.isp.clone_from(&r.isp);
         p.lat = r.lat;
         p.lon = r.lon;

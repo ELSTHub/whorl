@@ -267,7 +267,18 @@ fn create_list_fingerprint_roundtrip() {
         "无矛盾时 problems 必须为 null（Go nil slice）"
     );
     assert!(by_seq["proxy"].is_null(), "未绑定代理时 proxy 为 null");
-    assert!(by_seq["argsCore"].as_array().unwrap().len() >= 20);
+    assert!(by_seq["argsCore"].as_array().unwrap().len() >= 18);
+    assert!(
+        by_seq["argsCore"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a.as_str().is_some_and(|s| {
+                s.starts_with("--user-data-dir=")
+                    && s.ends_with(&format!("{sep}{id1}", sep = std::path::MAIN_SEPARATOR))
+            })),
+        "argsCore 应带 profile_dir 归一后的 --user-data-dir: {by_seq}"
+    );
     assert_eq!(by_seq["expected"]["Timezone"], by_seq["window"]["timezone"]);
     assert_eq!(by_seq["fingerprint"]["seed"], 424242);
     // 文本版按 seed 派生值走 ExpectedFor。
@@ -603,4 +614,80 @@ fn detectprobe_passthrough_keeps_child_exit_code() {
     let o = run_in(home, &["detectprobe", "--bogus"]);
     assert_ne!(o.status.code(), Some(0));
     assert!(!stderr(&o).contains("待接"));
+}
+
+#[test]
+fn cli_open_and_verify_fail_closed_on_missing_proxy_and_relay_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let created = ok_json(&run_in(
+        home,
+        &[
+            "create",
+            "--name",
+            "failclosed",
+            "--os",
+            "windows",
+            "--count",
+            "1",
+            "--seed",
+            "7",
+            "--json",
+        ],
+    ));
+    let id = created[0]["id"].as_str().expect("id").to_string();
+
+    let st = whorl_store::Store::open(home).expect("open store");
+    st.patch_window(&id, |w| w.proxy_id = "px_missing_cli".to_string())
+        .expect("patch proxy_id");
+
+    for args in [
+        vec!["open", id.as_str(), "--detach"],
+        vec!["verify", id.as_str(), "--timeout", "3s"],
+    ] {
+        let o = run_in_without_kernel(home, &args);
+        assert_eq!(
+            o.status.code(),
+            Some(1),
+            "args={args:?} stderr={}",
+            stderr(&o)
+        );
+        assert!(
+            stderr(&o).contains("窗口绑定的代理不存在: px_missing_cli"),
+            "args={args:?} stderr={}",
+            stderr(&o)
+        );
+    }
+
+    // 悬空 proxyId 清掉，切到 relay 模式但 relay 无 host/port → 同样拒绝启动。
+    st.patch_window(&id, |w| w.proxy_id.clear())
+        .expect("clear proxy_id");
+    st.put_network(whorl_model::NetworkState {
+        mode: whorl_model::network::RELAY.to_string(),
+        relay: whorl_model::Relay {
+            host: String::new(),
+            port: 0,
+            protocol: "socks5".to_string(),
+            ..whorl_model::Relay::default()
+        },
+        updated_at: String::new(),
+    })
+    .expect("put_network");
+    for args in [
+        vec!["open", id.as_str(), "--detach"],
+        vec!["verify", id.as_str(), "--timeout", "3s"],
+    ] {
+        let o = run_in_without_kernel(home, &args);
+        assert_eq!(
+            o.status.code(),
+            Some(1),
+            "args={args:?} stderr={}",
+            stderr(&o)
+        );
+        assert!(
+            stderr(&o).contains("网络链路未就绪，拒绝启动以防泄露真实 IP"),
+            "args={args:?} stderr={}",
+            stderr(&o)
+        );
+    }
 }

@@ -154,12 +154,19 @@ impl WindowRuntime for ZeroCdpRuntime {
 }
 
 fn server_with(runtime: Arc<dyn WindowRuntime>) -> (SharedApp, Router, String, tempfile::TempDir) {
+    server_with_debug(runtime, false)
+}
+
+fn server_with_debug(
+    runtime: Arc<dyn WindowRuntime>,
+    debug_cdp: bool,
+) -> (SharedApp, Router, String, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = Store::open(dir.path()).expect("store");
     let key = store.ensure_api_key().expect("api key");
     let mut cfg = Config::new(store, key.clone());
     cfg.kernel_path = String::new();
-    cfg.debug_cdp = false;
+    cfg.debug_cdp = debug_cdp;
     cfg.runtime = Some(runtime);
     let app = Arc::new(App::new(cfg));
     let router = build_router(app.clone());
@@ -373,7 +380,7 @@ async fn verify_adopted_zero_cdp_session_is_409_and_closes_only_owned_ephemeral(
     let adopt = Arc::new(AdoptZero {
         inner: Mutex::new(AdoptInner::default()),
     });
-    let (app, router, key, dir) = server_with(adopt.clone());
+    let (app, router, key, dir) = server_with_debug(adopt.clone(), true);
     let id2 = create_window(&router, &key, "zero-verify-adopt2").await;
     let rec = RuntimeRecord {
         window_id: id2.clone(),
@@ -436,6 +443,29 @@ async fn arrange_on_zero_cdp_is_409_cdp_unavailable_without_cdp_calls() {
         (0, 0, 0, 0, 0),
         "不得触碰会话"
     );
+}
+
+/// (b) 未运行窗口 + 零 CDP（`debug_cdp == false`）：直接 409 `cdp_unavailable`，绝不调用 open/adopt。
+#[tokio::test]
+async fn verify_stopped_window_under_zero_cdp_is_409_without_open() {
+    let fake = Arc::new(ZeroCdpRuntime::default());
+    let (_app, router, key, _dir) = server_with(fake.clone());
+    let id = create_window(&router, &key, "zero-verify-stopped").await;
+    for _ in 0..2 {
+        let r = send(
+            &router,
+            Method::GET,
+            &format!("/windows/{id}/verify"),
+            Some(&key),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(r.code(), 409, "{}", r.raw);
+        assert_eq!(r.err_code(), "cdp_unavailable", "{}", r.raw);
+    }
+    let (verify, open, adopt, close, close_owned) = fake.counts();
+    assert_eq!((verify, open, adopt, close, close_owned), (0, 0, 0, 0, 0));
 }
 
 /// 守卫回归：零 CDP 会话的 `check_port_owner` 必须返回 409 `cdp_unavailable`，

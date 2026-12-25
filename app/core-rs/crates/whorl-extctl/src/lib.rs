@@ -11,7 +11,10 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
+
+const READ_REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_CONNS: usize = 64;
 
 /// 扩展上报的就绪信息（字段名与 Go `extctl.Report` 对齐）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -94,14 +97,23 @@ impl Server {
             shutdown,
         });
         let inner = Arc::clone(&srv);
+        let permits = Arc::new(Semaphore::new(MAX_CONNS));
         tokio::spawn(async move {
             loop {
                 tokio::select! {
                     res = listener.accept() => {
                         match res {
                             Ok((stream, _peer)) => {
+                                let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
+                                    // 并发连接已达上限：直接丢弃，不占监听循环也不堆积任务。
+                                    drop(stream);
+                                    continue;
+                                };
                                 let s = Arc::clone(&inner);
-                                tokio::spawn(async move { s.serve_conn(stream).await; });
+                                tokio::spawn(async move {
+                                    let _permit = permit;
+                                    s.serve_conn(stream).await;
+                                });
                             }
                             Err(_) => break,
                         }
@@ -327,7 +339,24 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// 读一个完整 HTTP/1.x 请求：请求行 + headers + Content-Length body。
+/// 整体带 3 秒读超时，慢连接超时返回 `None` 由调用方关闭连接。
 async fn read_http_request(
+    stream: &mut TcpStream,
+) -> Option<(String, String, Vec<(String, String)>, Vec<u8>)> {
+    read_http_request_with_timeout(stream, READ_REQUEST_TIMEOUT).await
+}
+
+async fn read_http_request_with_timeout(
+    stream: &mut TcpStream,
+    timeout: Duration,
+) -> Option<(String, String, Vec<(String, String)>, Vec<u8>)> {
+    tokio::time::timeout(timeout, read_http_request_inner(stream))
+        .await
+        .ok()
+        .flatten()
+}
+
+async fn read_http_request_inner(
     stream: &mut TcpStream,
 ) -> Option<(String, String, Vec<(String, String)>, Vec<u8>)> {
     let mut buf: Vec<u8> = Vec::with_capacity(4096);
@@ -521,5 +550,54 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(res.is_err());
+    }
+
+    #[tokio::test]
+    async fn idle_connection_times_out_and_does_not_block_others() {
+        let srv = Server::start().await.unwrap();
+        let mut idle = TcpStream::connect(("127.0.0.1", srv.port())).await.unwrap();
+        // 空挂连接只发半个请求行：在短超时内未完成读取，返回 None（关闭连接）。
+        idle.write_all(b"GET /probe HTTP/1.1\r\nHost: x\r\n")
+            .await
+            .unwrap();
+        let got = tokio::time::timeout(
+            Duration::from_secs(1),
+            read_http_request_with_timeout(&mut idle, Duration::from_millis(120)),
+        )
+        .await
+        .expect("读超时 helper 自身不应挂起");
+        assert!(got.is_none(), "半开请求超时后应返回 None");
+
+        // 空挂连接不占用全部并发额度也不阻塞正常请求。
+        let health = tokio::time::timeout(Duration::from_secs(1), async {
+            let mut h = TcpStream::connect(("127.0.0.1", srv.port())).await.unwrap();
+            h.write_all(b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n")
+                .await
+                .unwrap();
+            let mut hb = Vec::new();
+            h.read_to_end(&mut hb).await.unwrap();
+            hb
+        })
+        .await
+        .expect("正常连接不应被空挂连接阻塞");
+        assert!(String::from_utf8_lossy(&health).starts_with("HTTP/1.1 204"));
+
+        // 正常请求通过生产入口 read_http_request（3s 超时）不会被误杀。
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = TcpStream::connect(addr).await.unwrap();
+        let (mut server_side, _) = listener.accept().await.unwrap();
+        let mut client = client;
+        client
+            .write_all(b"GET /probe HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .unwrap();
+        let parsed =
+            tokio::time::timeout(Duration::from_secs(1), read_http_request(&mut server_side))
+                .await
+                .expect("正常请求不应触发超时")
+                .expect("正常请求应解析成功");
+        assert_eq!(parsed.0, "GET");
+        assert_eq!(parsed.1, "/probe");
     }
 }

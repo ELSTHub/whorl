@@ -149,6 +149,37 @@ fn env_key_priority_and_trim() {
     assert_eq!(r.target, "");
 }
 
+#[test]
+fn system_env_proxy_overrides_bound_proxy_warns() {
+    let st = NetworkState {
+        mode: network::SYSTEM.to_string(),
+        ..NetworkState::default()
+    };
+    let kv = HashMap::from([("HTTP_PROXY", "http://1.1.1.1:3128")]);
+    let r = plan(&st, Some(&target_proxy()), Some(&env_map(&kv)));
+    // 路由结果不变
+    assert_eq!(r.proxy_server, "http://1.1.1.1:3128");
+    assert_eq!(r.source, "env:HTTP_PROXY");
+    assert!(!r.no_proxy);
+    assert!(
+        r.warnings.iter().any(|w| w.contains("窗口绑定了代理")
+            && w.contains("system 模式优先使用环境代理 HTTP_PROXY"))
+    );
+
+    // 绑定代理 host 为空时不告警
+    let empty_host = Proxy {
+        host: String::new(),
+        port: 8080,
+        ..Proxy::default()
+    };
+    let r = plan(&st, Some(&empty_host), Some(&env_map(&kv)));
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+
+    // 无绑定代理时不告警
+    let r = plan(&st, None, Some(&env_map(&kv)));
+    assert!(r.warnings.is_empty());
+}
+
 /// TestPlanSystemBoundProxy 验证 system 且环境无代理时回落到窗口绑定的代理。
 #[test]
 fn plan_system_bound_proxy() {

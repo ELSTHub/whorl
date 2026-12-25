@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde_json::{Value, json};
 use whorl_launcher::Manager;
+use whorl_model::Window;
 use whorl_pool::{CrawlerPool, PooledSession};
 use whorl_store::Store;
 
@@ -63,13 +64,19 @@ impl Default for McpConfig {
     }
 }
 
+/// 活跃租约登记项：同时保存创建时的完整 `Window` 快照，确保匿名临时会话 HITL 接管时不丢失指纹配置。
+pub(crate) struct ActiveLeaseEntry {
+    pub(crate) window: Window,
+    pub(crate) pooled: PooledSession,
+}
+
 /// 进程内托管 `Store` + `Manager` + `CrawlerPool` 的 MCP 服务实例。
 pub struct McpService {
     pub(crate) config: McpConfig,
     pub(crate) store: Store,
     pub(crate) manager: Arc<Manager>,
     pub(crate) pool: Arc<CrawlerPool>,
-    pub(crate) leases: Arc<Mutex<HashMap<String, PooledSession>>>,
+    pub(crate) leases: Arc<Mutex<HashMap<String, ActiveLeaseEntry>>>,
 }
 
 impl std::fmt::Debug for McpService {
@@ -99,7 +106,7 @@ impl McpService {
         })
     }
 
-    pub(crate) fn lock_leases(&self) -> MutexGuard<'_, HashMap<String, PooledSession>> {
+    pub(crate) fn lock_leases(&self) -> MutexGuard<'_, HashMap<String, ActiveLeaseEntry>> {
         self.leases.lock().unwrap_or_else(|p| p.into_inner())
     }
 

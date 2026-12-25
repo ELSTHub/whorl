@@ -627,11 +627,11 @@ pub async fn verify_session(s: &crate::Session) -> Result<Actual, LauncherError>
 
 /// 给原生 flavor 的读回挂上启动 argv 与 `--fingerprint-explain`（仅 AliasModeChromium）。
 async fn attach_native_context(s: &crate::Session, act: &mut Actual) {
+    act.launched_args = s.args().to_vec();
     let bin = s.kernel_bin();
     if bin.as_os_str().is_empty() {
         return;
     }
-    act.launched_args = s.args().to_vec();
     let fp_args: Vec<String> = s
         .args()
         .iter()

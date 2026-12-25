@@ -65,6 +65,8 @@ pub enum ControlCommand {
     CookiesDelete { name: String, url: String },
     /// 列出最近下载项。
     DownloadsList,
+    /// 请求扩展优雅关闭全部浏览器窗口（确保 zero-CDP 模式下 Cookie / 存储正常落盘）。
+    BrowserClose,
 }
 
 /// 页面等待条件（serde tag `type`，camelCase）。

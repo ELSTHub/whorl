@@ -96,6 +96,12 @@ const KNOWN_FLAGS: &[&str] = &[
     "warm-size",
     "token",
     "ip-pause",
+    "screen-preset",
+    "webrtc",
+    "headless",
+    "cpu",
+    "memory",
+    "noise",
 ];
 
 /// Go `time.Duration` 的适配（有符号 i64 纳秒）；Go flag 接受负时长。
@@ -467,6 +473,24 @@ pub struct CreateArgs {
     /// 备注
     #[arg(long, default_value = "")]
     pub remark: String,
+    /// 屏幕预设（1920x1080|1536x864|2560x1440|3840x2160）
+    #[arg(long, default_value = "")]
+    pub screen_preset: String,
+    /// WebRTC 策略（webRtcProxy|webRtcDisabled|webRtcReal）
+    #[arg(long = "webrtc", default_value = "")]
+    pub web_rtc: String,
+    /// 逐窗口覆盖无头模式（true|false，省略跟随全局）
+    #[arg(long, value_parser = BoolishValueParser::new())]
+    pub headless: Option<bool>,
+    /// CPU 核数覆盖（0=由种子派生）
+    #[arg(long, default_value_t = 0)]
+    pub cpu: i64,
+    /// 内存档位覆盖（1|2|4|8，0=由种子派生）
+    #[arg(long, default_value_t = 0)]
+    pub memory: i64,
+    /// 图形/音频确定性噪声开关（true|false，省略保持默认）
+    #[arg(long, value_parser = BoolishValueParser::new())]
+    pub noise: Option<bool>,
     /// 输出 JSON
     #[arg(
         long,
@@ -674,6 +698,7 @@ pub struct VersionArgs {
 
 /// `parse_cli` 的结果。`Exit` 表示 Go main / stdlib flag 在任何业务逻辑前直接终止。
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum Parsed {
     Command(Cli),
     Exit {

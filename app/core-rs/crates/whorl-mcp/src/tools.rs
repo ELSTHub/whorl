@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
@@ -17,16 +18,17 @@ use crate::protocol::{ContentBlock, JsonRpcError, ToolCallResult, ToolDef};
 use crate::redact::{
     SafeProxyView, SafeWindowView, redact_json_with_secrets, redact_text_with_secrets,
 };
-use crate::service::McpService;
+use crate::service::{ActiveLeaseEntry, McpService};
 
 const CONTROL_READY_WAIT: Duration = Duration::from_secs(5);
 const DEFAULT_WAIT_TIMEOUT_MS: u64 = 15_000;
+static EPH_SEED_SEQ: AtomicI64 = AtomicI64::new(1);
 
 /// 紧凑工具规格表：每行 `name\tsession(0|1)\tfields_dsl\tdescription`。
 /// `fields_dsl`: `key[*]:type`（`s`=string, `b`=boolean, `i`=integer, `o`=object, `e:a|b`=enum）。
 const TOOL_SPEC_LINES: &str = "\
 browser_list_windows\t0\t\tList windows with live running and lease status (credentials stripped).
-browser_open\t0\twindowId:s,ephemeral:b,country:s,headless:b,noActivate:b,proxyId:s,url:s\tAcquire and open a managed browser session from the crawler pool.
+browser_open\t0\twindowId:s,ephemeral:b,country:s,headless:b,noActivate:b,proxyId:s,url:s,seed:i,screenPreset:s,webRtc:s,lang:s,timezone:s,cpu:i,memory:i,noise:b\tAcquire and open a managed browser session from the crawler pool.
 browser_close\t1\t\tClose and release an active browser session by leaseId or windowId.
 browser_pool_stats\t0\t\tReturn pool concurrency, proxy health summary, and risk-paused windows.
 browser_navigate\t1\turl*:s,newTab:b\tNavigate active tab (or new tab) to a URL.
@@ -175,14 +177,14 @@ fn resolve_session(
 ) -> Result<(Option<String>, Session), String> {
     let leases = service.lock_leases();
     if let Some(lid) = arg_str(args, "leaseId") {
-        let p = leases
+        let entry = leases
             .get(lid)
             .ok_or_else(|| format!("lease not found: {lid}"))?;
-        return Ok((Some(lid.to_string()), p.session.clone()));
+        return Ok((Some(lid.to_string()), entry.pooled.session.clone()));
     }
     if let Some(wid) = arg_str(args, "windowId") {
-        if let Some((lid, p)) = leases.iter().find(|(_, p)| p.window_id == wid) {
-            return Ok((Some(lid.clone()), p.session.clone()));
+        if let Some((lid, entry)) = leases.iter().find(|(_, e)| e.pooled.window_id == wid) {
+            return Ok((Some(lid.clone()), entry.pooled.session.clone()));
         }
         drop(leases);
         return service
@@ -215,7 +217,7 @@ fn exec_list_windows(service: &McpService, secrets: &[String]) -> ToolCallResult
     let leases = service.lock_leases();
     let by_win: HashMap<&str, &str> = leases
         .iter()
-        .map(|(lid, p)| (p.window_id.as_str(), lid.as_str()))
+        .map(|(lid, e)| (e.pooled.window_id.as_str(), lid.as_str()))
         .collect();
     let items: Vec<SafeWindowView> = windows
         .iter()
@@ -240,11 +242,54 @@ async fn exec_open(service: &McpService, args: &Value) -> Result<ToolCallResult,
             .unwrap_or_else(|_| format!("eph_{}", whorl_model::now_millis()));
         w.id = id.clone();
         w.name = id;
+        let seq = EPH_SEED_SEQ.fetch_add(1, Ordering::Relaxed);
+        let seed = args
+            .get("seed")
+            .and_then(Value::as_i64)
+            .filter(|&s| s != 0)
+            .unwrap_or_else(|| {
+                whorl_model::now_millis().wrapping_add(seq.wrapping_mul(1_000_003)) & 0x7fff_ffff
+            })
+            .max(1);
+        let fp = whorl_fpgen::generate(&w.os_type, seed);
+        whorl_fpgen::apply(&mut w, &fp);
+        w.normalize_defaults();
         w
     };
+    if let Some(sp) = arg_str(args, "screenPreset") {
+        window.screen_preset = Some(sp.to_string());
+    }
+    if let Some(wr) = arg_str(args, "webRtc") {
+        window.web_rtc = wr.to_string();
+    }
+    if let Some(lang) = arg_str(args, "lang") {
+        window.language_view = lang.to_string();
+        window.language_manual = true;
+    }
+    if let Some(tz) = arg_str(args, "timezone") {
+        window.timezone = tz.to_string();
+        window.timezone_manual = true;
+    }
+    if let Some(cpu) = args.get("cpu").and_then(Value::as_i64).filter(|&v| v > 0) {
+        window.device_cpu = cpu;
+    }
+    if let Some(mem) = args
+        .get("memory")
+        .and_then(Value::as_i64)
+        .filter(|&v| v > 0)
+    {
+        window.device_memory = mem;
+    }
+    if let Some(noise) = arg_bool(args, "noise") {
+        window.fingerprint_noise = noise;
+    }
     if let Some(url) = arg_str(args, "url") {
         window.startup_url = url.to_string();
     }
+    if let Err(e) = window.validate() {
+        return Err(format!("invalid window options: {e}"));
+    }
+    let window_snapshot = window.clone();
     let proxy = if let Some(pid) = arg_str(args, "proxyId") {
         Some(
             service
@@ -276,6 +321,7 @@ async fn exec_open(service: &McpService, args: &Value) -> Result<ToolCallResult,
     let summary = json!({
         "leaseId": pooled.lease_id,
         "windowId": pooled.window_id,
+        "seed": window_snapshot.seed,
         "proxyId": pooled.proxy_id,
         "country": pooled.country,
         "headless": pooled.session.headless,
@@ -283,9 +329,15 @@ async fn exec_open(service: &McpService, args: &Value) -> Result<ToolCallResult,
         "pid": pooled.session.pid,
         "acquiredAt": pooled.acquired_at,
     });
-    service
-        .lock_leases()
-        .insert(pooled.lease_id.clone(), pooled);
+    let mut snap_win = window_snapshot;
+    snap_win.id = pooled.window_id.clone();
+    service.lock_leases().insert(
+        pooled.lease_id.clone(),
+        ActiveLeaseEntry {
+            window: snap_win,
+            pooled,
+        },
+    );
     Ok(ok_json(summary))
 }
 
@@ -293,13 +345,15 @@ async fn exec_close(service: &McpService, args: &Value) -> Result<ToolCallResult
     let target = {
         let mut leases = service.lock_leases();
         if let Some(lid) = arg_str(args, "leaseId") {
-            leases.remove(lid).map(|p| (lid.to_string(), p.window_id))
+            leases
+                .remove(lid)
+                .map(|e| (lid.to_string(), e.pooled.window_id))
         } else if let Some(wid) = arg_str(args, "windowId") {
             let key = leases
                 .iter()
-                .find(|(_, p)| p.window_id == wid)
+                .find(|(_, e)| e.pooled.window_id == wid)
                 .map(|(k, _)| k.clone());
-            key.and_then(|k| leases.remove(&k).map(|p| (k, p.window_id)))
+            key.and_then(|k| leases.remove(&k).map(|e| (k, e.pooled.window_id)))
         } else {
             return Err("missing required parameter: leaseId or windowId".into());
         }
@@ -482,12 +536,16 @@ async fn exec_snapshot(
     };
     let mut refs = Map::new();
     collect_snapshot_refs(&snap.tree, &mut refs);
-    let md = format!(
-        "# {}\nURL: {}\n\n{}",
-        redact_text_with_secrets(&snap.title, secrets),
-        redact_text_with_secrets(&snap.url, secrets),
+    let md = if snap.markdown.starts_with("# ") {
         redact_text_with_secrets(&snap.markdown, secrets)
-    );
+    } else {
+        format!(
+            "# {}\nURL: {}\n\n{}",
+            redact_text_with_secrets(&snap.title, secrets),
+            redact_text_with_secrets(&snap.url, secrets),
+            redact_text_with_secrets(&snap.markdown, secrets)
+        )
+    };
     let meta = json!({
         "url": snap.url,
         "title": snap.title,
@@ -633,7 +691,7 @@ async fn exec_proxy_rotate(service: &McpService, args: &Value) -> Result<ToolCal
         } else if let Some(wid) = arg_str(args, "windowId") {
             leases
                 .iter()
-                .find(|(_, p)| p.window_id == wid)
+                .find(|(_, e)| e.pooled.window_id == wid)
                 .map(|(k, _)| k.clone())
                 .ok_or_else(|| format!("active lease not found for window: {wid}"))?
         } else {
@@ -665,8 +723,22 @@ async fn exec_proxy_rotate(service: &McpService, args: &Value) -> Result<ToolCal
         "country": new_p.country,
     });
     let mut leases = service.lock_leases();
-    leases.remove(&lease_id);
-    leases.insert(new_p.lease_id.clone(), new_p);
+    let prev_win = leases
+        .remove(&lease_id)
+        .map(|e| e.window)
+        .unwrap_or_else(|| {
+            let mut w = default_window_fingerprint("");
+            w.id = new_p.window_id.clone();
+            w.name = new_p.window_id.clone();
+            w
+        });
+    leases.insert(
+        new_p.lease_id.clone(),
+        ActiveLeaseEntry {
+            window: prev_win,
+            pooled: new_p,
+        },
+    );
     Ok(ok_json(summary))
 }
 
@@ -677,19 +749,24 @@ async fn exec_handover(
 ) -> Result<ToolCallResult, String> {
     let (lease_id, session) = resolve_session(service, args)?;
     let wid = session.window_id.clone();
-    let window = service.store.get_window(&wid).unwrap_or_else(|| {
-        let mut w = default_window_fingerprint("");
-        w.id = wid.clone();
-        w.name = wid.clone();
-        w
-    });
+    let saved_win = lease_id
+        .as_deref()
+        .and_then(|lid| service.lock_leases().get(lid).map(|e| e.window.clone()));
+    let window = saved_win
+        .or_else(|| service.store.get_window(&wid))
+        .unwrap_or_else(|| {
+            let mut w = default_window_fingerprint("");
+            w.id = wid.clone();
+            w.name = wid.clone();
+            w
+        });
     let proxy_id = lease_id
         .as_deref()
         .and_then(|lid| {
             service
                 .lock_leases()
                 .get(lid)
-                .and_then(|p| p.proxy_id.clone())
+                .and_then(|e| e.pooled.proxy_id.clone())
         })
         .or_else(|| (!window.proxy_id.is_empty()).then(|| window.proxy_id.clone()));
     let proxy = proxy_id
@@ -701,10 +778,11 @@ async fn exec_handover(
         handover_to_headful(&service.manager, &window, proxy.as_ref(), &session).await
     }
     .map_err(|e| format!("handover failed: {e}"))?;
-    if let Some(ref lid) = lease_id
-        && let Some(entry) = service.lock_leases().get_mut(lid)
-    {
-        entry.session = state.session.clone();
+    if let Some(ref lid) = lease_id {
+        if let Some(entry) = service.lock_leases().get_mut(lid) {
+            entry.pooled.session = state.session.clone();
+        }
+        service.pool.replace_session(lid, state.session.clone());
     }
     Ok(ok_json(json!({
         "leaseId": lease_id,

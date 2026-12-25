@@ -293,6 +293,17 @@ impl SessionPool {
         }
     }
 
+    /// 同步替换活跃租约关联的底层 `Session`（如 HITL 人机接管重启后更新为新 PID 与 `ext_ctl`）。
+    pub(crate) fn replace_session(&self, lease_id: &str, session: Session) -> bool {
+        let mut st = self.lock_state();
+        if let Some(entry) = st.leased.get_mut(lease_id) {
+            entry.pooled.session = session;
+            true
+        } else {
+            false
+        }
+    }
+
     pub(crate) fn paused_windows(&self) -> Vec<(String, RiskTrigger, i64)> {
         let mut out: Vec<_> = self
             .lock_state()
@@ -479,7 +490,7 @@ impl SessionPool {
             Ok(s) => s,
             Err(e) => {
                 if let Some(ref dir) = ephemeral_dir {
-                    remove_ephemeral_dir(dir);
+                    remove_ephemeral_dir(dir).await;
                 }
                 if let Some(ref pid) = proxy_id {
                     self.scheduler.release_proxy(pid);
@@ -564,7 +575,7 @@ impl SessionPool {
             .country_code
             .as_deref()
             .or(self.config.country_code.as_deref());
-        if want.is_none() && exclude_ids.is_empty() && !self.scheduler.has_managed_proxies() {
+        if want.is_none() && exclude_ids.is_empty() && !self.scheduler.has_healthy_proxies() {
             return Ok((None, None, String::new()));
         }
         let chosen = self.scheduler.select_proxy(want, exclude_ids)?;
@@ -581,7 +592,7 @@ impl SessionPool {
     async fn destroy_pooled(&self, pooled: &PooledSession, release_proxy: bool) {
         let _ = self.manager.close(&pooled.window_id).await;
         if let Some(ref dir) = pooled.ephemeral_dir {
-            remove_ephemeral_dir(dir);
+            remove_ephemeral_dir(dir).await;
         }
         if release_proxy && let Some(ref pid) = pooled.proxy_id {
             self.scheduler.release_proxy(pid);
@@ -625,7 +636,7 @@ fn warm_matches(
     }
     match e.pooled.proxy_id.as_deref() {
         Some(pid) => scheduler.is_proxy_reusable(pid),
-        None => want_country.is_none() && !scheduler.has_managed_proxies(),
+        None => want_country.is_none() && !scheduler.has_healthy_proxies(),
     }
 }
 
@@ -659,11 +670,20 @@ fn create_ephemeral_dir(lease_id: &str) -> Result<PathBuf, PoolError> {
     Ok(dir)
 }
 
-fn remove_ephemeral_dir(dir: &Path) {
-    if dir.exists()
-        && let Err(e) = std::fs::remove_dir_all(dir)
-    {
-        tracing::warn!(target: "whorl_pool", dir = %dir.display(), error = %e, "failed to remove ephemeral dir");
+async fn remove_ephemeral_dir(dir: &Path) {
+    for attempt in 0..24 {
+        if !dir.exists() {
+            return;
+        }
+        match std::fs::remove_dir_all(dir) {
+            Ok(()) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) if attempt < 23 => tokio::time::sleep(Duration::from_millis(50)).await,
+            Err(e) => {
+                tracing::warn!(target: "whorl_pool", dir = %dir.display(), error = %e, "failed to remove ephemeral dir");
+                return;
+            }
+        }
     }
 }
 

@@ -212,4 +212,10 @@ impl Server {
         let v = self.send_command(ControlCommand::DownloadsList).await?;
         decode_vec(v, &["downloads", "items"])
     }
+
+    /// 请求扩展优雅关闭全部浏览器窗口，返回扩展是否已安排关闭。
+    pub async fn browser_close(&self) -> Result<bool, ControlError> {
+        let v = self.send_command(ControlCommand::BrowserClose).await?;
+        Ok(v.get("closing").and_then(Value::as_bool).unwrap_or(true))
+    }
 }

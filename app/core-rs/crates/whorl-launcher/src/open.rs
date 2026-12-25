@@ -1067,6 +1067,7 @@ impl Manager {
                 swiftshader: cfg.swiftshader,
                 no_activate: cfg.no_activate,
                 ephemeral_profile_dir: ephemeral_dir.clone(),
+                extctl_port: ext_ctl.as_ref().map_or(0, |c| c.port()),
             },
         )?;
         ext_dir = plan.ext_dir.to_string_lossy().into_owned();
@@ -1382,28 +1383,53 @@ impl Manager {
         if let Some(pa) = &s.proxy_auth {
             pa.stop();
         }
-        if let Some(ctl) = &s.ext_ctl {
-            ctl.close();
+        // 零 CDP 控制面会话无调试端口，先经 WS 请求扩展优雅关闭全部窗口，
+        // 避免直接强杀导致 Chromium 尚未刷盘的 Cookies / LocalStorage 丢失。
+        let mut graceful_ok = false;
+        if s.port == 0
+            && let Some(ctl) = &s.ext_ctl
+            && ctl.is_control_connected()
+        {
+            graceful_ok = tokio::time::timeout(Duration::from_secs(2), ctl.browser_close())
+                .await
+                .is_ok_and(|r| matches!(r, Ok(true)));
         }
-        if let Some(b) = &s.proxy_bridge {
-            b.close().await;
+        if !graceful_ok {
+            if let Some(ctl) = &s.ext_ctl {
+                ctl.close();
+            }
+            if let Some(b) = &s.proxy_bridge {
+                b.close().await;
+            }
+            let _ = crate::graceful::graceful_cdp_close(i64::from(s.port), Duration::from_secs(2))
+                .await;
         }
-        let _ =
-            crate::graceful::graceful_cdp_close(i64::from(s.port), Duration::from_secs(2)).await;
         if let Some(c) = &s.cdp {
             c.close();
         }
         if let Some(guard) = &s.child {
             let pid = i64::from(s.pid);
-            let gone = tokio::task::spawn_blocking(move || {
-                crate::graceful::wait_gone(pid, Duration::from_secs(3))
-            })
-            .await
-            .unwrap_or(false);
+            let wait_dur = if graceful_ok {
+                Duration::from_secs(5)
+            } else {
+                Duration::from_secs(3)
+            };
+            let gone =
+                tokio::task::spawn_blocking(move || crate::graceful::wait_gone(pid, wait_dur))
+                    .await
+                    .unwrap_or(false);
             if !gone {
                 let mut g = guard.lock().await;
                 g.kill();
                 let _ = g.wait_timeout(Duration::from_secs(2)).await;
+            }
+        }
+        if graceful_ok {
+            if let Some(ctl) = &s.ext_ctl {
+                ctl.close();
+            }
+            if let Some(b) = &s.proxy_bridge {
+                b.close().await;
             }
         }
         self.cleanup_extinject_after_exit(&s.user_data_dir, i64::from(s.pid));
@@ -1706,7 +1732,7 @@ impl Manager {
             proxy_auth: None,
             ext_ctl: None,
             proxy_bridge: None,
-            kernel_bin: PathBuf::new(),
+            kernel_bin: self.inner.kernel_path.clone(),
             done_tx: Arc::new(done_tx),
         };
         if let Ok(mut map) = self.inner.sessions.lock() {

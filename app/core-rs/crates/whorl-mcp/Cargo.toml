@@ -9,6 +9,7 @@ description = "Whorl 原生 MCP Server（stdio + Streamable HTTP，凭据隔离�
 
 [dependencies]
 whorl-model = { workspace = true }
+whorl-fpgen = { workspace = true }
 whorl-store = { workspace = true }
 whorl-pool = { workspace = true }
 whorl-launcher = { workspace = true }

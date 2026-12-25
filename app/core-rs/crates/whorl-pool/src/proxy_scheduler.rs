@@ -253,8 +253,13 @@ impl ProxyScheduler {
         })
     }
 
-    pub(crate) fn has_managed_proxies(&self) -> bool {
-        !self.sync_from_store().is_empty()
+    pub(crate) fn has_healthy_proxies(&self) -> bool {
+        self.sync_from_store();
+        let now = now_millis();
+        self.lock_state()
+            .health
+            .values()
+            .any(|h| h.ok && h.cooldown_until_ms <= now)
     }
 
     pub(crate) fn healthy_and_total_counts(&self) -> (usize, usize) {
@@ -283,7 +288,8 @@ fn init_health(p: &Proxy) -> ProxyHealth {
     let checked = p.last_check_at > 0;
     ProxyHealth {
         proxy_id: p.id.clone(),
-        ok: !checked || p.last_check_ok,
+        // 未探测过的代理不得假定健康，避免死代理在未显式指定代理时劫持直连会话。
+        ok: checked && p.last_check_ok,
         country: normalize_country(&p.country),
         exit_ip: p.exit_ip.clone(),
         latency_ms: p.latency_ms,
@@ -555,5 +561,25 @@ mod tests {
             }
         )));
         srv.abort();
+    }
+
+    #[test]
+    fn unchecked_proxy_is_not_treated_as_healthy() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store
+            .put_proxy(Proxy {
+                id: "px_unchecked".into(),
+                protocol: "http".into(),
+                host: "198.51.100.10".into(),
+                port: 8080,
+                last_check_at: 0,
+                last_check_ok: false,
+                ..Proxy::default()
+            })
+            .unwrap();
+        let sched = ProxyScheduler::new(store, Arc::new(PoolConfig::default())).unwrap();
+        assert!(!sched.has_healthy_proxies());
+        assert!(sched.select_proxy(None, &[]).is_err());
     }
 }

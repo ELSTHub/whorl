@@ -2175,6 +2175,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "whorl-extctl",
+ "whorl-fpgen",
  "whorl-launcher",
  "whorl-model",
  "whorl-pool",

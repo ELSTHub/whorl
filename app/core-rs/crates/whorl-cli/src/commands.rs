@@ -135,6 +135,24 @@ pub fn cmd_create(args: &CreateArgs) -> Result<()> {
             w.timezone = args.timezone.clone();
             w.timezone_manual = true;
         }
+        if !args.screen_preset.is_empty() {
+            w.screen_preset = Some(args.screen_preset.clone());
+        }
+        if !args.web_rtc.is_empty() {
+            w.web_rtc = args.web_rtc.clone();
+        }
+        if let Some(h) = args.headless {
+            w.headless = Some(h);
+        }
+        if args.cpu > 0 {
+            w.device_cpu = args.cpu;
+        }
+        if args.memory > 0 {
+            w.device_memory = args.memory;
+        }
+        if let Some(n) = args.noise {
+            w.fingerprint_noise = n;
+        }
         let proxy = proxy_of(&a.st, &w);
         let align = whorl_consistency::align(&mut w, proxy.as_ref());
         w.normalize_defaults();

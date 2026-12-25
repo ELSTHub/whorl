@@ -255,6 +255,14 @@ pub fn merge_blink_features(args: &mut Vec<String>, feature: &str) {
     args.push(format!("--enable-blink-features={feature}"));
 }
 
+fn proxy_bypass_list(o: &Opts) -> String {
+    if o.extctl_port > 0 {
+        format!("<-loopback>;127.0.0.1:{}", o.extctl_port)
+    } else {
+        "<-loopback>".into()
+    }
+}
+
 /// 两种 flavor 共用的启动基线。
 fn common_args(p: &Window, proxy: Option<&Proxy>, o: &Opts, use_proxy: bool) -> Vec<String> {
     // 生产默认不输出 --no-sandbox / --enable-automation / --enable-unsafe-swiftshader：
@@ -321,7 +329,7 @@ fn common_args(p: &Window, proxy: Option<&Proxy>, o: &Opts, use_proxy: bool) -> 
     if let Some(r) = &o.route {
         if !r.proxy_server.is_empty() {
             a.extend(kw("proxy-server", &r.proxy_server));
-            a.extend(kw("proxy-bypass-list", "<-loopback>"));
+            a.extend(kw("proxy-bypass-list", &proxy_bypass_list(o)));
             a.extend(kw("dns-over-https-mode", "off"));
             a.push("--test-type".into());
             a.extend(kw(
@@ -335,7 +343,7 @@ fn common_args(p: &Window, proxy: Option<&Proxy>, o: &Opts, use_proxy: bool) -> 
         }
     } else if use_proxy && let Some(px) = proxy {
         a.extend(kw("proxy-server", &proxy_url(px)));
-        a.extend(kw("proxy-bypass-list", "<-loopback>"));
+        a.extend(kw("proxy-bypass-list", &proxy_bypass_list(o)));
         a.extend(kw("dns-over-https-mode", "off"));
         a.push("--test-type".into());
         a.extend(kw(
@@ -903,4 +911,31 @@ pub fn is_abs_path(d: &str) -> bool {
         return true;
     }
     d.starts_with("\\\\") || d.starts_with("//")
+}
+
+#[cfg(test)]
+mod extctl_bypass_tests {
+    use super::*;
+
+    #[test]
+    fn proxy_bypass_list_only_exempts_extctl_port_when_set() {
+        let mut o = Opts::default();
+        assert_eq!(proxy_bypass_list(&o), "<-loopback>");
+        o.extctl_port = 54321;
+        assert_eq!(proxy_bypass_list(&o), "<-loopback>;127.0.0.1:54321");
+
+        let w = Window::default();
+        let px = Proxy {
+            protocol: "http".into(),
+            host: "198.51.100.10".into(),
+            port: 8080,
+            ..Proxy::default()
+        };
+        let a = args(&w, Some(&px), &o);
+        assert!(
+            a.iter()
+                .any(|x| x == "--proxy-bypass-list=<-loopback>;127.0.0.1:54321"),
+            "{a:?}"
+        );
+    }
 }

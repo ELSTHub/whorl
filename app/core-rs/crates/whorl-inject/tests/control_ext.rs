@@ -99,16 +99,21 @@ fn control_extension_writes_all_files_and_manifest_permissions() {
         "cookiesSet",
         "cookiesDelete",
         "downloadsList",
+        "browserClose",
     ] {
         assert!(
             sw.contains(&format!("case '{cmd}':")),
             "sw.js missing {cmd}"
         );
     }
+    assert!(sw.contains("updateControlEndpoint"));
+    assert!(sw.contains("chrome.tabs.get(initialTab.id)"));
 
     let dom_ops = std::fs::read_to_string(ext_dir.join("dom_ops.js")).unwrap();
     assert!(dom_ops.contains("__whorlDomOps"));
     assert!(dom_ops.contains("data-whorl-ref"));
+    assert!(dom_ops.contains("t === 'password'"));
+    assert!(dom_ops.contains("********"));
     for cond in ["load", "selector", "text", "urlContains", "ref"] {
         assert!(
             dom_ops.contains(&format!("case '{cond}':")),

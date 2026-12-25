@@ -53,6 +53,8 @@ pub struct LaunchOpts<'a> {
     pub no_activate: bool,
     /// 一次性临时 profile 目录覆盖；`Some` 时替代 `<home>/profiles/<safeName(id)>`。
     pub ephemeral_profile_dir: Option<PathBuf>,
+    /// 本机 `whorl-extctl` 回调端口（>0 时在代理模式下放行 `127.0.0.1:<port>` 绕过远端代理）。
+    pub extctl_port: u16,
 }
 
 impl std::fmt::Debug for LaunchOpts<'_> {
@@ -261,6 +263,7 @@ pub fn plan_launch(
         no_sandbox: opts.no_sandbox,
         swiftshader: opts.swiftshader,
         no_activate: opts.no_activate,
+        extctl_port: opts.extctl_port,
         ..kernel::Opts::default()
     };
     kopts.flavor = flavor;

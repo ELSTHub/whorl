@@ -210,6 +210,9 @@ pub struct Opts {
     pub screen_height: i64,
     /// 有头模式下无焦点后台启动（`no_activate && !headless` 时追加 `--start-minimized`）。默认 false。
     pub no_activate: bool,
+    /// 本机 `whorl-extctl` 回调端口（>0 且走代理时仅将该回环端口加入 `--proxy-bypass-list`，
+    /// 避免 `<-loopback>` 把 `/probe`、`/v1/injection/ready` 与 `/v1/control/ws` 误送进远端代理）。
+    pub extctl_port: u16,
 }
 
 /// `env(w, o)`：进程环境变量（`K=V` 形态，与 Go `[]string` 逐项对应）。

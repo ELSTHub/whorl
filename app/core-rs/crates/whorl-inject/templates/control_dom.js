@@ -120,6 +120,7 @@
   function extractValue(el, tag) {
     if (tag === 'input') {
       const t = String(el.getAttribute('type') || 'text').toLowerCase();
+      if (t === 'password') return el.value ? '********' : '';
       if (t === 'checkbox' || t === 'radio') return el.checked ? 'true' : 'false';
       return cleanText(el.value, 200);
     }

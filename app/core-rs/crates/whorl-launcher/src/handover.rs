@@ -162,7 +162,13 @@ async fn restore_tabs(window_id: &str, session: &Session, tabs: &[String], activ
         .await
         .ok()
         .and_then(Result::ok)
-        .and_then(|list| list.first().map(|t| t.id));
+        .and_then(|mut list| {
+            list.sort_by_key(|t| t.index);
+            list.iter()
+                .find(|t| !is_internal_probe_url(&t.url))
+                .or_else(|| list.first())
+                .map(|t| t.id)
+        });
     let mut tab_ids = Vec::with_capacity(tabs.len());
     tab_ids.push(first_id);
 
@@ -288,7 +294,21 @@ pub(crate) fn remove_ephemeral_dir_if_unused(home: &str, dir: &std::path::Path, 
         r.pid != exited_pid && r.user_data_dir == dir_s && crate::runtime::pid_alive(r.pid)
     });
     if !in_use {
-        let _ = std::fs::remove_dir_all(dir);
+        for attempt in 0..12 {
+            match std::fs::remove_dir_all(dir) {
+                Ok(()) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Err(_) if attempt < 11 => std::thread::sleep(Duration::from_millis(50)),
+                Err(e) => {
+                    tracing::warn!(
+                        target: "handover",
+                        dir = %dir.display(),
+                        error = %e,
+                        "清理临时 profile 目录失败"
+                    );
+                }
+            }
+        }
     }
 }
 

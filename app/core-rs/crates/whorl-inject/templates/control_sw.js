@@ -8,10 +8,41 @@ const HEARTBEAT_MS = 20000;
 const BACKOFF_MIN_MS = 500;
 const BACKOFF_MAX_MS = 8000;
 
+let activeCtrlUrl = CTRL_URL;
+let activeToken = TOKEN;
+let activeWsUrl = '';
 let ws = null;
 let backoffMs = BACKOFF_MIN_MS;
 let reconnectTimer = null;
 let heartbeatTimer = null;
+
+function isValidCtrlUrl(ctrl) {
+  return typeof ctrl === 'string' && /^http:\/\/127\.0\.0\.1:\d+$/.test(ctrl);
+}
+
+function buildWsUrl(ctrl, token) {
+  return ctrl.replace(/^http:\/\//, 'ws://') + '/v1/control/ws?token=' + encodeURIComponent(token);
+}
+
+function updateControlEndpoint(ctrl, token) {
+  if (!isValidCtrlUrl(ctrl) || typeof token !== 'string' || !token) return;
+  const nextWsUrl = buildWsUrl(ctrl, token);
+  const changed = nextWsUrl !== activeWsUrl;
+  activeCtrlUrl = ctrl;
+  activeToken = token;
+  if (!changed && ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
+  if (reconnectTimer !== null) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+  backoffMs = BACKOFF_MIN_MS;
+  if (ws && changed) {
+    const stale = ws;
+    ws = null;
+    stopHeartbeat();
+    try { stale.close(); } catch (_) {}
+  }
+  connectWs();
+}
 
 class CmdError extends Error {
   constructor(code, message) {
@@ -104,6 +135,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg !== 'object') return;
   if (sender && sender.id && sender.id !== chrome.runtime.id) return;
   if (msg.type === 'whorl-report') {
+    updateControlEndpoint(msg.ctrl, msg.token);
     whorlPostReady(msg.ctrl, msg.token, msg.report, sendResponse);
     return true;
   }
@@ -266,12 +298,39 @@ async function dispatchCommand(msg) {
       const rawMs = msg.timeout_ms !== undefined ? msg.timeout_ms : msg.timeoutMs;
       const totalMs = (typeof rawMs === 'number' && rawMs > 0) ? rawMs : 10000;
       const startedAt = Date.now();
-      if (msg.condition.type === 'load') {
+      const deadline = startedAt + totalMs;
+      const cond = msg.condition;
+      if (cond.type === 'urlContains') {
+        if (typeof cond.pattern !== 'string') {
+          throw new CmdError('invalidParams', 'urlContains requires pattern');
+        }
+        const initialTab = await getActiveTab();
+        while (true) {
+          let cur = null;
+          try { cur = await chrome.tabs.get(initialTab.id); } catch (_) { cur = await getActiveTab().catch(() => null); }
+          const curUrl = String((cur && (cur.url || cur.pendingUrl)) || '');
+          if (curUrl.indexOf(cond.pattern) >= 0) return { matched: true, type: 'urlContains', url: curUrl };
+          if (Date.now() >= deadline) {
+            throw new CmdError('execution', 'waitFor timeout after ' + totalMs + 'ms (urlContains: ' + cond.pattern + ', last=' + curUrl + ')');
+          }
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+      }
+      if (cond.type === 'load') {
         const tab = await getActiveTab();
         await waitTabComplete(tab.id, totalMs);
       }
-      const remaining = Math.max(50, totalMs - (Date.now() - startedAt));
-      return runDomOp('waitFor', [msg.condition, remaining]);
+      while (true) {
+        const remaining = Math.max(50, deadline - Date.now());
+        try {
+          return await runDomOp('waitFor', [cond, remaining]);
+        } catch (e) {
+          const m = String((e && e.message) || e);
+          const transient = /Frame with ID|was removed|Execution context was destroyed|Cannot access|No tab with id|Receiving end does not exist/i.test(m);
+          if (!transient || Date.now() >= deadline) throw e;
+          await new Promise((resolve) => setTimeout(resolve, 60));
+        }
+      }
     }
     case 'screenshot': {
       const tab = await getActiveTab();
@@ -335,6 +394,15 @@ async function dispatchCommand(msg) {
         totalBytes: typeof d.totalBytes === 'number' ? d.totalBytes : 0,
         paused: Boolean(d.paused)
       }));
+    case 'browserClose': {
+      const wins = (chrome.windows && chrome.windows.getAll) ? await chrome.windows.getAll() : [];
+      if (wins.length > 0) {
+        setTimeout(() => {
+          Promise.all(wins.map((w) => chrome.windows.remove(w.id).catch(() => {})));
+        }, 25);
+      }
+      return { closing: wins.length > 0, windows: wins.length };
+    }
     default:
       throw new CmdError('protocol', 'unknown command type: ' + String(msg.type));
   }
@@ -389,20 +457,22 @@ function scheduleReconnect() {
 }
 
 function connectWs() {
-  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
-  if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(CTRL_URL) || !TOKEN) return;
-  const url = CTRL_URL.replace(/^http:\/\//, 'ws://') + '/v1/control/ws?token=' + encodeURIComponent(TOKEN);
+  if (!isValidCtrlUrl(activeCtrlUrl) || !activeToken) return;
+  const url = buildWsUrl(activeCtrlUrl, activeToken);
+  if (ws && url === activeWsUrl && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+  activeWsUrl = url;
   let sock;
   try { sock = new WebSocket(url); } catch (_) { scheduleReconnect(); return; }
   ws = sock;
   sock.onopen = () => {
+    if (ws !== sock) { try { sock.close(); } catch (_) {} return; }
     backoffMs = BACKOFF_MIN_MS;
     if (reconnectTimer !== null) { clearTimeout(reconnectTimer); reconnectTimer = null; }
     startHeartbeat();
   };
-  sock.onmessage = (ev) => handleWsMessage(ev && ev.data);
+  sock.onmessage = (ev) => { if (ws === sock) handleWsMessage(ev && ev.data); };
   sock.onerror = () => { try { sock.close(); } catch (_) {} };
-  sock.onclose = () => { if (ws === sock) ws = null; stopHeartbeat(); scheduleReconnect(); };
+  sock.onclose = () => { if (ws === sock) { ws = null; stopHeartbeat(); scheduleReconnect(); } };
 }
 
 function initKeepalive() {

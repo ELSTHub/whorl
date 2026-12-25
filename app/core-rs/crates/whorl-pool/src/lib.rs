@@ -108,6 +108,11 @@ impl CrawlerPool {
         self.inner.report_risk_and_rotate(lease_id, trigger).await
     }
 
+    /// 同步更新活跃租约的底层 `Session`（如人机接管 `headless ↔ headful` 切换后）。
+    pub fn replace_session(&self, lease_id: &str, session: whorl_launcher::Session) -> bool {
+        self.inner.replace_session(lease_id, session)
+    }
+
     /// 返回运行期因 `ipLocationPauseSwitch` 或风控被自动暂停的会话列表。
     ///
     /// 元组依次为 `(window_id, trigger, paused_at_unix_ms)`。

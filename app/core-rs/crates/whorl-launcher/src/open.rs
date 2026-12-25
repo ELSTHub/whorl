@@ -150,6 +150,13 @@ pub struct OpenOptions {
     pub no_sandbox: bool,
     /// 显式允许 --enable-unsafe-swiftshader（无 GPU 测试机）。生产默认 false。
     pub swiftshader: bool,
+    /// 按需启用增强型零 CDP 控制面扩展（`tabs/cookies/downloads/alarms` + 本地 WS 保活）。
+    /// 默认 false：保持现行极薄单次握手扩展（仅 `scripting`），不改变日常窗口特征。
+    pub enable_control: bool,
+    /// 有头窗口启动后不抢桌面焦点（默认 false）。
+    pub no_activate: bool,
+    /// 一次性临时 profile 目录覆盖（`Some` 时使用该目录并在会话关闭时彻底清理；默认 `None`）。
+    pub ephemeral_profile_dir: Option<PathBuf>,
 }
 
 impl Default for OpenOptions {
@@ -170,6 +177,9 @@ impl Default for OpenOptions {
             debug_cdp: false,
             no_sandbox: false,
             swiftshader: false,
+            enable_control: false,
+            no_activate: false,
+            ephemeral_profile_dir: None,
         }
     }
 }
@@ -236,6 +246,24 @@ impl OpenOptions {
     #[must_use]
     pub fn with_detach(mut self, v: bool) -> Self {
         self.detach = v;
+        self
+    }
+    /// 按需启用增强型双向控制面扩展（默认 false，保持极薄握手扩展）。
+    #[must_use]
+    pub fn with_control(mut self, v: bool) -> Self {
+        self.enable_control = v;
+        self
+    }
+    /// 有头模式下不抢桌面焦点启动（默认 false）。
+    #[must_use]
+    pub fn with_no_activate(mut self, v: bool) -> Self {
+        self.no_activate = v;
+        self
+    }
+    /// 指定一次性临时 profile 目录，会话关闭时由启动器清理。
+    #[must_use]
+    pub fn with_ephemeral_profile_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.ephemeral_profile_dir = Some(dir.into());
         self
     }
 }
@@ -321,6 +349,11 @@ impl Session {
     pub fn cdp(&self) -> Option<Client> {
         self.cdp.clone()
     }
+    /// 取零 CDP 本机控制面通道（无扩展/调试 CDP/已 reattach 路径为 None）。
+    #[must_use]
+    pub fn ext_ctl(&self) -> Option<Arc<whorl_extctl::Server>> {
+        self.ext_ctl.clone()
+    }
     /// 扩展是否实测生效。
     #[must_use]
     pub fn ext_active(&self) -> bool {
@@ -402,6 +435,7 @@ struct Inner {
     /// 由 [`Manager::pending_ownership`] 交给调用方收尾 —— 这台内核"是我这次起的"因此
     /// 是可查询的事实，而不是靠 future 析构的副作用。
     starting: Mutex<HashMap<String, Starting>>,
+    ephemeral_profiles: Mutex<HashMap<String, PathBuf>>,
 }
 
 /// 一次"已 spawn、尚未交付"的启动登记。
@@ -509,6 +543,7 @@ impl Manager {
                 profile_locks: Mutex::new(HashMap::new()),
                 bound_extensions: Mutex::new(None),
                 starting: Mutex::new(HashMap::new()),
+                ephemeral_profiles: Mutex::new(HashMap::new()),
             }),
         }
     }
@@ -563,6 +598,18 @@ impl Manager {
             .lock()
             .ok()
             .and_then(|g| g.clone())
+    }
+    pub(crate) fn register_ephemeral_profile(&self, window_id: &str, dir: PathBuf) {
+        if let Ok(mut g) = self.inner.ephemeral_profiles.lock() {
+            g.insert(window_id.to_string(), dir);
+        }
+    }
+    pub(crate) fn take_ephemeral_profile(&self, window_id: &str) -> Option<PathBuf> {
+        self.inner
+            .ephemeral_profiles
+            .lock()
+            .ok()
+            .and_then(|mut g| g.remove(window_id))
     }
     fn session_snapshot(&self, id: &str) -> Option<Session> {
         mutex_get(&self.inner.sessions, id)
@@ -791,16 +838,43 @@ impl Manager {
             None
         };
         let port: u16 = claim_opt.as_ref().map_or(0, |c| c.port());
-        let profile_dir_s = paths::join(&[
-            &self.inner.home,
-            crate::DIR_PROFILES,
-            &crate::safe_name(&w.id),
-        ]);
+        let ephemeral_dir = cfg
+            .ephemeral_profile_dir
+            .clone()
+            .filter(|d| !d.as_os_str().is_empty());
+        let profile_dir_s = match &ephemeral_dir {
+            Some(d) => d.to_string_lossy().into_owned(),
+            None => paths::join(&[
+                &self.inner.home,
+                crate::DIR_PROFILES,
+                &crate::safe_name(&w.id),
+            ]),
+        };
         let log_dir = paths::join(&[&self.inner.home, crate::DIR_LOGS]);
         for d in [&profile_dir_s, &log_dir] {
             std::fs::create_dir_all(d)
                 .map_err(|e| LauncherError::Other(format!("建目录失败 {d}: {e}")))?;
         }
+        // 中途失败（startup_clean / proxybridge / plan_launch / spawn 或 future 取消）时
+        // 自动关闭已启动的 ext_ctl 并清理临时 profile 目录，防止句柄与磁盘泄漏。
+        struct OpenCleanupGuard {
+            ephemeral_dir: Option<PathBuf>,
+            ext_ctl: Option<Arc<whorl_extctl::Server>>,
+        }
+        impl Drop for OpenCleanupGuard {
+            fn drop(&mut self) {
+                if let Some(ctl) = self.ext_ctl.take() {
+                    ctl.close();
+                }
+                if let Some(dir) = self.ephemeral_dir.take() {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+            }
+        }
+        let mut cleanup_guard = OpenCleanupGuard {
+            ephemeral_dir: ephemeral_dir.clone(),
+            ext_ctl: None,
+        };
         let log_path_s = paths::join(&[&log_dir, &format!("{}.log", crate::safe_name(&w.id))]);
 
         let profile_guard = self.lock_profile(&profile_dir_s).await;
@@ -808,6 +882,7 @@ impl Manager {
         if let Some(existing) = self.session_snapshot(&w.id)
             && existing.pid_alive()
         {
+            cleanup_guard.ephemeral_dir = None;
             tracing::info!(
                 target: "launcher",
                 "[open] 窗口 {} 已有存活实例（pid={} port={}），复用",
@@ -818,6 +893,7 @@ impl Manager {
             return Ok(existing);
         }
         if let Some(s) = self.adopt_existing_for_open(w).await? {
+            cleanup_guard.ephemeral_dir = None;
             return Ok(s);
         }
         // 上次 launcher 被强杀/崩溃时退出清理不会跑：此时已确认本窗口没有复用/接管现有
@@ -848,24 +924,37 @@ impl Manager {
                 }
             } else {
                 match whorl_extctl::Server::start().await {
-                    Ok(ctl) => match whorl_inject::write_native_handshake_extension(
-                        &profile_dir_s,
-                        &ctl.url(),
-                        ctl.token(),
-                    ) {
-                        Ok(d) => {
-                            ext_dir = d;
-                            ext_ctl = Some(ctl);
+                    Ok(ctl) => {
+                        let written = if cfg.enable_control {
+                            whorl_inject::write_native_control_extension(
+                                &profile_dir_s,
+                                &ctl.url(),
+                                ctl.token(),
+                            )
+                            .map(|p| p.to_string_lossy().into_owned())
+                        } else {
+                            whorl_inject::write_native_handshake_extension(
+                                &profile_dir_s,
+                                &ctl.url(),
+                                ctl.token(),
+                            )
+                        };
+                        match written {
+                            Ok(d) => {
+                                ext_dir = d;
+                                cleanup_guard.ext_ctl = Some(Arc::clone(&ctl));
+                                ext_ctl = Some(ctl);
+                            }
+                            Err(e) => {
+                                tracing::warn!(
+                                    target: "inject",
+                                    "[inject] 窗口 {}: native 扩展写入失败: {e}",
+                                    w.id
+                                );
+                                ctl.close();
+                            }
                         }
-                        Err(e) => {
-                            tracing::warn!(
-                                target: "inject",
-                                "[inject] 窗口 {}: native 握手扩展写入失败: {e}",
-                                w.id
-                            );
-                            ctl.close();
-                        }
-                    },
+                    }
                     Err(e) => {
                         tracing::warn!(target: "inject", "[inject] 窗口 {}: extctl 启动失败: {e}", w.id);
                     }
@@ -976,6 +1065,8 @@ impl Manager {
                 debug_cdp: cfg.debug_cdp,
                 no_sandbox: cfg.no_sandbox,
                 swiftshader: cfg.swiftshader,
+                no_activate: cfg.no_activate,
+                ephemeral_profile_dir: ephemeral_dir.clone(),
             },
         )?;
         ext_dir = plan.ext_dir.to_string_lossy().into_owned();
@@ -1009,6 +1100,12 @@ impl Manager {
         }
         // 起核登记：从这里到 `Ok(s)` 之间的任何一次取消（调用方超时丢弃 future），
         // 都会留下一条"不再在飞"的记录，供 `pending_ownership` → `close_owned` 收尾。
+        // 此时交由 Session / Manager 接管 ext_ctl 与 ephemeral_dir 的清理所有权。
+        cleanup_guard.ext_ctl = None;
+        cleanup_guard.ephemeral_dir = None;
+        if let Some(d) = ephemeral_dir {
+            self.register_ephemeral_profile(&w.id, d);
+        }
         let start_ticket = StartTicket::register(&self.inner, &w.id, pid);
         let (done_tx, _) = watch::channel(false);
         let started_at = whorl_model::now_millis();
@@ -1231,6 +1328,9 @@ impl Manager {
         };
         let _ = crate::runtime::put_runtime(&self.inner.home, &rec);
         self.spawn_child_monitor(&s, guard_arc);
+        if !cfg.headless && cfg.no_activate {
+            crate::handover::background_windows_for_pid(pid).await;
+        }
         // session 已注册、runtime.json 已写：所有权交到调用方手里，摘掉起核登记。
         start_ticket.finish();
         Ok(s)
@@ -1274,6 +1374,7 @@ impl Manager {
                 },
             );
             mgr.cleanup_extinject_after_exit(&session.user_data_dir, i64::from(session.pid));
+            mgr.cleanup_ephemeral_after_exit(&id, &session.user_data_dir, i64::from(session.pid));
         });
     }
 
@@ -1306,6 +1407,7 @@ impl Manager {
             }
         }
         self.cleanup_extinject_after_exit(&s.user_data_dir, i64::from(s.pid));
+        self.cleanup_ephemeral_after_exit(&s.window_id, &s.user_data_dir, i64::from(s.pid));
         if let Some(c) = &s.claim {
             c.release();
         }
@@ -1382,6 +1484,7 @@ impl Manager {
             }
             let _ = crate::runtime::remove_runtime(&self.inner.home, window_id);
             self.cleanup_extinject_after_exit(&rec.user_data_dir, rec.pid);
+            self.cleanup_ephemeral_after_exit(window_id, &rec.user_data_dir, rec.pid);
         }
         if !ok && !had_record {
             return Err(LauncherError::WindowNotRunning(window_id.to_string()));
@@ -1770,6 +1873,22 @@ impl Manager {
             });
         if !profile_in_use {
             crate::extinject::cleanup_after_close(profile_dir);
+        }
+    }
+
+    pub(crate) fn cleanup_ephemeral_after_exit(
+        &self,
+        window_id: &str,
+        profile_dir: &str,
+        exited_pid: i64,
+    ) {
+        if let Some(dir) = self.inner.ephemeral_profiles.lock().ok().and_then(|mut g| {
+            g.get(window_id)
+                .is_some_and(|p| p == Path::new(profile_dir))
+                .then(|| g.remove(window_id))
+                .flatten()
+        }) {
+            crate::handover::remove_ephemeral_dir_if_unused(&self.inner.home, &dir, exited_pid);
         }
     }
 }

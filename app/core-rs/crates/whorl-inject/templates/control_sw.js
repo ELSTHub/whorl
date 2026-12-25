@@ -1,0 +1,426 @@
+'use strict';
+
+const CTRL_URL = "@@NXCTRL@@";
+const TOKEN = "@@NXTOKEN@@";
+
+const KEEPALIVE_ALARM = 'whorl-keepalive';
+const HEARTBEAT_MS = 20000;
+const BACKOFF_MIN_MS = 500;
+const BACKOFF_MAX_MS = 8000;
+
+let ws = null;
+let backoffMs = BACKOFF_MIN_MS;
+let reconnectTimer = null;
+let heartbeatTimer = null;
+
+class CmdError extends Error {
+  constructor(code, message) {
+    super(String(message || 'unknown error'));
+    this.code = code || 'execution';
+  }
+}
+
+/* ==================== Zero-CDP Native Handshake ==================== */
+
+function whorlPostReady(ctrl, token, rep, sendResponse) {
+  if (typeof ctrl !== 'string' || typeof token !== 'string' ||
+      !/^http:\/\/127\.0\.0\.1:\d+$/.test(ctrl)) {
+    sendResponse({ ok: false, error: 'bad-ctrl' });
+    return;
+  }
+  const src = (rep && typeof rep === 'object') ? rep : {};
+  const body = {
+    mainApplied: src.mainApplied === true,
+    preWebdriver: (typeof src.preWebdriver === 'boolean') ? src.preWebdriver : null,
+    href: (typeof src.href === 'string') ? src.href : '',
+    source: 'sw'
+  };
+  try {
+    fetch(ctrl + '/v1/injection/ready', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Whorl-Session': token },
+      body: JSON.stringify(body)
+    })
+      .then(() => sendResponse({ ok: true }))
+      .catch((e) => sendResponse({ ok: false, error: String((e && e.message) || e) }));
+  } catch (e) {
+    sendResponse({ ok: false, error: String((e && e.message) || e) });
+  }
+}
+
+function whorlReadNativeMain() {
+  try {
+    const nav = (typeof navigator !== 'undefined') ? navigator : null;
+    const scr = (typeof screen !== 'undefined') ? screen : null;
+    const out = {
+      ok: true, webdriver: null, platform: null, width: null, height: null,
+      availWidth: null, availHeight: null, hardwareConcurrency: null,
+      deviceMemory: null, userAgent: null, timeZone: null,
+      toStringNative: false, webdriverGetterNative: false, mediaDevicesNative: false
+    };
+    if (nav) {
+      for (const k of ['webdriver', 'platform', 'hardwareConcurrency', 'deviceMemory', 'userAgent']) {
+        try { out[k] = nav[k]; } catch (_) {}
+      }
+    }
+    if (scr) {
+      for (const k of ['width', 'height', 'availWidth', 'availHeight']) {
+        try { out[k] = scr[k]; } catch (_) {}
+      }
+    }
+    try { out.timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch (_) {}
+    const strTok = Function.prototype.toString;
+    const isNat = (fn, name) => {
+      try {
+        return typeof fn === 'function' && strTok.call(fn).indexOf('[native code]') >= 0 &&
+          (!name || fn.name === name);
+      } catch (_) { return false; }
+    };
+    try { out.toStringNative = isNat(Function.prototype.toString, 'toString'); } catch (_) {}
+    try {
+      const np = nav ? Object.getPrototypeOf(nav) : null;
+      const wd = np ? Object.getOwnPropertyDescriptor(np, 'webdriver') : null;
+      out.webdriverGetterNative = !!(wd && isNat(wd.get, 'get webdriver'));
+    } catch (_) {}
+    try {
+      const md = nav && nav.mediaDevices;
+      let mediaOk = true;
+      if (md) {
+        mediaOk = isNat(md.enumerateDevices, 'enumerateDevices');
+        if (typeof MediaDeviceInfo !== 'undefined' && MediaDeviceInfo.prototype) {
+          const dd = Object.getOwnPropertyDescriptor(MediaDeviceInfo.prototype, 'deviceId');
+          if (dd && dd.get) mediaOk = mediaOk && isNat(dd.get, 'get deviceId');
+        }
+      }
+      out.mediaDevicesNative = mediaOk;
+    } catch (_) {}
+    return out;
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg || typeof msg !== 'object') return;
+  if (sender && sender.id && sender.id !== chrome.runtime.id) return;
+  if (msg.type === 'whorl-report') {
+    whorlPostReady(msg.ctrl, msg.token, msg.report, sendResponse);
+    return true;
+  }
+  if (msg.type !== 'whorl-verify') return;
+  const tabId = sender && sender.tab && sender.tab.id;
+  const frameId = sender && typeof sender.frameId === 'number' ? sender.frameId : 0;
+  if (typeof tabId !== 'number' || tabId < 0 || frameId < 0) { sendResponse({ ok: false, error: 'no-sender-frame' }); return; }
+  try {
+    chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, world: 'MAIN', func: whorlReadNativeMain })
+      .then((results) => {
+        if (!Array.isArray(results) || results.length !== 1 || !results[0] || typeof results[0].result === 'undefined') {
+          sendResponse({ ok: false, error: 'no-main-result' });
+        } else {
+          sendResponse({ ok: true, value: results[0].result });
+        }
+      })
+      .catch((e) => sendResponse({ ok: false, error: String((e && e.message) || e) }));
+  } catch (e) { sendResponse({ ok: false, error: String((e && e.message) || e) }); }
+  return true;
+});
+
+/* ==================== Helpers & Command Router ==================== */
+
+function mapTab(t) {
+  return {
+    id: (t && typeof t.id === 'number') ? t.id : -1,
+    windowId: (t && typeof t.windowId === 'number') ? t.windowId : -1,
+    index: (t && typeof t.index === 'number') ? t.index : 0,
+    url: String((t && (t.url || t.pendingUrl)) || ''),
+    title: String((t && t.title) || ''),
+    active: Boolean(t && t.active)
+  };
+}
+
+async function getActiveTab() {
+  let tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  if (!tabs || tabs.length === 0) tabs = await chrome.tabs.query({ active: true });
+  if (!tabs || tabs.length === 0) tabs = await chrome.tabs.query({});
+  const tab = tabs && tabs.find((t) => typeof t.id === 'number');
+  if (!tab) throw new CmdError('execution', 'no active tab found');
+  return tab;
+}
+
+function waitTabComplete(tabId, timeoutMs) {
+  const limit = (typeof timeoutMs === 'number' && timeoutMs > 0) ? timeoutMs : 15000;
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      clearTimeout(timer);
+      resolve();
+    };
+    const onUpdated = (id, info) => {
+      if (id === tabId && info && info.status === 'complete') done();
+    };
+    const timer = setTimeout(done, limit);
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    chrome.tabs.get(tabId).then((t) => { if (t && t.status === 'complete') done(); }).catch(done);
+  });
+}
+
+async function runDomOp(fnName, opArgs) {
+  const tab = await getActiveTab();
+  await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['dom_ops.js'] });
+  const results = await chrome.scripting.executeScript({
+    target: { tabId: tab.id },
+    func: async (name, args) => {
+      const api = globalThis.__whorlDomOps;
+      if (!api || typeof api[name] !== 'function') {
+        return { ok: false, error: { code: 'execution', message: 'dom_ops missing: ' + name } };
+      }
+      try {
+        return await api[name].apply(api, args || []);
+      } catch (e) {
+        return { ok: false, error: { code: 'execution', message: String((e && e.message) || e) } };
+      }
+    },
+    args: [fnName, opArgs || []]
+  });
+  const payload = Array.isArray(results) && results[0] ? results[0].result : null;
+  if (!payload || typeof payload !== 'object') throw new CmdError('execution', 'empty result from dom_ops.' + fnName);
+  if (!payload.ok) {
+    const err = payload.error || {};
+    throw new CmdError(err.code || 'execution', err.message || ('dom_ops.' + fnName + ' failed'));
+  }
+  return payload.result;
+}
+
+function normalizeSameSite(raw) {
+  if (typeof raw !== 'string' || !raw) return undefined;
+  const s = raw.toLowerCase();
+  if (s === 'strict' || s === 'lax' || s === 'unspecified') return s;
+  return (s === 'none' || s === 'no_restriction') ? 'no_restriction' : undefined;
+}
+
+async function handleCookieSet(cookie) {
+  if (!cookie || typeof cookie !== 'object' || typeof cookie.name !== 'string' || !cookie.name) {
+    throw new CmdError('invalidParams', 'cookie.name is required');
+  }
+  const rawDomain = typeof cookie.domain === 'string' ? cookie.domain.trim() : '';
+  const path = (typeof cookie.path === 'string' && cookie.path.startsWith('/')) ? cookie.path : '/';
+  const url = rawDomain
+    ? (cookie.secure ? 'https://' : 'http://') + rawDomain.replace(/^\./, '') + path
+    : String((await getActiveTab()).url || '');
+  if (!/^https?:\/\//i.test(url)) {
+    throw new CmdError('invalidParams', 'cookie.domain or active http(s) tab is required');
+  }
+  const details = {
+    url, path, name: cookie.name,
+    value: typeof cookie.value === 'string' ? cookie.value : '',
+    secure: Boolean(cookie.secure),
+    httpOnly: Boolean(cookie.httpOnly)
+  };
+  if (rawDomain && !/^(\d{1,3}\.){3}\d{1,3}$/.test(rawDomain) && rawDomain !== 'localhost') {
+    details.domain = rawDomain;
+  }
+  const sameSite = normalizeSameSite(cookie.sameSite);
+  if (sameSite) details.sameSite = sameSite;
+  if (typeof cookie.expires === 'number' && Number.isFinite(cookie.expires)) {
+    details.expirationDate = cookie.expires;
+  }
+  if (!(await chrome.cookies.set(details))) {
+    throw new CmdError('execution', 'chrome.cookies.set returned null');
+  }
+  return { ok: true };
+}
+
+async function dispatchCommand(msg) {
+  switch (msg.type) {
+    case 'navigate': {
+      if (typeof msg.url !== 'string' || !msg.url) {
+        throw new CmdError('invalidParams', 'navigate requires non-empty url');
+      }
+      const newTab = Boolean(msg.new_tab !== undefined ? msg.new_tab : msg.newTab);
+      const tab = newTab
+        ? await chrome.tabs.create({ url: msg.url, active: true })
+        : await chrome.tabs.update((await getActiveTab()).id, { url: msg.url });
+      if (tab && typeof tab.id === 'number') await waitTabComplete(tab.id, 15000);
+      return { tabId: tab && tab.id, url: msg.url };
+    }
+    case 'snapshot':
+      return runDomOp('snapshot', [msg.max_nodes !== undefined ? msg.max_nodes : msg.maxNodes]);
+    case 'clickRef':
+      if (typeof msg.ref !== 'string' || !msg.ref) throw new CmdError('invalidParams', 'clickRef requires ref');
+      return runDomOp('clickRef', [msg.ref]);
+    case 'typeRef':
+      if (typeof msg.ref !== 'string' || !msg.ref || typeof msg.text !== 'string') {
+        throw new CmdError('invalidParams', 'typeRef requires ref and text');
+      }
+      return runDomOp('typeRef', [msg.ref, msg.text]);
+    case 'pressKey':
+      if (typeof msg.key !== 'string' || !msg.key) throw new CmdError('invalidParams', 'pressKey requires key');
+      return runDomOp('pressKey', [msg.key]);
+    case 'waitFor': {
+      if (!msg.condition || typeof msg.condition !== 'object') {
+        throw new CmdError('invalidParams', 'waitFor requires condition');
+      }
+      const rawMs = msg.timeout_ms !== undefined ? msg.timeout_ms : msg.timeoutMs;
+      const totalMs = (typeof rawMs === 'number' && rawMs > 0) ? rawMs : 10000;
+      const startedAt = Date.now();
+      if (msg.condition.type === 'load') {
+        const tab = await getActiveTab();
+        await waitTabComplete(tab.id, totalMs);
+      }
+      const remaining = Math.max(50, totalMs - (Date.now() - startedAt));
+      return runDomOp('waitFor', [msg.condition, remaining]);
+    }
+    case 'screenshot': {
+      const tab = await getActiveTab();
+      const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
+      if (typeof dataUrl !== 'string') throw new CmdError('execution', 'captureVisibleTab empty');
+      return dataUrl.replace(/^data:[^;]+;base64,/, '');
+    }
+    case 'tabsList':
+      return (await chrome.tabs.query({})).map(mapTab);
+    case 'tabNew': {
+      const url = (typeof msg.url === 'string' && msg.url) ? msg.url : 'about:blank';
+      return mapTab(await chrome.tabs.create({ url, active: true }));
+    }
+    case 'tabActivate': {
+      const tabId = msg.tab_id !== undefined ? msg.tab_id : msg.tabId;
+      if (typeof tabId !== 'number' || !Number.isFinite(tabId)) {
+        throw new CmdError('invalidParams', 'tabActivate requires numeric tab_id');
+      }
+      const tab = await chrome.tabs.update(tabId, { active: true });
+      if (tab && typeof tab.windowId === 'number' && chrome.windows && chrome.windows.update) {
+        try { await chrome.windows.update(tab.windowId, { focused: true }); } catch (_) {}
+      }
+      return mapTab(tab);
+    }
+    case 'tabClose': {
+      const tabId = msg.tab_id !== undefined ? msg.tab_id : msg.tabId;
+      if (typeof tabId !== 'number' || !Number.isFinite(tabId)) {
+        throw new CmdError('invalidParams', 'tabClose requires numeric tab_id');
+      }
+      await chrome.tabs.remove(tabId);
+      return { closed: true, tabId };
+    }
+    case 'cookiesGet': {
+      const filter = (typeof msg.url === 'string' && msg.url) ? { url: msg.url } : {};
+      return (await chrome.cookies.getAll(filter)).map((c) => {
+        const item = {
+          name: String(c.name || ''), value: String(c.value || ''),
+          domain: String(c.domain || ''), path: String(c.path || '/'),
+          secure: Boolean(c.secure), httpOnly: Boolean(c.httpOnly)
+        };
+        if (typeof c.sameSite === 'string') item.sameSite = c.sameSite;
+        if (typeof c.expirationDate === 'number') item.expires = c.expirationDate;
+        return item;
+      });
+    }
+    case 'cookiesSet':
+      return handleCookieSet(msg.cookie);
+    case 'cookiesDelete':
+      if (typeof msg.name !== 'string' || !msg.name || typeof msg.url !== 'string' || !msg.url) {
+        throw new CmdError('invalidParams', 'cookiesDelete requires name and url');
+      }
+      await chrome.cookies.remove({ name: msg.name, url: msg.url });
+      return { deleted: true };
+    case 'downloadsList':
+      return (await chrome.downloads.search({})).map((d) => ({
+        id: typeof d.id === 'number' ? d.id : 0,
+        url: String(d.finalUrl || d.url || ''),
+        filename: String(d.filename || ''),
+        state: String(d.state || ''),
+        bytesReceived: typeof d.bytesReceived === 'number' ? d.bytesReceived : 0,
+        totalBytes: typeof d.totalBytes === 'number' ? d.totalBytes : 0,
+        paused: Boolean(d.paused)
+      }));
+    default:
+      throw new CmdError('protocol', 'unknown command type: ' + String(msg.type));
+  }
+}
+
+/* ==================== WebSocket Lifecycle & Keepalive ==================== */
+
+function sendFrame(obj) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    try { ws.send(JSON.stringify(obj)); } catch (_) {}
+  }
+}
+
+function handleWsMessage(raw) {
+  let msg;
+  try { msg = JSON.parse(typeof raw === 'string' ? raw : String(raw)); } catch (_) { return; }
+  if (!msg || typeof msg !== 'object') return;
+  if (msg.type === 'ping') { sendFrame({ type: 'pong', ts: Date.now() }); return; }
+  if (msg.type === 'pong') return;
+  const id = typeof msg.id === 'string' ? msg.id : '';
+  if (!id) return;
+  if (msg.v !== undefined && msg.v !== 1) {
+    sendFrame({ id, ok: false, error: { code: 'protocol', message: 'unsupported version: ' + msg.v } });
+    return;
+  }
+  dispatchCommand(msg).then(
+    (result) => sendFrame({ id, ok: true, result: result === undefined ? null : result }),
+    (err) => sendFrame({
+      id, ok: false,
+      error: {
+        code: (err instanceof CmdError && err.code) ? err.code : 'execution',
+        message: String((err && err.message) || err)
+      }
+    })
+  );
+}
+
+function stopHeartbeat() {
+  if (heartbeatTimer !== null) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
+}
+
+function startHeartbeat() {
+  stopHeartbeat();
+  heartbeatTimer = setInterval(() => sendFrame({ type: 'ping', ts: Date.now() }), HEARTBEAT_MS);
+}
+
+function scheduleReconnect() {
+  if (reconnectTimer !== null) return;
+  const delay = backoffMs;
+  backoffMs = Math.min(backoffMs * 2, BACKOFF_MAX_MS);
+  reconnectTimer = setTimeout(() => { reconnectTimer = null; connectWs(); }, delay);
+}
+
+function connectWs() {
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+  if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(CTRL_URL) || !TOKEN) return;
+  const url = CTRL_URL.replace(/^http:\/\//, 'ws://') + '/v1/control/ws?token=' + encodeURIComponent(TOKEN);
+  let sock;
+  try { sock = new WebSocket(url); } catch (_) { scheduleReconnect(); return; }
+  ws = sock;
+  sock.onopen = () => {
+    backoffMs = BACKOFF_MIN_MS;
+    if (reconnectTimer !== null) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    startHeartbeat();
+  };
+  sock.onmessage = (ev) => handleWsMessage(ev && ev.data);
+  sock.onerror = () => { try { sock.close(); } catch (_) {} };
+  sock.onclose = () => { if (ws === sock) ws = null; stopHeartbeat(); scheduleReconnect(); };
+}
+
+function initKeepalive() {
+  try {
+    if (chrome.alarms && typeof chrome.alarms.create === 'function') {
+      chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.4 });
+    }
+  } catch (_) {}
+}
+
+if (chrome.alarms && chrome.alarms.onAlarm) {
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    if (!alarm || alarm.name !== KEEPALIVE_ALARM) return;
+    if (ws && ws.readyState === WebSocket.OPEN) sendFrame({ type: 'ping', ts: Date.now() });
+    else connectWs();
+  });
+}
+const boot = () => { initKeepalive(); connectWs(); };
+if (chrome.runtime && chrome.runtime.onStartup) chrome.runtime.onStartup.addListener(boot);
+if (chrome.runtime && chrome.runtime.onInstalled) chrome.runtime.onInstalled.addListener(boot);
+boot();

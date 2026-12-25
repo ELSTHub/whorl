@@ -49,6 +49,10 @@ pub struct LaunchOpts<'a> {
     pub no_sandbox: bool,
     /// 显式允许 --enable-unsafe-swiftshader（无 GPU 测试机）。
     pub swiftshader: bool,
+    /// 有头模式下无焦点后台启动（`no_activate && !headless` 时追加 `--start-minimized`）。
+    pub no_activate: bool,
+    /// 一次性临时 profile 目录覆盖；`Some` 时替代 `<home>/profiles/<safeName(id)>`。
+    pub ephemeral_profile_dir: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for LaunchOpts<'_> {
@@ -65,6 +69,8 @@ impl std::fmt::Debug for LaunchOpts<'_> {
             .field("font_shield", &self.font_shield)
             .field("bound_extensions", &self.bound_extensions.is_some())
             .field("bin", &self.bin)
+            .field("no_activate", &self.no_activate)
+            .field("ephemeral_profile_dir", &self.ephemeral_profile_dir)
             .finish()
     }
 }
@@ -215,7 +221,11 @@ pub fn plan_launch(
     w: &Window,
     opts: &LaunchOpts<'_>,
 ) -> Result<LaunchPlan, LauncherError> {
-    let profile_dir = profile_dir(home, &w.id);
+    let profile_dir = opts
+        .ephemeral_profile_dir
+        .clone()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or_else(|| profile_dir(home, &w.id));
 
     // 先解析内核路径：flavor 来自路径/`kernel.json`/`WHORL_KERNEL_FLAVOR`（收敛为 AliasModeChromium）。
     let explicit_bin = opts.bin.clone().filter(|b| !b.as_os_str().is_empty());
@@ -250,6 +260,7 @@ pub fn plan_launch(
         debug_cdp: opts.debug_cdp,
         no_sandbox: opts.no_sandbox,
         swiftshader: opts.swiftshader,
+        no_activate: opts.no_activate,
         ..kernel::Opts::default()
     };
     kopts.flavor = flavor;

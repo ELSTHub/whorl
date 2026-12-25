@@ -1,0 +1,27 @@
+[package]
+name = "whorl-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Whorl 原生 MCP Server（stdio + Streamable HTTP，凭据隔离，零外部 MCP SDK）"
+
+[dependencies]
+whorl-model = { workspace = true }
+whorl-store = { workspace = true }
+whorl-pool = { workspace = true }
+whorl-launcher = { workspace = true }
+whorl-extctl = { workspace = true }
+tokio = { workspace = true }
+axum = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

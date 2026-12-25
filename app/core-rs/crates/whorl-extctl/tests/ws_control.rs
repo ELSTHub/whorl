@@ -1,0 +1,581 @@
+//! 双向 WebSocket 控制通道（`/v1/control/ws`）端到端集成测试。
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+use whorl_extctl::{
+    ControlError, CookieItem, DownloadItem, Server, SnapshotNode, SnapshotResult, TabInfo,
+    WaitCondition,
+};
+
+type ClientWs = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+fn ws_url(port: u16, token: Option<&str>) -> String {
+    match token {
+        Some(t) => format!("ws://127.0.0.1:{port}/v1/control/ws?token={t}"),
+        None => format!("ws://127.0.0.1:{port}/v1/control/ws"),
+    }
+}
+
+async fn dial_with_headers(
+    url: &str,
+    origin: Option<&str>,
+    session_header: Option<&str>,
+) -> Result<ClientWs, WsError> {
+    let mut req = url.into_client_request()?;
+    if let Some(orig) = origin {
+        req.headers_mut()
+            .insert("Origin", HeaderValue::from_str(orig).unwrap());
+    }
+    if let Some(tok) = session_header {
+        req.headers_mut()
+            .insert("X-Whorl-Session", HeaderValue::from_str(tok).unwrap());
+    }
+    let (ws, _resp) = connect_async(req).await?;
+    Ok(ws)
+}
+
+fn assert_http_status(err: WsError, expected: u16) {
+    match err {
+        WsError::Http(resp) => {
+            assert_eq!(resp.status().as_u16(), expected, "unexpected HTTP status");
+        }
+        other => panic!("expected HTTP {expected}, got {other:?}"),
+    }
+}
+
+async fn recv_json(ws: &mut ClientWs) -> Value {
+    loop {
+        let msg = tokio::time::timeout(Duration::from_secs(2), ws.next())
+            .await
+            .expect("recv timed out")
+            .expect("stream ended")
+            .expect("ws frame error");
+        if let Message::Text(txt) = msg {
+            return serde_json::from_str(&txt).expect("valid json frame");
+        }
+    }
+}
+
+async fn send_json(ws: &mut ClientWs, v: Value) {
+    ws.send(Message::Text(v.to_string().into())).await.unwrap();
+}
+
+#[tokio::test]
+async fn rejects_missing_wrong_token_and_web_origin() {
+    let srv = Server::start().await.unwrap();
+    let port = srv.port();
+    let token = srv.token().to_string();
+
+    // 缺少 token -> 403
+    let err = dial_with_headers(&ws_url(port, None), Some("chrome-extension://abcdef"), None)
+        .await
+        .unwrap_err();
+    assert_http_status(err, 403);
+
+    // 错误 token -> 403
+    let err = dial_with_headers(
+        &ws_url(port, Some("deadbeef")),
+        Some("chrome-extension://abcdef"),
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_http_status(err, 403);
+
+    // 恶意网页 Origin + 正确 token -> 403
+    let err = dial_with_headers(
+        &ws_url(port, Some(&token)),
+        Some("https://evil.example"),
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_http_status(err, 403);
+
+    // 本地网页 Origin -> 403
+    let err = dial_with_headers(&ws_url(port, Some(&token)), Some("http://127.0.0.1"), None)
+        .await
+        .unwrap_err();
+    assert_http_status(err, 403);
+
+    assert!(!srv.is_control_connected());
+    srv.close();
+}
+
+#[tokio::test]
+async fn extension_origin_handshake_and_wait_control_ready() {
+    let srv = Server::start().await.unwrap();
+    assert!(!srv.is_control_connected());
+
+    let waiter = {
+        let s = Arc::clone(&srv);
+        tokio::spawn(async move { s.wait_control_ready(Duration::from_secs(3)).await })
+    };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!waiter.is_finished());
+
+    let mut ws = dial_with_headers(
+        &ws_url(srv.port(), Some(srv.token())),
+        Some("chrome-extension://abcdef"),
+        None,
+    )
+    .await
+    .expect("chrome-extension origin + valid token should connect");
+
+    tokio::time::timeout(Duration::from_secs(2), waiter)
+        .await
+        .unwrap()
+        .unwrap()
+        .expect("wait_control_ready should succeed");
+    assert!(srv.is_control_connected());
+
+    // 测试 Ping -> Pong 保活响应
+    ws.send(Message::Ping(b"keepalive".to_vec().into()))
+        .await
+        .unwrap();
+    let pong = tokio::time::timeout(Duration::from_secs(2), ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(pong, Message::Pong(b"keepalive".to_vec().into()));
+
+    srv.close();
+}
+
+#[tokio::test]
+async fn bidirectional_commands_roundtrip() {
+    let srv = Server::start().await.unwrap();
+    // 同时验证使用 X-Whorl-Session 头与无 Origin（原生工具）握手
+    let mut ws = dial_with_headers(&ws_url(srv.port(), None), None, Some(srv.token()))
+        .await
+        .expect("header token + absent origin should connect");
+    srv.wait_control_ready(Duration::from_secs(2))
+        .await
+        .unwrap();
+
+    let mock_ext = tokio::spawn(async move {
+        for _ in 0..7 {
+            let req = recv_json(&mut ws).await;
+            assert_eq!(req["v"], 1);
+            let id = req["id"].as_str().unwrap().to_string();
+            let resp = match req["type"].as_str().unwrap() {
+                "navigate" => {
+                    assert_eq!(req["url"], "https://example.com");
+                    json!({"id": id, "ok": true, "result": null})
+                }
+                "snapshot" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": {
+                        "url": "https://example.com",
+                        "title": "Example Domain",
+                        "tree": [{
+                            "role": "button",
+                            "name": "Submit",
+                            "ref": "e1",
+                            "tag": "button",
+                            "text": "Submit",
+                            "depth": 0,
+                            "disabled": false,
+                            "children": []
+                        }],
+                        "markdown": "# Example Domain",
+                        "nodeCount": 1,
+                        "truncated": false
+                    }
+                }),
+                "clickRef" => {
+                    assert_eq!(req["ref"], "e1");
+                    json!({"id": id, "ok": true})
+                }
+                "tabsList" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": [{
+                        "id": 42,
+                        "windowId": 1,
+                        "index": 0,
+                        "url": "https://example.com",
+                        "title": "Example",
+                        "active": true
+                    }]
+                }),
+                "cookiesGet" => {
+                    assert_eq!(req["url"], "https://example.com");
+                    json!({
+                        "id": id,
+                        "ok": true,
+                        "result": [{
+                            "name": "sid",
+                            "value": "xyz",
+                            "domain": "example.com",
+                            "path": "/",
+                            "secure": true,
+                            "httpOnly": true
+                        }]
+                    })
+                }
+                "screenshot" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": "iVBORw0KGgoAAAANSUhEUg=="
+                }),
+                "downloadsList" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": [{
+                        "id": 7,
+                        "url": "https://example.com/a.zip",
+                        "filename": "a.zip",
+                        "state": "complete",
+                        "bytesReceived": 1024,
+                        "totalBytes": 1024,
+                        "paused": false
+                    }]
+                }),
+                other => panic!("unexpected command: {other}"),
+            };
+            send_json(&mut ws, resp).await;
+        }
+        ws
+    });
+
+    srv.navigate("https://example.com").await.unwrap();
+
+    let snap = srv.snapshot().await.unwrap();
+    assert_eq!(
+        snap,
+        SnapshotResult {
+            url: "https://example.com".to_string(),
+            title: "Example Domain".to_string(),
+            tree: vec![SnapshotNode {
+                role: "button".to_string(),
+                name: "Submit".to_string(),
+                r#ref: Some("e1".to_string()),
+                tag: "button".to_string(),
+                text: "Submit".to_string(),
+                value: String::new(),
+                depth: 0,
+                disabled: false,
+                children: vec![],
+            }],
+            markdown: "# Example Domain".to_string(),
+            node_count: 1,
+            truncated: false,
+        }
+    );
+
+    srv.click_ref("e1").await.unwrap();
+
+    let tabs = srv.tabs_list().await.unwrap();
+    assert_eq!(
+        tabs,
+        vec![TabInfo {
+            id: 42,
+            window_id: 1,
+            index: 0,
+            url: "https://example.com".to_string(),
+            title: "Example".to_string(),
+            active: true,
+        }]
+    );
+
+    let cookies = srv.cookies_get(Some("https://example.com")).await.unwrap();
+    assert_eq!(
+        cookies,
+        vec![CookieItem {
+            name: "sid".to_string(),
+            value: "xyz".to_string(),
+            domain: "example.com".to_string(),
+            path: "/".to_string(),
+            secure: true,
+            http_only: true,
+            same_site: None,
+            expires: None,
+        }]
+    );
+
+    let png = srv.screenshot().await.unwrap();
+    assert_eq!(png, "iVBORw0KGgoAAAANSUhEUg==");
+
+    let downloads = srv.downloads_list().await.unwrap();
+    assert_eq!(
+        downloads,
+        vec![DownloadItem {
+            id: 7,
+            url: "https://example.com/a.zip".to_string(),
+            filename: "a.zip".to_string(),
+            state: "complete".to_string(),
+            bytes_received: 1024,
+            total_bytes: 1024,
+            paused: false,
+        }]
+    );
+
+    let _ws = mock_ext.await.unwrap();
+    srv.close();
+}
+
+#[tokio::test]
+async fn execution_error_and_protocol_error_mapping() {
+    let srv = Server::start().await.unwrap();
+    let mut ws = dial_with_headers(
+        &ws_url(srv.port(), Some(srv.token())),
+        Some("chrome-extension://abcdef"),
+        None,
+    )
+    .await
+    .unwrap();
+    srv.wait_control_ready(Duration::from_secs(2))
+        .await
+        .unwrap();
+
+    let responder = tokio::spawn(async move {
+        // 1) 标准 tagged Execution 错误
+        let req1 = recv_json(&mut ws).await;
+        send_json(
+            &mut ws,
+            json!({
+                "id": req1["id"],
+                "ok": false,
+                "error": {"code": "execution", "message": "element e9 not found"}
+            }),
+        )
+        .await;
+
+        // 2) 简写字符串错误 -> 也映射到 Execution
+        let req2 = recv_json(&mut ws).await;
+        send_json(
+            &mut ws,
+            json!({
+                "id": req2["id"],
+                "ok": false,
+                "error": "tab crashed"
+            }),
+        )
+        .await;
+
+        // 3) 类型不匹配的 result -> Protocol 错误
+        let req3 = recv_json(&mut ws).await;
+        send_json(
+            &mut ws,
+            json!({
+                "id": req3["id"],
+                "ok": true,
+                "result": 12345
+            }),
+        )
+        .await;
+        ws
+    });
+
+    let err1 = srv.click_ref("e9").await.unwrap_err();
+    assert_eq!(
+        err1,
+        ControlError::Execution {
+            message: "element e9 not found".to_string()
+        }
+    );
+
+    let err2 = srv.press_key("Enter").await.unwrap_err();
+    assert_eq!(
+        err2,
+        ControlError::Execution {
+            message: "tab crashed".to_string()
+        }
+    );
+
+    let err3 = srv.tabs_list().await.unwrap_err();
+    assert!(matches!(err3, ControlError::Protocol { .. }), "{err3:?}");
+
+    let _ws = responder.await.unwrap();
+    srv.close();
+}
+
+#[tokio::test]
+async fn command_timeout_returns_timeout_and_allows_subsequent_calls() {
+    let srv = Server::start().await.unwrap();
+    let mut ws = dial_with_headers(
+        &ws_url(srv.port(), Some(srv.token())),
+        Some("chrome-extension://abcdef"),
+        None,
+    )
+    .await
+    .unwrap();
+    srv.wait_control_ready(Duration::from_secs(2))
+        .await
+        .unwrap();
+
+    // 扩展收下 waitFor 但不回包，触发服务端超时
+    let responder = tokio::spawn(async move {
+        let req1 = recv_json(&mut ws).await;
+        assert_eq!(req1["type"], "waitFor");
+        // 等后续命令进来后再正常回包，验证通道健康且迟到响应不串台
+        let req2 = recv_json(&mut ws).await;
+        send_json(&mut ws, json!({"id": req1["id"], "ok": true})).await;
+        send_json(&mut ws, json!({"id": req2["id"], "ok": true, "result": []})).await;
+        ws
+    });
+
+    let err = srv
+        .wait_for(WaitCondition::Load, Duration::from_millis(80))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ControlError::Timeout { .. }), "{err:?}");
+
+    let tabs = srv.tabs_list().await.unwrap();
+    assert!(tabs.is_empty());
+
+    let _ws = responder.await.unwrap();
+    srv.close();
+}
+
+#[tokio::test]
+async fn disconnect_and_server_close_fail_inflight_with_closed() {
+    // 场景 A：扩展主动断连立即唤醒在途命令返回 Closed
+    let srv = Server::start().await.unwrap();
+    let mut ws = dial_with_headers(
+        &ws_url(srv.port(), Some(srv.token())),
+        Some("chrome-extension://abcdef"),
+        None,
+    )
+    .await
+    .unwrap();
+    srv.wait_control_ready(Duration::from_secs(2))
+        .await
+        .unwrap();
+
+    let s1 = Arc::clone(&srv);
+    let inflight = tokio::spawn(async move { s1.tabs_list().await });
+    let _req = recv_json(&mut ws).await;
+    ws.close(None).await.unwrap();
+    drop(ws);
+
+    let err = tokio::time::timeout(Duration::from_secs(2), inflight)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(err, ControlError::Closed);
+    // 等待连接状态同步为 false
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert!(!srv.is_control_connected());
+    srv.close();
+
+    // 场景 B：Server::close() 立即唤醒在途命令与 wait_control_ready 返回 Closed
+    let srv2 = Server::start().await.unwrap();
+    let mut ws2 = dial_with_headers(
+        &ws_url(srv2.port(), Some(srv2.token())),
+        Some("chrome-extension://abcdef"),
+        None,
+    )
+    .await
+    .unwrap();
+    srv2.wait_control_ready(Duration::from_secs(2))
+        .await
+        .unwrap();
+
+    let s2 = Arc::clone(&srv2);
+    let inflight2 = tokio::spawn(async move { s2.downloads_list().await });
+    let _req2 = recv_json(&mut ws2).await;
+    srv2.close();
+
+    let err2 = tokio::time::timeout(Duration::from_secs(2), inflight2)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(err2, ControlError::Closed);
+    assert_eq!(
+        srv2.wait_control_ready(Duration::from_secs(1))
+            .await
+            .unwrap_err(),
+        ControlError::Closed
+    );
+}
+
+#[tokio::test]
+async fn reconnect_replaces_old_connection_cleanly() {
+    let srv = Server::start().await.unwrap();
+    let mut old_ws = dial_with_headers(
+        &ws_url(srv.port(), Some(srv.token())),
+        Some("chrome-extension://first"),
+        None,
+    )
+    .await
+    .unwrap();
+    srv.wait_control_ready(Duration::from_secs(2))
+        .await
+        .unwrap();
+
+    // 在旧连接上发起一个未完成命令，重连时应立即失败为 Closed
+    let s1 = Arc::clone(&srv);
+    let old_call = tokio::spawn(async move { s1.tabs_list().await });
+    let _old_req = recv_json(&mut old_ws).await;
+
+    // 新连接上线顶替旧连接
+    let mut new_ws = dial_with_headers(
+        &ws_url(srv.port(), Some(srv.token())),
+        Some("chrome-extension://second"),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let old_err = tokio::time::timeout(Duration::from_secs(2), old_call)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(old_err, ControlError::Closed);
+
+    // 旧连接应收到平滑关闭帧或 EOF
+    let old_next = tokio::time::timeout(Duration::from_secs(2), old_ws.next())
+        .await
+        .expect("old connection should close promptly");
+    assert!(
+        matches!(old_next, None | Some(Ok(Message::Close(_))) | Some(Err(_))),
+        "old ws should close, got {old_next:?}"
+    );
+    assert!(srv.is_control_connected());
+
+    // 新连接可正常处理命令
+    let responder = tokio::spawn(async move {
+        let req = recv_json(&mut new_ws).await;
+        assert_eq!(req["type"], "tabNew");
+        assert_eq!(req["url"], "https://new.example");
+        send_json(
+            &mut new_ws,
+            json!({
+                "id": req["id"],
+                "ok": true,
+                "result": {
+                    "id": 99,
+                    "windowId": 2,
+                    "index": 1,
+                    "url": "https://new.example",
+                    "title": "New Tab",
+                    "active": true
+                }
+            }),
+        )
+        .await;
+        new_ws
+    });
+
+    let tab = srv.tab_new("https://new.example").await.unwrap();
+    assert_eq!(tab.id, 99);
+    assert_eq!(tab.url, "https://new.example");
+
+    let _new_ws = responder.await.unwrap();
+    srv.close();
+}

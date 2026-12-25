@@ -11,7 +11,10 @@ description = "本机回环注入就绪上报通道（生产零 CDP 路径用）
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+thiserror = { workspace = true }
 getrandom = { workspace = true }
+tokio-tungstenite = { workspace = true }
+futures-util = { workspace = true }
 
 [lints]
 workspace = true

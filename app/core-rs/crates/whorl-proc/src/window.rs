@@ -93,6 +93,28 @@ pub fn get_window_rect(handle: u64) -> Result<WindowRect, String> {
     imp::get_window_rect(handle)
 }
 
+/// 将窗口置到后台且不抢占焦点（无焦点后台化）。
+///
+/// # Errors
+/// 平台不支持、句柄无效或系统调用失败时返回错误文案。
+pub fn send_window_to_background(handle: u64) -> Result<(), String> {
+    if handle == 0 {
+        return Err("invalid os window handle 0".to_string());
+    }
+    imp::send_window_to_background(handle)
+}
+
+/// 将窗口带到前台（HITL 人工接管提示）。
+///
+/// # Errors
+/// 平台不支持、句柄无效或系统调用失败时返回错误文案。
+pub fn bring_window_to_front(handle: u64) -> Result<(), String> {
+    if handle == 0 {
+        return Err("invalid os window handle 0".to_string());
+    }
+    imp::bring_window_to_front(handle)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

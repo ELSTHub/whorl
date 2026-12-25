@@ -39,6 +39,7 @@ pub fn usage() -> String {
   kernel list|install  内核清单 / 下载安装（install 装到 <home>/kernel/<版本>/）
   fpcanvas -port       打印某个已运行环境页面的「文字 canvas」指纹哈希
   version              版本
+  mcp                  启动原生 MCP Server（默认 stdio；--http <addr> 独立 HTTP）
 
 环境变量:
   WHORL_HOME      数据目录，默认 <项目根>/data（项目根 = 含 start.sh 与 app/core-rs/Cargo.toml 的目录）
@@ -90,6 +91,11 @@ const KNOWN_FLAGS: &[&str] = &[
     "user",
     "pass",
     "allow-origin",
+    "http",
+    "max-concurrency",
+    "warm-size",
+    "token",
+    "ip-pause",
 ];
 
 /// Go `time.Duration` 的适配（有符号 i64 纳秒）；Go flag 接受负时长。
@@ -255,6 +261,31 @@ pub enum Command {
     Detectprobe(DetectprobeArgs),
     #[command(name = "fpcanvas")]
     Fpcanvas(FpcanvasArgs),
+    #[command(name = "mcp")]
+    Mcp(McpArgs),
+}
+
+/// `mcp`：启动原生 MCP Server（stdio / Streamable HTTP）。
+#[derive(Args, Debug)]
+pub struct McpArgs {
+    /// 开启独立 Streamable HTTP 监听地址（例如 127.0.0.1:52801）；省略时走 stdio 传输
+    #[arg(long)]
+    pub http: Option<String>,
+    /// 覆盖 WHORL_HOME 数据目录
+    #[arg(long)]
+    pub home: Option<String>,
+    /// 爬虫池最大并发会话数
+    #[arg(long, default_value_t = 4)]
+    pub max_concurrency: usize,
+    /// 预热空闲会话目标数（默认 0 避免 MCP 启动即冷起核）
+    #[arg(long, default_value_t = 0)]
+    pub warm_size: usize,
+    /// HTTP 模式可选 Bearer 鉴权 token
+    #[arg(long, env = "WHORL_MCP_TOKEN")]
+    pub token: Option<String>,
+    /// 启用运行期 ipLocationPauseSwitch 代理漂移自动暂停
+    #[arg(long)]
+    pub ip_pause: bool,
 }
 
 /// `fpcanvas`（Go `cmd/fpcanvas/main.go`）：文字 canvas 指纹哈希。
@@ -728,6 +759,7 @@ pub fn parse_cli(args: &[String]) -> Parsed {
         "version",
         "detectprobe",
         "fpcanvas",
+        "mcp",
     ];
     if !known_top.contains(&top) {
         return exit_stderr(2, format!("未知子命令: {top}\n\n{}", usage()));

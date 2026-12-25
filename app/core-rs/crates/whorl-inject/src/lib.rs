@@ -16,6 +16,9 @@ pub mod render;
 pub mod timezone;
 pub mod xmlcheck;
 
+mod control_ext;
+
+pub use control_ext::write_native_control_extension;
 pub use error::{InjectError, XmlError};
 pub use extinject::{
     DIR_INJECT_EXT, INJECT_BRIDGE_NATIVE_TEMPLATE, INJECT_EXT_CONTROL_MANIFEST,

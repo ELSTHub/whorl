@@ -273,6 +273,8 @@ fn common_args(p: &Window, proxy: Option<&Proxy>, o: &Opts, use_proxy: bool) -> 
     }
     if o.headless {
         a.push("--headless=new".into());
+    } else if o.no_activate {
+        a.push("--start-minimized".into());
     }
     if !o.user_data_dir.as_os_str().is_empty() {
         a.extend(kw("user-data-dir", &o.user_data_dir.to_string_lossy()));
@@ -535,6 +537,7 @@ fn find_note(name: &str) -> &'static str {
         "ignore-certificate-errors" => "忽略 TLS 错误（deviceTlsErrorIgnoreSwitch）",
         "disable-webgl" => "关闭 WebGL",
         "headless" => "无头模式；headful 下 outerWidth/innerWidth 才是真实窗口值",
+        "start-minimized" => "有头模式下以最小化状态启动，避免抢占桌面焦点（no_activate）",
         "disable-dev-shm-usage" => "容器里 /dev/shm 太小会导致渲染进程崩溃",
         "no-first-run" => "跳过首启向导",
         "no-default-browser-check" => "跳过默认浏览器检查",
@@ -611,6 +614,7 @@ fn is_live_anywhere(name: &str) -> bool {
             | "ignore-certificate-errors"
             | "enable-blink-features"
             | "disable-webgl"
+            | "start-minimized"
     )
 }
 
@@ -662,7 +666,7 @@ pub fn explain(args: &[String]) -> Vec<Arg> {
 /// 返回全量 flag 的说明表（按 flag 名排序）；按 flavor 区分语义。
 #[must_use]
 pub fn explain_all_for(flavor: crate::KernelFlavor) -> Vec<Arg> {
-    const COMMON_NAMES: [&str; 38] = [
+    const COMMON_NAMES: [&str; 39] = [
         "fingerprint",
         "fingerprint-platform",
         "fingerprint-noise",
@@ -693,6 +697,7 @@ pub fn explain_all_for(flavor: crate::KernelFlavor) -> Vec<Arg> {
         "ignore-certificate-errors",
         "disable-webgl",
         "headless",
+        "start-minimized",
         "disable-dev-shm-usage",
         "no-first-run",
         "no-default-browser-check",

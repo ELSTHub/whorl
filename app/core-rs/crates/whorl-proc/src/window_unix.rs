@@ -175,3 +175,35 @@ pub(super) fn set_window_bounds(_handle: u64, _rect: WindowRect) -> Result<Windo
 pub(super) fn get_window_rect(_handle: u64) -> Result<WindowRect, String> {
     Err("os window arrange unsupported on this platform".to_string())
 }
+
+#[cfg(target_os = "linux")]
+pub(super) fn send_window_to_background(handle: u64) -> Result<(), String> {
+    if !has_display() {
+        return Err("os window focus control unsupported without DISPLAY".to_string());
+    }
+    let id_s = handle.to_string();
+    xdotool(&["windowminimize", &id_s])
+        .map(|_| ())
+        .ok_or_else(|| format!("xdotool windowminimize failed for handle {handle}"))
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn bring_window_to_front(handle: u64) -> Result<(), String> {
+    if !has_display() {
+        return Err("os window focus control unsupported without DISPLAY".to_string());
+    }
+    let id_s = handle.to_string();
+    xdotool(&["windowactivate", &id_s])
+        .map(|_| ())
+        .ok_or_else(|| format!("xdotool windowactivate failed for handle {handle}"))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn send_window_to_background(_handle: u64) -> Result<(), String> {
+    Err("os window focus control unsupported on this platform".to_string())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn bring_window_to_front(_handle: u64) -> Result<(), String> {
+    Err("os window focus control unsupported on this platform".to_string())
+}

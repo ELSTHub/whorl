@@ -8,9 +8,10 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, IsZoomed, SW_RESTORE, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, ShowWindow,
+    BringWindowToTop, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongPtrW,
+    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, HWND_BOTTOM,
+    IsIconic, IsWindow, IsWindowVisible, IsZoomed, SW_RESTORE, SW_SHOWMINNOACTIVE, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindow,
     WS_EX_TOOLWINDOW,
 };
 
@@ -181,4 +182,45 @@ pub(super) fn set_window_bounds(handle: u64, rect: WindowRect) -> Result<WindowR
     }
     .map_err(|e| format!("SetWindowPos failed for handle {handle}: {e}"))?;
     window_rect(hwnd).ok_or_else(|| format!("GetWindowRect readback failed for handle {handle}"))
+}
+
+pub(super) fn send_window_to_background(handle: u64) -> Result<(), String> {
+    let hwnd = hwnd_of(handle);
+    // SAFETY: 只读句柄有效性。
+    if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+        return Err(format!("window handle {handle} is no longer valid"));
+    }
+    // SAFETY: hwnd 已由 IsWindow 校验有效；最小化且不抢占前台焦点。
+    let _ = unsafe { ShowWindow(hwnd, SW_SHOWMINNOACTIVE) };
+    // SAFETY: hwnd 已由 IsWindow 校验有效；仅调整 Z-order 到底部且不移动、不缩放、不激活。
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            Some(HWND_BOTTOM),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        )
+    }
+    .map_err(|e| format!("SetWindowPos(HWND_BOTTOM) failed for handle {handle}: {e}"))
+}
+
+pub(super) fn bring_window_to_front(handle: u64) -> Result<(), String> {
+    let hwnd = hwnd_of(handle);
+    // SAFETY: 只读句柄有效性。
+    if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+        return Err(format!("window handle {handle} is no longer valid"));
+    }
+    // SAFETY: hwnd 有效，只读最小化状态位。
+    if unsafe { IsIconic(hwnd) }.as_bool() {
+        // SAFETY: hwnd 有效，恢复最小化窗口以便置前显示。
+        let _ = unsafe { ShowWindow(hwnd, SW_RESTORE) };
+    }
+    // SAFETY: hwnd 有效，尝试提升到 Z-order 顶部（受系统前台锁限制时 best-effort）。
+    let _ = unsafe { BringWindowToTop(hwnd) };
+    // SAFETY: hwnd 有效，请求将窗口切为前台。
+    let _ = unsafe { SetForegroundWindow(hwnd) };
+    Ok(())
 }

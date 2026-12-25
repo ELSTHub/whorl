@@ -31,6 +31,8 @@ whorl-net = { workspace = true }
 whorl-cdp = { workspace = true }
 whorl-proc = { workspace = true }
 whorl-detectprobe = { workspace = true }
+whorl-mcp = { workspace = true }
+whorl-pool = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 whorl-server = { workspace = true, optional = true }

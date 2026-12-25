@@ -1,0 +1,564 @@
+//! `whorl-mcp` 全离线确定性集成测试：协议握手、工具与资源清单、对抗性凭据隔离、
+//! 以及真实回环 Streamable HTTP 端到端测试。
+
+use std::collections::HashMap;
+use std::net::{SocketAddr, TcpListener as StdTcpListener};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use whorl_launcher::Manager;
+use whorl_mcp::{McpConfig, McpService, serve_streamable_http};
+use whorl_model::defaults::default_window_fingerprint;
+use whorl_model::{Account, Proxy};
+use whorl_pool::{CrawlerPool, PoolConfig};
+use whorl_store::Store;
+
+const EXPECTED_TOOLS: &[&str] = &[
+    "browser_list_windows",
+    "browser_open",
+    "browser_close",
+    "browser_pool_stats",
+    "browser_navigate",
+    "browser_tabs",
+    "browser_wait",
+    "browser_snapshot",
+    "browser_click",
+    "browser_type",
+    "browser_press_key",
+    "browser_screenshot",
+    "browser_cookies",
+    "browser_downloads",
+    "proxy_list_health",
+    "proxy_rotate",
+    "browser_handover_human",
+    "browser_handover_resume",
+];
+
+struct TestFixture {
+    _tmp: tempfile::TempDir,
+    store: Store,
+    service: Arc<McpService>,
+}
+
+fn new_fixture(token: Option<&str>) -> TestFixture {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let store = Store::open(tmp.path()).expect("open store");
+    let mgr = Arc::new(Manager::new(tmp.path(), "no-such-kernel"));
+    let pool =
+        CrawlerPool::new(Arc::clone(&mgr), store.clone(), PoolConfig::default()).expect("pool");
+    let cfg = McpConfig {
+        home: tmp.path().to_path_buf(),
+        http_addr: "127.0.0.1:0".to_string(),
+        token: token.map(str::to_string),
+        allowed_origins: Vec::new(),
+        server_version: "0.1.0-test".to_string(),
+    };
+    let service = McpService::new(cfg, store.clone(), mgr, pool);
+    TestFixture {
+        _tmp: tmp,
+        store,
+        service,
+    }
+}
+
+async fn rpc_call(svc: &McpService, req: Value) -> Value {
+    let raw = svc
+        .handle_json_line(&req.to_string())
+        .await
+        .expect("expected json-rpc response");
+    serde_json::from_str(&raw).expect("valid json response")
+}
+
+struct RawHttpResponse {
+    status: u16,
+    headers: HashMap<String, String>,
+    body: String,
+}
+
+async fn http_request(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> RawHttpResponse {
+    let mut stream = TcpStream::connect(addr).await.expect("connect");
+    let body_bytes = body.unwrap_or("").as_bytes();
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
+    if body.is_some() {
+        req.push_str("Content-Type: application/json\r\n");
+        req.push_str(&format!("Content-Length: {}\r\n", body_bytes.len()));
+    }
+    for (k, v) in headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes()).await.expect("write head");
+    if !body_bytes.is_empty() {
+        stream.write_all(body_bytes).await.expect("write body");
+    }
+    stream.flush().await.expect("flush");
+
+    let mut buf = Vec::new();
+    stream.read_to_end(&mut buf).await.expect("read response");
+    let text = String::from_utf8_lossy(&buf).into_owned();
+    let (head, raw_body) = text
+        .split_once("\r\n\r\n")
+        .expect("http header/body separator");
+    let mut lines = head.lines();
+    let status_line = lines.next().expect("status line");
+    let status: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .expect("status code")
+        .parse()
+        .expect("parse status");
+    let mut map = HashMap::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            map.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        }
+    }
+    let decoded_body = if map
+        .get("transfer-encoding")
+        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
+    {
+        decode_chunked(raw_body)
+    } else {
+        raw_body.to_string()
+    };
+    RawHttpResponse {
+        status,
+        headers: map,
+        body: decoded_body,
+    }
+}
+
+fn decode_chunked(mut raw: &str) -> String {
+    let mut out = String::new();
+    while let Some((size_hex, rest)) = raw.split_once("\r\n") {
+        let size = usize::from_str_radix(size_hex.trim(), 16).unwrap_or(0);
+        if size == 0 {
+            break;
+        }
+        let chunk = &rest[..size.min(rest.len())];
+        out.push_str(chunk);
+        raw = rest.get(size + 2..).unwrap_or("");
+    }
+    out
+}
+
+async fn wait_tcp_ready(addr: SocketAddr) {
+    for _ in 0..100 {
+        if TcpStream::connect(addr).await.is_ok() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("server did not become ready on {addr}");
+}
+
+#[tokio::test]
+async fn protocol_lifecycle_tools_resources_and_errors() {
+    let fx = new_fixture(None);
+
+    // 1. initialize (2025-03-26 & 2024-11-05 兼容)
+    let init = rpc_call(
+        &fx.service,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-03-26" }
+        }),
+    )
+    .await;
+    assert_eq!(init["result"]["protocolVersion"], json!("2025-03-26"));
+    assert_eq!(init["result"]["serverInfo"]["name"], json!("whorl-mcp"));
+    assert!(init["result"]["capabilities"]["tools"].is_object());
+    assert!(init["result"]["capabilities"]["resources"].is_object());
+
+    let init_legacy = rpc_call(
+        &fx.service,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "initialize",
+            "params": { "protocolVersion": "2024-11-05" }
+        }),
+    )
+    .await;
+    assert_eq!(
+        init_legacy["result"]["protocolVersion"],
+        json!("2024-11-05")
+    );
+
+    // 2. notifications/initialized 不回包
+    assert!(
+        fx.service
+            .handle_json_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+            .await
+            .is_none()
+    );
+
+    // 3. ping
+    let ping = rpc_call(
+        &fx.service,
+        json!({ "jsonrpc": "2.0", "id": 3, "method": "ping" }),
+    )
+    .await;
+    assert_eq!(ping["result"], json!({}));
+
+    // 4. tools/list 覆盖全部 18 个核心工具
+    let tools = rpc_call(
+        &fx.service,
+        json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/list" }),
+    )
+    .await;
+    let listed = tools["result"]["tools"].as_array().expect("tools array");
+    let names: Vec<&str> = listed
+        .iter()
+        .filter_map(|t| t.get("name").and_then(Value::as_str))
+        .collect();
+    for expected in EXPECTED_TOOLS {
+        assert!(names.contains(expected), "missing MCP tool: {expected}");
+    }
+    for t in listed {
+        assert!(t["inputSchema"].is_object(), "invalid inputSchema in {t}");
+    }
+
+    // 5. resources/list & resources/read
+    let res_list = rpc_call(
+        &fx.service,
+        json!({ "jsonrpc": "2.0", "id": 5, "method": "resources/list" }),
+    )
+    .await;
+    assert_eq!(
+        res_list["result"]["resources"][0]["uri"],
+        json!("whorl://guide/agent")
+    );
+
+    let res_read = rpc_call(
+        &fx.service,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "resources/read",
+            "params": { "uri": "whorl://guide/agent" }
+        }),
+    )
+    .await;
+    let guide_text = res_read["result"]["contents"][0]["text"]
+        .as_str()
+        .expect("guide text");
+    assert!(guide_text.contains("browser_snapshot"));
+    assert!(guide_text.contains("browser_handover_human"));
+
+    // 6. 非法 JSON (-32700) 与未知方法 (-32601)
+    let bad_json_raw = fx
+        .service
+        .handle_json_line("{not-valid-json")
+        .await
+        .expect("parse error response");
+    let bad_json: Value = serde_json::from_str(&bad_json_raw).expect("valid error json");
+    assert_eq!(bad_json["error"]["code"], json!(-32700));
+
+    let unknown = rpc_call(
+        &fx.service,
+        json!({ "jsonrpc": "2.0", "id": 7, "method": "no/such/method" }),
+    )
+    .await;
+    assert_eq!(unknown["error"]["code"], json!(-32601));
+}
+
+#[tokio::test]
+async fn adversarial_credential_isolation_across_tools_and_errors() {
+    let fx = new_fixture(Some("HTTP_AUTH_TOKEN_SECRET_777"));
+
+    let proxy_pw = "PROXY_SUPER_SECRET_PW_98765";
+    let account_pw = "ACCOUNT_SUPER_SECRET_PW_54321";
+    let api_key = fx.store.ensure_api_key().expect("ensure api key");
+    assert!(api_key.starts_with("whorl_"));
+
+    let proxy = Proxy {
+        id: "px_sec_01".to_string(),
+        name: format!("US Exit ({proxy_pw})"),
+        protocol: "http".to_string(),
+        host: "proxy.example.com".to_string(),
+        port: 8080,
+        username: "px_user".to_string(),
+        password: proxy_pw.to_string(),
+        country: "US".to_string(),
+        exit_ip: "198.51.100.10".to_string(),
+        latency_ms: 42,
+        last_check_ok: true,
+        last_error: format!("connect failed via http://px_user:{proxy_pw}@proxy.example.com:8080"),
+        ..Proxy::default()
+    };
+    fx.store.add_proxy(proxy).expect("add proxy");
+
+    let account = Account {
+        platform: "custom".to_string(),
+        username: "bot_user".to_string(),
+        password: account_pw.to_string(),
+        ..Account::default()
+    };
+    fx.store.add_account(account).expect("add account");
+
+    let mut win = default_window_fingerprint("windows");
+    win.name = format!("AgentWin C:\\Users\\me\\whorl\\main-store.key.dpapi {account_pw}");
+    win.proxy_id = "px_sec_01".to_string();
+    win.startup_url =
+        "https://alice:WIN_URL_SECRET_444@app.example.com/start?token=abcdef0123456789".to_string();
+    fx.store.add_window(win).expect("add window");
+
+    let calls = vec![
+        json!({
+            "jsonrpc": "2.0", "id": 10, "method": "tools/call",
+            "params": { "name": "browser_list_windows", "arguments": {} }
+        }),
+        json!({
+            "jsonrpc": "2.0", "id": 11, "method": "tools/call",
+            "params": { "name": "proxy_list_health", "arguments": {} }
+        }),
+        json!({
+            "jsonrpc": "2.0", "id": 12, "method": "tools/call",
+            "params": { "name": "browser_pool_stats", "arguments": {} }
+        }),
+        json!({
+            "jsonrpc": "2.0", "id": 13, "method": "tools/call",
+            "params": {
+                "name": "browser_navigate",
+                "arguments": {
+                    "windowId": "missing_/etc/whorl/main-store.key",
+                    "url": format!(
+                        "http://bob:ERR_URL_PASS_888@evil.local/x?token=deadbeef01234567&k={api_key}"
+                    )
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0", "id": 14, "method": "tools/call",
+            "params": {
+                "name": format!("bad_tool_{account_pw}_Authorization: Bearer BEARER_999 X-Whorl-Session: SESS_888"),
+                "arguments": {}
+            }
+        }),
+    ];
+
+    let forbidden = [
+        proxy_pw,
+        account_pw,
+        api_key.as_str(),
+        "HTTP_AUTH_TOKEN_SECRET_777",
+        "WIN_URL_SECRET_444",
+        "ERR_URL_PASS_888",
+        "abcdef0123456789",
+        "deadbeef01234567",
+        "BEARER_999",
+        "SESS_888",
+        "main-store.key",
+    ];
+
+    let mut proxy_health_payload = Value::Null;
+    for req in calls {
+        let raw = fx
+            .service
+            .handle_json_line(&req.to_string())
+            .await
+            .expect("response");
+        for secret in forbidden {
+            assert!(
+                !raw.contains(secret),
+                "leaked forbidden secret `{secret}` in response: {raw}"
+            );
+        }
+        if req["id"] == json!(11) {
+            let parsed: Value = serde_json::from_str(&raw).expect("parse proxy response");
+            let text = parsed["result"]["content"][0]["text"]
+                .as_str()
+                .expect("proxy text");
+            proxy_health_payload = serde_json::from_str(text).expect("proxy json");
+        }
+    }
+
+    // 确认 proxy_list_health 保留 hasPassword=true 且不含 password 字段
+    let p0 = &proxy_health_payload["proxies"][0];
+    assert_eq!(p0["id"], json!("px_sec_01"));
+    assert_eq!(p0["hasPassword"], json!(true));
+    assert!(p0.get("password").is_none());
+}
+
+#[tokio::test]
+async fn streamable_http_end_to_end_session_auth_and_delete() {
+    // 非回环无 token 必须拒绝绑定
+    let no_auth_fx = new_fixture(None);
+    let err = serve_streamable_http(Arc::clone(&no_auth_fx.service), "0.0.0.0:0")
+        .await
+        .expect_err("must reject non-loopback without token");
+    assert!(err.to_string().contains("non-loopback"));
+
+    let bearer_token = "mcp_e2e_bearer_token_2026";
+    let fx = new_fixture(Some(bearer_token));
+    let probe = StdTcpListener::bind("127.0.0.1:0").expect("bind probe");
+    let addr = probe.local_addr().expect("local addr");
+    drop(probe);
+
+    let svc = Arc::clone(&fx.service);
+    let server_task = tokio::spawn(async move {
+        let _ = serve_streamable_http(svc, &addr.to_string()).await;
+    });
+    wait_tcp_ready(addr).await;
+
+    // 1. GET /health
+    let health = http_request(addr, "GET", "/health", &[], None).await;
+    assert_eq!(health.status, 200);
+    let health_json: Value = serde_json::from_str(&health.body).expect("health json");
+    assert_eq!(health_json, json!({ "ok": true, "server": "whorl-mcp" }));
+
+    // 2. 无 Bearer token → 401；错误 Bearer token → 401
+    let init_body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": { "protocolVersion": "2025-03-26" }
+    })
+    .to_string();
+    let unauth = http_request(addr, "POST", "/mcp", &[], Some(&init_body)).await;
+    assert_eq!(unauth.status, 401);
+
+    let wrong = http_request(
+        addr,
+        "POST",
+        "/mcp",
+        &[("Authorization", "Bearer wrong_token")],
+        Some(&init_body),
+    )
+    .await;
+    assert_eq!(wrong.status, 401);
+
+    // 3. 正确 Bearer token：initialize 拿到 Mcp-Session-Id
+    let auth_header = format!("Bearer {bearer_token}");
+    let init_resp = http_request(
+        addr,
+        "POST",
+        "/mcp",
+        &[("Authorization", &auth_header)],
+        Some(&init_body),
+    )
+    .await;
+    assert_eq!(init_resp.status, 200);
+    let session_id = init_resp
+        .headers
+        .get("mcp-session-id")
+        .cloned()
+        .expect("Mcp-Session-Id header");
+    assert!(!session_id.is_empty());
+
+    // 4. 携带 Mcp-Session-Id 发送 notifications/initialized → 202
+    let notif_resp = http_request(
+        addr,
+        "POST",
+        "/mcp",
+        &[
+            ("Authorization", &auth_header),
+            ("Mcp-Session-Id", &session_id),
+        ],
+        Some(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#),
+    )
+    .await;
+    assert_eq!(notif_resp.status, 202);
+
+    // 5. tools/list
+    let list_body = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }).to_string();
+    let list_resp = http_request(
+        addr,
+        "POST",
+        "/mcp",
+        &[
+            ("Authorization", &auth_header),
+            ("Mcp-Session-Id", &session_id),
+        ],
+        Some(&list_body),
+    )
+    .await;
+    assert_eq!(list_resp.status, 200);
+    let list_json: Value = serde_json::from_str(&list_resp.body).expect("list json");
+    assert_eq!(
+        list_json["result"]["tools"]
+            .as_array()
+            .expect("tools")
+            .len(),
+        EXPECTED_TOOLS.len()
+    );
+
+    // 6. tools/call (browser_pool_stats)
+    let call_body = json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": { "name": "browser_pool_stats", "arguments": {} }
+    })
+    .to_string();
+    let call_resp = http_request(
+        addr,
+        "POST",
+        "/mcp",
+        &[
+            ("Authorization", &auth_header),
+            ("Mcp-Session-Id", &session_id),
+        ],
+        Some(&call_body),
+    )
+    .await;
+    assert_eq!(call_resp.status, 200);
+    assert!(!call_resp.body.contains(bearer_token));
+    let call_json: Value = serde_json::from_str(&call_resp.body).expect("call json");
+    assert_eq!(call_json["result"]["isError"], json!(false));
+
+    // 7. DELETE /mcp → 204
+    let del_resp = http_request(
+        addr,
+        "DELETE",
+        "/mcp",
+        &[
+            ("Authorization", &auth_header),
+            ("Mcp-Session-Id", &session_id),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(del_resp.status, 204);
+
+    // 8. 删除后再用旧 Mcp-Session-Id 调用 POST /mcp 与 DELETE /mcp → 404
+    let stale_post = http_request(
+        addr,
+        "POST",
+        "/mcp",
+        &[
+            ("Authorization", &auth_header),
+            ("Mcp-Session-Id", &session_id),
+        ],
+        Some(&list_body),
+    )
+    .await;
+    assert_eq!(stale_post.status, 404);
+
+    let stale_del = http_request(
+        addr,
+        "DELETE",
+        "/mcp",
+        &[
+            ("Authorization", &auth_header),
+            ("Mcp-Session-Id", &session_id),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(stale_del.status, 404);
+
+    server_task.abort();
+}

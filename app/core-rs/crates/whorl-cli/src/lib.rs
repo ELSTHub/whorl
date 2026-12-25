@@ -4,6 +4,7 @@
 pub mod app;
 pub mod cli;
 pub mod commands;
+mod mcp_cmd;
 pub mod verify;
 
 use std::io::Write as _;
@@ -59,6 +60,10 @@ pub async fn run_main(args: &[String]) -> i32 {
         }
         Command::Verify(a) => commands::cmd_verify(a).await,
         Command::Serve(a) => commands::cmd_serve(a).await.map(|()| 0),
+        Command::Mcp(a) => mcp_cmd::cmd_mcp(a)
+            .await
+            .map(|()| 0)
+            .map_err(|e| anyhow::anyhow!("{e}")),
         Command::Fpcanvas(a) => commands::cmd_fpcanvas(a).await,
         Command::Version(_) => {
             println!("whorl {}", cli::VERSION);

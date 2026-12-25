@@ -13,6 +13,15 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, watch};
 
+mod client;
+mod protocol;
+mod ws;
+
+pub use protocol::{
+    ControlCommand, ControlError, CookieItem, DownloadItem, SnapshotNode, SnapshotResult, TabInfo,
+    WaitCondition,
+};
+
 const READ_REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_CONNS: usize = 64;
 
@@ -46,6 +55,7 @@ pub struct Server {
     applied_tx: watch::Sender<bool>,
     applied_rx: watch::Receiver<bool>,
     shutdown: watch::Sender<bool>,
+    ws_hub: Arc<ws::WsHub>,
 }
 
 const PROBE_HTML: &str =
@@ -95,6 +105,7 @@ impl Server {
             applied_tx,
             applied_rx,
             shutdown,
+            ws_hub: Arc::new(ws::WsHub::new()),
         });
         let inner = Arc::clone(&srv);
         let permits = Arc::new(Semaphore::new(MAX_CONNS));
@@ -147,6 +158,7 @@ impl Server {
     /// 关闭监听并唤醒等待者。
     pub fn close(&self) {
         let _ = self.shutdown.send(true);
+        self.ws_hub.close();
         if let Ok(mut st) = self.state.lock() {
             st.closed = true;
         }
@@ -220,9 +232,10 @@ impl Server {
     }
 
     async fn serve_conn(self: &Arc<Self>, mut stream: TcpStream) {
-        let Some((method, path, headers, body)) = read_http_request(&mut stream).await else {
+        let Some((method, target, headers, body)) = read_http_request(&mut stream).await else {
             return;
         };
+        let path = target.split('?').next().unwrap_or("");
         if path == "/healthz" {
             if method != "GET" {
                 let _ = write_response(
@@ -258,6 +271,29 @@ impl Server {
                 )
                 .await;
             }
+            return;
+        }
+        if path == "/v1/control/ws" {
+            if method != "GET" {
+                let _ = write_response(
+                    &mut stream,
+                    405,
+                    "text/plain",
+                    "method not allowed",
+                    &[("Allow", "GET")],
+                )
+                .await;
+                return;
+            }
+            // 将完整 request target（含 query string）与 headers、token 交给 ws 升级处理。
+            let _ = ws::handle_ws_upgrade(
+                stream,
+                &target,
+                &headers,
+                &self.token,
+                Arc::clone(&self.ws_hub),
+            )
+            .await;
             return;
         }
         if path != "/v1/injection/ready" {
@@ -324,10 +360,11 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.shutdown.send(true);
+        self.ws_hub.close();
     }
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -381,7 +418,7 @@ async fn read_http_request_inner(
     let req_line = lines.next()?;
     let mut parts = req_line.split_whitespace();
     let method = parts.next()?.to_string();
-    let path = parts.next()?.split('?').next().unwrap_or("").to_string();
+    let target = parts.next()?.to_string();
     let mut headers: Vec<(String, String)> = Vec::new();
     let mut content_len: usize = 0;
     for line in lines {
@@ -395,7 +432,7 @@ async fn read_http_request_inner(
         }
     }
     if content_len > 16 * 1024 {
-        return Some((method, path, headers, vec![0u8; 16 * 1024 + 1]));
+        return Some((method, target, headers, vec![0u8; 16 * 1024 + 1]));
     }
     let body_start = head_end + 4;
     let mut body = buf[body_start.min(buf.len())..].to_vec();
@@ -407,14 +444,14 @@ async fn read_http_request_inner(
         body.extend_from_slice(&tmp[..n]);
     }
     body.truncate(content_len);
-    Some((method, path, headers, body))
+    Some((method, target, headers, body))
 }
 
 fn find_headers_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|w| w == b"\r\n\r\n")
 }
 
-async fn write_response(
+pub(crate) async fn write_response(
     stream: &mut TcpStream,
     status: u16,
     content_type: &str,
@@ -430,6 +467,7 @@ async fn write_response(
         405 => "Method Not Allowed",
         413 => "Payload Too Large",
         415 => "Unsupported Media Type",
+        503 => "Service Unavailable",
         _ => "Status",
     };
     let mut out = format!(

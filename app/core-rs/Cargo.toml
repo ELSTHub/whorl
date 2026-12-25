@@ -18,6 +18,8 @@ members = [
     "crates/whorl-cli",
     "crates/whorl-extctl",
     "crates/whorl-proxybridge",
+    "crates/whorl-pool",
+    "crates/whorl-mcp",
 ]
 
 [workspace.package]
@@ -48,6 +50,8 @@ whorl-net = { path = "crates/whorl-net" }
 whorl-extmgr = { path = "crates/whorl-extmgr" }
 whorl-consistency = { path = "crates/whorl-consistency" }
 whorl-detectprobe = { path = "crates/whorl-detectprobe" }
+whorl-pool = { path = "crates/whorl-pool" }
+whorl-mcp = { path = "crates/whorl-mcp" }
 
 # 基础
 serde = { version = "1", features = ["derive"] }

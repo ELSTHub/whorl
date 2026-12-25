@@ -22,6 +22,7 @@ pub mod cmdline;
 pub(crate) mod deps;
 pub mod extinject;
 pub mod graceful;
+pub mod handover;
 pub mod kernelpath;
 pub mod launchargs;
 pub mod open;
@@ -39,6 +40,7 @@ pub mod zerocdp;
 use std::path::PathBuf;
 
 pub use adopt::{RecordOwnership, adopt_or_open};
+pub use handover::{HandoverState, handover_to_headful, handover_to_headless};
 pub use launchargs::{LaunchOpts, LaunchPlan, plan_launch, resolve_fingerprint_noise};
 pub use open::{Manager, OpenOptions, Session};
 pub use openmode::{OpenMode, resolve_open_mode};

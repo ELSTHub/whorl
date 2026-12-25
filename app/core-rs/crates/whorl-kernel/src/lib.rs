@@ -208,6 +208,8 @@ pub struct Opts {
     pub screen_width: i64,
     /// 显式配置屏幕高。
     pub screen_height: i64,
+    /// 有头模式下无焦点后台启动（`no_activate && !headless` 时追加 `--start-minimized`）。默认 false。
+    pub no_activate: bool,
 }
 
 /// `env(w, o)`：进程环境变量（`K=V` 形态，与 Go `[]string` 逐项对应）。

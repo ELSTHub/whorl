@@ -207,6 +207,14 @@ pub struct CookieItem {
     pub same_site: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_only: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partition_key: Option<serde_json::Value>,
 }
 
 /// 下载任务摘要（对齐 `chrome.downloads.DownloadItem` 常用字段）。

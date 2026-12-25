@@ -2,14 +2,15 @@
 
 import * as seed from './mock';
 import {
-  EXPORT_TYPES, J, authHeaders, bareFetch, call, degraded, jsonOpts, makeHttpError,
+  EXPORT_TYPES, authHeaders, bareFetch, call, degraded, emitApiState, jsonOpts, makeHttpError,
   mutateJson, q, realJson, realOr, setApiKey, setBaseUrl, setMockMode, state, subscribeApiState, initHostConnection, isMock
 } from './api-core';
 import { denormalizeNetwork, denormalizeProxy, denormalizeWindow } from './normalize';
 import { batchCreateBody } from './window-defaults';
 import { mock, toProxyText } from './api-mock';
 import type {
-  ExtensionFilter, ExtensionModel, ImportWindowResult, PositionRect, RiskCheckResult, RiskEventsResult, WindowFilter
+  ExportBundleOptions, ExportBundleResult, ExtensionFilter, ExtensionModel, ImportBundleOptions, ImportBundleResult,
+  PositionRect, RiskCheckResult, RiskEventsResult, WindowFilter
 } from './types';
 
 export {
@@ -23,74 +24,112 @@ function bodyFor(kind: BodyKind, p: unknown): unknown {
   return p;
 }
 
-function pickHeader(res: Response, names: string[]): string {
-  for (const n of names) {
-    const v = res.headers.get(n);
-    if (v) return v;
-  }
-  return '';
+function pickHeader(res: Response, name: string): string | undefined {
+  return res.headers.get(name) || undefined;
+}
+
+const isHttpAnswered = (err: unknown): err is { status: number } =>
+  Boolean(err && typeof (err as { status?: unknown }).status === 'number');
+
+function bundleTs(): string {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+
+function parseDispositionFilename(cd: string | null): string {
+  if (!cd) return '';
+  const star = /filename\*\s*=\s*(?:UTF-8'')?([^;]+)/i.exec(cd);
+  const plain = /filename\s*=\s*"([^"]*)"|filename\s*=\s*([^";]+)/i.exec(cd);
+  const raw = (star && star[1]) || (plain && (plain[1] || plain[2])) || '';
+  const clean = raw.trim().replace(/^"|"$/g, '');
+  try { return decodeURIComponent(clean); } catch { return clean; }
+}
+
+async function parseHttpError(res: Response, method: string, path: string): Promise<Error> {
+  const text = await res.text().catch(() => '');
+  let data: unknown;
+  if (text) { try { data = JSON.parse(text); } catch { data = undefined; } }
+  return makeHttpError(`HTTP ${res.status} ${method} ${path}${text ? ' · ' + text.slice(0, 240) : ''}`, res.status, data);
 }
 
 export const windowArchive = {
   EXPORT_TYPES,
   defaultTypes(win?: Record<string, unknown> | null): string[] {
-    if (!win) return EXPORT_TYPES.map((t) => t.name);
-    return EXPORT_TYPES.filter((t) => win[t.key] !== false).map((t) => t.name);
+    const portable = EXPORT_TYPES.filter((t) => t.portable !== false);
+    if (!win) return portable.map((t) => t.name);
+    return portable.filter((t) => win[t.key] !== false).map((t) => t.name);
   },
 
-  async exportWindow(id: string, types?: string[], signal?: AbortSignal | null) {
-    const list = Array.isArray(types) && types.length ? types.filter((n) => EXPORT_TYPES.some((t) => t.name === n)) : [];
-    const query = list.length ? '?types=' + encodeURIComponent(list.join(',')) : '';
-    if (state.mockMode === 'on') {
-      const local = await mock.exportWindow(id, list);
-      return Object.assign(local, { mock: true });
-    }
+  async exportWindowBundle(id: string, opts: ExportBundleOptions, signal?: AbortSignal | null): Promise<ExportBundleResult> {
+    if (state.mockMode === 'on') return Object.assign(await mock.exportWindowBundle(id, opts), { mock: true });
+    const body: Record<string, unknown> = { passphrase: opts.passphrase, includeProxy: opts.includeProxy !== false };
+    if (opts.types) body.types = opts.types;
     try {
-      const res = await bareFetch('/windows/' + encodeURIComponent(id) + '/export' + query, {
-        method: 'GET', headers: authHeaders({ Accept: 'application/gzip' }), signal: signal || undefined
+      const res = await bareFetch(`/windows/${encodeURIComponent(id)}/bundle/export`, {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json', Accept: 'application/octet-stream' }),
+        body: JSON.stringify(body),
+        signal: signal || undefined,
+        timeoutMs: 120_000
       });
-      if (!res.ok) {
-        const text = await res.text().catch(() => '');
-        throw makeHttpError(`HTTP ${res.status} GET /windows/${id}/export${text ? ' · ' + text.slice(0, 120) : ''}`, res.status);
-      }
-      const cd = pickHeader(res, ['content-disposition']);
-      const m = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(cd || '');
+      if (!res.ok) throw await parseHttpError(res, 'POST', `/windows/${encodeURIComponent(id)}/bundle/export`);
       const blob = await res.blob();
       const headers = {
-        types: pickHeader(res, ['x-whorl-types', 'X-Whorl-Types']),
-        skipped: pickHeader(res, ['x-whorl-skipped', 'X-Whorl-Skipped']),
-        note: pickHeader(res, ['x-whorl-note', 'X-Whorl-Note'])
+        format: pickHeader(res, 'x-whorl-format'),
+        types: pickHeader(res, 'x-whorl-types'),
+        skipped: pickHeader(res, 'x-whorl-skipped'),
+        cookies: pickHeader(res, 'x-whorl-cookies'),
+        hasProxy: pickHeader(res, 'x-whorl-has-proxy'),
+        note: pickHeader(res, 'x-whorl-note')
       };
-      const ts = Math.floor(Date.now() / 1000);
-      return { blob, headers, filename: (m && m[1]) || `${id}-${ts}.tar.gz`, mock: false };
+      const filename = parseDispositionFilename(res.headers.get('content-disposition')) || `${id}-${bundleTs()}.whorl`;
+      state.degraded = false;
+      state.lastError = null;
+      emitApiState();
+      return { blob, headers, filename, mock: false };
     } catch (err) {
       state.lastError = err;
-      if (state.mockMode === 'off') throw err;
-      const local = await mock.exportWindow(id, list);
+      emitApiState();
+      if (isHttpAnswered(err) || state.mockMode === 'off') throw err;
+      state.degraded = true;
+      emitApiState();
+      const local = await mock.exportWindowBundle(id, opts);
       return Object.assign(local, { mock: true, degraded: String(err instanceof Error ? err.message : err) });
     }
   },
 
-  async importWindow(id: string, arrayBuffer: ArrayBuffer, signal?: AbortSignal | null): Promise<ImportWindowResult> {
-    if (state.mockMode === 'on') return Object.assign(await mock.importWindow(id, arrayBuffer), { mock: true });
+  async importWindowBundle(opts: ImportBundleOptions, signal?: AbortSignal | null): Promise<ImportBundleResult> {
+    if (state.mockMode === 'on') return Object.assign(await mock.importWindowBundle(opts), { mock: true });
+    const fd = new FormData();
+    const fallbackName = opts.filename || (opts.file instanceof File && opts.file.name ? opts.file.name : 'bundle.whorl');
+    fd.append('file', opts.file, fallbackName);
+    fd.append('passphrase', opts.passphrase);
+    if (opts.targetWindowId) fd.append('targetWindowId', opts.targetWindowId);
+    if (opts.newName) fd.append('newName', opts.newName);
+    fd.append('includeProxy', opts.includeProxy !== false ? 'true' : 'false');
+    if (opts.restoreConfig !== undefined) fd.append('restoreConfig', opts.restoreConfig ? 'true' : 'false');
     try {
-      const res = await bareFetch('/windows/' + encodeURIComponent(id) + '/import', {
-        method: 'POST', headers: authHeaders({ 'Content-Type': 'application/gzip' }),
-        body: arrayBuffer, signal: signal || undefined
+      const res = await bareFetch('/windows/bundle/import', {
+        method: 'POST',
+        headers: authHeaders(),
+        body: fd,
+        signal: signal || undefined,
+        timeoutMs: 180_000
       });
-      if (!res.ok) {
-        const text = await res.text().catch(() => '');
-        throw makeHttpError(`HTTP ${res.status} POST /windows/${id}/import${text ? ' · ' + text.slice(0, 120) : ''}`, res.status);
-      }
-      const ct = res.headers.get('content-type') || '';
-      const data = ct.includes('json') ? await res.json() : {};
+      if (!res.ok) throw await parseHttpError(res, 'POST', '/windows/bundle/import');
+      const data = await res.json();
       state.degraded = false;
       state.lastError = null;
-      return data;
+      emitApiState();
+      return data as ImportBundleResult;
     } catch (err) {
       state.lastError = err;
-      if (state.mockMode === 'off') throw err;
-      const local = await mock.importWindow(id, arrayBuffer);
+      emitApiState();
+      if (isHttpAnswered(err) || state.mockMode === 'off') throw err;
+      state.degraded = true;
+      emitApiState();
+      const local = await mock.importWindowBundle(opts);
       return Object.assign(local, { mock: true, degraded: String(err instanceof Error ? err.message : err) });
     }
   }
@@ -278,8 +317,8 @@ export const api = {
   saveNetworkState: (p: Record<string, unknown>) => call('/network', { method: 'PUT', body: denormalizeNetwork(p) },
     () => mock.saveNetworkState(denormalizeNetwork(p)), 'network'),
 
-  exportWindow: windowArchive.exportWindow.bind(windowArchive),
-  importWindow: windowArchive.importWindow.bind(windowArchive),
+  exportWindowBundle: windowArchive.exportWindowBundle.bind(windowArchive),
+  importWindowBundle: windowArchive.importWindowBundle.bind(windowArchive),
   defaultExportTypes: windowArchive.defaultTypes.bind(windowArchive),
   EXPORT_TYPES,
 

@@ -23,21 +23,21 @@ const apiMocks = vi.hoisted(() => ({
   verify: vi.fn(),
   riskCheck: vi.fn(),
   riskEvents: vi.fn(),
-  exportWindow: vi.fn(),
-  importWindow: vi.fn(),
+  exportWindowBundle: vi.fn(),
+  importWindowBundle: vi.fn(),
   createGroup: vi.fn(),
   updateGroup: vi.fn(),
   deleteGroup: vi.fn(),
   defaultExportTypes: vi.fn(() => ['cookies']),
   EXPORT_TYPES: [
-    { name: 'bookmarks', key: 'bookSyncSwitch', label: '书签' },
-    { name: 'history', key: 'historySyncSwitch', label: '历史记录' },
-    { name: 'tabs', key: 'labelSyncSwitch', label: '活动标签' },
-    { name: 'cookies', key: 'cookieSyncSwitch', label: 'Cookie' },
-    { name: 'passwords', key: 'passwordSyncSwitch', label: '密码/表单' },
-    { name: 'indexeddb', key: 'dbSyncSwitch', label: 'IndexedDB' },
-    { name: 'storage', key: 'storageSyncSwitch', label: 'Local Storage' },
-    { name: 'session', key: 'sessionSyncSwitch', label: 'Session' }
+    { name: 'bookmarks', key: 'bookSyncSwitch', label: '书签', portable: true },
+    { name: 'history', key: 'historySyncSwitch', label: '历史记录', portable: true },
+    { name: 'tabs', key: 'labelSyncSwitch', label: '活动标签', portable: true },
+    { name: 'cookies', key: 'cookieSyncSwitch', label: 'Cookie', portable: true },
+    { name: 'passwords', key: 'passwordSyncSwitch', label: '密码/表单', portable: false, note: '受系统加密保护，暂不支持跨机明文导出' },
+    { name: 'indexeddb', key: 'dbSyncSwitch', label: 'IndexedDB', portable: true },
+    { name: 'storage', key: 'storageSyncSwitch', label: 'Local Storage', portable: true },
+    { name: 'session', key: 'sessionSyncSwitch', label: 'Session', portable: true }
   ]
 }));
 
@@ -144,6 +144,25 @@ beforeEach(() => {
   apiMocks.openWindow.mockImplementation(async (id: string) => ({ pid: 1234, port: 0, id }));
   apiMocks.closeWindow.mockImplementation(async () => ({ ok: true }));
   apiMocks.stopAllWindows.mockResolvedValue({ ok: true, closed: ['w3'], failed: [], total: 1 });
+  apiMocks.exportWindowBundle.mockResolvedValue({
+    blob: new Blob(['WHORLBDL'], { type: 'application/octet-stream' }),
+    headers: { format: 'whorl-bundle', types: 'cookies', skipped: 'passwords', cookies: '12', hasProxy: 'true' },
+    filename: 'w1-20261225-120000.whorl',
+    mock: true
+  });
+  apiMocks.importWindowBundle.mockImplementation(async (opts: { targetWindowId?: string; newName?: string }) => ({
+    ok: true,
+    window: { ...makeWindow(9), id: opts.targetWindowId || 'w-imported', name: opts.newName || '包内原环境名' },
+    windowId: opts.targetWindowId || 'w-imported',
+    created: !opts.targetWindowId,
+    proxyBound: true,
+    proxyCreated: false,
+    cookies: { total: 14, imported: 12, expired: 1, failed: 1 },
+    files: 9,
+    skipped: 1,
+    warnings: ['部分站点 Cookie 受设备绑定限制'],
+    mock: true
+  }));
 });
 
 afterEach(() => {
@@ -178,6 +197,131 @@ describe('WindowsPage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /批量创建多个环境/ }));
     expect(await screen.findByRole('dialog')).toHaveTextContent('批量创建窗口');
+  });
+
+  it('ImportModal：默认 create 模式、口令校验、恢复代理默认勾选，导入后展示 Cookie/文件/代理统计', async () => {
+    const rows = [makeWindow(1), makeWindow(3, { status: 'running' })];
+    await renderLoaded({}, rows);
+    fireEvent.click(screen.getByRole('button', { name: '导入配置' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).toHaveTextContent('导入环境数据');
+
+    const createRadio = screen.getByRole('radio', { name: '新建环境并恢复指纹配置与代理' });
+    expect(createRadio).toBeChecked();
+    expect(screen.getByLabelText('新环境名称')).toHaveAttribute('placeholder', '默认使用加密包内原环境名称');
+    const proxyCheck = screen.getByRole('checkbox', { name: '恢复代理配置' });
+    expect(proxyCheck).toBeChecked();
+    expect(dialog).toHaveTextContent('.whorl');
+    expect(dialog).toHaveTextContent('静默启动无头浏览器会话');
+
+    fireEvent.change(screen.getByLabelText(/选择 \.whorl 加密包/), {
+      target: { files: [new File(['bundle'], 'acct.whorl')] }
+    });
+    fireEvent.click(screen.getByRole('button', { name: '开始导入' }));
+    expect(await screen.findByText('请输入加密口令')).toBeInTheDocument();
+    expect(apiMocks.importWindowBundle).not.toHaveBeenCalled();
+
+    const passInput = screen.getByLabelText(/加密口令/);
+    expect(passInput).toHaveAttribute('autocomplete', 'current-password');
+    fireEvent.change(passInput, { target: { value: '1234567' } });
+    fireEvent.click(screen.getByRole('button', { name: '开始导入' }));
+    expect(await screen.findByText('加密口令至少 8 个字符')).toBeInTheDocument();
+    expect(apiMocks.importWindowBundle).not.toHaveBeenCalled();
+
+    fireEvent.change(passInput, { target: { value: 'strong-pass-123' } });
+    fireEvent.click(screen.getByRole('button', { name: '开始导入' }));
+    await waitFor(() => expect(apiMocks.importWindowBundle).toHaveBeenCalledTimes(1));
+    const call = apiMocks.importWindowBundle.mock.calls[0][0];
+    expect(call.passphrase).toBe('strong-pass-123');
+    expect(call.targetWindowId).toBeUndefined();
+    expect(call.includeProxy).toBe(true);
+    expect(toastMock).toHaveBeenCalledWith('导入完成', expect.objectContaining({
+      desc: expect.stringMatching(/包内原环境名.*Cookie 导入 12 · 过期 1 · 失败 1.*离线文件 9.*代理已复用绑定.*部分站点 Cookie 受设备绑定限制/)
+    }));
+  });
+
+  it('ImportModal：切换 existing 模式显示目标下拉与默认不勾选的覆盖指纹配置', async () => {
+    const rows = [makeWindow(1), makeWindow(3, { status: 'running' })];
+    await renderLoaded({}, rows);
+    fireEvent.click(screen.getByRole('button', { name: '导入配置' }));
+    await screen.findByRole('dialog');
+
+    fireEvent.click(screen.getByRole('radio', { name: '导入到已有环境' }));
+    expect(screen.getByLabelText('目标环境')).toBeInTheDocument();
+    const restoreCfg = screen.getByRole('checkbox', { name: '覆盖原环境指纹配置' });
+    expect(restoreCfg).not.toBeChecked();
+
+    const targetSelect = screen.getByLabelText('目标环境') as HTMLSelectElement;
+    fireEvent.change(targetSelect, { target: { value: 'w3' } });
+    expect(await screen.findByText(/正在运行，导入会被拒绝/)).toBeInTheDocument();
+
+    fireEvent.change(targetSelect, { target: { value: 'w1' } });
+    fireEvent.change(screen.getByLabelText(/加密口令/), { target: { value: 'strong-pass-123' } });
+    fireEvent.change(screen.getByLabelText(/选择 \.whorl 加密包/), {
+      target: { files: [new File(['bundle'], 'acct.whorl')] }
+    });
+    fireEvent.click(restoreCfg);
+    fireEvent.click(screen.getByRole('button', { name: '开始导入' }));
+    await waitFor(() => expect(apiMocks.importWindowBundle).toHaveBeenCalledTimes(1));
+    expect(apiMocks.importWindowBundle.mock.calls[0][0]).toMatchObject({
+      targetWindowId: 'w1', restoreConfig: true, includeProxy: true
+    });
+  });
+
+  it('ExportModal：passwords 禁用且提示不可跨机，口令不一致/过短报错，批量复用同一口令且不残留', async () => {
+    const rows = [makeWindow(1, { bookSyncSwitch: true, cookieSyncSwitch: true }), makeWindow(2, { cookieSyncSwitch: true })];
+    apiMocks.defaultExportTypes.mockImplementation((w?: Record<string, unknown>) => {
+      const out = ['bookmarks', 'history', 'tabs', 'cookies', 'indexeddb', 'storage', 'session'];
+      if (w && w.bookSyncSwitch === false) return out.filter((t) => t !== 'bookmarks');
+      return ['cookies'];
+    });
+    await renderLoaded({}, rows);
+    fireEvent.click(screen.getByLabelText('导出环境'));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).toHaveTextContent('导出 2 个环境');
+
+    const pwdBox = screen.getByRole('checkbox', { name: /密码\/表单/ });
+    expect(pwdBox).toBeDisabled();
+    expect(pwdBox).not.toBeChecked();
+    expect(dialog).toHaveTextContent('受系统加密保护，不可跨机导出');
+    expect(screen.getByRole('checkbox', { name: /包含代理配置与凭据/ })).toBeChecked();
+    expect(dialog).toHaveTextContent('Argon2id + AES-256-GCM');
+    expect(dialog).toHaveTextContent('临时静默启动无头内核读取明文 Cookie 后自动关闭');
+
+    const passInput = screen.getByLabelText(/^加密口令/);
+    const confirmInput = screen.getByLabelText(/^确认加密口令/);
+    expect(passInput).toHaveAttribute('type', 'password');
+    expect(passInput).toHaveAttribute('autocomplete', 'new-password');
+    expect(confirmInput).toHaveAttribute('autocomplete', 'new-password');
+
+    fireEvent.change(passInput, { target: { value: '1234567' } });
+    fireEvent.change(confirmInput, { target: { value: '1234567' } });
+    fireEvent.click(screen.getByRole('button', { name: '加密导出' }));
+    expect(await screen.findByText('加密口令至少 8 个字符')).toBeInTheDocument();
+    expect(apiMocks.exportWindowBundle).not.toHaveBeenCalled();
+
+    fireEvent.change(passInput, { target: { value: 'strong-pass-123' } });
+    fireEvent.change(confirmInput, { target: { value: 'strong-pass-456' } });
+    fireEvent.click(screen.getByRole('button', { name: '加密导出' }));
+    expect(await screen.findByText('两次输入的加密口令不一致')).toBeInTheDocument();
+    expect(apiMocks.exportWindowBundle).not.toHaveBeenCalled();
+
+    fireEvent.change(confirmInput, { target: { value: 'strong-pass-123' } });
+    fireEvent.click(screen.getByRole('button', { name: '加密导出' }));
+    await waitFor(() => expect(apiMocks.exportWindowBundle).toHaveBeenCalledTimes(2));
+    expect(apiMocks.exportWindowBundle.mock.calls.map((c) => c[0])).toEqual(['w1', 'w2']);
+    for (const call of apiMocks.exportWindowBundle.mock.calls) {
+      expect(call[1]).toEqual(expect.objectContaining({ passphrase: 'strong-pass-123', includeProxy: true }));
+    }
+    await waitFor(() => expect(toastMock).toHaveBeenCalledWith('已导出 2 个 .whorl 加密包', expect.objectContaining({
+      desc: expect.stringMatching(/Cookie 24 条.*包含代理 2\/2/)
+    })), { timeout: 3000 });
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    fireEvent.click(screen.getByLabelText('导出环境'));
+    await screen.findByRole('dialog');
+    expect(screen.getByLabelText(/^加密口令/)).toHaveValue('');
+    expect(screen.getByLabelText(/^确认加密口令/)).toHaveValue('');
   });
 
   it('200 条环境：分组下拉首屏非空、即时筛选 < 16ms、DOM 节点 < 600，且无幽灵过滤', async () => {

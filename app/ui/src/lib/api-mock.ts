@@ -1,7 +1,9 @@
 /* api-mock.ts — 离线内存数据库与 mock 分支实现（逻辑 1:1 对齐 api.js mock 对象）。 */
 
 import * as seed from './mock';
-import type { PositionRect, PositionResult, ProxyModel, StopAllResult } from './types';
+import type {
+  ExportBundleOptions, ExportBundleResult, ImportBundleOptions, ImportBundleResult, PositionRect, PositionResult, ProxyModel, StopAllResult, WindowModel
+} from './types';
 import { EXPORT_TYPES } from './api-core';
 import { mockExt } from './api-mock-ext';
 export { toProxyText } from './api-mock-ext';
@@ -64,6 +66,12 @@ function makeMockError(message: string, extra: Record<string, unknown>): Error {
   const err = new Error(message) as Error & Record<string, unknown>;
   Object.assign(err, extra, { mock: true });
   return err;
+}
+
+function assertMockPassphrase(passphrase: string): void {
+  const len = typeof passphrase === 'string' ? passphrase.length : 0;
+  if (len < 8) throw makeMockError('加密口令至少 8 个字符（400 invalid）', { code: 'invalid', status: 400 });
+  if (len > 1024) throw makeMockError('加密口令过长（400 invalid）', { code: 'invalid', status: 400 });
 }
 
 const mockCore = {
@@ -331,30 +339,77 @@ const mockCore = {
     db.networkState.effective = mockEffective(db.networkState as { mode?: string });
     return clone(db.networkState);
   },
-  async exportWindow(id: string, types?: string[]) {
+  async exportWindowBundle(id: string, opts: ExportBundleOptions): Promise<ExportBundleResult> {
     await wait(180);
-    const w = db.windows.find((x) => x.id === id) as Record<string, unknown> | undefined;
-    const want = Array.isArray(types) && types.length ? types : EXPORT_TYPES.filter((t) => !w || w[t.key] !== false).map((t) => t.name);
-    const skipped = EXPORT_TYPES.filter((t) => (w ? w[t.key] === false : false) && !want.includes(t.name)).map((t) => t.name);
-    const bytes = new Uint8Array([0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00]);
+    assertMockPassphrase(opts.passphrase);
+    const w = db.windows.find((x) => x.id === id);
+    if (!w) throw makeMockError('environment not found: ' + id, { code: 'not_found' });
+    const portable = EXPORT_TYPES.filter((t) => t.portable !== false);
+    const want = opts.types
+      ? opts.types.filter((n) => portable.some((t) => t.name === n))
+      : portable.filter((t) => (w as unknown as Record<string, unknown>)[t.key] !== false).map((t) => t.name);
+    const skippedNames = portable.map((t) => t.name).filter((n) => !want.includes(n));
+    const includeProxy = opts.includeProxy !== false && Boolean(w.proxyId);
+    const magic = new TextEncoder().encode('WHORLBDL');
+    const bytes = new Uint8Array(magic.length + 32);
+    bytes.set(magic, 0);
+    const d = new Date();
+    const p = (n: number) => String(n).padStart(2, '0');
+    const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
     return {
-      blob: new Blob([bytes], { type: 'application/gzip' }),
-      headers: { types: want.join(','), skipped: skipped.join(','), note: 'mock 模式：这是占位字节，不是真实归档' },
-      filename: `${id}-${Math.floor(Date.now() / 1000)}.tar.gz`
+      blob: new Blob([bytes.buffer as ArrayBuffer], { type: 'application/octet-stream' }),
+      headers: {
+        format: 'whorl-bundle',
+        types: want.join(','),
+        skipped: skippedNames.join(','),
+        cookies: want.includes('cookies') ? '12' : '0',
+        hasProxy: includeProxy ? 'true' : 'false',
+        note: 'mock 模式：这是 .whorl 占位字节，不是真实加密归档'
+      },
+      filename: `${id}-${stamp}.whorl`
     };
   },
-  async importWindow(_id: string, arrayBuffer: ArrayBuffer) {
+  async importWindowBundle(opts: ImportBundleOptions): Promise<ImportBundleResult> {
     await wait(240);
-    const size = arrayBuffer && arrayBuffer.byteLength ? arrayBuffer.byteLength : 0;
-    if (!size) throw new Error('文件为空，没有可导入的字节');
-    const w = db.windows.find((x) => x.id === _id) as Record<string, unknown> | undefined;
-    const kept = EXPORT_TYPES.filter((t) => !w || w[t.key] !== false).map((t) => t.name);
-    const types: Record<string, number> = {};
-    kept.forEach((n) => { types[n] = 0; });
-    return {
-      ok: true, types, files: 0, skipped: EXPORT_TYPES.length - kept.length,
-      skippedTypes: EXPORT_TYPES.filter((t) => !kept.includes(t.name)).map((t) => t.name), mock: true
+    assertMockPassphrase(opts.passphrase);
+    if (opts.targetWindowId) {
+      const target = db.windows.find((x) => x.id === opts.targetWindowId);
+      if (!target) throw makeMockError('目标环境不存在: ' + opts.targetWindowId, { code: 'not_found' });
+      if (target.status === 'running') throw makeMockError('目标环境正在运行，请先关闭（409 already_running）', { code: 'already_running', status: 409 });
+    }
+    const size = opts.file && opts.file.size ? opts.file.size : 0;
+    if (!size) throw makeMockError('文件为空，没有可导入的字节', { code: 'invalid_bundle' });
+    const baseName = (opts.filename || (opts.file instanceof File ? opts.file.name : '') || '导入环境').replace(/\.whorl$/i, '') || '导入环境';
+    const payload: Record<string, unknown> = {
+      name: (opts.newName || baseName).slice(0, 80),
+      cookieSyncSwitch: true, bookSyncSwitch: true, historySyncSwitch: true, labelSyncSwitch: true,
+      dbSyncSwitch: true, storageSyncSwitch: true, sessionSyncSwitch: true
     };
+    const proxy = db.proxies[0];
+    if (opts.includeProxy !== false && proxy) payload.proxyId = proxy.id;
+    const target = opts.targetWindowId
+      ? decorate(db.windows.find((x) => x.id === opts.targetWindowId)!)
+      : await mockCore.createWindow(payload);
+    const types: Record<string, number> = {};
+    EXPORT_TYPES.filter((t) => t.portable !== false).forEach((t) => { types[t.name] = 1; });
+    const skippedReasons: Record<string, string> = { passwords: '受系统加密保护，不支持跨机导入' };
+    const result: ImportBundleResult = {
+      ok: true,
+      window: target as unknown as WindowModel,
+      windowId: target.id,
+      created: !opts.targetWindowId,
+      proxyBound: Boolean(opts.includeProxy !== false && proxy),
+      proxyCreated: false,
+      cookies: { total: 14, imported: 12, expired: 1, failed: 1, errors: ['mock: 1 条 Cookie 写入被拒绝'] },
+      types,
+      files: 12,
+      skipped: 1,
+      skippedReasons,
+      bytes: size,
+      warnings: ['mock 演示数据：非真实内核恢复结果'],
+      mock: true
+    };
+    return result;
   },
   async kernelDownload(_version?: string, _force?: boolean): Promise<never> {
     await wait(80);

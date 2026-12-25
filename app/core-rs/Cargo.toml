@@ -86,6 +86,8 @@ aes-gcm = "0.11"
 getrandom = "0.4"
 base64 = "0.22"
 sha2 = "0.10"
+argon2 = "0.5"
+zeroize = "1"
 
 # 平台
 windows = { version = "0.101", features = [

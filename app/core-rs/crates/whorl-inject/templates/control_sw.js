@@ -239,27 +239,44 @@ async function handleCookieSet(cookie) {
   }
   const rawDomain = typeof cookie.domain === 'string' ? cookie.domain.trim() : '';
   const path = (typeof cookie.path === 'string' && cookie.path.startsWith('/')) ? cookie.path : '/';
-  const url = rawDomain
-    ? (cookie.secure ? 'https://' : 'http://') + rawDomain.replace(/^\./, '') + path
+  const isHostPrefix = cookie.name.startsWith('__Host-');
+  const isSecurePrefix = cookie.name.startsWith('__Secure-');
+  const sameSite = normalizeSameSite(cookie.sameSite);
+  const secure = Boolean(cookie.secure) || isHostPrefix || isSecurePrefix || sameSite === 'no_restriction';
+  let urlHost = rawDomain.replace(/^\./, '');
+  if (urlHost.includes(':') && !urlHost.startsWith('[')) urlHost = '[' + urlHost + ']';
+  const url = urlHost
+    ? (secure ? 'https://' : 'http://') + urlHost + (isHostPrefix ? '/' : path)
     : String((await getActiveTab()).url || '');
   if (!/^https?:\/\//i.test(url)) {
     throw new CmdError('invalidParams', 'cookie.domain or active http(s) tab is required');
   }
+  const isIpOrLocalhost = /^(\d{1,3}\.){3}\d{1,3}$/.test(urlHost) ||
+    urlHost.includes(':') || urlHost.toLowerCase() === 'localhost';
+  const hostOnly = cookie.hostOnly === true || isHostPrefix || isIpOrLocalhost;
   const details = {
-    url, path, name: cookie.name,
+    url,
+    path: isHostPrefix ? '/' : path,
+    name: cookie.name,
     value: typeof cookie.value === 'string' ? cookie.value : '',
-    secure: Boolean(cookie.secure),
+    secure,
     httpOnly: Boolean(cookie.httpOnly)
   };
-  if (rawDomain && !/^(\d{1,3}\.){3}\d{1,3}$/.test(rawDomain) && rawDomain !== 'localhost') {
-    details.domain = rawDomain;
-  }
-  const sameSite = normalizeSameSite(cookie.sameSite);
-  if (sameSite) details.sameSite = sameSite;
-  if (typeof cookie.expires === 'number' && Number.isFinite(cookie.expires)) {
+  if (rawDomain && !hostOnly) details.domain = rawDomain;
+  if (sameSite !== undefined) details.sameSite = sameSite;
+  if (cookie.session !== true && typeof cookie.expires === 'number' && Number.isFinite(cookie.expires)) {
     details.expirationDate = cookie.expires;
   }
-  if (!(await chrome.cookies.set(details))) {
+  if (typeof cookie.storeId === 'string' && cookie.storeId) details.storeId = cookie.storeId;
+  if (cookie.partitionKey && typeof cookie.partitionKey === 'object' &&
+      typeof cookie.partitionKey.topLevelSite === 'string' && cookie.partitionKey.topLevelSite) {
+    details.partitionKey = { topLevelSite: cookie.partitionKey.topLevelSite };
+    if (typeof cookie.partitionKey.hasCrossSiteAncestor === 'boolean') {
+      details.partitionKey.hasCrossSiteAncestor = cookie.partitionKey.hasCrossSiteAncestor;
+    }
+  }
+  const created = await chrome.cookies.set(details);
+  if (created === null || created === undefined) {
     throw new CmdError('execution', 'chrome.cookies.set returned null');
   }
   return { ok: true };
@@ -373,6 +390,10 @@ async function dispatchCommand(msg) {
         };
         if (typeof c.sameSite === 'string') item.sameSite = c.sameSite;
         if (typeof c.expirationDate === 'number') item.expires = c.expirationDate;
+        if (typeof c.hostOnly === 'boolean') item.hostOnly = Boolean(c.hostOnly);
+        if (typeof c.session === 'boolean') item.session = Boolean(c.session);
+        if (typeof c.storeId === 'string' && c.storeId) item.storeId = String(c.storeId);
+        if (c.partitionKey && typeof c.partitionKey === 'object') item.partitionKey = c.partitionKey;
         return item;
       });
     }

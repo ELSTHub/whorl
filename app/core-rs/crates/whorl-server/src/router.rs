@@ -45,7 +45,6 @@ pub const ROUTES: [(&str, &str); 62] = [
     ("GET", "/windows/{id}"),
     ("GET", "/windows/{id}/accounts"),
     ("GET", "/windows/{id}/args"),
-    ("GET", "/windows/{id}/export"),
     ("GET", "/windows/{id}/risk-events"),
     ("GET", "/windows/{id}/verify"),
     ("POST", "/accounts"),
@@ -67,10 +66,11 @@ pub const ROUTES: [(&str, &str); 62] = [
     ("POST", "/updates/check"),
     ("POST", "/windows"),
     ("POST", "/windows/arrange"),
+    ("POST", "/windows/bundle/import"),
     ("POST", "/windows/batch-create"),
     ("POST", "/windows/stop-all"),
+    ("POST", "/windows/{id}/bundle/export"),
     ("POST", "/windows/{id}/close"),
-    ("POST", "/windows/{id}/import"),
     ("POST", "/windows/{id}/open"),
     ("POST", "/windows/{id}/position"),
     ("POST", "/windows/{id}/regenerate"),
@@ -131,8 +131,8 @@ pub const IMPLEMENTED_ROUTES: [&str; 62] = [
     "POST /apiKey/reset",
     "GET /export",
     "POST /import",
-    "GET /windows/{id}/export",
-    "POST /windows/{id}/import",
+    "POST /windows/{id}/bundle/export",
+    "POST /windows/bundle/import",
     "GET /updates",
     "POST /updates/check",
     "GET /kernel/versions",
@@ -339,8 +339,12 @@ pub async fn dispatch(State(app): State<SharedApp>, req: Request) -> Response {
         "POST /apiKey/reset" => routes_misc::reset_api_key(State(app), req).await,
         "GET /export" => routes_misc::export_all(State(app), req).await,
         "POST /import" => routes_misc::import_all(State(app), req).await,
-        "GET /windows/{id}/export" => routes_misc::export_window(State(app), req).await,
-        "POST /windows/{id}/import" => routes_misc::import_window(State(app), req).await,
+        "POST /windows/{id}/bundle/export" => {
+            crate::bundle_routes::export_window_bundle(State(app), req).await
+        }
+        "POST /windows/bundle/import" => {
+            crate::bundle_routes::import_window_bundle(State(app), req).await
+        }
         "GET /updates" | "POST /updates/check" => routes_misc::updates(State(app), req).await,
         "GET /kernel/versions" => routes_misc::kernel_versions(State(app), req).await,
         "GET /kernel/integrity" | "POST /kernel/integrity" => {

@@ -23,7 +23,6 @@ GET /windows
 GET /windows/{id}
 GET /windows/{id}/accounts
 GET /windows/{id}/args
-GET /windows/{id}/export
 GET /windows/{id}/risk-events
 GET /windows/{id}/verify
 POST /accounts
@@ -46,9 +45,10 @@ POST /updates/check
 POST /windows
 POST /windows/arrange
 POST /windows/batch-create
+POST /windows/bundle/import
 POST /windows/stop-all
+POST /windows/{id}/bundle/export
 POST /windows/{id}/close
-POST /windows/{id}/import
 POST /windows/{id}/open
 POST /windows/{id}/position
 POST /windows/{id}/regenerate

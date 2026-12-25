@@ -285,6 +285,9 @@ pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response
         start_port: app.store.settings().start_port,
         route: Some(res.kernel_route()),
         debug_cdp: app.debug_cdp,
+        enable_control: false,
+        suppress_cleanup: false,
+        no_activate: false,
     };
     let open_fut = app.runtime().open(oreq);
     let sess: SessionView = match tokio::time::timeout(Duration::from_secs(45), open_fut).await {
@@ -1097,6 +1100,9 @@ async fn verify_inner(
             start_port: app.store.settings().start_port,
             route: Some(route.clone()),
             debug_cdp: app.debug_cdp,
+            enable_control: false,
+            suppress_cleanup: false,
+            no_activate: false,
         };
         match app.runtime().open(oreq).await {
             Ok(s) => {

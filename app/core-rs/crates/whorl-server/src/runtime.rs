@@ -18,6 +18,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 use whorl_launcher::{
@@ -203,6 +204,12 @@ pub struct OpenRequest {
     pub route: Option<whorl_kernel::Route>,
     /// 显式打开 CDP 调试端口（验收/排障/RPA）。生产默认 false（零 CDP）。
     pub debug_cdp: bool,
+    /// 按需启用增强型零 CDP 控制面扩展（Cookie 读写等）。默认 false。
+    pub enable_control: bool,
+    /// 跳过启动时的 profile 清理（临时 Cookie 会话用）。默认 false。
+    pub suppress_cleanup: bool,
+    /// 有头窗口启动后不抢桌面焦点。默认 false。
+    pub no_activate: bool,
 }
 
 /// verify 的"先认领、再新建"输入（Go `AdoptOrOpen`）。
@@ -391,6 +398,32 @@ pub trait WindowRuntime: Send + Sync {
 
     /// 规划启动参数（Go `Manager.PlanLaunch`）；与真启动共用同一条构造路径。
     fn plan_launch(&self, req: PlanRequest) -> Result<PlanView, RuntimeError>;
+
+    /// Wait until the session's zero-CDP WS control channel is ready.
+    fn wait_control_ready<'a>(
+        &'a self,
+        _window_id: &'a str,
+        _timeout: Duration,
+    ) -> BoxFuture<'a, Result<(), RuntimeError>> {
+        Box::pin(async { Err(RuntimeError::Failed("control_unavailable".into())) })
+    }
+
+    /// Read plaintext cookies via the session's zero-CDP WS control channel.
+    fn cookies_get<'a>(
+        &'a self,
+        _window_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<whorl_extctl::CookieItem>, RuntimeError>> {
+        Box::pin(async { Err(RuntimeError::Failed("control_unavailable".into())) })
+    }
+
+    /// Write one plaintext cookie via the session's zero-CDP WS control channel.
+    fn cookies_set<'a>(
+        &'a self,
+        _window_id: &'a str,
+        _cookie: whorl_extctl::CookieItem,
+    ) -> BoxFuture<'a, Result<(), RuntimeError>> {
+        Box::pin(async { Err(RuntimeError::Failed("control_unavailable".into())) })
+    }
 }
 
 // ---- LauncherRuntime ----
@@ -477,7 +510,10 @@ impl WindowRuntime for LauncherRuntime {
         Box::pin(async move {
             let mut opts = self
                 .open_options(req.headless, &req.display, req.start_port)
-                .with_debug_cdp(req.debug_cdp);
+                .with_debug_cdp(req.debug_cdp)
+                .with_control(req.enable_control)
+                .with_suppress_cleanup(req.suppress_cleanup)
+                .with_no_activate(req.no_activate);
             opts.route = req.route.clone();
             let s = self
                 .manager
@@ -604,6 +640,59 @@ impl WindowRuntime for LauncherRuntime {
             },
             profile: plan.profile_dir.to_string_lossy().into_owned(),
             ext_dir: plan.ext_dir.to_string_lossy().into_owned(),
+        })
+    }
+
+    fn wait_control_ready<'a>(
+        &'a self,
+        window_id: &'a str,
+        timeout: Duration,
+    ) -> BoxFuture<'a, Result<(), RuntimeError>> {
+        Box::pin(async move {
+            let s = self.manager.session(window_id).ok_or_else(|| {
+                RuntimeError::WindowNotRunning(format!("窗口 {window_id} 未在运行"))
+            })?;
+            let ctl = s
+                .ext_ctl()
+                .ok_or_else(|| RuntimeError::Failed("control_unavailable".into()))?;
+            ctl.wait_control_ready(timeout)
+                .await
+                .map_err(|e| RuntimeError::Failed(e.to_string()))
+        })
+    }
+
+    fn cookies_get<'a>(
+        &'a self,
+        window_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<whorl_extctl::CookieItem>, RuntimeError>> {
+        Box::pin(async move {
+            let s = self.manager.session(window_id).ok_or_else(|| {
+                RuntimeError::WindowNotRunning(format!("窗口 {window_id} 未在运行"))
+            })?;
+            let ctl = s
+                .ext_ctl()
+                .ok_or_else(|| RuntimeError::Failed("control_unavailable".into()))?;
+            ctl.cookies_get(None)
+                .await
+                .map_err(|e| RuntimeError::Failed(e.to_string()))
+        })
+    }
+
+    fn cookies_set<'a>(
+        &'a self,
+        window_id: &'a str,
+        cookie: whorl_extctl::CookieItem,
+    ) -> BoxFuture<'a, Result<(), RuntimeError>> {
+        Box::pin(async move {
+            let s = self.manager.session(window_id).ok_or_else(|| {
+                RuntimeError::WindowNotRunning(format!("窗口 {window_id} 未在运行"))
+            })?;
+            let ctl = s
+                .ext_ctl()
+                .ok_or_else(|| RuntimeError::Failed("control_unavailable".into()))?;
+            ctl.cookies_set(cookie)
+                .await
+                .map_err(|e| RuntimeError::Failed(e.to_string()))
         })
     }
 }
@@ -1069,6 +1158,9 @@ async fn auto_open_inner(app: &App, id: &str) {
         start_port: app.store.settings().start_port,
         route: Some(route),
         debug_cdp: app.debug_cdp,
+        enable_control: false,
+        suppress_cleanup: false,
+        no_activate: false,
     };
     match app.runtime().open(req).await {
         Ok(_) => {

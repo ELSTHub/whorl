@@ -151,14 +151,14 @@ export function isMock(): boolean {
 }
 
 export const EXPORT_TYPES: ExportTypeDef[] = [
-  { name: 'bookmarks', key: 'bookSyncSwitch', label: '书签' },
-  { name: 'history', key: 'historySyncSwitch', label: '历史记录' },
-  { name: 'tabs', key: 'labelSyncSwitch', label: '活动标签' },
-  { name: 'cookies', key: 'cookieSyncSwitch', label: 'Cookie' },
-  { name: 'passwords', key: 'passwordSyncSwitch', label: '密码/表单' },
-  { name: 'indexeddb', key: 'dbSyncSwitch', label: 'IndexedDB' },
-  { name: 'storage', key: 'storageSyncSwitch', label: 'Local Storage' },
-  { name: 'session', key: 'sessionSyncSwitch', label: 'Session' }
+  { name: 'bookmarks', key: 'bookSyncSwitch', label: '书签', portable: true },
+  { name: 'history', key: 'historySyncSwitch', label: '历史记录', portable: true },
+  { name: 'tabs', key: 'labelSyncSwitch', label: '活动标签', portable: true },
+  { name: 'cookies', key: 'cookieSyncSwitch', label: 'Cookie', portable: true },
+  { name: 'passwords', key: 'passwordSyncSwitch', label: '密码/表单', portable: false, note: '受系统加密保护，暂不支持跨机明文导出' },
+  { name: 'indexeddb', key: 'dbSyncSwitch', label: 'IndexedDB', portable: true },
+  { name: 'storage', key: 'storageSyncSwitch', label: 'Local Storage', portable: true },
+  { name: 'session', key: 'sessionSyncSwitch', label: 'Session', portable: true }
 ];
 
 export function workspaceHeaders(): Record<string, string> {

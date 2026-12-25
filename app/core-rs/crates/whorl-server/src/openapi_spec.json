@@ -1920,6 +1920,74 @@
     "summary": "批量创建"
    }
   },
+  "/windows/bundle/import": {
+   "post": {
+    "summary": "导入 .whorl 加密窗口包（新建环境或恢复到已有环境）",
+    "description": "支持 multipart/form-data（file, passphrase, targetWindowId?, newName?, includeProxy?, restoreConfig?）或 JSON { path, passphrase, targetWindowId?, newName?, includeProxy?, restoreConfig? }。targetWindowId 为空时新建环境（restoreConfig 默认 true），非空时恢复到已有环境（restoreConfig 默认 false，运行中返回 409 already_running）。通过静默无头会话恢复未过期 Cookie，过期 Cookie 跳过计数。",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/JSONObject"
+        }
+       }
+      },
+      "description": "导入结果（window, windowId, created, cookies, files, warnings 等）"
+     },
+     "400": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "口令错误（bad_passphrase）/ 加密包非法（invalid_bundle）/ 参数错误（invalid）"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "鉴权失败"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "目标窗口不存在（not_found）"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "目标窗口正在运行（already_running）"
+     },
+     "413": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "包体或解压数据超限（too_large）"
+     }
+    }
+   }
+  },
   "/windows/stop-all": {
    "post": {
     "description": "逐个关闭存活会话并清理，返回 closed / failed / total。",
@@ -2157,6 +2225,57 @@
     "summary": "打印 core/compat 两套参数 + 中文说明"
    }
   },
+  "/windows/{id}/bundle/export": {
+   "post": {
+    "summary": "导出跨机加密窗口包（.whorl，Argon2id + AES-256-GCM）",
+    "description": "请求 JSON：{ passphrase, types?, includeProxy? }（includeProxy 默认 true）。types 省略=按窗口同步开关；passwords 受系统加密保护不可跨机。若需读取 Cookie 且窗口未运行，将临时静默启动无头内核读取后自动关闭；窗口运行但未开启控制面返回 409 already_running。响应为 application/octet-stream 二进制加密包。",
+    "responses": {
+     "200": {
+      "description": ".whorl 加密二进制流（application/octet-stream）"
+     },
+     "400": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "口令或 types 参数错误（invalid）"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "鉴权失败"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "窗口不存在（not_found）"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "窗口正在运行且未开启控制面（already_running）"
+     }
+    }
+   }
+  },
   "/windows/{id}/close": {
    "post": {
     "responses": {
@@ -2195,72 +2314,6 @@
      }
     },
     "summary": "关闭实例（SIGTERM→5s→SIGKILL）"
-   }
-  },
-  "/windows/{id}/export": {
-   "get": {
-    "description": "types 省略=取开关为 true 的类型；types=all=全部 8 类。本机版没有云端同步；*SyncSwitch 的语义 = 该类型是否进入 export/import 包。类型: bookmarks,history,tabs,cookies,passwords,indexeddb,storage,session。响应头返回 X-Whorl-Types / X-Whorl-Skipped / X-Whorl-Files / X-Whorl-Bytes。",
-    "parameters": [
-     {
-      "description": "逗号分隔，如 cookies,storage；或 all",
-      "in": "query",
-      "name": "types",
-      "required": false,
-      "schema": {
-       "type": "string"
-      }
-     }
-    ],
-    "responses": {
-     "200": {
-      "description": "tar.gz 二进制流"
-     },
-     "404": {
-      "description": "窗口不存在(not_found) / profile 目录不存在(no_profile)"
-     }
-    },
-    "summary": "导出 profile 里开关为 true 的数据类型（tar.gz）"
-   }
-  },
-  "/windows/{id}/import": {
-   "post": {
-    "description": "接受 Content-Type: application/gzip 原始 body，或 JSON {\"path\":\"<本机绝对路径>\"}。本机版没有云端同步；*SyncSwitch 的语义 = 该类型是否进入 export/import 包。类型: bookmarks,history,tabs,cookies,passwords,indexeddb,storage,session。",
-    "responses": {
-     "200": {
-      "description": "OK"
-     },
-     "400": {
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/Error"
-        }
-       }
-      },
-      "description": "参数错误"
-     },
-     "401": {
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/Error"
-        }
-       }
-      },
-      "description": "鉴权失败"
-     },
-     "404": {
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/Error"
-        }
-       }
-      },
-      "description": "不存在"
-     }
-    },
-    "summary": "导入 tar.gz 到 profile（开关关闭的类型会被跳过）"
    }
   },
   "/windows/{id}/open": {

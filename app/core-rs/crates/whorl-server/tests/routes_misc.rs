@@ -3,11 +3,9 @@
 
 mod common;
 
-use std::io::Write;
-
 use axum::http::Method;
 use common::{TestServer, call, do_h, new_live_server, new_test_server, send, send_raw};
-use serde_json::{Value, json};
+use serde_json::json;
 
 // ---- network ----
 
@@ -1347,374 +1345,33 @@ async fn regenerate_replaces_fingerprint_and_respects_role() {
     assert_eq!(r.err_code(), "not_found");
 }
 
-// ---- profile 级 export / import ----
-
-fn gzip_tar(entries: &[(&str, &[u8])]) -> Vec<u8> {
-    // 手写 ustar：tar crate 的 set_path 会拒绝 `..`，而 Go archive/tar 允许，用它验证服务端拦截。
-    let mut plain: Vec<u8> = Vec::new();
-    for (name, data) in entries {
-        let mut block = [0u8; 512];
-        let n = name.as_bytes();
-        block[..n.len()].copy_from_slice(n);
-        block[100..108].copy_from_slice(b"0000600\0");
-        block[108..116].copy_from_slice(b"0000000\0");
-        block[116..124].copy_from_slice(b"0000000\0");
-        block[124..136].copy_from_slice(format!("{:011o}\0", data.len()).as_bytes());
-        block[136..148].copy_from_slice(b"00000000000\0");
-        block[148..156].copy_from_slice(b"        ");
-        block[156] = b'0';
-        block[257..265].copy_from_slice(b"ustar  \0");
-        let sum: u32 = block.iter().map(|b| u32::from(*b)).sum();
-        block[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
-        plain.extend_from_slice(&block);
-        plain.extend_from_slice(data);
-        let pad = (512 - data.len() % 512) % 512;
-        plain.extend_from_slice(&vec![0u8; pad]);
-    }
-    plain.extend_from_slice(&[0u8; 1024]);
-    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    use std::io::Write;
-    gz.write_all(&plain).unwrap();
-    gz.finish().unwrap()
-}
-
-fn gunzip(data: &[u8]) -> Vec<u8> {
-    use std::io::Read;
-    let mut out = Vec::new();
-    flate2::read::GzDecoder::new(data)
-        .read_to_end(&mut out)
-        .unwrap();
-    out
-}
-
-fn tar_names(data: &[u8]) -> Vec<String> {
-    let mut ar = tar::Archive::new(std::io::Cursor::new(data));
-    ar.entries()
-        .unwrap()
-        .map(|e| e.unwrap().path().unwrap().to_string_lossy().into_owned())
-        .collect()
-}
-
-fn tar_file(data: &[u8], want: &str) -> Option<Vec<u8>> {
-    use std::io::Read;
-    let mut ar = tar::Archive::new(std::io::Cursor::new(data));
-    for e in ar.entries().unwrap() {
-        let mut e = e.unwrap();
-        if e.path().unwrap().to_string_lossy() == want {
-            let mut out = Vec::new();
-            e.read_to_end(&mut out).unwrap();
-            return Some(out);
-        }
-    }
-    None
-}
+// ---- 旧的明文单窗口导出/导入已移除（由加密 .whorl bundle 替代） ----
 
 #[tokio::test]
-async fn window_export_empty_profile_headers_and_manifest() {
+async fn legacy_plaintext_window_export_and_import_routes_removed() {
     let s = new_test_server();
-    let w = call(&s, "POST", "/windows", Some(json!({"name": "exp"}))).await;
+    let w = call(&s, "POST", "/windows", Some(json!({"name": "legacy"}))).await;
     let wid = w.json["id"].as_str().unwrap().to_string();
-
-    // 未知类型 → 400 invalid（列出 8 类 + all）。
-    let r = call(
-        &s,
-        "GET",
-        &format!("/windows/{wid}/export?types=bogus"),
-        None,
-    )
-    .await;
-    assert_eq!(r.code(), 400);
-    assert_eq!(r.err_code(), "invalid");
-    assert!(r.err_msg().starts_with("未知类型: bogus（可选: bookmarks,history,tabs,cookies,passwords,indexeddb,storage,session,all）"));
-    let r = call(&s, "GET", "/windows/win_nope/export", None).await;
-    assert_eq!(r.code(), 404);
-    assert_eq!(r.err_msg(), "窗口不存在: win_nope");
-
-    // 全新窗口（profile 目录都不存在）→ 200 空结构化包。
-    let r = call(&s, "GET", &format!("/windows/{wid}/export?types=all"), None).await;
-    assert_eq!(r.code(), 200, "{}", r.raw);
-    assert_eq!(r.header("content-type"), "application/gzip");
-    let cd = r.header("content-disposition");
-    assert!(
-        cd.starts_with(&format!("attachment; filename=\"{wid}-")),
-        "{cd}"
-    );
-    assert!(cd.ends_with(".tar.gz\""));
-    assert_eq!(
-        r.header("x-whorl-types"),
-        "bookmarks,history,tabs,cookies,passwords,indexeddb,storage,session"
-    );
-    assert_eq!(r.header("x-whorl-skipped"), "");
-    assert_eq!(r.header("x-whorl-files"), "0");
-    assert_eq!(r.header("x-whorl-dirs"), "0");
-    assert_eq!(r.header("x-whorl-bytes"), "0");
-    assert_eq!(r.header("x-whorl-profile-data"), "empty");
-    assert_eq!(r.header("x-whorl-has-browser-data"), "false");
-    assert_eq!(
-        r.header("x-whorl-note"),
-        "no browser data yet; exported config-only empty package"
-    );
-    assert_eq!(r.header("x-whorl-symlinks-skipped"), "0");
-    // 用原始字节请求一次解析 tar。
-    let bytes = raw_export(&s, &wid, "all").await;
-    let tar = gunzip(&bytes);
-    let names = tar_names(&tar);
-    assert_eq!(names[0], "manifest.json");
-    for t in [
-        "bookmarks",
-        "history",
-        "tabs",
-        "cookies",
-        "passwords",
-        "indexeddb",
-        "storage",
-        "session",
-    ] {
-        assert!(
-            names.iter().any(|n| n.starts_with(&format!("{t}/"))),
-            "缺类型目录头 {t}: {names:?}"
-        );
-    }
-    let m: Value = serde_json::from_slice(&tar_file(&tar, "manifest.json").unwrap()).unwrap();
-    assert_eq!(m["version"], 1);
-    assert_eq!(m["windowId"], wid.as_str());
-    assert_eq!(m["profileData"], "empty");
-    assert_eq!(m["hasBrowserData"], false);
-    assert_eq!(m["running"], false);
-    assert_eq!(m["types"].as_array().unwrap().len(), 8);
-    assert_eq!(m["skipped"], json!([]));
-    assert_eq!(m["window"]["id"], wid.as_str());
-    assert!(m["note"].as_str().unwrap().contains("hasBrowserData=false"));
-    assert!(m["generatedAt"].as_str().unwrap().contains('T'));
-
-    // 缺省 types：全部开关默认关 → 全进 skipped，包仍是空结构化包。
     let r = call(&s, "GET", &format!("/windows/{wid}/export"), None).await;
-    assert_eq!(r.code(), 200);
     assert_eq!(
-        r.header("x-whorl-types"),
-        "bookmarks,history,tabs,cookies,passwords,indexeddb,storage,session"
-    );
-    assert_eq!(r.header("x-whorl-skipped"), "");
-}
-
-async fn raw_export(s: &TestServer, wid: &str, types: &str) -> Vec<u8> {
-    // Resp.raw 是 lossy UTF-8，gzip 字节必须直接 oneshot 收原始 body。
-    use tower::ServiceExt;
-    let req = axum::http::Request::builder()
-        .method(Method::GET)
-        .uri(format!("/windows/{wid}/export?types={types}"))
-        .header("Authorization", format!("Bearer {}", s.key))
-        .body(axum::body::Body::empty())
-        .unwrap();
-    let resp = s.router.clone().oneshot(req).await.unwrap();
-    assert_eq!(resp.status(), 200);
-    axum::body::to_bytes(resp.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec()
-}
-
-#[tokio::test]
-async fn window_export_collects_files_and_window_import_roundtrip() {
-    let s = new_test_server();
-    let w = call(
-        &s,
-        "POST",
-        "/windows",
-        Some(json!({"name": "imp", "bookSyncSwitch": true, "cookieSyncSwitch": true, "historySyncSwitch": true, "storageSyncSwitch": false})),
-    )
-    .await;
-    let wid = w.json["id"].as_str().unwrap().to_string();
-    let home = s.app.home().to_path_buf();
-    let pdir = home.join("profiles").join(&wid);
-    std::fs::create_dir_all(pdir.join("Default").join("Network")).unwrap();
-    std::fs::create_dir_all(pdir.join("Default").join("Local Storage")).unwrap();
-    std::fs::write(pdir.join("Default").join("Bookmarks"), b"{\"roots\":{}}").unwrap();
-    std::fs::write(
-        pdir.join("Default").join("Network").join("Cookies"),
-        b"COOKIE-DB",
-    )
-    .unwrap();
-    std::fs::write(
-        pdir.join("Default")
-            .join("Local Storage")
-            .join("leveldb.bak"),
-        b"LVL",
-    )
-    .unwrap();
-
-    let r = call(
-        &s,
-        "GET",
-        &format!("/windows/{wid}/export?types=bookmarks,cookies"),
-        None,
-    )
-    .await;
-    assert_eq!(r.code(), 200);
-    assert_eq!(r.header("x-whorl-types"), "bookmarks,cookies");
-    assert_eq!(r.header("x-whorl-skipped"), "");
-    assert_eq!(r.header("x-whorl-files"), "2");
-    assert_eq!(r.header("x-whorl-bytes"), "21");
-    assert_eq!(r.header("x-whorl-profile-data"), "present");
-    assert_eq!(r.header("x-whorl-has-browser-data"), "true");
-    assert_eq!(r.header("x-whorl-note"), "idle; current on-disk data");
-    let bytes = raw_export(&s, &wid, "bookmarks,cookies").await;
-    let tar_bytes = gunzip(&bytes);
-    let names = tar_names(&tar_bytes);
-    assert!(
-        names.contains(&"bookmarks/Default/Bookmarks".to_string()),
-        "{names:?}"
-    );
-    assert!(
-        names.contains(&"cookies/Default/Network/Cookies".to_string()),
-        "{names:?}"
-    );
-    let m: Value = serde_json::from_slice(&tar_file(&tar_bytes, "manifest.json").unwrap()).unwrap();
-    assert_eq!(m["profileData"], "present");
-    assert_eq!(m["hasBrowserData"], true);
-    assert_eq!(m["types"], json!(["bookmarks", "cookies"]));
-    assert!(
-        m["note"]
-            .as_str()
-            .unwrap()
-            .contains("包里包含磁盘上的浏览器数据")
-    );
-
-    // types=all 无视开关：storage 也进包；开关关着的类型显式点名 → skipped。
-    let r = call(&s, "GET", &format!("/windows/{wid}/export?types=all"), None).await;
-    assert_eq!(r.header("x-whorl-files"), "3");
-    assert_eq!(r.header("x-whorl-bytes"), "24");
-    let r = call(
-        &s,
-        "GET",
-        &format!("/windows/{wid}/export?types=bookmarks,storage"),
-        None,
-    )
-    .await;
-    assert_eq!(r.header("x-whorl-types"), "bookmarks");
-    assert_eq!(r.header("x-whorl-skipped"), "storage");
-    assert_eq!(r.header("x-whorl-files"), "1");
-
-    // 导入到一个新窗口：raw gzip body；档案里的文件落到 profile。
-    let w2 = call(
-        &s,
-        "POST",
-        "/windows",
-        Some(json!({
-            "name": "dst", "bookSyncSwitch": true, "cookieSyncSwitch": true,
-            "storageSyncSwitch": false, "labelSyncSwitch": false,
-            "historySyncSwitch": false, "passwordSyncSwitch": false,
-            "dbSyncSwitch": false, "sessionSyncSwitch": false
-        })),
-    )
-    .await;
-    let wid2 = w2.json["id"].as_str().unwrap().to_string();
-    let payload = gzip_tar(&[
-        ("manifest.json", b"{}"),
-        ("bookmarks/Default/Bookmarks", b"NEW-BOOKMARKS"),
-        ("cookies/Default/Network/Cookies", b"NEW-COOKIES"),
-        ("storage/Default/Local Storage/x", b"SKIPPED-SWITCH-OFF"),
-        ("tabs/Default/Last Tabs", b"SKIPPED-SWITCH-OFF"),
-        ("unknown/Default/foo", b"SKIPPED-UNKNOWN"),
-        ("bookmarks/../../escape.txt", b"BLOCKED"),
-        ("cookies/Default/Network/Cookies-wal", b"12345"),
-        ("cookies/Default/Preferences", b"PREF-BLOCKED"),
-        ("cookies/Local State", b"STATE-BLOCKED"),
-        ("cookies/Default/Extensions/evil/bg.js", b"BG-BLOCKED"),
-    ]);
-    let r = send_raw(
-        &s.router,
-        Method::POST,
-        &format!("/windows/{wid2}/import"),
-        Some(&s.key),
-        &[],
-        Some(("application/gzip", axum::body::Body::from(payload))),
-    )
-    .await;
-    assert_eq!(r.code(), 200, "{}", r.raw);
-    assert_eq!(r.json["ok"], true);
-    assert_eq!(r.json["files"], 3);
-    assert_eq!(r.json["bytes"], 13 + 11 + 5);
-    assert_eq!(r.json["types"], json!({"bookmarks": 1, "cookies": 2}));
-    assert_eq!(r.json["skippedTypes"], json!(["storage", "tabs"]));
-    assert!(r.json["skipped"].as_i64().unwrap() >= 3);
-    assert_eq!(r.json["traversalBlocked"], 4);
-    let p2 = home.join("profiles").join(&wid2);
-    assert_eq!(
-        std::fs::read(p2.join("Default").join("Bookmarks")).unwrap(),
-        b"NEW-BOOKMARKS"
-    );
-    assert_eq!(
-        std::fs::read(p2.join("Default").join("Network").join("Cookies")).unwrap(),
-        b"NEW-COOKIES"
-    );
-    assert_eq!(
-        std::fs::read(p2.join("Default").join("Network").join("Cookies-wal")).unwrap(),
-        b"12345"
-    );
-    assert!(
-        !p2.join("Default").join("Preferences").exists(),
-        "cookies 类型不允许导入 Preferences"
-    );
-    assert!(
-        !p2.join("Local State").exists(),
-        "cookies 类型不允许导入 Local State"
-    );
-    assert!(
-        !p2.join("Default").join("Extensions").exists(),
-        "cookies 类型不允许导入 Extensions"
-    );
-    assert!(
-        !p2.join("Default").join("Local Storage").exists(),
-        "开关关掉的类型不落盘"
-    );
-    assert!(!home.join("profiles").join("escape.txt").exists());
-    assert!(!home.join("escape.txt").exists());
-
-    // JSON {"path": ...} 形态；path 不存在 → 400 bad_request。
-    let archive = home.join("pack.tar.gz");
-    {
-        let mut f = std::fs::File::create(&archive).unwrap();
-        f.write_all(&gzip_tar(&[("bookmarks/Default/Bookmarks.bak", b"BAK")]))
-            .unwrap();
-    }
-    let r = call(
-        &s,
-        "POST",
-        &format!("/windows/{wid2}/import"),
-        Some(json!({"path": archive.to_string_lossy()})),
-    )
-    .await;
-    assert_eq!(r.code(), 200, "{}", r.raw);
-    assert_eq!(r.json["files"], 1);
-    assert_eq!(r.json["types"], json!({"bookmarks": 1}));
-    assert_eq!(
-        std::fs::read(p2.join("Default").join("Bookmarks.bak")).unwrap(),
-        b"BAK"
+        r.code(),
+        404,
+        "GET /windows/{{id}}/export 应已移除: {}",
+        r.raw
     );
     let r = call(
         &s,
         "POST",
-        &format!("/windows/{wid2}/import"),
-        Some(json!({"path": "Z:/no/such/file.tar.gz"})),
-    )
-    .await;
-    assert_eq!(r.code(), 400);
-    assert_eq!(r.err_code(), "bad_request");
-    assert!(r.err_msg().starts_with("打开导入包失败"));
-    let r = call(
-        &s,
-        "POST",
-        &format!("/windows/{wid2}/import"),
+        &format!("/windows/{wid}/import"),
         Some(json!({})),
     )
     .await;
-    assert_eq!(r.code(), 400);
-    assert!(
-        r.err_msg()
-            .contains("需要 application/gzip 原始 body 或 JSON")
+    assert_eq!(
+        r.code(),
+        404,
+        "POST /windows/{{id}}/import 应已移除: {}",
+        r.raw
     );
-    let r = call(&s, "POST", "/windows/win_nope/import", Some(json!({}))).await;
-    assert_eq!(r.code(), 404);
-    assert_eq!(r.err_code(), "not_found");
+    // 整库 JSON /export 与 /import 保留。
+    assert_eq!(call(&s, "GET", "/export", None).await.code(), 200);
 }

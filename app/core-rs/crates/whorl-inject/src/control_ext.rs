@@ -28,7 +28,7 @@ const CONTROL_EXT_MANIFEST: &str = r#"{
   "permissions": ["scripting", "tabs", "cookies", "downloads", "alarms"],
   "host_permissions": ["<all_urls>", "http://127.0.0.1/*"],
   "background": {
-    "service_worker": "sw.js"
+    "service_worker": "whorl_control_sw.js"
   },
   "content_scripts": [{
     "matches": ["<all_urls>", "http://*/*", "https://*/*", "file:///*"],
@@ -197,7 +197,9 @@ pub fn write_native_control_extension(
 
     write_file_atomic(&dir.join("inject.js"), NATIVE_INJECT_JS.as_bytes())?;
     write_file_atomic(&dir.join("bridge.js"), bridge_js.as_bytes())?;
-    write_file_atomic(&dir.join("sw.js"), sw_js.as_bytes())?;
+    write_file_atomic(&dir.join("whorl_control_sw.js"), sw_js.as_bytes())?;
+    // 薄握手扩展使用 sw.js；同名 SW 会被 Chromium Service Worker 脚本缓存复用，切换后仍执行旧代码。
+    let _ = std::fs::remove_file(dir.join("sw.js"));
     write_file_atomic(&dir.join("dom_ops.js"), CONTROL_DOM_JS.as_bytes())?;
     write_file_atomic(&dir.join("manifest.json"), CONTROL_EXT_MANIFEST.as_bytes())?;
 

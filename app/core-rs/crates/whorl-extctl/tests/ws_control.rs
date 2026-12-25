@@ -301,6 +301,7 @@ async fn bidirectional_commands_roundtrip() {
             http_only: true,
             same_site: None,
             expires: None,
+            ..Default::default()
         }]
     );
 
@@ -501,6 +502,106 @@ async fn disconnect_and_server_close_fail_inflight_with_closed() {
             .unwrap_err(),
         ControlError::Closed
     );
+}
+
+#[tokio::test]
+async fn cookie_item_extended_fields_roundtrip_over_ws() {
+    let srv = Server::start().await.unwrap();
+    let mut ws = dial_with_headers(
+        &ws_url(srv.port(), Some(srv.token())),
+        Some("chrome-extension://abcdef"),
+        None,
+    )
+    .await
+    .unwrap();
+    srv.wait_control_ready(Duration::from_secs(2))
+        .await
+        .unwrap();
+
+    let pk = json!({"topLevelSite": "https://example.com", "hasCrossSiteAncestor": false});
+    let expected = vec![
+        CookieItem {
+            name: "__Host-sid".to_string(),
+            value: "v1".to_string(),
+            domain: "example.com".to_string(),
+            path: "/".to_string(),
+            secure: true,
+            http_only: true,
+            same_site: Some("no_restriction".to_string()),
+            expires: None,
+            host_only: Some(true),
+            session: Some(true),
+            store_id: Some("0".to_string()),
+            partition_key: Some(pk.clone()),
+        },
+        CookieItem {
+            name: "persist".to_string(),
+            value: "v2".to_string(),
+            domain: ".example.com".to_string(),
+            path: "/app".to_string(),
+            secure: false,
+            http_only: false,
+            same_site: Some("lax".to_string()),
+            expires: Some(1_800_000_000.5),
+            host_only: Some(false),
+            session: Some(false),
+            store_id: Some("0".to_string()),
+            partition_key: None,
+        },
+    ];
+    let expected_for_mock = expected.clone();
+
+    let mock_ext = tokio::spawn(async move {
+        // 1) cookiesGet 返回带扩展字段的 camelCase CookieItem 列表
+        let req1 = recv_json(&mut ws).await;
+        assert_eq!(req1["type"], "cookiesGet");
+        assert!(req1.get("url").is_none());
+        let result_json = serde_json::to_value(&expected_for_mock).unwrap();
+        assert_eq!(result_json[0]["hostOnly"], true);
+        assert_eq!(result_json[0]["session"], true);
+        assert_eq!(result_json[0]["storeId"], "0");
+        assert_eq!(result_json[0]["partitionKey"], pk);
+        assert_eq!(result_json[0]["httpOnly"], true);
+        assert_eq!(result_json[0]["sameSite"], "no_restriction");
+        assert!(result_json[0].get("host_only").is_none());
+        assert!(result_json[0].get("store_id").is_none());
+        assert!(result_json[0].get("partition_key").is_none());
+        assert!(result_json[0].get("expires").is_none());
+        assert_eq!(result_json[1]["hostOnly"], false);
+        assert_eq!(result_json[1]["session"], false);
+        assert!(result_json[1].get("partitionKey").is_none());
+        send_json(
+            &mut ws,
+            json!({"id": req1["id"], "ok": true, "result": result_json}),
+        )
+        .await;
+
+        // 2) cookiesSet 下发 camelCase CookieItem
+        let req2 = recv_json(&mut ws).await;
+        assert_eq!(req2["type"], "cookiesSet");
+        let sent: CookieItem = serde_json::from_value(req2["cookie"].clone()).unwrap();
+        assert_eq!(sent, expected_for_mock[0]);
+        assert_eq!(req2["cookie"]["hostOnly"], true);
+        assert_eq!(req2["cookie"]["session"], true);
+        assert_eq!(req2["cookie"]["storeId"], "0");
+        assert_eq!(req2["cookie"]["partitionKey"], pk);
+        assert!(req2["cookie"].get("host_only").is_none());
+        assert!(req2["cookie"].get("partition_key").is_none());
+        send_json(&mut ws, json!({"id": req2["id"], "ok": true})).await;
+        ws
+    });
+
+    let got = srv.cookies_get(None).await.unwrap();
+    assert_eq!(got, expected);
+    // serde 往返一致
+    let ser = serde_json::to_string(&got[0]).unwrap();
+    let de: CookieItem = serde_json::from_str(&ser).unwrap();
+    assert_eq!(de, got[0]);
+
+    srv.cookies_set(expected[0].clone()).await.unwrap();
+
+    let _ws = mock_ext.await.unwrap();
+    srv.close();
 }
 
 #[tokio::test]

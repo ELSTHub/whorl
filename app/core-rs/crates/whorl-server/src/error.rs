@@ -64,6 +64,12 @@ pub mod codes {
     pub const NO_PROFILE: &str = "no_profile";
     /// 501 本轮未实现的路由占位。
     pub const NOT_IMPLEMENTED: &str = "not_implemented";
+    /// 400 口令错误或解密认证失败。
+    pub const BAD_PASSPHRASE: &str = "bad_passphrase";
+    /// 400 加密包格式 / 版本 / 参数不合法。
+    pub const INVALID_BUNDLE: &str = "invalid_bundle";
+    /// 500 零 CDP WS 控制通道不可用。
+    pub const CONTROL_UNAVAILABLE: &str = "control_unavailable";
 }
 
 /// 统一错误类型：`status + code + message`，可带顶层附加字段。

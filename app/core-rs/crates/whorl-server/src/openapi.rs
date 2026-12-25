@@ -317,9 +317,42 @@ fn body_spec(key: &str) -> Option<(Value, &'static str)> {
             r(JSON_OBJECT),
             "局部更新，白名单字段与创建同一份（applyPatch）。",
         ),
-        "post /windows/{id}/import" => (
-            obj_schema(vec![("path", str_d("本机绝对路径"))], &["path"]),
-            "也接受 application/gzip 原始 body。",
+        "post /windows/{id}/bundle/export" => (
+            obj_schema(
+                vec![
+                    ("passphrase", str_d("加密包口令（8–1024 字节）")),
+                    (
+                        "types",
+                        arr_d(
+                            str_d(""),
+                            "可选；省略时按窗口同步开关选择；passwords 不可跨机",
+                        ),
+                    ),
+                    ("includeProxy", bool_d("是否包含代理配置与凭据，默认 true")),
+                ],
+                &["passphrase"],
+            ),
+            "返回 application/octet-stream 的 .whorl 加密文件。",
+        ),
+        "post /windows/bundle/import" => (
+            obj_schema(
+                vec![
+                    (
+                        "path",
+                        str_d("本机 .whorl 文件绝对路径（multipart 上传时传 file 字段）"),
+                    ),
+                    ("passphrase", str_d("解密口令")),
+                    ("targetWindowId", str_d("非空=导入到已有窗口；空=新建窗口")),
+                    ("newName", str_d("可选：覆盖窗口名称")),
+                    ("includeProxy", bool_d("是否恢复代理配置，默认 true")),
+                    (
+                        "restoreConfig",
+                        bool_d("是否恢复指纹配置：新建默认 true，已有窗口默认 false"),
+                    ),
+                ],
+                &["path", "passphrase"],
+            ),
+            "也接受 multipart/form-data：file（.whorl 文件）+ passphrase + 可选 targetWindowId / newName / includeProxy / restoreConfig。",
         ),
         "post /windows/arrange" => (r("Arrange"), ""),
         "post /windows/stop-all" => (

@@ -6,6 +6,9 @@
 
 pub mod app;
 pub mod archive;
+pub mod bundle_archive;
+pub mod bundle_crypto;
+pub mod bundle_routes;
 pub mod error;
 pub mod groups;
 pub mod kernel_jobs;

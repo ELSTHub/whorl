@@ -55,8 +55,8 @@ fn openapi_counts() {
     }
     assert_eq!(paths, 47, "paths");
     assert_eq!(schemas, 15, "schemas");
-    assert_eq!(writes, 34, "写操作");
-    assert_eq!(with_body, 34, "带 requestBody 的写操作");
+    assert_eq!(writes, 35, "写操作");
+    assert_eq!(with_body, 35, "带 requestBody 的写操作");
 }
 
 #[test]
@@ -148,8 +148,8 @@ async fn openapi_has_request_bodies_on_every_write() {
         }
     }
     assert!(missing.is_empty(), "缺 requestBody: {missing:?}");
-    assert_eq!(writes, 34);
-    assert_eq!(with_body, 34);
+    assert_eq!(writes, 35);
+    assert_eq!(with_body, 35);
     assert!(fallback > 0 && fallback < with_body);
     let schemas = r.json["components"]["schemas"]
         .as_object()

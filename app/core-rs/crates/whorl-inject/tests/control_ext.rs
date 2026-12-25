@@ -35,7 +35,7 @@ fn control_extension_writes_all_files_and_manifest_permissions() {
         "manifest.json",
         "inject.js",
         "bridge.js",
-        "sw.js",
+        "whorl_control_sw.js",
         "dom_ops.js",
     ] {
         let p = ext_dir.join(name);
@@ -45,7 +45,10 @@ fn control_extension_writes_all_files_and_manifest_permissions() {
     let manifest_raw = std::fs::read_to_string(ext_dir.join("manifest.json")).unwrap();
     let manifest: Value = serde_json::from_str(&manifest_raw).expect("valid manifest json");
     assert_eq!(manifest["manifest_version"], 3);
-    assert_eq!(manifest["background"]["service_worker"], "sw.js");
+    assert_eq!(
+        manifest["background"]["service_worker"],
+        "whorl_control_sw.js"
+    );
 
     let perms: BTreeSet<&str> = manifest["permissions"]
         .as_array()
@@ -74,7 +77,7 @@ fn control_extension_writes_all_files_and_manifest_permissions() {
     assert!(bridge.contains("\"tok-control-0123456789abcdef\""));
     assert!(!bridge.contains("@@NXCTRL@@") && !bridge.contains("@@NXTOKEN@@"));
 
-    let sw = std::fs::read_to_string(ext_dir.join("sw.js")).unwrap();
+    let sw = std::fs::read_to_string(ext_dir.join("whorl_control_sw.js")).unwrap();
     assert!(sw.contains("\"http://127.0.0.1:43210\""));
     assert!(sw.contains("\"tok-control-0123456789abcdef\""));
     assert!(!sw.contains("@@NXCTRL@@") && !sw.contains("@@NXTOKEN@@"));
@@ -108,6 +111,25 @@ fn control_extension_writes_all_files_and_manifest_permissions() {
     }
     assert!(sw.contains("updateControlEndpoint"));
     assert!(sw.contains("chrome.tabs.get(initialTab.id)"));
+    for needle in [
+        "hostOnly",
+        "session",
+        "storeId",
+        "partitionKey",
+        "topLevelSite",
+        "hasCrossSiteAncestor",
+        "__Host-",
+        "__Secure-",
+        "isHostPrefix",
+        "isSecurePrefix",
+        "isIpOrLocalhost",
+        "chrome.cookies.getAll(filter)",
+    ] {
+        assert!(
+            sw.contains(needle),
+            "sw.js missing cookie handling {needle}"
+        );
+    }
 
     let dom_ops = std::fs::read_to_string(ext_dir.join("dom_ops.js")).unwrap();
     assert!(dom_ops.contains("__whorlDomOps"));
@@ -153,7 +175,12 @@ fn control_extension_contains_no_fingerprint_monkey_patches() {
         "patchNavigator",
         "patchTimezone",
     ];
-    for file in ["inject.js", "bridge.js", "sw.js", "dom_ops.js"] {
+    for file in [
+        "inject.js",
+        "bridge.js",
+        "whorl_control_sw.js",
+        "dom_ops.js",
+    ] {
         let content = std::fs::read_to_string(ext_dir.join(file)).unwrap();
         for kw in forbidden {
             assert!(
@@ -213,7 +240,7 @@ fn control_extension_escapes_special_token_characters() {
     .unwrap();
 
     let expected_json = serde_json::to_string(tricky_token).unwrap();
-    let sw = std::fs::read_to_string(ext_dir.join("sw.js")).unwrap();
+    let sw = std::fs::read_to_string(ext_dir.join("whorl_control_sw.js")).unwrap();
     let bridge = std::fs::read_to_string(ext_dir.join("bridge.js")).unwrap();
     assert!(sw.contains(&expected_json));
     assert!(bridge.contains(&expected_json));

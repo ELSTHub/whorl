@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { BadgeCheck, ChevronDown, ChevronRight, Gauge } from 'lucide-react';
-import { api, EXPORT_TYPES } from '../../lib/api';
+import { api } from '../../lib/api';
 import type { ExtensionModel, KernelVersion, ProxyModel, RiskCheckResult, GroupModel } from '../../lib/types';
 import { useExtensions, useGroups, useKernels, useProxies, useSettings } from '../../queries/hooks';
 import { queryKeys } from '../../queries/keys';
@@ -332,7 +332,7 @@ export function BasicProxyTab({ form, update, editId, nameError, probe, setProbe
           <button type="button" aria-expanded={advOpen} aria-controls="advanced-prefs-panel" onClick={() => setAdvOpen((v) => !v)} className="w-full flex items-center justify-between rounded px-gutter-sm py-gutter-sm text-left font-label text-label-lg text-on-surface hover:bg-surface-container-low">
             <span>高级启动与导出偏好</span>
             <span className="flex items-center gap-1 font-label text-label-md text-on-surface-variant">
-              <span>{advOpen ? '收起' : '展开 8 项导出、窗口布局与插件'}</span>
+              <span>{advOpen ? '收起' : '展开导出范围、窗口布局与插件'}</span>
               {advOpen ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}
             </span>
           </button>
@@ -375,7 +375,8 @@ export function BasicProxyTab({ form, update, editId, nameError, probe, setProbe
               </section>
 
               <section className="flex flex-col gap-gutter-sm">
-                <h3 className="font-title text-title-sm text-on-surface">导出/导入范围（8 项 · {EXPORT_TYPES.length} 类数据）</h3>
+                <h3 className="font-title text-title-sm text-on-surface">导出/导入范围（7 项可跨机迁移，密码受系统加密保护除外）</h3>
+                <p className="text-body-sm text-on-surface-variant">此处开关同时控制环境默认同步范围与 .whorl 加密包默认勾选类型；跨机导出包使用口令加密保护。</p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-sm">
                   {SYNC_SWITCHES.map((s) => <div key={String(s.key)} className="rounded bg-surface-container-low border border-outline-variant p-gutter-sm"><Switch id={`sw-${String(s.key)}`} label={s.label} description={s.desc} checked={Boolean(form[s.key])} onCheckedChange={(v) => update({ [s.key]: v })} /></div>)}
                 </div>

@@ -423,6 +423,30 @@ describe('屏幕分辨率 / 语言跟随出口 / WebRTC 策略', () => {
     expect(body.languageView).toBe('');
   });
 
+  it('导出/导入范围标题说明 7 项可跨机迁移，保留全部 8 个开关并可正常保存', async () => {
+    mockedApi.getWindow.mockResolvedValue({ ...EDIT_FIXTURE, passwordSyncSwitch: true });
+    renderPage('wh_edit_01');
+    await waitFor(() => expect(screen.getByLabelText(/环境名称/)).toHaveValue('Google-Personal-09'));
+
+    fireEvent.click(screen.getByRole('button', { name: /高级启动与导出偏好/ }));
+    expect(screen.getByText('导出/导入范围（7 项可跨机迁移，密码受系统加密保护除外）')).toBeInTheDocument();
+
+    const labels = ['书签', '历史记录', '活动标签', 'Cookie', '密码/表单', 'IndexedDB', 'Local Storage', 'Session'];
+    for (const label of labels) {
+      expect(screen.getByRole('switch', { name: new RegExp(`^${label.replace('/', '\\/')}`) })).toBeInTheDocument();
+    }
+
+    const pwdSwitch = screen.getByRole('switch', { name: /^密码\/表单/ });
+    expect(pwdSwitch.getAttribute('data-state')).toBe('checked');
+    fireEvent.click(pwdSwitch);
+    expect(pwdSwitch.getAttribute('data-state')).toBe('unchecked');
+
+    fireEvent.click(screen.getByRole('button', { name: '仅保存' }));
+    await waitFor(() => expect(mockedApi.updateWindow).toHaveBeenCalledTimes(1));
+    const body = mockedApi.updateWindow.mock.calls[0][1] as Record<string, unknown>;
+    expect(body.passwordSyncSwitch).toBe(false);
+  });
+
   it('WebRTC 下拉提供按代理出口 / 禁用 / 真实网络三个选项', () => {
     renderPage(null);
     fireEvent.click(screen.getByRole('tab', { name: '指纹与一致性' }));

@@ -18,7 +18,7 @@ use axum::response::{IntoResponse, Response};
 
 /// API 前缀（Go `isAPIPath`）。
 ///
-/// 前缀匹配是有意的：`/apiKey/reset` 靠 `/apiKey` 覆盖，`/windows/{id}/export`
+/// 前缀匹配是有意的：`/apiKey/reset` 靠 `/apiKey` 覆盖，`/windows/{id}/bundle/export`
 /// 靠 `/windows` 覆盖。**新增顶层端点时必须同步这个列表**，否则 `--ui` 模式下
 /// 请求会拿到 `index.html`，前端 `r.json()` 当场炸。
 const API_PREFIXES: &[&str] = &[

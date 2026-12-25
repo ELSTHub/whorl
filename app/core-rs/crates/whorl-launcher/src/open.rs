@@ -160,6 +160,8 @@ pub struct OpenOptions {
     /// 可选：MiniBlink 宿主可执行文件路径（默认取 `WHORL_MINIBLINK_HOST` 或当前可执行文件）。
     /// 供测试或非 `whorl` 主二进制调用方显式指定能识别 `__miniblink-host` 的子命令宿主。
     pub miniblink_host_bin: Option<PathBuf>,
+    /// 跳过启动时的 profile 清理（导出/恢复 Cookie 的临时会话用；默认 false）。
+    pub suppress_cleanup: bool,
 }
 
 impl Default for OpenOptions {
@@ -184,6 +186,7 @@ impl Default for OpenOptions {
             no_activate: false,
             ephemeral_profile_dir: None,
             miniblink_host_bin: None,
+            suppress_cleanup: false,
         }
     }
 }
@@ -268,6 +271,12 @@ impl OpenOptions {
     #[must_use]
     pub fn with_ephemeral_profile_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.ephemeral_profile_dir = Some(dir.into());
+        self
+    }
+    /// 跳过启动时的 profile 清理（默认 false）。
+    #[must_use]
+    pub fn with_suppress_cleanup(mut self, v: bool) -> Self {
+        self.suppress_cleanup = v;
         self
     }
 }
@@ -937,7 +946,11 @@ impl Manager {
         }
 
         crate::prefs::sync_profile_prefs(&profile_dir_s, w);
-        let clean_res = crate::cleanup::startup_clean(&profile_dir_s, w)?;
+        let clean_res = if cfg.suppress_cleanup {
+            crate::cleanup::CleanResult::default()
+        } else {
+            crate::cleanup::startup_clean(&profile_dir_s, w)?
+        };
         crate::cleanup::log_clean_result(&w.id, w, &clean_res);
 
         let mut ext_dir = String::new();

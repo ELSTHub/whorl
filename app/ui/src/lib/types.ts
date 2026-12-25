@@ -226,6 +226,69 @@ export interface NetworkState {
 }
 
 export type * from './types-ext';
+import type { ExportTypeDef as BaseExportTypeDef } from './types-ext';
+
+export interface ExportTypeDef extends BaseExportTypeDef {
+  portable?: boolean;
+  note?: string;
+}
+
+export interface ExportBundleOptions {
+  passphrase: string;
+  types?: string[];
+  includeProxy?: boolean;
+}
+
+export interface ImportBundleOptions {
+  file: File | Blob;
+  filename?: string;
+  passphrase: string;
+  targetWindowId?: string;
+  newName?: string;
+  includeProxy?: boolean;
+  restoreConfig?: boolean;
+}
+
+export interface CookieRestoreReport {
+  total: number;
+  imported: number;
+  expired: number;
+  failed: number;
+  errors?: string[];
+}
+
+export interface ImportBundleResult {
+  ok: boolean;
+  window?: WindowModel;
+  windowId: string;
+  created: boolean;
+  proxyBound?: boolean;
+  proxyCreated?: boolean;
+  cookies?: CookieRestoreReport;
+  types?: Record<string, number>;
+  files?: number;
+  skipped?: number;
+  skippedReasons?: Record<string, string>;
+  bytes?: number;
+  warnings?: string[];
+  mock?: boolean;
+  degraded?: string;
+}
+
+export interface ExportBundleResult {
+  blob: Blob;
+  headers: {
+    format?: string;
+    types?: string;
+    skipped?: string;
+    cookies?: string;
+    hasProxy?: string;
+    note?: string;
+  };
+  filename: string;
+  mock?: boolean;
+  degraded?: string;
+}
 
 export interface BackendInfo {
   baseUrl: string;

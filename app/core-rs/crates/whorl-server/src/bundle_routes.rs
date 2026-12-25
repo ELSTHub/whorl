@@ -1,0 +1,926 @@
+//! 加密窗口包 HTTP 路由：`POST /windows/{id}/bundle/export`、`POST /windows/bundle/import`。
+//!
+//! 口令与 Cookie value 绝不写日志；口令在 `Zeroizing` 中持有，用完即清零。
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
+use std::time::Duration;
+
+use axum::body::{Body, to_bytes};
+use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, Request, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use chrono::Local;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use whorl_extctl::CookieItem;
+use whorl_model::{Proxy, Window, status};
+use whorl_store::Store;
+use zeroize::Zeroizing;
+
+use crate::app::{App, SharedApp};
+use crate::bundle_archive::{
+    BUNDLE_FORMAT, BUNDLE_MANIFEST_VERSION, BundleManifest, BundleType, select_bundle_types,
+};
+use crate::bundle_crypto::{
+    BundleError, MAX_BUNDLE_BYTES, MAX_PASSPHRASE_BYTES, decrypt_bundle, encrypt_bundle,
+    validate_passphrase,
+};
+use crate::error::{AppError, codes};
+use crate::runtime::{OpenRequest, RuntimeError, live_session};
+use crate::util::{decode_struct, ok, path_segment};
+fn window_lock(home: &Path, window_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: OnceLock<StdMutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
+        OnceLock::new();
+    let map = LOCKS.get_or_init(|| StdMutex::new(HashMap::new()));
+    let key = format!("{}\0{window_id}", home.display());
+    let mut g = map.lock().unwrap_or_else(|p| p.into_inner());
+    Arc::clone(
+        g.entry(key)
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+    )
+}
+fn parse_bundle_error(err: BundleError) -> AppError {
+    match err {
+        BundleError::PassphraseTooShort | BundleError::PassphraseTooLong => {
+            AppError::invalid(err.to_string())
+        }
+        BundleError::DecryptionFailed => AppError::new(
+            StatusCode::BAD_REQUEST,
+            codes::BAD_PASSPHRASE,
+            err.to_string(),
+        ),
+        BundleError::TooLarge(_) => AppError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            codes::TOO_LARGE,
+            err.to_string(),
+        ),
+        BundleError::InvalidFormat(_)
+        | BundleError::UnsupportedVersion(_)
+        | BundleError::ParamsOutOfBounds(_) => AppError::new(
+            StatusCode::BAD_REQUEST,
+            codes::INVALID_BUNDLE,
+            err.to_string(),
+        ),
+        BundleError::Crypto(_) => AppError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            codes::FS_ERROR,
+            err.to_string(),
+        ),
+    }
+}
+fn server_err(code: &'static str, msg: impl Into<String>) -> AppError {
+    AppError::new(StatusCode::INTERNAL_SERVER_ERROR, code, msg)
+}
+fn silent_open_request(app: &App, win: &Window) -> OpenRequest {
+    let mut w = win.clone();
+    w.startup_url = "about:blank".into();
+    w.ip_location_pause_switch = false;
+    w.startup_cache_clean_switch = false;
+    w.startup_cookie_clean_switch = false;
+    w.startup_storage_clean_switch = false;
+    OpenRequest {
+        window: w,
+        proxy: None,
+        headless: true,
+        display: String::new(),
+        start_port: app.store.settings().start_port,
+        route: Some(whorl_kernel::Route {
+            mode: "direct".into(),
+            proxy_server: String::new(),
+            source: "bundle-offline".into(),
+            no_proxy: true,
+        }),
+        debug_cdp: false,
+        enable_control: true,
+        suppress_cleanup: true,
+        no_activate: true,
+    }
+}
+async fn close_silent_session(app: &App, id: &str) {
+    if let Ok(Err(e)) = tokio::time::timeout(Duration::from_secs(20), app.runtime().close(id)).await
+        && !matches!(e, RuntimeError::WindowNotRunning(_))
+    {
+        tracing::warn!("[bundle] 临时静默会话 {id} 关闭返回错误: {e}");
+    }
+}
+
+/// 打开临时静默会话并等待控制面就绪；任何失败都先兜底关闭临时会话再返回 500。
+async fn open_silent_and_wait(app: &App, win: &Window) -> Result<(), AppError> {
+    match tokio::time::timeout(
+        Duration::from_secs(45),
+        app.runtime().open(silent_open_request(app, win)),
+    )
+    .await
+    {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => {
+            close_silent_session(app, &win.id).await;
+            return Err(server_err(
+                codes::OPEN_FAILED,
+                format!("临时静默会话启动失败: {e}"),
+            ));
+        }
+        Err(_) => {
+            close_silent_session(app, &win.id).await;
+            if let Some(own) = app.runtime().pending_ownership(&win.id) {
+                let _ = app.runtime().close_owned(&win.id, own).await;
+            }
+            return Err(server_err(
+                codes::OPEN_FAILED,
+                "临时静默会话启动超时（45s）",
+            ));
+        }
+    }
+    if let Err(e) = app
+        .runtime()
+        .wait_control_ready(&win.id, Duration::from_secs(20))
+        .await
+    {
+        close_silent_session(app, &win.id).await;
+        return Err(server_err(
+            codes::CONTROL_UNAVAILABLE,
+            format!("临时静默会话控制面未就绪: {e}"),
+        ));
+    }
+    Ok(())
+}
+async fn read_cookies_with_timeout(app: &App, id: &str) -> Result<Vec<CookieItem>, AppError> {
+    tokio::time::timeout(Duration::from_secs(30), app.runtime().cookies_get(id))
+        .await
+        .map_err(|_| server_err(codes::CONTROL_UNAVAILABLE, "读取 Cookie 超时（30s）"))?
+        .map_err(|e| server_err(codes::CONTROL_UNAVAILABLE, format!("读取 Cookie 失败: {e}")))
+}
+fn norm_protocol(p: &str) -> String {
+    match p.trim().to_ascii_lowercase().as_str() {
+        "" => "http".to_string(),
+        "socks5h" => "socks5".to_string(),
+        s => s.to_string(),
+    }
+}
+fn resolve_or_create_proxy(store: &Store, proxy: &Proxy) -> Result<(String, bool), AppError> {
+    let want_proto = norm_protocol(&proxy.protocol);
+    let want_host = proxy.host.trim().to_ascii_lowercase();
+    if let Some(p) = store.list_proxies().into_iter().find(|p| {
+        norm_protocol(&p.protocol) == want_proto
+            && p.host.trim().to_ascii_lowercase() == want_host
+            && p.port == proxy.port
+            && p.username == proxy.username
+            && p.password == proxy.password
+    }) {
+        return Ok((p.id, false));
+    }
+    let mut p = proxy.clone();
+    crate::proxyvalidate::validate_proxy(&mut p).map_err(AppError::invalid)?;
+    p.id.clear();
+    let saved = store
+        .add_proxy(p)
+        .map_err(|e| AppError::store(e.to_string()))?;
+    Ok((saved.id, true))
+}
+fn sanitize_plugin_ids(app: &App, ids: &[String]) -> (Vec<String>, Vec<String>) {
+    let exts = app.store.list_extensions();
+    let mut kept = Vec::new();
+    let mut dropped = Vec::new();
+    for raw in ids {
+        let s = raw.trim();
+        let local = exts
+            .iter()
+            .any(|e| e.id == s || (!e.path.is_empty() && Path::new(&e.path) == Path::new(s)));
+        if local
+            && crate::routes_misc::valid_import_plugin_id(app.home(), &[s.to_string()], &app.store)
+        {
+            if !kept.iter().any(|k| k == s) {
+                kept.push(s.to_string());
+            }
+        } else {
+            dropped.push(s.to_string());
+        }
+    }
+    let warnings = if dropped.is_empty() {
+        vec![]
+    } else {
+        vec![format!(
+            "以下扩展在本机不存在或路径不安全，已忽略：{}",
+            dropped.join(", ")
+        )]
+    };
+    (kept, warnings)
+}
+fn put_header(headers: &mut HeaderMap, name: &'static str, value: &str) {
+    if let Ok(v) = HeaderValue::from_str(value) {
+        headers.insert(name, v);
+    }
+}
+fn header_safe(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_graphic() || c == ' ' {
+                c
+            } else {
+                ' '
+            }
+        })
+        .collect()
+}
+// ---- POST /windows/{id}/bundle/export ----
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct ExportInput {
+    passphrase: String,
+    types: Option<Vec<String>>,
+    #[serde(rename = "includeProxy")]
+    include_proxy: Option<bool>,
+}
+
+const EXPORT_KEYS: &[&str] = &["passphrase", "types", "includeProxy"];
+pub async fn export_window_bundle(State(app): State<SharedApp>, req: Request) -> Response {
+    export_inner(&app, req)
+        .await
+        .unwrap_or_else(IntoResponse::into_response)
+}
+async fn export_cookies(
+    app: &App,
+    win: &Window,
+    need_cookies: bool,
+) -> Result<Option<Vec<CookieItem>>, AppError> {
+    if !need_cookies {
+        return Ok(None);
+    }
+    if live_session(app, &win.id).await.is_some() {
+        app.runtime().wait_control_ready(&win.id, Duration::from_secs(10)).await.map_err(|_| {
+            AppError::new(
+                StatusCode::CONFLICT,
+                codes::ALREADY_RUNNING,
+                "该窗口正在运行且未开启控制面，请先关闭该窗口后再导出加密包（导出时将自动静默启动读取 Cookie 并恢复关闭状态）",
+            )
+        })?;
+        return read_cookies_with_timeout(app, &win.id).await.map(Some);
+    }
+    open_silent_and_wait(app, win).await?;
+    let res = read_cookies_with_timeout(app, &win.id).await;
+    // 先关闭临时会话（优雅退出落盘 SQLite/leveldb WAL）再收集离线文件。
+    close_silent_session(app, &win.id).await;
+    res.map(Some)
+}
+async fn export_inner(app: &SharedApp, req: Request) -> Result<Response, AppError> {
+    let id = path_segment(req.uri().path(), 1);
+    let win = app
+        .store
+        .get_window(&id)
+        .ok_or_else(|| AppError::not_found(format!("窗口不存在: {id}")))?;
+    let body = to_bytes(req.into_body(), crate::util::BODY_LIMIT)
+        .await
+        .map_err(|e| AppError::bad_request(format!("读请求体失败: {e}")))?;
+    let input: ExportInput = decode_struct(&body, EXPORT_KEYS)
+        .map_err(|e| AppError::invalid(format!("JSON 解析失败: {e}")))?;
+    let passphrase = Zeroizing::new(input.passphrase);
+    validate_passphrase(&passphrase).map_err(parse_bundle_error)?;
+    let (included, skipped, skipped_reasons, unknown) =
+        select_bundle_types(&win, input.types.as_deref());
+    if !unknown.is_empty() {
+        return Err(AppError::invalid(format!(
+            "未知导出类型: {}（可选: bookmarks,history,tabs,cookies,indexeddb,storage,session,all）",
+            unknown.join(",")
+        )));
+    }
+    let include_proxy = input.include_proxy.unwrap_or(true);
+    let lock = window_lock(app.home(), &win.id);
+    let _guard = lock.lock().await;
+
+    let need_cookies = included.iter().any(|t| t.virtual_entry);
+    let cookies = export_cookies(app, &win, need_cookies).await?;
+    let profile_dir = crate::runtime::profile_dir(app, &win.id);
+    let types_offline: Vec<&'static BundleType> = included.clone();
+    let (entries, links_skipped) = tokio::task::spawn_blocking(move || {
+        crate::bundle_archive::collect_offline_entries(&profile_dir, &types_offline)
+    })
+    .await
+    .map_err(|e| server_err(codes::FS_ERROR, format!("收集离线文件任务失败: {e}")))?;
+
+    let mut manifest_window = win.clone();
+    let manifest_proxy = if include_proxy {
+        if win.proxy_id.is_empty() {
+            None
+        } else {
+            app.store.get_proxy(&win.proxy_id)
+        }
+    } else {
+        manifest_window.proxy_id.clear();
+        None
+    };
+    let cookie_count = cookies.as_ref().map_or(0, Vec::len);
+    let files = entries.iter().filter(|e| e.is_file).count();
+    let bytes_total: u64 = entries.iter().filter(|e| e.is_file).map(|e| e.size).sum();
+    let has_browser_data = files > 0 || cookie_count > 0;
+    let mut note = if has_browser_data {
+        "已包含 Cookie 或离线浏览器数据".to_string()
+    } else {
+        "未收集到 Cookie 或离线浏览器数据，本包包含环境配置".to_string()
+    };
+    if links_skipped > 0 {
+        note.push_str(&format!("；跳过 {links_skipped} 个符号链接"));
+    }
+    if !skipped.is_empty() {
+        note.push_str(&format!("；未导出: {}", skipped.join(",")));
+    }
+    let type_names: Vec<String> = included.iter().map(|t| t.name.to_string()).collect();
+    let manifest = BundleManifest {
+        format: BUNDLE_FORMAT.to_string(),
+        version: BUNDLE_MANIFEST_VERSION,
+        window: manifest_window,
+        proxy: manifest_proxy.clone(),
+        types: type_names.clone(),
+        skipped: skipped.clone(),
+        skipped_reasons,
+        cookie_count,
+        has_browser_data,
+        generated_at: crate::util::now_rfc3339(),
+        source_os: std::env::consts::OS.to_string(),
+        note: note.clone(),
+    };
+    let mtime = u64::try_from(whorl_model::now_millis() / 1000).unwrap_or(0);
+    let envelope = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, AppError> {
+        let tar_gz = crate::bundle_archive::write_bundle_tar_gz(
+            &manifest,
+            cookies.as_deref(),
+            &entries,
+            mtime,
+        )?;
+        encrypt_bundle(&tar_gz, &passphrase).map_err(parse_bundle_error)
+    })
+    .await
+    .map_err(|e| server_err(codes::FS_ERROR, format!("加密打包任务失败: {e}")))??;
+
+    let mut headers = HeaderMap::new();
+    put_header(&mut headers, "content-type", "application/octet-stream");
+    let filename = format!(
+        "attachment; filename=\"{}-{}.whorl\"",
+        crate::archive::sanitize_profile_name(&win.id),
+        Local::now().format("%Y%m%d-%H%M%S")
+    );
+    put_header(&mut headers, "content-disposition", &filename);
+    put_header(&mut headers, "x-whorl-format", "whorl-bundle-v1");
+    put_header(&mut headers, "x-whorl-types", &type_names.join(","));
+    put_header(&mut headers, "x-whorl-skipped", &skipped.join(","));
+    put_header(&mut headers, "x-whorl-cookies", &cookie_count.to_string());
+    put_header(&mut headers, "x-whorl-files", &files.to_string());
+    put_header(&mut headers, "x-whorl-bytes", &bytes_total.to_string());
+    put_header(
+        &mut headers,
+        "x-whorl-has-proxy",
+        if manifest_proxy.is_some() {
+            "true"
+        } else {
+            "false"
+        },
+    );
+    put_header(
+        &mut headers,
+        "x-whorl-has-browser-data",
+        if has_browser_data { "true" } else { "false" },
+    );
+    put_header(&mut headers, "x-whorl-note", &header_safe(&note));
+    Ok((StatusCode::OK, headers, Body::from(envelope)).into_response())
+}
+// ---- POST /windows/bundle/import ----
+struct ImportRequestData {
+    envelope: Vec<u8>,
+    passphrase: Zeroizing<String>,
+    target_window_id: String,
+    new_name: String,
+    include_proxy: Option<bool>,
+    restore_config: Option<bool>,
+}
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct ImportJsonInput {
+    path: String,
+    passphrase: String,
+    target_window_id: Option<String>,
+    new_name: Option<String>,
+    include_proxy: Option<bool>,
+    restore_config: Option<bool>,
+}
+
+const IMPORT_KEYS: &[&str] = &[
+    "path",
+    "passphrase",
+    "targetWindowId",
+    "newName",
+    "includeProxy",
+    "restoreConfig",
+];
+fn parse_multipart_bool(value: Option<&str>, field: &str) -> Result<Option<bool>, AppError> {
+    let v = value.unwrap_or("").trim().to_ascii_lowercase();
+    if v.is_empty() {
+        return Ok(None);
+    }
+    match v.as_str() {
+        "true" | "1" | "yes" => Ok(Some(true)),
+        "false" | "0" | "no" => Ok(Some(false)),
+        _ => Err(AppError::invalid(format!(
+            "{field} 必须是 true/false（或 1/0/yes/no）"
+        ))),
+    }
+}
+fn map_multipart_err(e: axum::extract::multipart::MultipartError) -> AppError {
+    if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        AppError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            codes::TOO_LARGE,
+            "上传的加密包超过大小上限",
+        )
+    } else {
+        AppError::bad_request(format!("解析 multipart 失败: {e}"))
+    }
+}
+async fn read_multipart(req: Request) -> Result<ImportRequestData, AppError> {
+    let mut req = req;
+    DefaultBodyLimit::max(MAX_BUNDLE_BYTES.saturating_add(2 << 20)).apply(&mut req);
+    let mut mp = Multipart::from_request(req, &())
+        .await
+        .map_err(|e| AppError::bad_request(format!("解析 multipart 失败: {e}")))?;
+    let mut fields: HashMap<String, Vec<u8>> = HashMap::new();
+    while let Some(mut field) = mp.next_field().await.map_err(map_multipart_err)? {
+        let name = field.name().unwrap_or("").to_string();
+        if !matches!(
+            name.as_str(),
+            "file" | "passphrase" | "targetWindowId" | "newName" | "includeProxy" | "restoreConfig"
+        ) || fields.contains_key(&name)
+        {
+            continue;
+        }
+        let cap = match name.as_str() {
+            "file" => MAX_BUNDLE_BYTES,
+            "passphrase" => MAX_PASSPHRASE_BYTES * 4 + 1024,
+            _ => 16 * 1024,
+        };
+        let mut buf: Vec<u8> = Vec::new();
+        while let Some(chunk) = field.chunk().await.map_err(map_multipart_err)? {
+            if buf.len().saturating_add(chunk.len()) > cap {
+                let is_file = name == "file";
+                let status = if is_file {
+                    StatusCode::PAYLOAD_TOO_LARGE
+                } else {
+                    StatusCode::BAD_REQUEST
+                };
+                let code = if is_file {
+                    codes::TOO_LARGE
+                } else {
+                    codes::INVALID
+                };
+                return Err(AppError::new(
+                    status,
+                    code,
+                    format!("multipart 字段 {name} 超过大小上限 {cap} 字节"),
+                ));
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        fields.insert(name, buf);
+    }
+    let pass_bytes = fields.remove("passphrase").unwrap_or_default();
+    let passphrase = Zeroizing::new(
+        String::from_utf8(pass_bytes).map_err(|_| AppError::invalid("passphrase 非 UTF-8"))?,
+    );
+    validate_passphrase(&passphrase).map_err(parse_bundle_error)?;
+    let get_text = |k: &str| {
+        fields
+            .get(k)
+            .map(|b| String::from_utf8_lossy(b).into_owned())
+            .unwrap_or_default()
+    };
+    let target_window_id = get_text("targetWindowId").trim().to_string();
+    let new_name = get_text("newName");
+    let include_s = fields
+        .get("includeProxy")
+        .map(|b| String::from_utf8_lossy(b));
+    let restore_s = fields
+        .get("restoreConfig")
+        .map(|b| String::from_utf8_lossy(b));
+    let include_proxy = parse_multipart_bool(include_s.as_deref(), "includeProxy")?;
+    let restore_config = parse_multipart_bool(restore_s.as_deref(), "restoreConfig")?;
+    Ok(ImportRequestData {
+        envelope: fields.remove("file").unwrap_or_default(),
+        passphrase,
+        target_window_id,
+        new_name,
+        include_proxy,
+        restore_config,
+    })
+}
+async fn read_json_file(path: &str) -> Result<Vec<u8>, AppError> {
+    if path.trim().is_empty() {
+        return Err(AppError::invalid("JSON 导入需要非空 path"));
+    }
+    let p = PathBuf::from(path);
+    tokio::task::spawn_blocking(move || -> Result<Vec<u8>, AppError> {
+        let f = std::fs::File::open(&p)
+            .map_err(|e| AppError::bad_request(format!("打开加密包失败: {e}")))?;
+        let mut buf = Vec::new();
+        std::io::Read::read_to_end(
+            &mut std::io::Read::take(f, (MAX_BUNDLE_BYTES as u64).saturating_add(1)),
+            &mut buf,
+        )
+        .map_err(|e| server_err(codes::FS_ERROR, format!("读取加密包失败: {e}")))?;
+        if buf.len() > MAX_BUNDLE_BYTES {
+            return Err(AppError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                codes::TOO_LARGE,
+                format!("加密包超过 {MAX_BUNDLE_BYTES} 字节"),
+            ));
+        }
+        Ok(buf)
+    })
+    .await
+    .map_err(|e| server_err(codes::FS_ERROR, format!("读取加密包任务失败: {e}")))?
+}
+async fn read_import_request(req: Request) -> Result<ImportRequestData, AppError> {
+    let ct = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ct.starts_with("multipart/form-data") {
+        return read_multipart(req).await;
+    }
+    if !ct.starts_with("application/json") && !ct.is_empty() {
+        return Err(AppError::bad_request(
+            "Content-Type 必须是 application/json 或 multipart/form-data",
+        ));
+    }
+    let body = to_bytes(req.into_body(), crate::util::BODY_LIMIT)
+        .await
+        .map_err(|e| AppError::bad_request(format!("读请求体失败: {e}")))?;
+    let input: ImportJsonInput = decode_struct(&body, IMPORT_KEYS)
+        .map_err(|e| AppError::invalid(format!("JSON 解析失败: {e}")))?;
+    let passphrase = Zeroizing::new(input.passphrase);
+    validate_passphrase(&passphrase).map_err(parse_bundle_error)?;
+    let envelope = read_json_file(&input.path).await?;
+    Ok(ImportRequestData {
+        envelope,
+        passphrase,
+        target_window_id: input
+            .target_window_id
+            .unwrap_or_default()
+            .trim()
+            .to_string(),
+        new_name: input.new_name.unwrap_or_default(),
+        include_proxy: input.include_proxy,
+        restore_config: input.restore_config,
+    })
+}
+fn copy_config_fields(dst: &mut Window, src: &Window) {
+    let (id, name, proxy_id, seq, created_at, st, last_open) = (
+        dst.id.clone(),
+        dst.name.clone(),
+        dst.proxy_id.clone(),
+        dst.seq,
+        dst.created_at,
+        dst.status.clone(),
+        dst.last_open_at,
+    );
+    *dst = src.clone();
+    dst.id = id;
+    dst.name = name;
+    dst.proxy_id = proxy_id;
+    dst.seq = seq;
+    dst.created_at = created_at;
+    dst.status = st;
+    dst.last_open_at = last_open;
+    dst.device_tls_error_ignore_switch = false;
+}
+
+/// 新建窗口导入失败时的回滚（仅新建窗口才删窗口与 profile 目录）。
+struct RollbackCtx {
+    created_window_id: Option<String>,
+    created_proxy_id: Option<String>,
+    profile_dir: PathBuf,
+}
+impl RollbackCtx {
+    async fn rollback_new(&self, app: &App) {
+        let Some(wid) = &self.created_window_id else {
+            return;
+        };
+        let _ = app.store.delete_window(wid);
+        let dir = self.profile_dir.clone();
+        let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(&dir)).await;
+        if let Some(pid) = &self.created_proxy_id
+            && !app
+                .store
+                .list_windows()
+                .iter()
+                .any(|w| w.proxy_id == pid.as_str())
+        {
+            let _ = app.store.delete_proxy(pid);
+        }
+    }
+}
+#[derive(Default)]
+struct CookieRestoreStats {
+    total: usize,
+    imported: usize,
+    expired: usize,
+    failed: usize,
+    errors: Vec<String>,
+}
+async fn restore_cookies(
+    app: &App,
+    win: &Window,
+    cookies: &[CookieItem],
+) -> Result<CookieRestoreStats, AppError> {
+    let now_secs = (whorl_model::now_millis() as f64) / 1000.0;
+    let mut stats = CookieRestoreStats {
+        total: cookies.len(),
+        ..CookieRestoreStats::default()
+    };
+    let mut valid: Vec<&CookieItem> = Vec::new();
+    for c in cookies {
+        if c.session != Some(true) && c.expires.is_some_and(|e| e.is_finite() && e <= now_secs) {
+            stats.expired += 1;
+        } else {
+            valid.push(c);
+        }
+    }
+    if valid.is_empty() {
+        return Ok(stats);
+    }
+    open_silent_and_wait(app, win).await?;
+    let mut attempted = 0usize;
+    for c in valid {
+        attempted += 1;
+        let res = tokio::time::timeout(
+            Duration::from_secs(5),
+            app.runtime().cookies_set(&win.id, c.clone()),
+        )
+        .await;
+        match res {
+            Ok(Ok(())) => stats.imported += 1,
+            other => {
+                stats.failed += 1;
+                if stats.errors.len() < 5 {
+                    let mut reason = match other {
+                        Ok(Err(e)) => e.message(),
+                        _ => "写入超时（5s）".to_string(),
+                    };
+                    if !c.value.is_empty() {
+                        reason = reason.replace(&c.value, "***");
+                    }
+                    let label: String = format!("{} ({})", c.domain, c.name)
+                        .chars()
+                        .filter(|ch| !ch.is_control())
+                        .take(120)
+                        .collect();
+                    stats.errors.push(format!("Cookie {label}: {reason}"));
+                }
+            }
+        }
+    }
+    // 关闭临时会话让 Chromium 把 Cookies SQLite DB 刷到磁盘。
+    close_silent_session(app, &win.id).await;
+    if attempted > 0 && stats.imported == 0 {
+        return Err(server_err(
+            codes::CONTROL_UNAVAILABLE,
+            format!("全部 {attempted} 条 Cookie 写入失败，Cookie 恢复未生效"),
+        ));
+    }
+    Ok(stats)
+}
+pub async fn import_window_bundle(State(app): State<SharedApp>, req: Request) -> Response {
+    import_inner(&app, req)
+        .await
+        .unwrap_or_else(IntoResponse::into_response)
+}
+async fn prepare_existing_target(
+    app: &App,
+    data: &ImportRequestData,
+    m_win: &Window,
+    manifest_proxy: Option<&Proxy>,
+    include_proxy: bool,
+) -> Result<Window, AppError> {
+    let tid = data.target_window_id.as_str();
+    let mut updated = app
+        .store
+        .get_window(tid)
+        .ok_or_else(|| AppError::not_found(format!("目标窗口不存在: {tid}")))?;
+    if data.restore_config.unwrap_or(false) {
+        let keep_name = updated.name.clone();
+        copy_config_fields(&mut updated, m_win);
+        if data.new_name.trim().is_empty() {
+            updated.name = keep_name;
+        } else {
+            updated.name = data.new_name.trim().to_string();
+        }
+    }
+    if include_proxy && let Some(p) = manifest_proxy {
+        updated.proxy_id = resolve_or_create_proxy(&app.store, p)?.0;
+    }
+    updated.device_tls_error_ignore_switch = false;
+    updated
+        .validate_in_place()
+        .map_err(|e| AppError::invalid(e.to_string()))?;
+    match app.store.patch_window(tid, |w| *w = updated.clone()) {
+        Ok((Some(w), true)) => Ok(w),
+        Ok(_) => Err(AppError::not_found(format!("目标窗口不存在: {tid}"))),
+        Err(e) => Err(AppError::store(e.to_string())),
+    }
+}
+async fn prepare_create_target(
+    app: &App,
+    data: &ImportRequestData,
+    m_win: &Window,
+    manifest_proxy: Option<&Proxy>,
+) -> Result<(Window, Option<String>), AppError> {
+    let (proxy_id, created_proxy_id) = match manifest_proxy {
+        Some(p) => {
+            let (pid, pc) = resolve_or_create_proxy(&app.store, p)?;
+            let created_pid = if pc { Some(pid.clone()) } else { None };
+            (pid, created_pid)
+        }
+        None => (String::new(), None),
+    };
+    let mut new_w = m_win.clone();
+    new_w.id.clear();
+    new_w.status = status::IDLE.to_string();
+    new_w.name = if data.new_name.trim().is_empty() {
+        m_win.name.clone()
+    } else {
+        data.new_name.trim().to_string()
+    };
+    new_w.proxy_id = proxy_id;
+    match app.store.add_window(new_w) {
+        Ok(w) => Ok((w, created_proxy_id)),
+        Err(e) => {
+            if let Some(pid) = created_proxy_id {
+                let _ = app.store.delete_proxy(&pid);
+            }
+            Err(AppError::store(e.to_string()))
+        }
+    }
+}
+async fn import_inner(app: &SharedApp, req: Request) -> Result<Response, AppError> {
+    let mut data = read_import_request(req).await?;
+    if data.envelope.is_empty() {
+        return Err(AppError::new(
+            StatusCode::BAD_REQUEST,
+            codes::INVALID_BUNDLE,
+            "加密包内容为空",
+        ));
+    }
+    let passphrase = data.passphrase.clone();
+    let envelope = std::mem::take(&mut data.envelope);
+    let (manifest, cookies, tar_gz) = tokio::task::spawn_blocking(move || {
+        let tar_gz = decrypt_bundle(&envelope, &passphrase).map_err(parse_bundle_error)?;
+        drop(passphrase);
+        crate::bundle_archive::read_bundle_manifest(&tar_gz)
+            .map(|(m, c)| (m, c, tar_gz))
+            .map_err(|e| {
+                if e.status.is_server_error() {
+                    AppError::new(StatusCode::BAD_REQUEST, codes::INVALID_BUNDLE, e.message)
+                } else {
+                    e
+                }
+            })
+    })
+    .await
+    .map_err(|e| server_err(codes::FS_ERROR, format!("解密任务失败: {e}")))??;
+
+    if manifest.format != BUNDLE_FORMAT || manifest.version != BUNDLE_MANIFEST_VERSION {
+        return Err(AppError::new(
+            StatusCode::BAD_REQUEST,
+            codes::INVALID_BUNDLE,
+            format!(
+                "不支持的加密包 manifest: {} v{}",
+                manifest.format, manifest.version
+            ),
+        ));
+    }
+    let include_proxy = data.include_proxy.unwrap_or(true);
+    let mut m_win = manifest.window.clone();
+    m_win.device_tls_error_ignore_switch = false;
+    let (clean_plugins, warnings) = sanitize_plugin_ids(app, &m_win.plugin_id);
+    m_win.plugin_id = clean_plugins;
+    m_win
+        .validate_in_place()
+        .map_err(|e| AppError::invalid(e.to_string()))?;
+    let manifest_proxy = match (&manifest.proxy, include_proxy) {
+        (Some(p), true) => {
+            let mut probe = p.clone();
+            crate::proxyvalidate::validate_proxy(&mut probe).map_err(AppError::invalid)?;
+            Some(p)
+        }
+        _ => None,
+    };
+
+    // 已有窗口模式：全程持锁覆盖“运行检查 → 解包 → Cookie 恢复”，防止并发操作同窗口。
+    let mut held_guard = None;
+    let (target_win, created, created_proxy_id) = if !data.target_window_id.is_empty() {
+        let tid = data.target_window_id.as_str();
+        if app.store.get_window(tid).is_none() {
+            return Err(AppError::not_found(format!("目标窗口不存在: {tid}")));
+        }
+        held_guard = Some(window_lock(app.home(), tid).lock_owned().await);
+        if live_session(app, tid).await.is_some() {
+            return Err(AppError::new(
+                StatusCode::CONFLICT,
+                codes::ALREADY_RUNNING,
+                "目标窗口正在运行，请先关闭后再导入加密包",
+            ));
+        }
+        (
+            prepare_existing_target(app, &data, &m_win, manifest_proxy, include_proxy).await?,
+            false,
+            None,
+        )
+    } else {
+        let (w, cpid) = prepare_create_target(app, &data, &m_win, manifest_proxy).await?;
+        (w, true, cpid)
+    };
+    let target_id = target_win.id.clone();
+    let rollback = RollbackCtx {
+        created_window_id: if created {
+            Some(target_id.clone())
+        } else {
+            None
+        },
+        created_proxy_id: if created { created_proxy_id } else { None },
+        profile_dir: crate::runtime::profile_dir(app, &target_id),
+    };
+    let out = extract_and_restore_cookies(app, &target_win, &cookies, tar_gz, &rollback).await;
+    drop(held_guard);
+    let (extracted, ck) = out?;
+    let final_win = app.store.get_window(&target_id).unwrap_or(target_win);
+    let decorated = crate::wire::decorate_one(&app.store, &final_win);
+    let window_val = Value::Object(crate::runtime::with_runtime(app, decorated, &final_win));
+    let types_map: Map<String, Value> = extracted
+        .extracted_types
+        .iter()
+        .map(|(k, v)| (k.clone(), json!(v)))
+        .collect();
+    Ok(ok(&json!({
+        "ok": true,
+        "window": window_val,
+        "windowId": target_id,
+        "created": created,
+        "proxyBound": !final_win.proxy_id.is_empty(),
+        "proxyCreated": rollback.created_proxy_id.is_some(),
+        "cookies": {
+            "total": ck.total, "imported": ck.imported, "expired": ck.expired, "failed": ck.failed, "errors": ck.errors,
+        },
+        "types": types_map,
+        "files": extracted.files,
+        "skipped": extracted.skipped,
+        "skippedReasons": manifest.skipped_reasons,
+        "bytes": extracted.bytes,
+        "warnings": warnings,
+    })))
+}
+async fn extract_and_restore_cookies(
+    app: &App,
+    target_win: &Window,
+    cookies: &[CookieItem],
+    tar_gz: Vec<u8>,
+    rollback: &RollbackCtx,
+) -> Result<(crate::bundle_archive::ExtractedBundle, CookieRestoreStats), AppError> {
+    let pdir = rollback.profile_dir.clone();
+    let base = rollback.profile_dir.parent().map(Path::to_path_buf);
+    let prep_dir = pdir.clone();
+    let prep = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+        if let Some(b) = base {
+            std::fs::create_dir_all(b)?;
+        }
+        std::fs::create_dir_all(&prep_dir)
+    })
+    .await
+    .map_err(|e| server_err(codes::FS_ERROR, format!("建 profile 目录任务失败: {e}")))?;
+    if let Err(e) = prep {
+        rollback.rollback_new(app).await;
+        return Err(server_err(
+            codes::FS_ERROR,
+            format!("建 profile 目录失败: {e}"),
+        ));
+    }
+    let extracted = tokio::task::spawn_blocking(move || {
+        crate::bundle_archive::extract_bundle_tar_gz(&tar_gz, &pdir)
+    })
+    .await
+    .map_err(|e| server_err(codes::FS_ERROR, format!("解包任务失败: {e}")))
+    .and_then(|r| r);
+    let extracted = match extracted {
+        Ok(x) => x,
+        Err(e) => {
+            rollback.rollback_new(app).await;
+            return Err(e);
+        }
+    };
+    match restore_cookies(app, target_win, cookies).await {
+        Ok(s) => Ok((extracted, s)),
+        Err(e) => {
+            rollback.rollback_new(app).await;
+            Err(e)
+        }
+    }
+}

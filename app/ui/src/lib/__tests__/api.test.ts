@@ -58,21 +58,50 @@ describe('api.ts mock 模式与数据形态', () => {
     expect(ev.count).toBe(0);
   });
 
-  it('EXPORT_TYPES 与 defaultExportTypes 按窗口开关过滤', async () => {
+  it('EXPORT_TYPES 标记 passwords 不可跨机迁移，defaultExportTypes 排除它', async () => {
     const mod = await loadApi('?mock=1');
     expect(mod.EXPORT_TYPES).toHaveLength(8);
     expect(mod.api.EXPORT_TYPES).toBe(mod.EXPORT_TYPES);
+    const pwd = mod.EXPORT_TYPES.find((t: { name: string }) => t.name === 'passwords');
+    expect(pwd?.portable).toBe(false);
+    expect(pwd?.note).toBe('受系统加密保护，暂不支持跨机明文导出');
+    const others = mod.EXPORT_TYPES.filter((t: { name: string }) => t.name !== 'passwords');
+    expect(others).toHaveLength(7);
+    expect(others.every((t: { portable?: boolean }) => t.portable === true)).toBe(true);
+
     const w1 = await mod.api.getWindow('w1');
     const def = mod.api.defaultExportTypes(w1 as unknown as Record<string, unknown>);
+    expect(def).not.toContain('passwords');
     expect(def).not.toContain('history');
     expect(def).not.toContain('tabs');
     expect(def).toContain('cookies');
-    const exp = await mod.api.exportWindow('w1', ['cookies', 'history']);
+    const allDef = mod.api.defaultExportTypes(null);
+    expect(allDef).toHaveLength(7);
+    expect(allDef).not.toContain('passwords');
+    const mixed = mod.api.defaultExportTypes({ passwordSyncSwitch: true, bookSyncSwitch: false, cookieSyncSwitch: true });
+    expect(mixed).not.toContain('passwords');
+    expect(mixed).not.toContain('bookmarks');
+    expect(mixed).toContain('cookies');
+  });
+
+  it('mock 模式 exportWindowBundle / importWindowBundle 校验口令并返回 .whorl 结构', async () => {
+    const mod = await loadApi('?mock=1');
+    await expect(mod.api.exportWindowBundle('w1', { passphrase: 'short' })).rejects.toThrow(/8/);
+    const exp = await mod.api.exportWindowBundle('w1', { passphrase: 'correct-horse-1', includeProxy: false });
     expect(exp.blob).toBeInstanceOf(Blob);
-    // 显式请求了 history 则不跳过它；w1 关闭的是 history/tabs/session 中的 tabs 与 session
-    expect(exp.headers.skipped).toBe('tabs,session');
-    const expDefault = await mod.api.exportWindow('w1');
-    expect(expDefault.headers.skipped).toBe('history,tabs,session');
+    expect(exp.filename.endsWith('.whorl')).toBe(true);
+    expect(exp.headers.format).toBe('whorl-bundle');
+    expect(exp.headers.hasProxy).toBe('false');
+    expect(exp.headers.types?.split(',')).not.toContain('passwords');
+
+    const blob = new Blob(['dummy-bundle-bytes']);
+    await expect(mod.api.importWindowBundle({ file: blob, passphrase: '123' })).rejects.toThrow(/8/);
+    const imp = await mod.api.importWindowBundle({ file: blob, newName: '跨机恢复环境', passphrase: 'correct-horse-1' });
+    expect(imp.ok).toBe(true);
+    expect(imp.created).toBe(true);
+    expect(imp.windowId).toBeTruthy();
+    expect(imp.cookies?.imported).toBeGreaterThan(0);
+    expect(imp.mock).toBe(true);
   });
 
   it('extOps / api.extensions 列表与写操作闭环', async () => {
@@ -147,7 +176,7 @@ describe('api.ts 防假成功守卫、超时与 AbortSignal', () => {
     expect(created?.status).toBe('stopped');
   });
 
-  it('裸导出/导入与内核下载请求超时使用 AbortSignal，调用方 signal 可主动取消', async () => {
+  it('内核下载请求超时使用 AbortSignal，调用方 signal 可主动取消', async () => {
     vi.useFakeTimers();
     const mod = await loadApi('?mock=0');
     mod.setBaseUrl('http://127.0.0.1:52800');
@@ -173,6 +202,191 @@ describe('api.ts 防假成功守卫、超时与 AbortSignal', () => {
     outer.abort();
     const res = await p2;
     expect((res as { name?: string }).name).toBe('AbortError');
+  });
+});
+
+describe('bundle HTTP 契约（.whorl 导出 / 导入）', () => {
+  it('exportWindowBundle 发送 POST /windows/{id}/bundle/export JSON 并解析 .whorl 文件名与 x-whorl-* 头', async () => {
+    const mod = await loadApi('?mock=0');
+    mod.setBaseUrl('http://127.0.0.1:52800');
+    mod.setApiKey('bundle-key');
+    let seenUrl = '';
+    let seenInit: RequestInit | undefined;
+    const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
+      seenUrl = String(url);
+      seenInit = init;
+      return new Response(new Uint8Array([0x57, 0x48, 0x4f, 0x52, 0x4c]), {
+        status: 200,
+        headers: {
+          'content-type': 'application/octet-stream',
+          'content-disposition': 'attachment; filename="w1-20261225-120000.whorl"',
+          'x-whorl-format': 'whorl-bundle',
+          'x-whorl-types': 'cookies,bookmarks',
+          'x-whorl-skipped': 'passwords',
+          'x-whorl-cookies': '42',
+          'x-whorl-has-proxy': 'true',
+          'x-whorl-note': 'ok'
+        }
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const r = await mod.api.exportWindowBundle('w/1', { passphrase: 'passphrase-8+', types: ['cookies', 'bookmarks'], includeProxy: false });
+    expect(seenUrl).toBe('http://127.0.0.1:52800/windows/w%2F1/bundle/export');
+    expect(seenInit?.method).toBe('POST');
+    const headers = new Headers(seenInit?.headers);
+    expect(headers.get('authorization')).toBe('Bearer bundle-key');
+    expect(headers.get('content-type')).toBe('application/json');
+    expect(headers.get('accept')).toBe('application/octet-stream');
+    expect(JSON.parse(String(seenInit?.body))).toEqual({
+      passphrase: 'passphrase-8+',
+      types: ['cookies', 'bookmarks'],
+      includeProxy: false
+    });
+    expect(r.filename).toBe('w1-20261225-120000.whorl');
+    expect(r.headers).toEqual({
+      format: 'whorl-bundle',
+      types: 'cookies,bookmarks',
+      skipped: 'passwords',
+      cookies: '42',
+      hasProxy: 'true',
+      note: 'ok'
+    });
+    expect(r.blob.size).toBe(5);
+  });
+
+  it('exportWindowBundle 默认 includeProxy=true、省略空 types，缺 Content-Disposition 时回退 .whorl 文件名', async () => {
+    const mod = await loadApi('?mock=0');
+    let body: Record<string, unknown> = {};
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+      body = JSON.parse(String(init.body));
+      return new Response('bytes', {
+        status: 200,
+        headers: { 'content-disposition': "attachment; filename*=UTF-8''env-%E4%B8%AD.whorl" }
+      });
+    }));
+    const r1 = await mod.api.exportWindowBundle('w1', { passphrase: 'passphrase-8+' });
+    expect(body).toEqual({ passphrase: 'passphrase-8+', includeProxy: true });
+    expect(body).not.toHaveProperty('types');
+    expect(r1.filename).toBe('env-中.whorl');
+    expect(r1.headers.format).toBeUndefined();
+
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('bytes', { status: 200 })));
+    const r2 = await mod.api.exportWindowBundle('w1', { passphrase: 'passphrase-8+' });
+    expect(r2.filename).toMatch(/^w1-\d{8}-\d{6}\.whorl$/);
+  });
+
+  it('exportWindowBundle 超时为 120s，4xx 与 off 模式错误不回落 mock', async () => {
+    const mod = await loadApi('?mock=0');
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{"error":{"code":"invalid","message":"口令至少 8 位"}}', {
+      status: 400, headers: { 'content-type': 'application/json' }
+    })));
+    await expect(mod.api.exportWindowBundle('w1', { passphrase: '123' })).rejects.toMatchObject({ status: 400 });
+
+    mod.setMockMode('auto');
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{"error":{"code":"already_running","message":"运行中"}}', {
+      status: 409, headers: { 'content-type': 'application/json' }
+    })));
+    await expect(mod.api.exportWindowBundle('w1', { passphrase: 'passphrase-8+' })).rejects.toMatchObject({ status: 409 });
+    expect(mod.state.degraded).toBe(false);
+
+    mod.setMockMode('off');
+    vi.useFakeTimers();
+    let capturedSignal: AbortSignal | undefined;
+    vi.stubGlobal('fetch', vi.fn((_url: string, init: RequestInit) => {
+      capturedSignal = init.signal as AbortSignal;
+      return new Promise((_resolve, reject) => {
+        capturedSignal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+      });
+    }));
+    const pending = mod.api.exportWindowBundle('w1', { passphrase: 'passphrase-8+' });
+    const assertion = expect(pending).rejects.toThrow(/超时/);
+    await vi.advanceTimersByTimeAsync(119_000);
+    expect(capturedSignal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_200);
+    await assertion;
+    expect(capturedSignal?.aborted).toBe(true);
+  });
+
+  it('importWindowBundle 发送 multipart FormData 到 POST /windows/bundle/import 且不手设 Content-Type', async () => {
+    const mod = await loadApi('?mock=0');
+    let seenUrl = '';
+    let seenInit: RequestInit | undefined;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      seenUrl = String(url);
+      seenInit = init;
+      return new Response(JSON.stringify({
+        ok: true, windowId: 'w-new', created: true,
+        proxyBound: true, proxyCreated: false,
+        cookies: { total: 10, imported: 9, expired: 1, failed: 0 },
+        files: 7, skipped: 1, warnings: ['warn-1']
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }));
+
+    const blob = new Blob(['bundle-bytes'], { type: 'application/octet-stream' });
+    const r = await mod.api.importWindowBundle({
+      file: blob,
+      passphrase: 'passphrase-8+',
+      targetWindowId: 'w-exist',
+      newName: '新名字',
+      includeProxy: false,
+      restoreConfig: true
+    });
+    expect(seenUrl).toBe('http://127.0.0.1:52800/windows/bundle/import');
+    expect(seenInit?.method).toBe('POST');
+    const headers = new Headers(seenInit?.headers);
+    expect(headers.get('authorization')).toBeTruthy();
+    expect(headers.get('content-type')).toBeNull();
+    expect(seenInit?.body).toBeInstanceOf(FormData);
+    const fd = seenInit?.body as FormData;
+    const filePart = fd.get('file') as File;
+    expect(filePart).toBeTruthy();
+    expect(filePart.name).toBe('bundle.whorl');
+    expect(fd.get('passphrase')).toBe('passphrase-8+');
+    expect(fd.get('targetWindowId')).toBe('w-exist');
+    expect(fd.get('newName')).toBe('新名字');
+    expect(fd.get('includeProxy')).toBe('false');
+    expect(fd.get('restoreConfig')).toBe('true');
+    expect(r.windowId).toBe('w-new');
+    expect(r.cookies?.imported).toBe(9);
+  });
+
+  it('importWindowBundle 缺省可选字段只传必要项、includeProxy 默认 true，off 模式错误直接抛', async () => {
+    const mod = await loadApi('?mock=0');
+    let fd: FormData | null = null;
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+      fd = init.body as FormData;
+      return new Response('bad passphrase', { status: 400 });
+    }));
+    const file = new File(['x'], 'orig.whorl');
+    await expect(mod.api.importWindowBundle({ file, passphrase: 'passphrase-8+' })).rejects.toMatchObject({ status: 400 });
+    const form = fd as unknown as FormData;
+    expect(form.get('passphrase')).toBe('passphrase-8+');
+    expect(form.get('includeProxy')).toBe('true');
+    expect(form.get('targetWindowId')).toBeNull();
+    expect(form.get('newName')).toBeNull();
+    expect(form.get('restoreConfig')).toBeNull();
+    expect((form.get('file') as File).name).toBe('orig.whorl');
+
+    mod.setMockMode('off');
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('network down'); }));
+    await expect(mod.api.importWindowBundle({ file, passphrase: 'passphrase-8+' })).rejects.toThrow('network down');
+
+    vi.useFakeTimers();
+    let sig: AbortSignal | undefined;
+    vi.stubGlobal('fetch', vi.fn((_url: string, init: RequestInit) => {
+      sig = init.signal as AbortSignal;
+      return new Promise((_resolve, reject) => {
+        sig?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+      });
+    }));
+    const p = mod.api.importWindowBundle({ file, passphrase: 'passphrase-8+' });
+    const assertion = expect(p).rejects.toThrow(/超时/);
+    await vi.advanceTimersByTimeAsync(179_000);
+    expect(sig?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_200);
+    await assertion;
+    expect(sig?.aborted).toBe(true);
   });
 });
 

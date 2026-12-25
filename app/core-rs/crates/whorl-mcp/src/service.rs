@@ -192,10 +192,18 @@ impl McpService {
         let result = match req.method.as_str() {
             "initialize" => Ok(self.handle_initialize(&req.params)),
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({ "tools": crate::tools::tool_definitions() })),
+            "tools/list" => {
+                let mut tools = crate::tools::tool_definitions();
+                for def in crate::profile_tools::tool_definitions() {
+                    if let Ok(t) = serde_json::from_value::<crate::protocol::ToolDef>(def) {
+                        tools.push(t);
+                    }
+                }
+                Ok(json!({ "tools": tools }))
+            }
             "tools/call" => self.handle_tools_call(&req.params, &secrets).await,
             "resources/list" => Ok(json!({ "resources": resource_definitions() })),
-            "resources/read" => handle_resources_read(&req.params),
+            "resources/read" => self.handle_resources_read(&req.params),
             other => Err(JsonRpcError::method_not_found(other)),
         };
 
@@ -245,19 +253,42 @@ impl McpService {
             .get("arguments")
             .cloned()
             .unwrap_or_else(|| json!({}));
+        if crate::profile_tools::is_profile_tool(name) {
+            let mut value = crate::profile_tools::execute(self, name, &args).await;
+            redact_json_with_secrets(&mut value, secrets);
+            return serde_json::to_value(value)
+                .map_err(|e| JsonRpcError::internal_error(e.to_string()));
+        }
         let call_res = crate::tools::call_tool(self, name, &args, secrets).await?;
         serde_json::to_value(call_res).map_err(|e| JsonRpcError::internal_error(e.to_string()))
+    }
+
+    fn handle_resources_read(&self, params: &Value) -> Result<Value, JsonRpcError> {
+        let uri = params
+            .get("uri")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| JsonRpcError::invalid_params("missing required param: uri"))?;
+        if let Some((mime_type, text)) = crate::profile_tools::read_resource(self, uri) {
+            return Ok(json!({
+                "contents": [{ "uri": uri, "mimeType": mime_type, "text": text }]
+            }));
+        }
+        handle_resources_read(params)
     }
 }
 
 fn resource_definitions() -> Vec<ResourceDef> {
-    vec![ResourceDef {
+    let mut out = vec![ResourceDef {
         uri: GUIDE_RESOURCE_URI.to_string(),
         name: "Whorl Agent Guide".to_string(),
         description: "Zero-CDP control plane, snapshot ref loop, and HITL handover workflow."
             .to_string(),
         mime_type: "text/markdown".to_string(),
-    }]
+    }];
+    out.extend(crate::profile_tools::resource_definitions());
+    out
 }
 
 fn handle_resources_read(params: &Value) -> Result<Value, JsonRpcError> {

@@ -35,6 +35,21 @@ const EXPECTED_TOOLS: &[&str] = &[
     "proxy_rotate",
     "browser_handover_human",
     "browser_handover_resume",
+    // 指纹参数定义与管理工具（与 Agent 控制面工具共存于同一个 whorl mcp 服务）。
+    "get_capabilities",
+    "preview_fingerprint",
+    "create_window",
+    "update_window",
+    "list_windows",
+    "get_window",
+    "delete_window",
+    "list_proxies",
+    "create_proxy",
+    "list_groups",
+    "create_group",
+    "open_window",
+    "close_window",
+    "verify_window",
 ];
 
 struct TestFixture {

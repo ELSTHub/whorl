@@ -14,6 +14,12 @@ whorl-store = { workspace = true }
 whorl-pool = { workspace = true }
 whorl-launcher = { workspace = true }
 whorl-extctl = { workspace = true }
+whorl-kernel = { workspace = true }
+whorl-consistency = { workspace = true }
+whorl-net = { workspace = true }
+whorl-miniblink = { workspace = true }
+whorl-server = { workspace = true }
+getrandom = { workspace = true }
 tokio = { workspace = true }
 axum = { workspace = true }
 serde = { workspace = true }

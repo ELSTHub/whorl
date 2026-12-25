@@ -157,6 +157,9 @@ pub struct OpenOptions {
     pub no_activate: bool,
     /// 一次性临时 profile 目录覆盖（`Some` 时使用该目录并在会话关闭时彻底清理；默认 `None`）。
     pub ephemeral_profile_dir: Option<PathBuf>,
+    /// 可选：MiniBlink 宿主可执行文件路径（默认取 `WHORL_MINIBLINK_HOST` 或当前可执行文件）。
+    /// 供测试或非 `whorl` 主二进制调用方显式指定能识别 `__miniblink-host` 的子命令宿主。
+    pub miniblink_host_bin: Option<PathBuf>,
 }
 
 impl Default for OpenOptions {
@@ -180,6 +183,7 @@ impl Default for OpenOptions {
             enable_control: false,
             no_activate: false,
             ephemeral_profile_dir: None,
+            miniblink_host_bin: None,
         }
     }
 }
@@ -436,6 +440,9 @@ struct Inner {
     /// 是可查询的事实，而不是靠 future 析构的副作用。
     starting: Mutex<HashMap<String, Starting>>,
     ephemeral_profiles: Mutex<HashMap<String, PathBuf>>,
+    /// 可选：MiniBlink 宿主可执行文件（`with_miniblink_host_bin` 设置；优先于 `WHORL_MINIBLINK_HOST`，
+    /// 但低于 `OpenOptions::miniblink_host_bin`）。供嵌入方/测试在不改进程环境变量时指定宿主。
+    miniblink_host_bin: Mutex<Option<PathBuf>>,
 }
 
 /// 一次"已 spawn、尚未交付"的启动登记。
@@ -544,8 +551,21 @@ impl Manager {
                 bound_extensions: Mutex::new(None),
                 starting: Mutex::new(HashMap::new()),
                 ephemeral_profiles: Mutex::new(HashMap::new()),
+                miniblink_host_bin: Mutex::new(None),
             }),
         }
+    }
+
+    /// 设置 MiniBlink 宿主可执行文件路径（返回 `self` 以便链式构造）。
+    ///
+    /// 优先级：`OpenOptions::miniblink_host_bin` > 本设置 > `WHORL_MINIBLINK_HOST` 环境变量 >
+    /// 当前可执行文件（要求其能识别隐藏子命令 `__miniblink-host`）。
+    #[must_use]
+    pub fn with_miniblink_host_bin(self, path: impl Into<PathBuf>) -> Self {
+        if let Ok(mut g) = self.inner.miniblink_host_bin.lock() {
+            *g = Some(path.into());
+        }
+        self
     }
 
     /// `home`（绝对化后的数据目录）。
@@ -1439,11 +1459,29 @@ impl Manager {
         std::fs::write(&cfg_path, cfg_json)
             .map_err(|e| LauncherError::Other(format!("写 MiniBlink 宿主配置失败: {e}")))?;
 
-        let host_exe = std::env::var("WHORL_MINIBLINK_HOST").unwrap_or_else(|_| {
-            std::env::current_exe()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_else(|_| "whorl".to_string())
-        });
+        let host_exe = cfg
+            .miniblink_host_bin
+            .as_ref()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.to_string_lossy().into_owned())
+            .or_else(|| {
+                self.inner
+                    .miniblink_host_bin
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.clone())
+                    .map(|p| p.to_string_lossy().into_owned())
+            })
+            .or_else(|| {
+                std::env::var("WHORL_MINIBLINK_HOST")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .unwrap_or_else(|| {
+                std::env::current_exe()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_else(|_| "whorl".to_string())
+            });
         let args = vec![
             "__miniblink-host".to_string(),
             "--config".to_string(),

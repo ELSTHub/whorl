@@ -2171,16 +2171,22 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "getrandom 0.4.4",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
+ "whorl-consistency",
  "whorl-extctl",
  "whorl-fpgen",
+ "whorl-kernel",
  "whorl-launcher",
+ "whorl-miniblink",
  "whorl-model",
+ "whorl-net",
  "whorl-pool",
+ "whorl-server",
  "whorl-store",
 ]
 

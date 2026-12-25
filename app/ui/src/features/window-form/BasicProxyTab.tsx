@@ -56,6 +56,8 @@ export function BasicProxyTab({ form, update, editId, nameError, probe, setProbe
   const proxiesList: ProxyModel[] = (proxiesQ.data as ProxyModel[] | undefined) || [];
   const kernelsList: KernelVersion[] = (kernels.data as KernelVersion[] | undefined) || [];
   const installedKernels = kernelsList.filter((k: KernelVersion) => k.status === 'installed' || k.installed);
+  const isMiniblink = form.coreType === 'miniblink';
+  const installedMb = installedKernels.find((k: KernelVersion) => k.coreType === 'miniblink');
   const kernelVersions: string[] = Array.from(new Set<string>([form.coreVersion || '159.0.8154.34', ...installedKernels.map((k: KernelVersion) => k.version)]));
   if (!kernelVersions.includes('159.0.8154.34')) kernelVersions.unshift('159.0.8154.34');
   const boundProxy = proxiesList.find((p) => p.id === form.proxyId) || null;
@@ -138,13 +140,23 @@ export function BasicProxyTab({ form, update, editId, nameError, probe, setProbe
         <h2 className={cardTitleCls}>环境引擎与基础信息</h2>
         <div className="flex flex-col gap-gutter-xs">
           <span className={labelCls}>运行引擎 (Engine)</span>
-          <div data-testid="stealth-engine-card" aria-pressed="true" className="text-left rounded bg-surface-container-low border border-primary p-gutter-md flex flex-wrap items-center justify-between gap-gutter-md">
-            <div className="flex flex-col gap-1 min-w-0">
-              <span className="font-title text-title-sm text-primary">Stealth 防关联内核 · aliasmode-chromium</span>
-              <span className="font-body text-body-sm text-on-surface-variant">aliasmode-chromium 159 · splitmix64 确定性指纹 · 零 CDP</span>
+          {isMiniblink ? (
+            <div data-testid="stealth-engine-card" aria-pressed="true" className="text-left rounded bg-surface-container-low border border-primary p-gutter-md flex flex-wrap items-center justify-between gap-gutter-md">
+              <div className="flex flex-col gap-1 min-w-0">
+                <span className="font-title text-title-sm text-primary">MiniBlink 兼容内核 · miniblink</span>
+                <span className="font-body text-body-sm text-on-surface-variant">MiniBlink 132 嵌入式 DLL（Windows）· 宿主进程 · 文档就绪后引导脚本注入</span>
+              </div>
+              <span className="rounded-full bg-primary text-on-primary px-2.5 py-0.5 font-label text-label-sm">兼容模式</span>
             </div>
-            <span className="rounded-full bg-primary text-on-primary px-2.5 py-0.5 font-label text-label-sm">默认启用</span>
-          </div>
+          ) : (
+            <div data-testid="stealth-engine-card" aria-pressed="true" className="text-left rounded bg-surface-container-low border border-primary p-gutter-md flex flex-wrap items-center justify-between gap-gutter-md">
+              <div className="flex flex-col gap-1 min-w-0">
+                <span className="font-title text-title-sm text-primary">Stealth 防关联内核 · aliasmode-chromium</span>
+                <span className="font-body text-body-sm text-on-surface-variant">aliasmode-chromium 159 · splitmix64 确定性指纹 · 零 CDP</span>
+              </div>
+              <span className="rounded-full bg-primary text-on-primary px-2.5 py-0.5 font-label text-label-sm">默认启用</span>
+            </div>
+          )}
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-gutter-md">
@@ -153,12 +165,39 @@ export function BasicProxyTab({ form, update, editId, nameError, probe, setProbe
             <input id="profile-name" type="text" value={form.name} placeholder="例如 Google-Personal-05" autoComplete="off" aria-required="true" aria-invalid={Boolean(nameError) || undefined} aria-describedby={nameError ? 'err-profile-name' : undefined} onChange={(e) => update({ name: e.target.value })} className={cn(inputCls, nameError && 'border-error focus:border-error focus:ring-error/20')} />
             {nameError && <span id="err-profile-name" role="alert" className="text-body-sm text-error">{nameError}</span>}
           </label>
-          <label className="flex flex-col gap-gutter-xs" htmlFor="kernel-select">
-            <span className={labelCls}>浏览器内核</span>
-            <select id="kernel-select" value={form.coreVersion} onChange={(e) => update({ coreVersion: e.target.value })} className={monoInputCls}>
-              {kernelVersions.map((v) => <option key={v} value={v}>{v === '159.0.8154.34' ? DEFAULT_CORE_LABEL : `aliasmode-chromium ${v} (已安装)`}</option>)}
+          <label className="flex flex-col gap-gutter-xs" htmlFor="core-type-select">
+            <span className={labelCls}>内核类型</span>
+            <select
+              id="core-type-select"
+              value={form.coreType}
+              onChange={(e) => {
+                const next = e.target.value;
+                update(next === 'miniblink'
+                  ? { coreType: next, coreVersion: '132.20250707.0.0' }
+                  : { coreType: next, coreVersion: '159.0.8154.34' });
+              }}
+              className={inputCls}
+            >
+              <option value="chrome">aliasmode-chromium（默认 · 原生 persona）</option>
+              <option value="miniblink">MiniBlink 132（Windows 嵌入式 DLL · 兼容模式）</option>
             </select>
           </label>
+          {!isMiniblink && (
+            <label className="flex flex-col gap-gutter-xs" htmlFor="kernel-select">
+              <span className={labelCls}>浏览器内核</span>
+              <select id="kernel-select" value={form.coreVersion} onChange={(e) => update({ coreVersion: e.target.value })} className={monoInputCls}>
+                {kernelVersions.map((v) => <option key={v} value={v}>{v === '159.0.8154.34' ? DEFAULT_CORE_LABEL : `aliasmode-chromium ${v} (已安装)`}</option>)}
+              </select>
+            </label>
+          )}
+          {isMiniblink && (
+            <div className="flex flex-col gap-gutter-xs" data-testid="miniblink-kernel-info">
+              <span className={labelCls}>MiniBlink DLL</span>
+              <span className="font-body text-body-sm text-on-surface-variant">
+                {installedMb?.path ? `已安装：${installedMb.path}` : '需提供 mb132_x64.dll（放入 <home>/kernel/ 或设置 WHORL_MINIBLINK_DLL）'}
+              </span>
+            </div>
+          )}
           <label className="flex flex-col gap-gutter-xs" htmlFor="group-select">
             <span className={labelCls}>窗口分组</span>
             <select id="group-select" value={form.groupId} onChange={(e) => update({ groupId: e.target.value })} className={inputCls}>

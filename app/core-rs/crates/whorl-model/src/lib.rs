@@ -152,6 +152,8 @@ pub mod core_type {
     pub const CHROME: &str = "chrome";
     /// 转发到已有实例。
     pub const FORWARD: &str = "forward";
+    /// MiniBlink 嵌入式内核（Windows DLL，由宿主进程加载）。
+    pub const MINIBLINK: &str = "miniblink";
 }
 
 /// 环境状态。

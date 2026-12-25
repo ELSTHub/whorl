@@ -204,6 +204,10 @@ pub fn chrome_in(dir: &str) -> String {
     if !direct.is_empty() {
         return direct;
     }
+    // MiniBlink：Windows 嵌入式 DLL（mb132_x64.dll），同样视为可安装内核。
+    if let Some(d) = miniblink_dll_in(dir) {
+        return d;
+    }
     let mut m: Vec<String> = Vec::new();
     if let Ok(rd) = std::fs::read_dir(dir) {
         for e in rd.flatten() {
@@ -214,6 +218,8 @@ pub fn chrome_in(dir: &str) -> String {
             let cand = candidate_exec_in(&sub, kernel_exec_name());
             if !cand.is_empty() {
                 m.push(cand);
+            } else if let Some(mb) = miniblink_dll_in(&sub) {
+                m.push(mb);
             }
         }
     }
@@ -222,6 +228,31 @@ pub fn chrome_in(dir: &str) -> String {
         return String::new();
     }
     pick_highest(&m)
+}
+
+/// 在一个目录里找 MiniBlink 的 x64 DLL（`mb132_x64.dll`，或名字含 miniblink/mb132 且非 x32）。
+fn miniblink_dll_in(dir: &str) -> Option<String> {
+    let rd = std::fs::read_dir(dir).ok()?;
+    let mut hits: Vec<String> = rd
+        .flatten()
+        .map(|e| e.path().to_string_lossy().into_owned())
+        .filter(|p| {
+            is_file(p) && {
+                let l = paths::base(p).to_ascii_lowercase();
+                l.ends_with(".dll")
+                    && !l.contains("_x32")
+                    && (l == "mb132_x64.dll" || l.contains("miniblink") || l.contains("mb132"))
+            }
+        })
+        .collect();
+    hits.sort();
+    let preferred = hits
+        .iter()
+        .find(|p| paths::base(p).eq_ignore_ascii_case("mb132_x64.dll"))
+        .cloned();
+    preferred
+        .or_else(|| hits.into_iter().next())
+        .map(|p| abs_path(&p))
 }
 
 /// 在一个目录里按「主程序名 + macOS `.app` 候选」找可执行文件，返回绝对路径或空串。

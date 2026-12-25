@@ -1479,7 +1479,7 @@ fn extract_package_with_limit(
         }
         let etype = entry.header().entry_type();
         let is_dir = etype.is_dir();
-        if !is_dir && !(etype.is_file() || etype == EntryType::Continuous) {
+        if !is_dir && etype != EntryType::Continuous && !etype.is_file() {
             skipped += 1;
             continue;
         }
@@ -1658,7 +1658,12 @@ async fn query_kernel_version(kernel_path: String) -> Option<String> {
 
 async fn current_kernel_version(app: &App) -> String {
     let mut v = String::new();
-    if let Some(parsed) = query_kernel_version(app.kernel_path.clone()).await {
+    if whorl_kernel::detect_flavor_from_path(Path::new(&app.kernel_path))
+        == whorl_kernel::KernelFlavor::MiniBlink
+    {
+        // MiniBlink 是 DLL，没有 `--version`；版本以 SDK 文件版本常量标识。
+        v = whorl_miniblink::MINIBLINK_VERSION.to_string();
+    } else if let Some(parsed) = query_kernel_version(app.kernel_path.clone()).await {
         v = parsed;
     }
     if v.is_empty() {
@@ -1887,13 +1892,16 @@ pub async fn kernel_versions(State(app): State<SharedApp>, _req: Request) -> Res
         installed_at = entry.published_at.clone();
     }
     let mut rows = Vec::new();
+    let flavor = whorl_kernel::detect_flavor_from_path(Path::new(&path));
+    let is_mb = flavor == whorl_kernel::KernelFlavor::MiniBlink;
+    let current_type = if is_mb { "miniblink" } else { "chrome" };
     rows.push(json!({
-        "id": "k1", "version": current, "type": "chrome", "coreType": "chrome",
+        "id": "k1", "version": current, "type": current_type, "coreType": current_type,
         "size": go_number(size_bytes as f64 / (1024.0 * 1024.0)), "sizeBytes": size_bytes,
         "installed": true, "available": false, "status": "installed",
         "publishedAt": installed_at,
-        "minMajor": whorl_kernel::KERNEL_MAJOR_CURRENT,
-        "minKernelMajor": whorl_kernel::KERNEL_MAJOR_CURRENT,
+        "minMajor": if is_mb { 0 } else { whorl_kernel::KERNEL_MAJOR_CURRENT },
+        "minKernelMajor": if is_mb { 0 } else { whorl_kernel::KERNEL_MAJOR_CURRENT },
         "path": path, "downloadUrl": "", "sha256": entry.sha256,
         "downloadReady": entry_downloadable(&entry),
     }));
@@ -1924,7 +1932,7 @@ pub async fn kernel_versions(State(app): State<SharedApp>, _req: Request) -> Res
         rows.push(row);
     }
     ok(&json!({
-        "current": {"path": path, "version": current, "major": whorl_kernel::KERNEL_MAJOR_CURRENT, "type": "chrome"},
+        "current": {"path": path, "version": current, "major": if is_mb { 0 } else { whorl_kernel::KERNEL_MAJOR_CURRENT }, "type": current_type, "flavor": flavor.as_str()},
         "items": rows, "versions": rows,
         "features": {
             "searchEngineMinMajor": whorl_kernel::MIN_MAJOR_SEARCH_ENGINE,

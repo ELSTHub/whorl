@@ -981,6 +981,14 @@ async fn verify_inner(
     ephemeral_slot: &std::sync::Mutex<Option<RuntimeOwnership>>,
 ) -> Response {
     let px = proxy_of_window(&app.store, win);
+    if win.core_type == whorl_model::core_type::MINIBLINK {
+        return AppError::new(
+            StatusCode::CONFLICT,
+            codes::CDP_UNAVAILABLE,
+            "MiniBlink 无 CDP 读回通道，HTTP verify 无法做指纹读回比对；请在窗口内用检测页人工核对",
+        )
+        .into_response();
+    }
     if !win.proxy_id.is_empty() && px.is_none() {
         return AppError::new(
             StatusCode::BAD_REQUEST,

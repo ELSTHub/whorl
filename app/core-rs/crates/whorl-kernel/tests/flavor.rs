@@ -6,7 +6,8 @@ use whorl_kernel::{
     ENV_KERNEL_FLAVOR, Entry, KernelFlavor, KernelMeta, Opts, PLATFORM_LINUX, PLATFORM_MACOS,
     PLATFORM_WINDOWS, TARGET_LINUX_X64, TARGET_MACOS_ARM64, TARGET_MACOS_X64, TARGET_WINDOWS_X64,
     args, detect_flavor_from_path, detect_flavor_with_env, download, entries_for, explain,
-    explain_all, explain_all_for, explain_for, manifest_entries, select_entry_for_target,
+    explain_all, explain_all_for, explain_for, manifest_entries, manifest_flavor_for,
+    select_entry_for_target,
 };
 use whorl_model::{Proxy, Window};
 
@@ -599,4 +600,136 @@ fn entries_for_flavor_platforms_are_consistent() {
     assert_eq!(entries_for("windows").len(), 1);
     assert_eq!(entries_for("linux").len(), 1);
     assert_eq!(entries_for("macos").len(), 2);
+}
+
+// ---------------------------------------------------------------------------------------------
+// MiniBlink flavor（Windows 嵌入式 DLL）
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn miniblink_flavor_roundtrips_strings_and_serde() {
+    assert_eq!(
+        "miniblink".parse::<KernelFlavor>(),
+        Ok(KernelFlavor::MiniBlink)
+    );
+    assert_eq!(
+        " MiniBlink ".parse::<KernelFlavor>(),
+        Ok(KernelFlavor::MiniBlink)
+    );
+    assert_eq!(KernelFlavor::MiniBlink.as_str(), "miniblink");
+    assert_eq!(
+        serde_json::to_string(&KernelFlavor::MiniBlink).unwrap(),
+        "\"miniblink\""
+    );
+    assert_eq!(
+        serde_json::from_str::<KernelFlavor>("\"miniblink\"").unwrap(),
+        KernelFlavor::MiniBlink
+    );
+    // 默认值仍是 Chromium 主线，不能因为加了 MiniBlink 改变默认行为。
+    assert_eq!(KernelFlavor::default(), KernelFlavor::AliasModeChromium);
+}
+
+#[test]
+fn miniblink_detected_from_dll_path_env_and_kernel_json() {
+    let env_empty = |_: &str| String::new();
+    // 路径形态：.dll / 目录名含 miniblink 或 mb132。
+    for path in [
+        "C:\\kernel\\mb132_x64.dll",
+        "C:\\kernel\\miniblink132_261127\\mb132_x64.dll",
+        "C:\\kernel\\miniblink\\node.dll",
+        "C:\\kernel\\mb132\\node.dll",
+    ] {
+        assert_eq!(
+            detect_flavor_with_env(Path::new(path), env_empty),
+            KernelFlavor::MiniBlink,
+            "{path}"
+        );
+    }
+    // 环境变量覆盖优先。
+    let env_mb = |k: &str| {
+        if k == ENV_KERNEL_FLAVOR {
+            "miniblink".to_string()
+        } else {
+            String::new()
+        }
+    };
+    assert_eq!(
+        detect_flavor_with_env(Path::new("/opt/x/chrome"), env_mb),
+        KernelFlavor::MiniBlink
+    );
+    // kernel.json 的 flavor=miniblink 优先于文件名回退。
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("mb-sdk");
+    std::fs::create_dir_all(&dir).unwrap();
+    let bin = dir.join("mb132_x64.dll");
+    std::fs::write(&bin, b"dll").unwrap();
+    std::fs::write(dir.join("kernel.json"), r#"{"flavor":"miniblink"}"#).unwrap();
+    assert_eq!(
+        detect_flavor_from_path_without_env(&bin),
+        KernelFlavor::MiniBlink
+    );
+}
+
+/// 与 `detect_flavor_from_path` 同逻辑，但强制忽略进程环境（测试用）。
+fn detect_flavor_from_path_without_env(bin: &Path) -> KernelFlavor {
+    detect_flavor_with_env(bin, |_| String::new())
+}
+
+#[test]
+fn miniblink_manifest_flavor_is_selected_by_name() {
+    assert_eq!(
+        manifest_flavor_for(
+            "https://example.invalid/miniblink132_261127.7z",
+            "miniblink132"
+        ),
+        KernelFlavor::MiniBlink
+    );
+    assert_eq!(
+        manifest_flavor_for("https://example.invalid/mb132_x64.zip", "mb132-win"),
+        KernelFlavor::MiniBlink
+    );
+    assert_eq!(
+        manifest_flavor_for(
+            "https://example.invalid/aliasmode-chromium-159.0.8154.34-windows-x64.zip",
+            "aliasmode-chromium-159.0.8154.34-windows-x64"
+        ),
+        KernelFlavor::AliasModeChromium
+    );
+}
+
+#[test]
+fn miniblink_emits_no_chromium_args_while_aliasmode_is_unchanged() {
+    let mut w = w("windows");
+    w.core_type = "miniblink".into();
+    let o = Opts {
+        flavor: KernelFlavor::MiniBlink,
+        headless: true,
+        ..Opts::default()
+    };
+    assert!(
+        args(&w, None, &o).is_empty(),
+        "MiniBlink 不消费 Chromium CLI"
+    );
+    assert!(
+        args_aliasmode_via_default(&w)
+            .iter()
+            .any(|a| a.starts_with("--fingerprint="))
+    );
+    // explain：MiniBlink 下所有条目都标非本 flavor。
+    let all = explain_all_for(KernelFlavor::MiniBlink);
+    assert!(all.iter().all(|a| !a.live));
+    let one = explain_for(KernelFlavor::MiniBlink, &["--fingerprint=1".to_string()]);
+    assert!(one.iter().all(|a| !a.live));
+}
+
+fn args_aliasmode_via_default(w: &Window) -> Vec<String> {
+    args(
+        w,
+        None,
+        &Opts {
+            flavor: KernelFlavor::AliasModeChromium,
+            headless: true,
+            ..Opts::default()
+        },
+    )
 }

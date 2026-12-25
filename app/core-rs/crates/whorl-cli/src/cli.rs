@@ -269,6 +269,14 @@ pub enum Command {
     Fpcanvas(FpcanvasArgs),
     #[command(name = "mcp")]
     Mcp(McpArgs),
+    /// 内部隐藏子命令：MiniBlink 宿主进程入口（由 launcher 拉起，不面向用户）。
+    #[command(
+        name = "__miniblink-host",
+        hide = true,
+        trailing_var_arg = true,
+        allow_hyphen_values = true
+    )]
+    MiniblinkHost(DetectprobeArgs),
 }
 
 /// `mcp`：启动原生 MCP Server（stdio / Streamable HTTP）。
@@ -491,6 +499,9 @@ pub struct CreateArgs {
     /// 图形/音频确定性噪声开关（true|false，省略保持默认）
     #[arg(long, value_parser = BoolishValueParser::new())]
     pub noise: Option<bool>,
+    /// 内核类型: chrome（默认 aliasmode-chromium）| miniblink（Windows 嵌入式 DLL，需 mb132_x64.dll）
+    #[arg(long = "core-type", default_value = "chrome")]
+    pub core_type: String,
     /// 输出 JSON
     #[arg(
         long,
@@ -763,6 +774,13 @@ pub fn parse_cli(args: &[String]) -> Parsed {
     if first == "detectprobe" {
         return Parsed::Command(Cli {
             command: Command::Detectprobe(DetectprobeArgs {
+                args: args.iter().skip(2).cloned().collect(),
+            }),
+        });
+    }
+    if first == "__miniblink-host" {
+        return Parsed::Command(Cli {
+            command: Command::MiniblinkHost(DetectprobeArgs {
                 args: args.iter().skip(2).cloned().collect(),
             }),
         });

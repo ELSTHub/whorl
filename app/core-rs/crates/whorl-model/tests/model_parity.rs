@@ -1047,3 +1047,26 @@ fn timezone_acceptance_set_matches_go_tzdata() {
         "timezone \"America/Coyhaique\" 不是合法 IANA 时区"
     );
 }
+
+#[test]
+fn miniblink_core_type_is_recognized_and_roundtrips() {
+    assert_eq!(core_type::MINIBLINK, "miniblink");
+    let mut w = valid();
+    w.core_type = core_type::MINIBLINK.to_string();
+    w.core_version = "132.20250707.0.0".to_string();
+    assert!(
+        w.validate().is_ok(),
+        "miniblink 窗口应通过校验: {:?}",
+        w.validate()
+    );
+    let json = serde_json::to_value(&w).unwrap();
+    assert_eq!(json["coreType"], "miniblink");
+    assert_eq!(json["coreVersion"], "132.20250707.0.0");
+    let back: Window = serde_json::from_value(json).unwrap();
+    assert_eq!(back.core_type, core_type::MINIBLINK);
+    // 仍拒绝未知内核类型；报错信息包含全部合法值。
+    let mut bad = valid();
+    bad.core_type = "gecko".to_string();
+    let msg = bad.validate().expect_err("未知类型应被拒").to_string();
+    assert!(msg.contains("chrome|forward|miniblink"), "{msg}");
+}

@@ -147,8 +147,8 @@ fn parse_manifest_accepts_bare_array_and_normalizes_sha() {
     );
     // 旧式条目（platform=linux）能按 linux-x64 命中，但不会被别的架构命中。
     assert!(select_entry_for_target(&m.entries, None, TARGET_LINUX_X64).is_some());
-    assert!(!select_entry_for_target(&m.entries, None, TARGET_WINDOWS_X64).is_some());
-    assert!(!select_entry_for_target(&m.entries, None, TARGET_MACOS_ARM64).is_some());
+    assert!(select_entry_for_target(&m.entries, None, TARGET_WINDOWS_X64).is_none());
+    assert!(select_entry_for_target(&m.entries, None, TARGET_MACOS_ARM64).is_none());
 }
 
 #[test]

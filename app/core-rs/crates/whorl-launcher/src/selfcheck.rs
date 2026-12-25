@@ -12,12 +12,14 @@ use whorl_cdp::{Client, error_text};
 
 use crate::LauncherError;
 
-/// 注入模式（对外暴露，JSON 里仍是小写字符串）：只有 native 与 none。
+/// 注入模式（对外暴露，JSON 里仍是小写字符串）：native / host / none。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum InjectionMode {
     /// 内核自带的原生 persona（aliasmode-chromium），无 JS monkey-patch。
     #[default]
     Native,
+    /// MiniBlink 宿主进程：由 `whorl` 内置宿主加载 DLL 并注入引导脚本（无 CDP）。
+    Host,
     /// 注入未就绪（成功 Open 永远不会返回它）。
     None,
 }
@@ -28,6 +30,7 @@ impl InjectionMode {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Native => "native",
+            Self::Host => "host",
             Self::None => "none",
         }
     }
@@ -315,6 +318,7 @@ mod tests {
     fn injection_mode_has_only_native_and_none() {
         assert_eq!(InjectionMode::default(), InjectionMode::Native);
         assert_eq!(InjectionMode::Native.as_str(), "native");
+        assert_eq!(InjectionMode::Host.as_str(), "host");
         assert_eq!(InjectionMode::None.as_str(), "none");
         assert_eq!(InjectionMode::None.to_string(), "none");
     }

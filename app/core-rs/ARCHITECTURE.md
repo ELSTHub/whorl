@@ -21,7 +21,7 @@
 
 ---
 
-## 2. 17-Crate 工作区一览
+## 2. 18-Crate 工作区一览
 
 | Crate | 职责 |
 |---|---|
@@ -29,7 +29,8 @@
 | `whorl-store` | AES-256-GCM 加密存储、Windows DPAPI / Unix 密钥管理、原子写盘、`.previous` 备份与跨进程排它文件锁（`main-store.json.lock`） |
 | `whorl-fpgen` | `splitmix64` 确定性指纹派生器、多 OS 设备/GPU/字体/时区自洽表 |
 | `whorl-consistency` | 设备 / 网络 / 时区 / 语言四线一致性对齐与摘要检查 |
-| `whorl-kernel` | `KernelFlavor`（当前仅 `AliasModeChromium` 原生 persona 参数，预留未来 `Camoucat` 扩展）参数翻译、环境变量构造（含 `FONTCONFIG_FILE`）、七锚点窗口布局计算、内核版本清单与流式校验下载 |
+| `whorl-kernel` | `KernelFlavor`（`AliasModeChromium` 原生 persona 参数 + `MiniBlink` 兼容内核）参数翻译、环境变量构造（含 `FONTCONFIG_FILE`）、七锚点窗口布局计算、内核版本清单与流式校验下载 |
+| `whorl-miniblink` | MiniBlink 132 宿主（仅 Windows x64）：动态加载 `mb132_x64.dll`、创建真实窗口、原生 UA/代理/profile 目录、`document-ready` 后注入引导脚本并以控制台通道回读确认；非 Windows 返回明确错误 |
 | `whorl-inject` | 极薄 native 零 CDP 握手扩展构建（`write_native_extension` / `write_native_handshake_extension`）、Linux fontconfig 字体屏蔽（`fcshield`）、只读字体探针模板与时区工具（无任何 JS monkey-patch 脚本） |
 | `whorl-cdp` | 异步 Chrome DevTools Protocol WebSocket 客户端、`/json` 端点与 `LoadWaiter`（仅用于 `--debug-cdp`、verify 与优雅关闭，不做暂停点脚本注入） |
 | `whorl-proc` | 跨平台进程与系统 FFI 封装（Win32 Job Object、`LockFileEx`/`flock`、`EnumDisplaySettingsW` 主屏物理几何、`StdInheritGuard`、端口探测与分配） |
@@ -61,7 +62,7 @@ whorl-cli ──► whorl-server ──► whorl-launcher ──► whorl-cdp   
 ```
 
 - 同步核心 crate：`whorl-model`、`whorl-fpgen`、`whorl-kernel`、`whorl-inject`、`whorl-store`、`whorl-consistency`、`whorl-extmgr`、`whorl-golden`。
-- 异步运行时 crate：`whorl-cdp`、`whorl-proc`、`whorl-extctl`、`whorl-proxybridge`、`whorl-launcher`、`whorl-net`、`whorl-server`、`whorl-detectprobe`、`whorl-cli`。
+- 异步运行时 crate：`whorl-cdp`、`whorl-proc`、`whorl-extctl`、`whorl-proxybridge`、`whorl-launcher`、`whorl-net`、`whorl-server`、`whorl-detectprobe`、`whorl-miniblink`、`whorl-cli`。
 - 第三方依赖统一在根 `app/core-rs/Cargo.toml` 的 `[workspace.dependencies]` 声明版本，各成员 crate 仅使用 `{ workspace = true }`。
 
 ---

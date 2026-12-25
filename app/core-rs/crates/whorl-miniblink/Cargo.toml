@@ -1,0 +1,17 @@
+[package]
+name = "whorl-miniblink"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Whorl 的 MiniBlink（mb132_x64.dll）宿主：加载 DLL、创建真实窗口并驱动消息循环"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+chrono-tz = { workspace = true }
+
+[lints]
+workspace = true

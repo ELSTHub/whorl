@@ -56,13 +56,17 @@ pub const MIN_MAJOR_MAX_TOUCH_POINTS: i64 = 144;
 /// `--fingerprint-portable-cookies` 的最低内核主版本。
 pub const MIN_MAJOR_PORTABLE_COOKIES: i64 = 144;
 
-/// 内核风味。`AliasModeChromium` 是当前唯一内核（aliasmode-chromium 159 C++ 原生席位）。
+/// 内核风味。默认 `AliasModeChromium`（aliasmode-chromium 159 C++ 原生 persona）；
+/// `MiniBlink` 是 Windows 嵌入式 DLL 内核，由 `whorl` 内置宿主进程加载（无 CDP）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum KernelFlavor {
     /// aliasmode/aliasmode-chromium（159，C++ 原生 persona）。
     #[default]
     #[serde(rename = "aliasmode-chromium")]
     AliasModeChromium,
+    /// MiniBlink（mb132_x64.dll）：嵌入式 Blink 内核，需宿主进程；无 CDP、无原生 persona。
+    #[serde(rename = "miniblink")]
+    MiniBlink,
 }
 
 impl KernelFlavor {
@@ -71,6 +75,7 @@ impl KernelFlavor {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::AliasModeChromium => "aliasmode-chromium",
+            Self::MiniBlink => "miniblink",
         }
     }
 }
@@ -87,6 +92,7 @@ impl std::str::FromStr for KernelFlavor {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.trim().to_ascii_lowercase().as_str() {
             "aliasmode-chromium" => Ok(Self::AliasModeChromium),
+            "miniblink" => Ok(Self::MiniBlink),
             other => Err(format!("未知内核 flavor: {other:?}")),
         }
     }
@@ -132,13 +138,27 @@ pub fn detect_flavor_with_env<F: Fn(&str) -> String>(
     if let Some(f) = flavor_from_kernel_json(bin) {
         return f;
     }
+    let lower = bin
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if lower.ends_with(".dll") || lower.contains("miniblink") || lower.contains("mb132") {
+        return KernelFlavor::MiniBlink;
+    }
     KernelFlavor::AliasModeChromium
 }
 
-/// 安装时写进 `kernel.json` 的 `"flavor"`：当前固定为 `AliasModeChromium`。
+/// 安装时写进 `kernel.json` 的 `"flavor"`：MiniBlink 归档/目录名识别为 `MiniBlink`，
+/// 其余为 `AliasModeChromium`。
 #[must_use]
-pub fn manifest_flavor_for(_url_or_dir: &str, _dir_name: &str) -> KernelFlavor {
-    KernelFlavor::AliasModeChromium
+pub fn manifest_flavor_for(url_or_dir: &str, dir_name: &str) -> KernelFlavor {
+    let s = format!("{url_or_dir} {dir_name}").to_ascii_lowercase();
+    if s.contains("miniblink") || s.contains("mb132") {
+        KernelFlavor::MiniBlink
+    } else {
+        KernelFlavor::AliasModeChromium
+    }
 }
 
 /// 进程环境版 flavor 识别。

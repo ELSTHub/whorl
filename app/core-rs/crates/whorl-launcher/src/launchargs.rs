@@ -232,7 +232,35 @@ pub fn plan_launch(
     // 先解析内核路径：flavor 来自路径/`kernel.json`/`WHORL_KERNEL_FLAVOR`（收敛为 AliasModeChromium）。
     let explicit_bin = opts.bin.clone().filter(|b| !b.as_os_str().is_empty());
     let bin = explicit_bin.unwrap_or_else(crate::kernelpath::resolve_kernel);
-    let flavor = kernel::detect_flavor_from_path(&bin);
+    let mut flavor = kernel::detect_flavor_from_path(&bin);
+    if w.core_type == whorl_model::core_type::MINIBLINK {
+        flavor = kernel::KernelFlavor::MiniBlink;
+    }
+    if flavor == kernel::KernelFlavor::MiniBlink {
+        // MiniBlink 不是 Chromium CLI：真实启动由内置宿主进程 `whorl __miniblink-host` 承担。
+        // `/args` 与真实启动共用本规划，看到的 argv 就是宿主实际被拉起的形态。
+        let host_cfg = profile_dir.join("miniblink-host.json");
+        let host_exe = std::env::var("WHORL_MINIBLINK_HOST").unwrap_or_else(|_| {
+            std::env::current_exe()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| "whorl".to_string())
+        });
+        return Ok(LaunchPlan {
+            bin: PathBuf::from(host_exe),
+            args: vec![
+                "__miniblink-host".to_string(),
+                "--config".to_string(),
+                host_cfg.to_string_lossy().into_owned(),
+            ],
+            env: Vec::new(),
+            cwd: profile_dir.clone(),
+            extensions: Vec::new(),
+            ext_dir: PathBuf::new(),
+            user_extension_dirs: Vec::new(),
+            profile_dir: profile_dir.clone(),
+            user_data_dir: profile_dir,
+        });
+    }
     let fingerprint_noise = resolve_fingerprint_noise(w.fingerprint_noise);
 
     let mut ext_dir = opts.ext_dir.clone().unwrap_or_default();
@@ -838,6 +866,54 @@ mod tests {
                 "LANGUAGE=de-DE",
                 "DISPLAY=:9"
             ]
+        );
+    }
+
+    #[test]
+    fn miniblink_window_plans_host_invocation_without_chromium_args() {
+        let home = tempfile::tempdir().unwrap();
+        let mut w = win("w-mb");
+        w.core_type = "miniblink".to_string();
+        let plan = plan_launch(
+            home.path(),
+            &w,
+            &LaunchOpts {
+                bin: Some(
+                    home.path()
+                        .join("aliasmode-chromium-159")
+                        .join("chrome.exe"),
+                ),
+                headless: true,
+                ..LaunchOpts::default()
+            },
+        )
+        .unwrap();
+        // /args 看到的 argv 就是宿主实际被拉起的形态。
+        assert_eq!(plan.args[0], "__miniblink-host");
+        assert_eq!(plan.args[1], "--config");
+        let cfg_path = plan
+            .profile_dir
+            .join("miniblink-host.json")
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(plan.args[2], cfg_path);
+        // 不能夹带任何 Chromium 参数或扩展目录。
+        assert!(plan.args.iter().all(|a| !a.starts_with("--fingerprint")));
+        assert!(plan.args.iter().all(|a| !a.starts_with("--load-extension")));
+        assert!(plan.extensions.is_empty());
+        assert!(plan.ext_dir.as_os_str().is_empty());
+        assert!(plan.user_extension_dirs.is_empty());
+        assert!(plan.env.is_empty());
+        assert_eq!(plan.cwd, plan.profile_dir);
+        // 即使内核路径本身叫 chrome.exe，coreType=miniblink 也走宿主规划。
+        assert!(
+            !plan
+                .bin
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .contains("chrome.exe"),
+            "MiniBlink 不应把 chrome.exe 当宿主: {}",
+            plan.bin.display()
         );
     }
 }

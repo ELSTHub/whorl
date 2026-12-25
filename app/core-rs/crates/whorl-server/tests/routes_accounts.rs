@@ -175,7 +175,7 @@ async fn account_batch_default_platform_and_skip_details() {
     assert_eq!(items[0]["platform"], "tiktok");
     assert_eq!(items[0]["hasPassword"], true);
     assert_eq!(items[1]["platform"], "custom");
-    assert!(!items[0].get("password").is_some());
+    assert!(items[0].get("password").is_none());
     assert_eq!(call(&s, "GET", "/accounts", None).await.json["total"], 2);
 }
 

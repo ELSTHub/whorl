@@ -246,8 +246,36 @@ pub fn apply_patch(w: &mut Window, in_map: &Map<String, Value>) {
     set_str(in_map, "searchEngine", &mut w.search_engine);
     set_str(in_map, "osType", &mut w.os_type);
     set_str(in_map, "osVersion", &mut w.os_version);
+    // 内核类型与版本联动：MiniBlink 的版本标签是 DLL 文件版本（132.x），与 Chromium 的四个点号
+    // 版本（159.0.8154.34）不是一套体系。规则：
+    // 1. 显式给了 coreVersion → 尊重用户输入；
+    // 2. 没显式给、且 coreType 发生了变化 → 跟随新内核的默认版本（切换内核自动换版本）；
+    // 3. 没显式给、coreType 未变、但记录里的版本还是另一套内核的旧默认值 → 纠正为新内核默认版本
+    //    （兼容修复前保存的 `coreType=miniblink` + `159.0.8154.34` 记录）；
+    // 4. 其余情况保持原版本（不覆盖用户自定义版本）。
+    const CHROME_CORE_VERSION: &str = "159.0.8154.34";
+    let prev_core_type = w.core_type.clone();
+    let explicit_core_version = in_map
+        .get("coreVersion")
+        .and_then(json_string)
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false);
     set_str(in_map, "coreVersion", &mut w.core_version);
     set_str(in_map, "coreType", &mut w.core_type);
+    if !explicit_core_version {
+        let type_changed = prev_core_type != w.core_type;
+        let stale_foreign_default = match w.core_type.as_str() {
+            whorl_model::core_type::MINIBLINK => w.core_version == CHROME_CORE_VERSION,
+            _ => w.core_version == whorl_miniblink::MINIBLINK_VERSION,
+        };
+        if type_changed || w.core_version.is_empty() || stale_foreign_default {
+            w.core_version = if w.core_type == whorl_model::core_type::MINIBLINK {
+                whorl_miniblink::MINIBLINK_VERSION.to_string()
+            } else {
+                CHROME_CORE_VERSION.to_string()
+            };
+        }
+    }
     if let Some(raw) = in_map.get("userAgent")
         && let Some(v) = json_string(raw)
     {

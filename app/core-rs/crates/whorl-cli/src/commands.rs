@@ -106,6 +106,9 @@ pub fn cmd_create(args: &CreateArgs) -> Result<()> {
     if !(1..=200).contains(&args.count) {
         return Err(anyhow!("--count 必须在 1..200"));
     }
+    if !matches!(args.core_type.as_str(), "chrome" | "miniblink") {
+        return Err(anyhow!("--core-type 必须是 chrome|miniblink"));
+    }
     let count = usize::try_from(args.count).map_err(|_| anyhow!("--count 必须在 1..200"))?;
     let mut created: Vec<Window> = Vec::with_capacity(count);
     let mut aligns: Vec<whorl_consistency::AlignResult> = Vec::with_capacity(count);
@@ -119,6 +122,10 @@ pub fn cmd_create(args: &CreateArgs) -> Result<()> {
         };
         w.remark = args.remark.clone();
         w.proxy_id = args.proxy.clone();
+        w.core_type = args.core_type.clone();
+        if w.core_type == whorl_model::core_type::MINIBLINK {
+            w.core_version = whorl_miniblink::MINIBLINK_VERSION.to_string();
+        }
         let mut s = args.seed;
         if s == 0 {
             s = base + i64::try_from(i).unwrap_or(i64::MAX).saturating_mul(7919);
@@ -425,12 +432,35 @@ pub async fn cmd_fingerprint(args: &FingerprintArgs) -> Result<()> {
     } else {
         whorl_kernel::detect_flavor_from_path(std::path::Path::new(&a.kernel))
     };
+    let flavor = if w.core_type == whorl_model::core_type::MINIBLINK {
+        whorl_kernel::KernelFlavor::MiniBlink
+    } else {
+        flavor
+    };
     opts.flavor = flavor;
     opts.fingerprint_noise = whorl_launcher::resolve_fingerprint_noise(w.fingerprint_noise);
-    let core = whorl_kernel::args(&w, px.as_ref(), &opts);
+    let core = if flavor == whorl_kernel::KernelFlavor::MiniBlink {
+        // MiniBlink 无 Chromium 命令行：列出宿主实际被拉起的 argv。
+        vec![
+            "__miniblink-host".to_string(),
+            "--config".to_string(),
+            std::path::Path::new(&a.home)
+                .join(whorl_launcher::DIR_PROFILES)
+                .join(&w.id)
+                .join("miniblink-host.json")
+                .to_string_lossy()
+                .into_owned(),
+        ]
+    } else {
+        whorl_kernel::args(&w, px.as_ref(), &opts)
+    };
     let mut no_route_opts = opts.clone();
     no_route_opts.route = None;
-    let core_no_proxy = whorl_kernel::args(&w, None, &no_route_opts);
+    let core_no_proxy = if flavor == whorl_kernel::KernelFlavor::MiniBlink {
+        core.clone()
+    } else {
+        whorl_kernel::args(&w, None, &no_route_opts)
+    };
     let env = whorl_kernel::env(&w, &opts);
     let native_persona = if flavor == whorl_kernel::KernelFlavor::AliasModeChromium
         && !a.kernel.is_empty()
@@ -642,6 +672,28 @@ pub async fn cmd_check(_args: &CheckArgs) -> Result<()> {
             "{}",
             whorl_launcher::kernelpath::kernel_search_help_with_home(&a.home)
         );
+    } else if whorl_kernel::detect_flavor_from_path(kp) == whorl_kernel::KernelFlavor::MiniBlink {
+        ok(
+            "内核 flavor",
+            "miniblink（Windows 嵌入式 DLL，由 whorl 宿主加载）",
+        );
+        ok("kernel 版本", whorl_miniblink::MINIBLINK_VERSION);
+        ok("kernel 路径", &a.kernel);
+        if let Ok(st) = std::fs::metadata(kp) {
+            ok(
+                "kernel 大小",
+                &format!("{:.0} MB", st.len() as f64 / 1024.0 / 1024.0),
+            );
+        }
+        let explicit = std::env::var("WHORL_MINIBLINK_DLL").unwrap_or_default();
+        if let Some(dll) = whorl_miniblink::find_dll(&explicit, kp, std::path::Path::new(&a.home)) {
+            ok("MiniBlink DLL", &dll.to_string_lossy());
+        } else {
+            warn(
+                "MiniBlink DLL",
+                "未找到 mb132_x64.dll（WHORL_MINIBLINK_DLL 或 <home>/kernel）",
+            );
+        }
     } else {
         match kernel_version(&a.kernel) {
             Ok(ver) => ok("kernel --version", &ver),
@@ -1096,12 +1148,19 @@ pub async fn cmd_open(args: &OpenArgs) -> Result<()> {
         x.status = whorl_model::status::RUNNING.to_string();
         x.last_open_at = whorl_model::now_millis();
     });
+    let host_mode = sess.inject_mode() == whorl_launcher::InjectionMode::Host;
     println!("已启动  耗时={}", crate::app::go_duration_ms(elapsed));
-    println!("  pid={}  CDP 端口={}", sess.pid, sess.port);
+    if host_mode {
+        println!("  pid={}  引擎=MiniBlink（宿主进程，无 CDP）", sess.pid);
+    } else {
+        println!("  pid={}  CDP 端口={}", sess.pid, sess.port);
+    }
     println!("  版本={}", sess.version);
     println!("  数据目录={}", sess.user_data_dir);
     println!("  日志={}", sess.log_path);
-    println!("  CDP: http://127.0.0.1:{}/json/version", sess.port);
+    if !host_mode {
+        println!("  CDP: http://127.0.0.1:{}/json/version", sess.port);
+    }
     for warn in &sess.warnings {
         println!("  警告: {warn}");
     }
@@ -1114,6 +1173,12 @@ pub async fn cmd_open(args: &OpenArgs) -> Result<()> {
     // 只有一种情况需要警告：扩展没装成（内核禁扩展 / 脚本写盘失败），此时只剩
     // CDP 兜底，而 CDP 连接会随本进程消失。那种情况必须把话说死，不能静默降级。
     if args.detach {
+        if host_mode {
+            println!("\n后台运行中（MiniBlink 宿主持续运行，文档就绪时重新应用引导脚本）。");
+            println!("  pid={}  注入=host（引导脚本回读已确认）", sess.pid);
+            println!("  关闭: whorl close {}", w.id);
+            return Ok(());
+        }
         if sess.ext_active() {
             println!("\n后台运行中（扩展注入已生效，本进程退出后继续有效）。");
             println!(
@@ -1218,6 +1283,11 @@ pub async fn cmd_close(all: bool, query: &str) -> Result<()> {
 pub async fn cmd_verify(args: &VerifyArgs) -> Result<i32> {
     let a = boot()?;
     let w = resolve_window(&a.st, args.query.first().map(String::as_str).unwrap_or(""))?;
+    if w.core_type == whorl_model::core_type::MINIBLINK {
+        return Err(anyhow!(
+            "MiniBlink 无 CDP 读回通道，`whorl verify` 无法做指纹读回比对；请在窗口内用检测页人工核对，或切换回 aliasmode-chromium 内核验证"
+        ));
+    }
     let fp = whorl_fpgen::from_window(&w);
     let px = proxy_of(&a.st, &w);
     ensure_proxy_binding(&w, &px)?;

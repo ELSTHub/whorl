@@ -39,6 +39,15 @@ pub async fn run_main(args: &[String]) -> i32 {
         };
         return code;
     }
+    if let Command::MiniblinkHost(a) = &cli.command {
+        return match whorl_miniblink::run_from_args(&a.args) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("miniblink-host: {e}");
+                1
+            }
+        };
+    }
     let result: Result<i32, anyhow::Error> = match &cli.command {
         Command::Apikey(a) => commands::cmd_apikey(a).map(|()| 0),
         Command::List(a) => commands::cmd_list(a).map(|()| 0),
@@ -70,6 +79,7 @@ pub async fn run_main(args: &[String]) -> i32 {
             Ok(0)
         }
         Command::Detectprobe(_) => Ok(0),
+        Command::MiniblinkHost(_) => Ok(0),
     };
     match result {
         Ok(code) => code,

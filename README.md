@@ -4,7 +4,7 @@
 
 **开源、本地优先（Local-First）的个人指纹浏览器工作台（Windows + macOS，兼顾 Linux）。**
 
-Whorl 采用 **纯 Rust 单二进制后端（17-crate Cargo workspace） + React 19 / TypeScript / Vite 前端控制台 + Tauri v2 极薄原生桌面壳** 架构，零云端依赖、零遥测上报，所有环境配置与浏览器 Profile 均保存在本地加密存储中。
+Whorl 采用 **纯 Rust 单二进制后端（18-crate Cargo workspace） + React 19 / TypeScript / Vite 前端控制台 + Tauri v2 极薄原生桌面壳** 架构，零云端依赖、零遥测上报，所有环境配置与浏览器 Profile 均保存在本地加密存储中。
 
 > 精简前完整版（19 crates / 15 视图 / Electron 壳 / `native/` C++ 补丁源包）已归档保留在 Git 分支 **`origin/archive/full-v1`**。
 
@@ -21,10 +21,11 @@ Tauri v2 极薄桌面壳 (app/desktop-tauri, Sidecar 模式)  /  任意现代浏
 React 19 + Vite 控制台 (app/ui, src/ 下特性模块 + Tauri sidecar / HTTP 统一接口)
           │ HTTP + Bearer API Key (127.0.0.1:52800；开发模式 Vite devUrl :5173)
           ▼
-Rust 核心服务 (app/core-rs, 17 crates, 62 路由 / 47 OpenAPI paths)
+Rust 核心服务 (app/core-rs, 18 crates, 62 路由 / 47 OpenAPI paths)
   ├── whorl-store        AES-256-GCM 加密存储 + DPAPI/0600 + 跨进程文件锁 + 便携模式
   ├── whorl-fpgen        splitmix64 确定性指纹派生 + 一致性校验 (whorl-consistency)
-  ├── whorl-kernel       KernelFlavor（当前仅保留 AliasModeChromium，预留未来 Camoucat 扩展）+ 参数翻译 + 4 平台清单 (.zip / .tar.zst / .app)
+  ├── whorl-kernel       KernelFlavor（AliasModeChromium 主线 + MiniBlink 兼容）+ 参数翻译 + 4 平台清单 (.zip / .tar.zst / .app)
+  ├── whorl-miniblink    MiniBlink 132 宿主（仅 Windows：加载 mb132_x64.dll、驱动原生窗口与文档就绪后引导脚本）
   ├── whorl-proc         跨平台进程/端口归属 (Win32/Linux/macOS libproc) + OS 原生窗口枚举/排布
   ├── whorl-launcher     进程监管 + 零 CDP 控制面 (whorl-extctl) + explain 驱动 verify
   ├── whorl-inject       极薄 native 零 CDP 握手扩展 + Linux fontconfig 字体屏蔽 (fcshield)
@@ -36,11 +37,12 @@ aliasmode-chromium 159.0.8154.34 (原生 C++ 指纹内核, 默认零 CDP, Window
 
 ### 已落地核心能力
 
-- **Rust 17-Crate 后端（`app/core-rs`）**：MSRV 1.88（edition 2024），单二进制 `whorl` 同时提供 CLI 与本机 HTTP 服务（**62 条路由**，`/openapi.json` 覆盖 **47 条路径**），支持独立托管静态前端（`--ui app/ui/dist`）与精确 CORS 白名单（`--allow-origin` / `WHORL_ALLOW_ORIGINS`）。
+- **Rust 18-Crate 后端（`app/core-rs`）**：MSRV 1.88（edition 2024），单二进制 `whorl` 同时提供 CLI 与本机 HTTP 服务（**62 条路由**，`/openapi.json` 覆盖 **47 条路径**），支持独立托管静态前端（`--ui app/ui/dist`）与精确 CORS 白名单（`--allow-origin` / `WHORL_ALLOW_ORIGINS`）。
 - **React 19 前端控制台（`app/ui`）**：React 19 + TypeScript + Tailwind CSS + Radix UI + Vite + TanStack Query（构建产物为 `app/ui/dist` 纯静态文件，无外链 CDN），当前开放 3 个页面：窗口管理（列表/启停/验证/一键对齐出口）、窗口配置工作台（新建与编辑，含显示模式、WebRTC 策略、屏幕档位、语言跟随出口与指纹参数）和系统设置（含内核下载校验与客户端更新）；未开放的代理中心、网络设置等页面入口暂不显示（访问对应 hash 会重定向回窗口管理），代理绑定、扩展绑定与窗口内安装 Chrome Web Store 扩展均在窗口表单内完成。所有窗口统一运行原生 C++ 指纹内核。窗口表单支持精简屏幕档位（`1920×1080`、`1536×864`、`2560×1440`、`3840×2160`）逐窗口选择并落盘 `screenPreset`。
 - **出口 IP / 时区 / 语言对齐与启动前自动跟随**：窗口表单「语言设置」默认**自动跟随网络出口**，时区默认「自动跟随代理出口」。每次启动窗口（`POST /windows/{id}/open`）前，若时区或语言未手工锁定（`timezoneManual` / `languageManual` 为 false），后端会先做一次短超时出口 IP 探测（绑代理走绑定代理，直连/未绑代理走直连），按探测到的 IANA 时区与语言真值表写入窗口并下发 `--fingerprint-timezone` 与 `--fingerprint-locale`（例如日本出口 `Asia/Tokyo` + `ja-JP`、土耳其出口 `Europe/Istanbul` + `tr-TR`）；探测失败保留窗口原声明值，不阻断启动。手工锁定的时区或语言不会被覆盖。保存时对齐与列表「校验/对齐出口」（`POST /windows/{id}/risk-check`，支持 `force` / `align` / `overrideManual`）继续可用。归属地防泄漏闸门 `ipLocationPauseSwitch` 保持独立 fail-closed 语义。
 - **Tauri v2 极薄原生桌面壳（`app/desktop-tauri`）**：独立 Rust 工程，负责 Sidecar 守护、系统托盘、单实例锁、次级控制窗与 Updater 自动更新；[`.github/workflows/release.yml`](.github/workflows/release.yml) 支持按 **`v*.*.*` tag**（当前约定 `v0.0.0-YYYYMMDD.<7位短hash>`）自动构建 Windows NSIS `.exe` / `portable.zip`、macOS `aarch64.dmg` / `x64.dmg`、Linux `AppImage` / `.deb` 与 `latest.json` / `SHA256SUMS.txt`。构建按 OS 拆为 `build-windows` / `build-linux` / `build-macos` 三个独立端到端 job（各自一次编译 CLI 复用为 sidecar），macOS 单台 runner 串行完成 arm64 + x64 双架构（一次发版只抢 1 次 macOS runner），Windows/Linux 不受 macOS 排队超时取消影响；`workflow_dispatch` 支持 `platforms`（`all` / `windows,linux` / `windows` / `linux` / `macos`）按平台筛选与补发，`publish` 在缺少部分平台时仍发布已产出平台（`notes` 与 Step Summary 标注缺失与补发方式），并在同名 Release 已存在时合并旧 `latest.json` 平台条目与 `SHA256SUMS.txt`（补发示例：`platforms=macos`、原 `tag`、`dry_run=false`）。
 - **预编译多平台内核（`aliasmode-chromium 159.0.8154.34`）**：四平台清单（`windows-x64` / `linux-x64` `.tar.zst` / `macos-arm64` / `macos-x64`）与 SHA256 已内置，安装 macOS `.app` 后自动执行 best-effort `xattr -cr`；`whorl verify` 基于内核真实 `--fingerprint-explain` 输出解析 `NativePersona` 并比对硬指标；`--fingerprint-noise` 默认关闭，仅在 `WHORL_KERNEL_NOISE=1` 时以裸参数输出。
+- **MiniBlink 132 兼容内核（仅 Windows x64，可选第二内核）**：`KernelFlavor::MiniBlink` + `whorl-miniblink` 宿主（`whorl` 内置隐藏子命令 `__miniblink-host`）加载 `mb132_x64.dll`，原生设置 UA、注入文档就绪后的确定性引导脚本并通过控制台通道回读确认；窗口表单「内核类型」、`whorl create --core-type miniblink` 与 `WHORL_MINIBLINK_DLL` 均可用。**边界**：无 CDP（`verify`/截图/RPA 明确不可用）、无 Chrome 扩展、非原生 persona；仅适合兼容/回退，详见 [`SETUP.md`](SETUP.md) 第三节。
 - **代理与扩展管理**：支持 `direct` / `system` / `relay` 三模式（无预置节点或硬编码凭据）、本地 zip/crx 扩展绑定，以及窗口内从 Chrome Web Store 手动安装扩展（启动仅传 `--load-extension`）。
 - **WebRTC 三策略（内核原生参数，无 JS monkey-patch）**：`webRtcProxy`（按代理出口，默认）省略 `--fingerprint-webrtc-udp` 与 UDP 阻断守卫，交由 `aliasmode-chromium` 原生 `automatic` 决策：直连时产出正常 mDNS/srflx 候选，SOCKS5 代理时产出经代理的候选，HTTP 代理无法中继 UDP 时返回 0 候选；`webRtcDisabled`（禁用候选）恒下发 `--fingerprint-webrtc-udp=block` 并禁非代理 UDP，页面可正常打开但收集不到任何 ICE 候选；`webRtcReal`（真实网络）在直连时不加任何限制，若走了代理则自动回落 `block` 防止真实 IP 泄漏。
 - **有头 / 无头口径与逐窗口覆盖**：全局默认 `Settings.headless = false`（有头）。手动启动窗口 `POST /windows/{id}/open` 的优先级为：请求体 `display` 非空 → 环境变量 `WHORL_WINDOWS_HEADFUL`（`1` 有头 / `0` 无头）→ 窗口级 `headless`（`true` 无头 / `false` 有头，`null` 或缺省为跟随全局，对应窗口表单「显示模式」下拉框）→ 全局 `Settings.headless`。CLI `whorl open`（需 `--headful`）、`autoOpen` 后台自动打开及 Linux 无 `DISPLAY` 环境仍默认或回落无头。
@@ -141,7 +143,7 @@ curl -H "Authorization: Bearer $API_KEY" http://127.0.0.1:52800/windows
 | [`START-HERE.md`](START-HERE.md) | 30 秒快速上手、架构速览与本地必跑门禁 |
 | [`SETUP.md`](SETUP.md) | 环境搭建、`aliasmode-chromium 159` 获取校验、有头/无头运行与检测探针用法 |
 | [`STATUS.md`](STATUS.md) | 当前开源基线工程状态（含 Windows 平台说明）、CI 策略与已知未闭合项 |
-| [`app/core-rs/ARCHITECTURE.md`](app/core-rs/ARCHITECTURE.md) | Rust 17-crate 架构、62 路由与加密存储契约 |
+| [`app/core-rs/ARCHITECTURE.md`](app/core-rs/ARCHITECTURE.md) | Rust 18-crate 架构、62 路由与加密存储契约 |
 | [`app/ui/README.md`](app/ui/README.md) | React 19 + Vite 前端（特性模块、出口对齐、开发与构建命令） |
 | [`app/ui/tailwind.config.ts`](app/ui/tailwind.config.ts) | 前端 `devtool` 视觉设计令牌（颜色 / 字号 / 间距 / 圆角）与 Tailwind 映射 |
 | [`app/desktop-tauri/README.md`](app/desktop-tauri/README.md) | Tauri v2 极薄桌面壳说明 |

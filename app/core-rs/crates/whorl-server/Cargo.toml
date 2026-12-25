@@ -33,6 +33,7 @@ whorl-kernel = { workspace = true }
 whorl-consistency = { workspace = true }
 whorl-net = { workspace = true }
 whorl-launcher = { workspace = true }
+whorl-miniblink = { workspace = true }
 whorl-inject = { workspace = true }
 whorl-proc = { workspace = true }
 whorl-cdp = { workspace = true }

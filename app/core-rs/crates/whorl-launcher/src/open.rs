@@ -697,10 +697,16 @@ impl Manager {
         } else {
             rec.user_data_dir.clone()
         };
-        if !crate::runtime::pid_alive(rec.pid) || !pid_is_chrome_for(rec.pid, &want_profile) {
+        let host_record = rec.injection_mode == InjectionMode::Host.as_str();
+        let valid_owner = if host_record {
+            pid_is_miniblink_host(rec.pid, &rec.args)
+        } else {
+            pid_is_chrome_for(rec.pid, &want_profile)
+        };
+        if !crate::runtime::pid_alive(rec.pid) || !valid_owner {
             tracing::info!(
                 target: "launcher",
-                "[adopt] 清理无效记录 {}（pid {}：进程不存在或不是该 profile 的 chrome）",
+                "[adopt] 清理无效记录 {}（pid {}：进程不存在或不是该 profile 的内核宿主）",
                 w.id,
                 rec.pid
             );
@@ -807,6 +813,13 @@ impl Manager {
             return Err(LauncherError::Other(
                 crate::kernelpath::kernel_search_help_with_home(&self.inner.home),
             ));
+        }
+        // MiniBlink：内核是 Windows 嵌入式 DLL，不是 Chromium 命令行；走独立宿主分支。
+        let flavor = deps::kernel::detect_flavor_from_path(kp);
+        if flavor == deps::kernel::KernelFlavor::MiniBlink
+            || w.core_type == whorl_model::core_type::MINIBLINK
+        {
+            return self.open_miniblink(w, p, &cfg).await;
         }
         match std::fs::metadata(kp) {
             Ok(st) if !st.is_dir() => {}
@@ -1337,6 +1350,209 @@ impl Manager {
         Ok(s)
     }
 
+    /// MiniBlink 分支：加载 `mb132_x64.dll` 的宿主进程由当前 `whorl` 可执行文件的隐藏子命令
+    /// `__miniblink-host --config <json>` 承担。无 CDP、无 Chromium 扩展；配置写入 profile。
+    async fn open_miniblink(
+        &self,
+        w: &Window,
+        p: Option<&Proxy>,
+        cfg: &OpenOptions,
+    ) -> Result<Session, LauncherError> {
+        let home = &self.inner.home;
+        let profile_dir_s = paths::join(&[home, crate::DIR_PROFILES, &crate::safe_name(&w.id)]);
+        let log_dir = paths::join(&[home, crate::DIR_LOGS]);
+        for d in [&profile_dir_s, &log_dir] {
+            std::fs::create_dir_all(d)
+                .map_err(|e| LauncherError::Other(format!("建目录失败 {d}: {e}")))?;
+        }
+        let log_path_s = paths::join(&[&log_dir, &format!("{}.log", crate::safe_name(&w.id))]);
+        let _profile_guard = self.lock_profile(&profile_dir_s).await;
+        if let Some(existing) = self.session_snapshot(&w.id)
+            && existing.pid_alive()
+        {
+            return Ok(existing);
+        }
+        if let Some(s) = self.adopt_existing_for_open(w).await? {
+            return Ok(s);
+        }
+
+        let explicit = std::env::var("WHORL_MINIBLINK_DLL").unwrap_or_default();
+        let dll = whorl_miniblink::find_dll(&explicit, &self.inner.kernel_path, Path::new(home))
+            .ok_or_else(|| {
+                LauncherError::Other(format!(
+                    "未找到 MiniBlink DLL（mb132_x64.dll）。请从 https://github.com/weolar/miniblink49/releases 下载 SDK 放到 <home>/kernel/<目录>/ 或设置 WHORL_MINIBLINK_DLL；当前内核路径: {}",
+                    self.inner.kernel_path.display()
+                ))
+            })?;
+        let exp = whorl_fpgen::expected_for(w);
+        let host_cfg = whorl_miniblink::HostConfig {
+            dll_path: dll.to_string_lossy().into_owned(),
+            user_agent: exp.user_agent.clone(),
+            language: exp.locale.clone(),
+            languages: if exp.languages.is_empty() {
+                vec![exp.locale.clone()]
+            } else {
+                exp.languages.clone()
+            },
+            timezone: exp.timezone.clone(),
+            platform: exp.platform.clone(),
+            hardware_concurrency: exp.cpu_cores,
+            device_memory: exp.device_memory,
+            screen_width: exp.screen_width,
+            screen_height: exp.screen_height,
+            device_pixel_ratio: exp.device_pixel_ratio,
+            start_url: if w.startup_url.trim().is_empty() {
+                "about:blank".to_string()
+            } else {
+                w.startup_url.clone()
+            },
+            title: w.name.clone(),
+            profile_dir: profile_dir_s.clone(),
+            width: i32::try_from(w.window_width).unwrap_or(1280).max(320),
+            height: i32::try_from(w.window_height).unwrap_or(800).max(200),
+            x: 60,
+            y: 60,
+            proxy: p.map(|px| whorl_miniblink::ProxyConfig {
+                protocol: px.protocol.clone(),
+                host: px.host.clone(),
+                port: u16::try_from(px.port).unwrap_or(0),
+                username: px.username.clone(),
+                password: px.password.clone(),
+            }),
+            headless: cfg.headless,
+            apply_bootstrap: true,
+            bootstrap_path: String::new(),
+            ready_path: String::new(),
+        };
+        let bootstrap = whorl_miniblink::bootstrap_script(&host_cfg, Some(exp.tz_offset));
+        let bootstrap_path = PathBuf::from(&profile_dir_s).join("miniblink-bootstrap.js");
+        std::fs::write(&bootstrap_path, bootstrap)
+            .map_err(|e| LauncherError::Other(format!("写 MiniBlink 引导脚本失败: {e}")))?;
+        let ready_path = PathBuf::from(&profile_dir_s).join("miniblink-ready.json");
+        let _ = std::fs::remove_file(&ready_path);
+        let mut host_cfg = host_cfg;
+        host_cfg.bootstrap_path = bootstrap_path.to_string_lossy().into_owned();
+        host_cfg.ready_path = ready_path.to_string_lossy().into_owned();
+        let cfg_path = PathBuf::from(&profile_dir_s).join("miniblink-host.json");
+        let cfg_json = serde_json::to_string_pretty(&host_cfg)
+            .map_err(|e| LauncherError::Other(format!("序列化 MiniBlink 宿主配置失败: {e}")))?;
+        std::fs::write(&cfg_path, cfg_json)
+            .map_err(|e| LauncherError::Other(format!("写 MiniBlink 宿主配置失败: {e}")))?;
+
+        let host_exe = std::env::var("WHORL_MINIBLINK_HOST").unwrap_or_else(|_| {
+            std::env::current_exe()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| "whorl".to_string())
+        });
+        let args = vec![
+            "__miniblink-host".to_string(),
+            "--config".to_string(),
+            cfg_path.to_string_lossy().into_owned(),
+        ];
+        let spec = ChildSpec::new(host_exe, args.clone())
+            .cwd(PathBuf::from(&profile_dir_s))
+            .stdout(PathBuf::from(&log_path_s))
+            .stderr(PathBuf::from(&log_path_s))
+            .detach(cfg.detach);
+        let guard = ChildGuard::spawn(spec, Duration::from_secs(5))
+            .await
+            .map_err(|e| LauncherError::Other(format!("启动 MiniBlink 宿主失败: {e}")))?;
+        let Some(pid) = guard.pid() else {
+            return Err(LauncherError::Other(
+                "启动 MiniBlink 宿主失败: 无 pid".to_string(),
+            ));
+        };
+        let start_ticket = StartTicket::register(&self.inner, &w.id, pid);
+        // 等宿主报告引导脚本已在文档就绪后执行；超时/早退则杀掉宿主并带日志尾部。
+        let deadline = Instant::now() + cfg.ready_timeout.max(Duration::from_secs(5));
+        let guard_arc = Arc::new(AsyncMutex::new(guard));
+        let ready_content: Option<String> = loop {
+            if let Ok(text) = std::fs::read_to_string(&ready_path) {
+                break Some(text);
+            }
+            if !crate::runtime::pid_alive(i64::from(pid)) {
+                start_ticket.finish();
+                drop(guard_arc);
+                return Err(LauncherError::InjectionUnavailable(format!(
+                    "MiniBlink 宿主提前退出，引导脚本未确认落地（pid {pid}）\n宿主日志尾部:\n{}",
+                    tail_file(&log_path_s, 20)
+                )));
+            }
+            if Instant::now() >= deadline {
+                start_ticket.finish();
+                {
+                    let mut g = guard_arc.lock().await;
+                    g.kill();
+                    let _ = g.wait_timeout(Duration::from_secs(2)).await;
+                }
+                return Err(LauncherError::InjectionUnavailable(format!(
+                    "MiniBlink 宿主就绪超时（{:?}），拒绝交出未确认注入的窗口\n宿主日志尾部:\n{}",
+                    cfg.ready_timeout,
+                    tail_file(&log_path_s, 20)
+                )));
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        };
+        let (done_tx, _) = watch::channel(false);
+        let started_at = whorl_model::now_millis();
+        let mut s = Session {
+            window_id: w.id.clone(),
+            pid,
+            port: 0,
+            version: whorl_miniblink::MINIBLINK_VERSION.to_string(),
+            browser: host_cfg.user_agent.clone(),
+            user_data_dir: profile_dir_s.clone(),
+            log_path: log_path_s.clone(),
+            args: args.clone(),
+            started_at,
+            headless: cfg.headless,
+            injection_mode: InjectionMode::Host.as_str().to_string(),
+            warnings: Vec::new(),
+            cdp: None,
+            ext_dir: String::new(),
+            ext_active: false,
+            inject_mode: InjectionMode::Host,
+            owns_record: true,
+            claim: None,
+            child: None,
+            proxy_auth: None,
+            ext_ctl: None,
+            proxy_bridge: None,
+            kernel_bin: dll,
+            done_tx: Arc::new(done_tx),
+        };
+        if !ready_content
+            .as_deref()
+            .is_some_and(|t| t.contains("\"ok\":true"))
+        {
+            s.warnings.push(
+                "MiniBlink 回读未确认注入成功（ready 标记缺少 ok=true），请查看宿主日志"
+                    .to_string(),
+            );
+        }
+        s.child = Some(Arc::clone(&guard_arc));
+        if let Ok(mut map) = self.inner.sessions.lock() {
+            map.insert(w.id.clone(), s.clone());
+        }
+        let rec = crate::runtime::RuntimeRecord {
+            window_id: w.id.clone(),
+            pid: i64::from(pid),
+            port: 0,
+            version: s.version.clone(),
+            user_data_dir: profile_dir_s.clone(),
+            log_path: log_path_s.clone(),
+            headless: cfg.headless,
+            started_at,
+            args: args.clone(),
+            injection_lost: false,
+            injection_mode: InjectionMode::Host.as_str().to_string(),
+        };
+        let _ = crate::runtime::put_runtime(home, &rec);
+        self.spawn_child_monitor(&s, guard_arc);
+        start_ticket.finish();
+        Ok(s)
+    }
+
     fn spawn_child_monitor(&self, s: &Session, guard: Arc<AsyncMutex<ChildGuard>>) {
         let inner = Arc::clone(&self.inner);
         let session = s.clone();
@@ -1383,10 +1599,13 @@ impl Manager {
         if let Some(pa) = &s.proxy_auth {
             pa.stop();
         }
+        let host_mode = s.inject_mode == InjectionMode::Host;
         // 零 CDP 控制面会话无调试端口，先经 WS 请求扩展优雅关闭全部窗口，
         // 避免直接强杀导致 Chromium 尚未刷盘的 Cookies / LocalStorage 丢失。
+        // MiniBlink 宿主没有扩展控制面，跳过这一步。
         let mut graceful_ok = false;
-        if s.port == 0
+        if !host_mode
+            && s.port == 0
             && let Some(ctl) = &s.ext_ctl
             && ctl.is_control_connected()
         {
@@ -1408,20 +1627,33 @@ impl Manager {
             c.close();
         }
         if let Some(guard) = &s.child {
-            let pid = i64::from(s.pid);
-            let wait_dur = if graceful_ok {
-                Duration::from_secs(5)
-            } else {
-                Duration::from_secs(3)
-            };
-            let gone =
-                tokio::task::spawn_blocking(move || crate::graceful::wait_gone(pid, wait_dur))
-                    .await
-                    .unwrap_or(false);
-            if !gone {
+            if host_mode {
+                // 宿主没有 CDP Browser.close：直接终止宿主进程。不能走 `ChildGuard::kill()` —
+                // 那条路径有 5s 软终止宽限，而 MiniBlink 宿主是 GUI 消息循环、不吃控制台
+                // CTRL_BREAK，每次 close 都会白等满宽限期。短宽限 + taskkill /T /F 秒级收尾。
+                let pid = i64::from(s.pid);
+                let _ = tokio::task::spawn_blocking(move || {
+                    kill_external(pid, Duration::from_millis(300))
+                })
+                .await;
                 let mut g = guard.lock().await;
-                g.kill();
                 let _ = g.wait_timeout(Duration::from_secs(2)).await;
+            } else {
+                let pid = i64::from(s.pid);
+                let wait_dur = if graceful_ok {
+                    Duration::from_secs(5)
+                } else {
+                    Duration::from_secs(3)
+                };
+                let gone =
+                    tokio::task::spawn_blocking(move || crate::graceful::wait_gone(pid, wait_dur))
+                        .await
+                        .unwrap_or(false);
+                if !gone {
+                    let mut g = guard.lock().await;
+                    g.kill();
+                    let _ = g.wait_timeout(Duration::from_secs(2)).await;
+                }
             }
         }
         if graceful_ok {
@@ -1489,6 +1721,19 @@ impl Manager {
         // 要靠它 —— 窗口确实被关掉了（另一进程起的）时不能报"未在运行"。
         let had_record = found.is_some();
         if let Some(rec) = found {
+            if rec.injection_mode == InjectionMode::Host.as_str() {
+                // MiniBlink 宿主不走 CDP：直接终止并清理记录。
+                let pid = rec.pid;
+                let _ = tokio::task::spawn_blocking(move || {
+                    kill_external(pid, Duration::from_millis(300))
+                })
+                .await;
+                let _ = crate::runtime::remove_runtime(&self.inner.home, window_id);
+                if !ok && !had_record {
+                    return Err(LauncherError::WindowNotRunning(window_id.to_string()));
+                }
+                return Ok(());
+            }
             let port_u16 = u16::try_from(rec.port).ok();
             let closed = match port_u16 {
                 Some(p) => {
@@ -1612,9 +1857,15 @@ impl Manager {
         } else {
             rec.user_data_dir.clone()
         };
-        if !pid_is_chrome_for(rec.pid, &want_profile) {
+        let host_record = rec.injection_mode == InjectionMode::Host.as_str();
+        let valid_owner = if host_record {
+            pid_is_miniblink_host(rec.pid, &rec.args)
+        } else {
+            pid_is_chrome_for(rec.pid, &want_profile)
+        };
+        if !valid_owner {
             return Err(LauncherError::Other(format!(
-                "窗口 {} 的 pid {} 不是该 profile 的 chrome 进程（pid 复用或假记录）",
+                "窗口 {} 的 pid {} 不是该 profile 的内核宿主进程（pid 复用或假记录）",
                 rec.window_id, rec.pid
             )));
         }
@@ -1640,6 +1891,62 @@ impl Manager {
             }
         };
         if rec.port == 0 {
+            if rec.injection_mode == InjectionMode::Host.as_str() {
+                // MiniBlink 宿主记录：无 CDP，进程存活即保持宿主注入；新 serve 直接认领并从
+                // `miniblink-ready.json` 读取就绪结论。
+                let (done_tx, _) = watch::channel(false);
+                let ready_ok = std::fs::read_to_string(
+                    Path::new(&rec.user_data_dir).join("miniblink-ready.json"),
+                )
+                .is_ok_and(|t| t.contains("\"ok\":true"));
+                let s = Session {
+                    window_id: rec.window_id.clone(),
+                    pid: u32::try_from(rec.pid).unwrap_or(0),
+                    port: 0,
+                    version: rec.version.clone(),
+                    browser: String::new(),
+                    user_data_dir: rec.user_data_dir.clone(),
+                    log_path: rec.log_path.clone(),
+                    args: rec.args.clone(),
+                    started_at: rec.started_at,
+                    headless: rec.headless,
+                    injection_mode: InjectionMode::Host.as_str().to_string(),
+                    warnings: if ready_ok {
+                        Vec::new()
+                    } else {
+                        vec![
+                            "MiniBlink 引导脚本未确认成功（ready 标记缺失或 ok=false）".to_string(),
+                        ]
+                    },
+                    cdp: None,
+                    ext_dir: String::new(),
+                    ext_active: false,
+                    inject_mode: InjectionMode::Host,
+                    owns_record: false,
+                    claim: None,
+                    child: None,
+                    proxy_auth: None,
+                    ext_ctl: None,
+                    proxy_bridge: None,
+                    kernel_bin: self.inner.kernel_path.clone(),
+                    done_tx: Arc::new(done_tx),
+                };
+                if let Ok(mut map) = self.inner.sessions.lock() {
+                    map.insert(rec.window_id.clone(), s.clone());
+                }
+                self.spawn_reattach_monitor(&s);
+                let mut r2 = rec.clone();
+                r2.injection_lost = !ready_ok;
+                r2.injection_mode = InjectionMode::Host.as_str().to_string();
+                let _ = crate::runtime::put_runtime(&self.inner.home, &r2);
+                tracing::info!(
+                    target: "launcher",
+                    "[reattach] 窗口 {}（pid {}, MiniBlink 宿主）已认领",
+                    rec.window_id,
+                    rec.pid
+                );
+                return Ok(s);
+            }
             // 生产零 CDP 记录：没有调试端口可重挂 CDP。扩展是主注入机制，进程存活期间
             // 已加载的 content script 继续生效；新 serve 无法重建旧 token 的 extctl，
             // 因此直接认领为 extension 模式（记录里的注入结论来自启动时 extctl 实测）。
@@ -1783,10 +2090,16 @@ impl Manager {
             } else {
                 rec.user_data_dir.clone()
             };
-            if !crate::runtime::pid_alive(rec.pid) || !pid_is_chrome_for(rec.pid, &want_profile) {
+            let host_record = rec.injection_mode == InjectionMode::Host.as_str();
+            let valid_owner = if host_record {
+                pid_is_miniblink_host(rec.pid, &rec.args)
+            } else {
+                pid_is_chrome_for(rec.pid, &want_profile)
+            };
+            if !crate::runtime::pid_alive(rec.pid) || !valid_owner {
                 tracing::info!(
                     target: "launcher",
-                    "[reattach] 清理无效记录 {}（pid {}：进程不存在或不是该 profile 的 chrome）",
+                    "[reattach] 清理无效记录 {}（pid {}：进程不存在或不是该 profile 的内核宿主）",
                     rec.window_id,
                     rec.pid
                 );
@@ -1981,6 +2294,48 @@ pub fn pid_is_chrome_for(pid: i64, want_profile: &str) -> bool {
         }
     }
     false
+}
+
+/// 确认 pid 是本 launcher 起的 MiniBlink 宿主（`whorl __miniblink-host --config <path>`）。
+///
+/// 镜像名必须是 `whorl`（或测试替身 `whorl-miniblink-host`），且命令行带
+/// `__miniblink-host` 与本次记录的 `--config <path>`；不依赖端口（MiniBlink 无 CDP）。
+#[must_use]
+pub fn pid_is_miniblink_host(pid: i64, recorded_args: &[String]) -> bool {
+    if !crate::runtime::pid_alive(pid) {
+        return false;
+    }
+    let Ok(pid_u) = u32::try_from(pid) else {
+        return false;
+    };
+    let image = deps::proc_::process_image_name(pid_u).unwrap_or_default();
+    let img_l = paths::base(&image).to_ascii_lowercase();
+    if !image.is_empty() && !img_l.contains("whorl") {
+        return false;
+    }
+    let Some(args) = deps::proc_::cmdline(pid_u) else {
+        // 拿不到命令行：镜像名已经是 whorl 时保守放行（本机权限受限的常见情况）。
+        return !image.is_empty();
+    };
+    if !args.iter().any(|a| a == "__miniblink-host") {
+        return false;
+    }
+    let want_cfg = recorded_args
+        .iter()
+        .position(|a| a == "--config")
+        .and_then(|i| recorded_args.get(i + 1));
+    let Some(want) = want_cfg else {
+        return true;
+    };
+    let want_norm = paths::clean(want);
+    args.iter().any(|a| {
+        let got = paths::clean(a.trim_matches('"'));
+        if cfg!(windows) {
+            got.eq_ignore_ascii_case(&want_norm)
+        } else {
+            got == want_norm
+        }
+    })
 }
 
 /// 把记录标成 `injectionLost=true` 落盘，并返回给调用方的 lost 条目

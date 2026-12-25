@@ -38,7 +38,10 @@ fn is_valid_web_rtc(v: &str) -> bool {
 }
 
 fn is_valid_core_type(v: &str) -> bool {
-    matches!(v, core_type::CHROME | core_type::FORWARD)
+    matches!(
+        v,
+        core_type::CHROME | core_type::FORWARD | core_type::MINIBLINK
+    )
 }
 
 fn is_valid_touch_device(v: &str) -> bool {
@@ -102,7 +105,7 @@ impl Window {
             self.core_type = core_type::CHROME.to_string();
         }
         if !is_valid_core_type(&self.core_type) {
-            errs.push("coreType 必须是 chrome|forward".to_string());
+            errs.push("coreType 必须是 chrome|forward|miniblink".to_string());
         }
         if self.device_memory != 0 && !matches!(self.device_memory, 1 | 2 | 4 | 8) {
             errs.push(

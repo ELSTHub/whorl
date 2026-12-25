@@ -20,6 +20,7 @@ members = [
     "crates/whorl-proxybridge",
     "crates/whorl-pool",
     "crates/whorl-mcp",
+    "crates/whorl-miniblink",
 ]
 
 [workspace.package]
@@ -52,6 +53,7 @@ whorl-consistency = { path = "crates/whorl-consistency" }
 whorl-detectprobe = { path = "crates/whorl-detectprobe" }
 whorl-pool = { path = "crates/whorl-pool" }
 whorl-mcp = { path = "crates/whorl-mcp" }
+whorl-miniblink = { path = "crates/whorl-miniblink" }
 
 # 基础
 serde = { version = "1", features = ["derive"] }

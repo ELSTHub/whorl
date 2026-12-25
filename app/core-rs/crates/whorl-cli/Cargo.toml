@@ -33,6 +33,7 @@ whorl-proc = { workspace = true }
 whorl-detectprobe = { workspace = true }
 whorl-mcp = { workspace = true }
 whorl-pool = { workspace = true }
+whorl-miniblink = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 whorl-server = { workspace = true, optional = true }

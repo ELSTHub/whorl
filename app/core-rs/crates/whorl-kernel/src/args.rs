@@ -497,6 +497,8 @@ fn args_aliasmode(p: &Window, proxy: Option<&Proxy>, o: &Opts) -> Vec<String> {
 pub fn args(p: &Window, proxy: Option<&Proxy>, o: &Opts) -> Vec<String> {
     match o.flavor {
         crate::KernelFlavor::AliasModeChromium => args_aliasmode(p, proxy, o),
+        // MiniBlink 由宿主进程加载 DLL，不接收 Chromium 命令行；宿主配置由 launcher 写 JSON。
+        crate::KernelFlavor::MiniBlink => Vec::new(),
     }
 }
 
@@ -643,7 +645,10 @@ fn is_live_aliasmode(name: &str) -> bool {
 }
 
 fn is_live_for(_flavor: crate::KernelFlavor, _platform: &str, name: &str) -> bool {
-    is_live_aliasmode(name)
+    match _flavor {
+        crate::KernelFlavor::AliasModeChromium => is_live_aliasmode(name),
+        crate::KernelFlavor::MiniBlink => false,
+    }
 }
 
 /// 返回每条参数的中文说明（顺序与参数输出一致）；按 flavor 区分语义。
@@ -729,6 +734,8 @@ pub fn explain_all_for(flavor: crate::KernelFlavor) -> Vec<Arg> {
     let mut names: Vec<&str> = COMMON_NAMES.to_vec();
     match flavor {
         crate::KernelFlavor::AliasModeChromium => names.extend(ALIASMODE_NAMES),
+        // MiniBlink 不消费 Chromium flag；全量表仍列出通用名字，均标非本 flavor。
+        crate::KernelFlavor::MiniBlink => {}
     }
     names.sort_unstable();
     names.dedup();

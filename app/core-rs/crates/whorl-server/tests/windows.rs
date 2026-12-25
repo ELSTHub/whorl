@@ -1447,3 +1447,58 @@ async fn window_screen_preset_and_language_manual_patch() {
     .await;
     assert!(r.json.get("languageManual").is_none(), "{}", r.json);
 }
+
+#[tokio::test]
+async fn core_type_and_version_stay_in_sync_for_miniblink() {
+    let s = new_test_server();
+    // 只给 coreType=miniblink：coreVersion 必须归一到 MiniBlink 的版本标签，不能留着 Chromium 159。
+    let r = do_req(
+        &s,
+        "POST",
+        "/windows",
+        &s.key,
+        Some(json!({"name": "mb", "coreType": "miniblink"})),
+    )
+    .await;
+    assert_eq!(r.code(), 201, "{}", r.raw);
+    let id = r.json["id"].as_str().expect("id").to_string();
+    assert_eq!(r.json["coreType"], "miniblink", "{}", r.json);
+    assert_eq!(r.json["coreVersion"], whorl_miniblink::MINIBLINK_VERSION);
+
+    // 显式 coreVersion 优先，不被归一覆盖。
+    let r = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"coreType": "miniblink", "coreVersion": "132.custom"})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["coreVersion"], "132.custom");
+
+    // 切回 chrome 且未显式给版本：回到 Chromium 默认版本。
+    let r = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({"coreType": "chrome"})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["coreType"], "chrome");
+    assert_eq!(r.json["coreVersion"], "159.0.8154.34");
+
+    // 普通 chrome 创建不受影响。
+    let r = do_req(
+        &s,
+        "POST",
+        "/windows",
+        &s.key,
+        Some(json!({"name": "std", "coreType": "chrome"})),
+    )
+    .await;
+    assert_eq!(r.code(), 201, "{}", r.raw);
+    assert_eq!(r.json["coreVersion"], "159.0.8154.34");
+}

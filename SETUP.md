@@ -60,6 +60,44 @@ whorl check                           # 运行环境与内核自检
 
 ---
 
+## 三、MiniBlink 内核（Windows 兼容模式，可选）
+
+MiniBlink 132 是 Windows 嵌入式 Blink DLL（`mb132_x64.dll`），不是 Chromium 命令行浏览器：它没有 `--fingerprint-*` 参数、Chrome 扩展与 CDP 调试端口，由 `whorl` 自身的内置宿主进程加载并创建真实窗口。适合作为**兼容/回退内核**，不是默认 aliasmode-chromium 原生 persona 的替代品。
+
+### 1. 获取 SDK
+
+从上游 [weolar/miniblink49 releases](https://github.com/weolar/miniblink49/releases) 下载 Windows x64 SDK（当前验证版本 `20261127` 的 `miniblink132_261127.7z`，约 81 MB；归档 SHA-256 `e2e680fe6e39ce114588dee436d50c35cfd3a17f40323bf74e04cd563d52b71d`）。仓库**不**内置该 DLL。
+
+放置方式二选一：
+
+```powershell
+# 方式 A：显式指定 DLL
+$env:WHORL_MINIBLINK_DLL = "C:\path\to\mb132_x64.dll"
+
+# 方式 B：放到内核搜索路径，让 whorl 自动发现（优先级与 Chromium 内核一致）
+#   <home>/kernel/<任意目录>/mb132_x64.dll
+```
+
+`whorl kernel list` / 内置 kernel 下载清单目前仍只发布 aliasmode-chromium；MiniBlink 的 `.7z` 归档尚不在自动安装清单内，需手动解压。
+
+### 2. 创建与启动
+
+```powershell
+whorl create --name mb-test --os windows --core-type miniblink
+whorl open <id> --detach    # 拉起宿主窗口；关闭: whorl close <id>
+whorl fingerprint <id>      # 列出宿主实际 argv（__miniblink-host --config ...）
+```
+
+也可在 UI 窗口表单的「内核类型」选择 `MiniBlink 132（Windows 嵌入式 DLL · 兼容模式）`。`WHORL_KERNEL` 指向 `.dll` 时会按 MiniBlink flavor 识别；`WHORL_KERNEL_FLAVOR=miniblink` 可强制覆盖。
+
+### 3. 实际行为与边界（请勿按原生 persona 宣传）
+
+- **能做的**：原生写入 `navigator.userAgent`；在 `document-ready` 后由宿主注入引导脚本，设置 `navigator.platform` / `language(s)` / `hardwareConcurrency` / `deviceMemory` / `webdriver=false` / `screen.width/height` / `devicePixelRatio` / `Intl` 时区与 `getTimezoneOffset`；独立 profile 的 cookie / localStorage / cache 目录；`mbSetProxy` 代理；窗口几何与关闭。
+- **读回校验**：宿主用控制台通道回传注入后实际读到的值（`miniblink-ready.json` 的 `ok=true` 才视为注入落地）；上游 `mbRunJs` 回调在 mb132 上拿不到执行上下文，不能用于判定。
+- **做不到 / 不等价**：无 CDP（`whorl verify`、HTTP `GET /windows/{id}/verify` 与任何依赖 CDP 的检测/截图/RPA 入口都会明确返回不可用）；无 Chrome 扩展；首段同步内联脚本仍可能读到原生值；Canvas / WebGL / Audio / 字体等渲染层指纹由 MiniBlink 自带 Blink/V8 决定，未伪装也不等于 aliasmode-chromium 的 C++ 原生 persona；仅 Windows x64。需要强防关联与 `verify` 读回时请使用默认 aliasmode-chromium 内核。
+
+---
+
 ### 3. 有头/无头默认行为与扩展安装
 
 - **有头 / 无头默认口径**：`Settings.headless` 默认 `false`。Windows / macOS 桌面端 UI 打开窗口默认即为**有头**；仅以下场景默认或回落**无头**：

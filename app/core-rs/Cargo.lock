@@ -2013,6 +2013,7 @@ dependencies = [
  "whorl-kernel",
  "whorl-launcher",
  "whorl-mcp",
+ "whorl-miniblink",
  "whorl-model",
  "whorl-net",
  "whorl-pool",
@@ -2158,6 +2159,7 @@ dependencies = [
  "whorl-golden",
  "whorl-inject",
  "whorl-kernel",
+ "whorl-miniblink",
  "whorl-model",
  "whorl-proc",
  "whorl-proxybridge",
@@ -2180,6 +2182,16 @@ dependencies = [
  "whorl-model",
  "whorl-pool",
  "whorl-store",
+]
+
+[[package]]
+name = "whorl-miniblink"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "chrono-tz",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2280,6 +2292,7 @@ dependencies = [
  "whorl-inject",
  "whorl-kernel",
  "whorl-launcher",
+ "whorl-miniblink",
  "whorl-model",
  "whorl-net",
  "whorl-proc",

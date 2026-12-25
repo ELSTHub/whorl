@@ -1192,6 +1192,12 @@ jobs:
       RESULT_LINUX: ${{ needs.build-linux.result }}
       RESULT_MACOS: ${{ needs.build-macos.result }}
     steps:
+      - name: Checkout full history for release notes
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
@@ -1455,7 +1461,37 @@ jobs:
           if gh release view "$tag" > /dev/null 2>&1; then
             gh release upload "$tag" "${assets[@]}" --clobber
           else
-            gh release create "$tag" "${assets[@]}" --title "Whorl ${tag}" --generate-notes --target "$GITHUB_SHA"
+            notes_file=$(mktemp)
+            node - "$tag" > "$notes_file" <<'JS'
+          const { execFileSync } = require('node:child_process');
+          const tag = process.argv[2];
+          const tags = execFileSync('git', ['tag', '--merged', 'HEAD', '--sort=-creatordate'], { encoding: 'utf8' })
+            .split('\n').map(s => s.trim())
+            .filter(t => t && t !== tag && /^v\d+\.\d+\.\d+/.test(t));
+          const prevTag = tags[0] || '';
+          const range = prevTag ? `${prevTag}..HEAD` : 'HEAD';
+          const shas = execFileSync('git', ['rev-list', '--no-merges', '--reverse', range], { encoding: 'utf8' })
+            .split('\n').map(s => s.trim()).filter(Boolean);
+          const groups = { features: [], fixes: [], others: [] };
+          for (const sha of shas) {
+            const subject = execFileSync('git', ['log', '-1', '--format=%s', sha], { encoding: 'utf8' }).trim();
+            if (/\[skip release\]/i.test(subject)) continue;
+            const m = subject.match(/^(\w+)(?:\([^)]*\))?!?:\s*(.+)$/);
+            const text = m ? m[2] : subject;
+            const line = `- ${text} (\`${sha.slice(0, 7)}\`)`;
+            if (m && ['feat', 'perf', 'refactor'].includes(m[1])) groups.features.push(line);
+            else if (m && ['fix', 'security'].includes(m[1])) groups.fixes.push(line);
+            else if (m && ['docs', 'chore', 'ci', 'test', 'style', 'build'].includes(m[1])) groups.others.push(line);
+            else groups.features.push(line);
+          }
+          const lines = [`## Whorl ${tag}`, ''];
+          if (prevTag) lines.push(`自 [\`${prevTag}\`](https://github.com/${process.env.GH_REPO}/releases/tag/${prevTag}) 以来的变更：`, '');
+          if (groups.features.length) lines.push('### 新功能与改进', '', ...groups.features, '');
+          if (groups.fixes.length) lines.push('### 问题修复', '', ...groups.fixes, '');
+          if (groups.others.length) lines.push('### 其他变更', '', ...groups.others, '');
+          process.stdout.write(lines.join('\n'));
+          JS
+            gh release create "$tag" "${assets[@]}" --title "Whorl ${tag}" --notes-file "$notes_file" --target "$GITHUB_SHA"
           fi
 
       - name: Write publish summary to Step Summary

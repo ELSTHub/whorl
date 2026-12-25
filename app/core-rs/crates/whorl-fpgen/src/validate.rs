@@ -1,7 +1,9 @@
 //! `Validate`：指纹里所有内部矛盾项；空切片 = 自洽（Go `fpgen.go`）。
 
 use crate::gofmt::{quote, v_strs};
-use crate::tables::{ALIEN_FONTS, CPU_MEMORY_PAIRS, SCREEN_TIERS, voice_plus_v};
+use crate::tables::{
+    ALIEN_FONTS, CPU_MEMORY_PAIRS, SCREEN_TIERS_DESKTOP, SCREEN_TIERS_MACOS, voice_plus_v,
+};
 use crate::{Fingerprint, expected_locales_for, locale_allowed_for_timezone};
 
 fn cpu_memory_ok(cores: i64, mem_gb: i64) -> bool {
@@ -11,7 +13,10 @@ fn cpu_memory_ok(cores: i64, mem_gb: i64) -> bool {
 }
 
 fn screen_in_tiers(w: i64, h: i64) -> bool {
-    SCREEN_TIERS.iter().any(|s| s.w == w && s.h == h)
+    SCREEN_TIERS_DESKTOP
+        .iter()
+        .chain(SCREEN_TIERS_MACOS)
+        .any(|s| s.w == w && s.h == h)
 }
 
 fn dpr_in_tiers(dpr: f64) -> bool {

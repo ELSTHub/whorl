@@ -1029,9 +1029,36 @@ async fn risk_check_skips_without_proxy_or_when_direct() {
 
 #[tokio::test]
 async fn risk_check_force_without_proxy_or_direct_and_empty_body() {
-    let s = new_test_server();
+    let body = r#"{"status":"success","country":"Singapore","query":"203.0.113.88","timezone":"Asia/Singapore","city":"Singapore","isp":"Split Tunnel ISP"}"#;
+    let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let port = spawn_ip_api_mock_proxy(body, std::sync::Arc::clone(&hits)).await;
+    let endpoint = format!("http://127.0.0.1:{port}/json");
+    let s = {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = whorl_store::Store::open(dir.path()).expect("store");
+        let key = store.ensure_api_key().expect("api key");
+        let mut cfg = whorl_server::Config::new(store, key.clone());
+        cfg.kernel_path = "/x/chrome".to_string();
+        cfg.risk_check_endpoint = endpoint;
+        let app = std::sync::Arc::new(whorl_server::App::new(cfg));
+        let router = whorl_server::build_router(app.clone());
+        TestServer {
+            app,
+            router,
+            key,
+            dir,
+        }
+    };
     let w = call(&s, "POST", "/windows", Some(json!({"name": "force-w"}))).await;
     let wid = w.json["id"].as_str().unwrap().to_string();
+    s.app
+        .store
+        .patch_window(&wid, |w| {
+            w.timezone = "America/Chicago".to_string();
+            w.timezone_manual = true;
+            w.language_view = "en-US".to_string();
+        })
+        .unwrap();
     let stored = s.app.store.get_window(&wid).unwrap();
 
     // 空 body / 纯空白 body：与之前完全一致，不报错、不检测。
@@ -1057,7 +1084,7 @@ async fn risk_check_force_without_proxy_or_direct_and_empty_body() {
         );
     }
 
-    // force: true 但窗口没绑代理 → checked:false + 非空 error + 声明时区/语言字段。
+    // force: true 且窗口未绑代理 → 探测当前实际出口（兼容 TUN / 流量分流）。
     let r = call(
         &s,
         "POST",
@@ -1066,15 +1093,34 @@ async fn risk_check_force_without_proxy_or_direct_and_empty_body() {
     )
     .await;
     assert_eq!(r.code(), 200, "{}", r.raw);
-    assert_eq!(r.json["checked"], false);
-    assert!(!r.json["error"].as_str().unwrap().is_empty());
-    assert_eq!(r.json["declaredTimezone"], stored.timezone.as_str());
-    assert_eq!(r.json["declaredLocale"], stored.language_view.as_str());
-    assert!(r.json["localeMatch"].is_boolean());
-    assert_eq!(r.json["aligned"], false);
+    assert_eq!(r.json["checked"], true);
+    assert_eq!(r.json["error"], "");
+    assert_eq!(r.json["exitIp"], "203.0.113.88");
+    assert_eq!(r.json["exitTimezone"], "Asia/Singapore");
+    assert_eq!(r.json["declaredTimezone"], "America/Chicago");
     assert_eq!(r.json["timezoneMatch"], false);
+    assert_eq!(r.json["aligned"], false);
 
-    // force: true 但全局 direct 模式（即使绑了代理）→ checked:false + 非空 error。
+    // align + overrideManual 且窗口未绑代理 → 允许按当前出口一键对齐。
+    let r = call(
+        &s,
+        "POST",
+        &format!("/windows/{wid}/risk-check"),
+        Some(json!({"align": true, "overrideManual": true})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["checked"], true);
+    assert_eq!(r.json["error"], "");
+    assert_eq!(r.json["aligned"], true);
+    assert_eq!(r.json["declaredTimezone"], "Asia/Singapore");
+    assert_eq!(r.json["timezoneMatch"], true);
+    assert_eq!(
+        s.app.store.get_window(&wid).unwrap().timezone,
+        "Asia/Singapore"
+    );
+
+    // 全局 direct 模式下（即使绑了代理），手动 force/align 同样探测当前出口，且不污染代理库缓存。
     let px = call(
         &s,
         "POST",
@@ -1085,20 +1131,29 @@ async fn risk_check_force_without_proxy_or_direct_and_empty_body() {
     let pid = px.json["id"].as_str().unwrap().to_string();
     s.app
         .store
-        .patch_window(&wid, |w| w.proxy_id = pid)
+        .patch_window(&wid, |w| {
+            w.proxy_id = pid.clone();
+            w.timezone = "Europe/London".to_string();
+            w.timezone_manual = true;
+        })
         .unwrap();
     let _ = call(&s, "PUT", "/network", Some(json!({"mode": "direct"}))).await;
     let r = call(
         &s,
         "POST",
         &format!("/windows/{wid}/risk-check"),
-        Some(json!({"force": true})),
+        Some(json!({"align": true, "overrideManual": true})),
     )
     .await;
     assert_eq!(r.code(), 200, "{}", r.raw);
-    assert_eq!(r.json["checked"], false);
-    assert!(!r.json["error"].as_str().unwrap().is_empty());
-    assert_eq!(r.json["aligned"], false);
+    assert_eq!(r.json["checked"], true);
+    assert_eq!(r.json["error"], "");
+    assert_eq!(r.json["aligned"], true);
+    assert_eq!(r.json["declaredTimezone"], "Asia/Singapore");
+    assert!(
+        s.app.store.get_proxy(&pid).unwrap().timezone.is_empty(),
+        "direct 模式直连探测不得回写代理缓存"
+    );
 }
 
 /// 起一个本地 HTTP 代理 mock：收到任意 GET（http 代理下是绝对 URI）直接回固定 JSON，

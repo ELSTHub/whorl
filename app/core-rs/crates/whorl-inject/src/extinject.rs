@@ -272,12 +272,14 @@ pub const INJECT_BRIDGE_NATIVE_TEMPLATE: &str = r#"(function () {
     }
     function scheduleRetry() {
       if (settled || retryTimer !== null) return;
-      if (Date.now() - startedAt >= 2000) { report(false); return; }
-      retryTimer = setTimeout(function () { retryTimer = null; tryVerify(); }, 50);
+      var elapsed = Date.now() - startedAt;
+      if (elapsed >= 15000) { report(false); return; }
+      var delay = elapsed < 2000 ? 50 : 150;
+      retryTimer = setTimeout(function () { retryTimer = null; tryVerify(); }, delay);
     }
     function tryVerify() {
       if (settled || inFlight) return;
-      if (Date.now() - startedAt >= 2000) { report(false); return; }
+      if (Date.now() - startedAt >= 15000) { report(false); return; }
       var rt = (typeof chrome !== 'undefined' && chrome && chrome.runtime) ? chrome.runtime : null;
       if (!rt || typeof rt.sendMessage !== 'function') { scheduleRetry(); return; }
       inFlight = true;
@@ -298,7 +300,7 @@ pub const INJECT_BRIDGE_NATIVE_TEMPLATE: &str = r#"(function () {
         scheduleRetry();
       }
     }
-    timeoutTimer = setTimeout(function () { report(false); }, 2000);
+    timeoutTimer = setTimeout(function () { report(false); }, 15000);
     tryVerify();
   } catch (e) {}
 })();
@@ -306,12 +308,107 @@ pub const INJECT_BRIDGE_NATIVE_TEMPLATE: &str = r#"(function () {
 
 /// AliasModeChromium 的薄 service worker：用 `chrome.scripting.executeScript` 在请求所在帧
 /// 的 MAIN world 读取原生 persona 可观察值 + 原生形状标志，再把就绪报告 POST 到本机 extctl。
+/// 同时在 SW 启动 / 安装 / 标签页更新时主动探测已有标签页，避免首次冷启动 profile 下启动页
+/// 先于扩展内容脚本注册完成而导致 `bridge.js` 未触发的竞态。
 pub const INJECT_SW_NATIVE_JS: &str = r#"'use strict';
 
+var CTRL_URL = @@NXCTRL@@;
+var TOKEN = @@NXTOKEN@@;
+var reportedOk = false;
+var probeInFlight = false;
+var probeTimer = null;
+var probeStartedAt = Date.now();
+
+function whorlNumOk(v) { return typeof v === 'number' && isFinite(v) && v > 0; }
+function whorlStrOk(v) { return typeof v === 'string' && v.length > 0; }
+function whorlValidProof(p) {
+  if (!p || typeof p !== 'object' || Array.isArray(p)) return false;
+  if (p.ok !== true) return false;
+  if (p.webdriver !== false) return false;
+  if (!whorlStrOk(p.platform) || !whorlStrOk(p.userAgent) || !whorlStrOk(p.timeZone)) return false;
+  if (!whorlNumOk(p.width) || !whorlNumOk(p.height) || !whorlNumOk(p.availWidth) || !whorlNumOk(p.availHeight)) return false;
+  if (!whorlNumOk(p.hardwareConcurrency)) return false;
+  if (p.deviceMemory !== undefined && p.deviceMemory !== null && !whorlNumOk(p.deviceMemory)) return false;
+  if (p.toStringNative !== true) return false;
+  if (p.webdriverGetterNative !== true) return false;
+  if (p.mediaDevicesNative !== true) return false;
+  return true;
+}
+
+function whorlReadNativeMain() {
+  try {
+    var nav = (typeof navigator !== 'undefined') ? navigator : null;
+    var scr = (typeof screen !== 'undefined') ? screen : null;
+    var out = {
+      ok: true, webdriver: null, platform: null, width: null, height: null,
+      availWidth: null, availHeight: null, hardwareConcurrency: null,
+      deviceMemory: null, userAgent: null, timeZone: null, href: '',
+      toStringNative: false, webdriverGetterNative: false, mediaDevicesNative: false
+    };
+    try { out.href = (typeof location !== 'undefined' && location && location.href) ? String(location.href) : ''; } catch (e) {}
+    if (nav) {
+      try { out.webdriver = nav.webdriver; } catch (e) {}
+      try { out.platform = nav.platform; } catch (e) {}
+      try { out.hardwareConcurrency = nav.hardwareConcurrency; } catch (e) {}
+      try { out.deviceMemory = nav.deviceMemory; } catch (e) {}
+      try { out.userAgent = nav.userAgent; } catch (e) {}
+    }
+    if (scr) {
+      try { out.width = scr.width; } catch (e) {}
+      try { out.height = scr.height; } catch (e) {}
+      try { out.availWidth = scr.availWidth; } catch (e) {}
+      try { out.availHeight = scr.availHeight; } catch (e) {}
+    }
+    try { out.timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch (e) {}
+    var strTok = Function.prototype.toString;
+    function whorlIsNative(fn, name) {
+      try {
+        if (typeof fn !== 'function') return false;
+        var txt = strTok.call(fn);
+        if (txt.indexOf('[native code]') < 0) return false;
+        if (name && fn.name !== name) return false;
+        return true;
+      } catch (e) { return false; }
+    }
+    try {
+      out.toStringNative = whorlIsNative(Function.prototype.toString, 'toString');
+    } catch (e) {}
+    try {
+      var np = nav ? Object.getPrototypeOf(nav) : null;
+      var wd = np ? Object.getOwnPropertyDescriptor(np, 'webdriver') : null;
+      out.webdriverGetterNative = !!(wd && typeof wd.get === 'function' &&
+        whorlIsNative(wd.get, 'get webdriver'));
+    } catch (e) {}
+    try {
+      var md = nav && nav.mediaDevices;
+      var mediaOk = true;
+      if (md) {
+        mediaOk = whorlIsNative(md.enumerateDevices, 'enumerateDevices');
+        if (typeof MediaDeviceInfo !== 'undefined' && MediaDeviceInfo.prototype) {
+          var dd = Object.getOwnPropertyDescriptor(MediaDeviceInfo.prototype, 'deviceId');
+          if (dd && dd.get) mediaOk = mediaOk && whorlIsNative(dd.get, 'get deviceId');
+        }
+      }
+      out.mediaDevicesNative = mediaOk;
+    } catch (e) {}
+    return out;
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
+function stopProactiveProbe() {
+  if (probeTimer !== null) {
+    try { clearTimeout(probeTimer); } catch (e) {}
+    probeTimer = null;
+  }
+}
+
 function whorlPostReady(ctrl, token, rep, sendResponse) {
+  var done = (typeof sendResponse === 'function') ? sendResponse : function () {};
   if (typeof ctrl !== 'string' || typeof token !== 'string' ||
       !/^http:\/\/127\.0\.0\.1:\d+$/.test(ctrl)) {
-    sendResponse({ ok: false, error: 'bad-ctrl' });
+    done({ ok: false, error: 'bad-ctrl' });
     return;
   }
   var src = (rep && typeof rep === 'object') ? rep : {};
@@ -329,15 +426,101 @@ function whorlPostReady(ctrl, token, rep, sendResponse) {
         'X-Whorl-Session': token
       },
       body: JSON.stringify(body)
-    }).then(function () {
-      sendResponse({ ok: true });
+    }).then(function (res) {
+      if (body.mainApplied && res && res.ok) {
+        reportedOk = true;
+        stopProactiveProbe();
+      }
+      done({ ok: true });
     }).catch(function (e) {
-      sendResponse({ ok: false, error: String((e && e.message) || e) });
+      done({ ok: false, error: String((e && e.message) || e) });
     });
   } catch (e) {
-    sendResponse({ ok: false, error: String((e && e.message) || e) });
+    done({ ok: false, error: String((e && e.message) || e) });
   }
 }
+
+function scheduleProactiveProbe() {
+  if (reportedOk || probeTimer !== null) return;
+  if (Date.now() - probeStartedAt >= 20000) return;
+  probeTimer = setTimeout(function () {
+    probeTimer = null;
+    probeOpenTabs();
+  }, 150);
+}
+
+function probeTabId(tabId) {
+  if (reportedOk || typeof tabId !== 'number' || tabId < 0) return Promise.resolve(false);
+  return chrome.scripting.executeScript({
+    target: { tabId: tabId, frameIds: [0] },
+    world: 'MAIN',
+    func: whorlReadNativeMain
+  }).then(function (results) {
+    if (reportedOk) return true;
+    var val = (Array.isArray(results) && results.length === 1 && results[0]) ? results[0].result : null;
+    if (!whorlValidProof(val)) return false;
+    return new Promise(function (resolve) {
+      whorlPostReady(CTRL_URL, TOKEN, {
+        mainApplied: true,
+        preWebdriver: val.webdriver === false ? false : null,
+        href: (val && typeof val.href === 'string') ? val.href : '',
+        source: 'sw'
+      }, function (r) {
+        resolve(!!(r && r.ok));
+      });
+    });
+  }).catch(function () {
+    return false;
+  });
+}
+
+function probeOpenTabs() {
+  if (reportedOk || probeInFlight) return;
+  if (typeof chrome === 'undefined' || !chrome.tabs || !chrome.scripting) return;
+  probeInFlight = true;
+  try {
+    chrome.tabs.query({}, function (tabs) {
+      var list = Array.isArray(tabs) ? tabs : [];
+      var p = Promise.resolve(false);
+      for (var i = 0; i < list.length; i++) {
+        (function (t) {
+          p = p.then(function (ok) {
+            if (ok || reportedOk) return true;
+            return probeTabId(t && t.id);
+          });
+        })(list[i]);
+      }
+      p.then(function () {
+        probeInFlight = false;
+        if (!reportedOk) scheduleProactiveProbe();
+      }, function () {
+        probeInFlight = false;
+        if (!reportedOk) scheduleProactiveProbe();
+      });
+    });
+  } catch (e) {
+    probeInFlight = false;
+    scheduleProactiveProbe();
+  }
+}
+
+try {
+  if (chrome.runtime && chrome.runtime.onInstalled) {
+    chrome.runtime.onInstalled.addListener(function () { probeOpenTabs(); });
+  }
+  if (chrome.runtime && chrome.runtime.onStartup) {
+    chrome.runtime.onStartup.addListener(function () { probeOpenTabs(); });
+  }
+  if (chrome.tabs && chrome.tabs.onUpdated) {
+    chrome.tabs.onUpdated.addListener(function (tabId, changeInfo) {
+      if (reportedOk) return;
+      if (changeInfo && (changeInfo.status === 'loading' || changeInfo.status === 'complete')) {
+        probeTabId(tabId);
+      }
+    });
+  }
+} catch (e) {}
+probeOpenTabs();
 
 chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
   if (!msg || typeof msg !== 'object') return;
@@ -357,66 +540,7 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
     chrome.scripting.executeScript({
       target: { tabId: tabId, frameIds: [frameId] },
       world: 'MAIN',
-      func: function whorlReadNativeMain() {
-        try {
-          var nav = (typeof navigator !== 'undefined') ? navigator : null;
-          var scr = (typeof screen !== 'undefined') ? screen : null;
-          var out = {
-            ok: true, webdriver: null, platform: null, width: null, height: null,
-            availWidth: null, availHeight: null, hardwareConcurrency: null,
-            deviceMemory: null, userAgent: null, timeZone: null,
-            toStringNative: false, webdriverGetterNative: false, mediaDevicesNative: false
-          };
-          if (nav) {
-            try { out.webdriver = nav.webdriver; } catch (e) {}
-            try { out.platform = nav.platform; } catch (e) {}
-            try { out.hardwareConcurrency = nav.hardwareConcurrency; } catch (e) {}
-            try { out.deviceMemory = nav.deviceMemory; } catch (e) {}
-            try { out.userAgent = nav.userAgent; } catch (e) {}
-          }
-          if (scr) {
-            try { out.width = scr.width; } catch (e) {}
-            try { out.height = scr.height; } catch (e) {}
-            try { out.availWidth = scr.availWidth; } catch (e) {}
-            try { out.availHeight = scr.availHeight; } catch (e) {}
-          }
-          try { out.timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch (e) {}
-          var strTok = Function.prototype.toString;
-          function whorlIsNative(fn, name) {
-            try {
-              if (typeof fn !== 'function') return false;
-              var txt = strTok.call(fn);
-              if (txt.indexOf('[native code]') < 0) return false;
-              if (name && fn.name !== name) return false;
-              return true;
-            } catch (e) { return false; }
-          }
-          try {
-            out.toStringNative = whorlIsNative(Function.prototype.toString, 'toString');
-          } catch (e) {}
-          try {
-            var np = nav ? Object.getPrototypeOf(nav) : null;
-            var wd = np ? Object.getOwnPropertyDescriptor(np, 'webdriver') : null;
-            out.webdriverGetterNative = !!(wd && typeof wd.get === 'function' &&
-              whorlIsNative(wd.get, 'get webdriver'));
-          } catch (e) {}
-          try {
-            var md = nav && nav.mediaDevices;
-            var mediaOk = true;
-            if (md) {
-              mediaOk = whorlIsNative(md.enumerateDevices, 'enumerateDevices');
-              if (typeof MediaDeviceInfo !== 'undefined' && MediaDeviceInfo.prototype) {
-                var dd = Object.getOwnPropertyDescriptor(MediaDeviceInfo.prototype, 'deviceId');
-                if (dd && dd.get) mediaOk = mediaOk && whorlIsNative(dd.get, 'get deviceId');
-              }
-            }
-            out.mediaDevicesNative = mediaOk;
-          } catch (e) {}
-          return out;
-        } catch (e) {
-          return { ok: false, error: String((e && e.message) || e) };
-        }
-      }
+      func: whorlReadNativeMain
     }).then(function (results) {
       if (!Array.isArray(results) || results.length !== 1 || !results[0] ||
           typeof results[0].result === 'undefined') {
@@ -470,9 +594,12 @@ pub fn write_native_handshake_extension(
     let bridge = INJECT_BRIDGE_NATIVE_TEMPLATE
         .replace("@@NXCTRL@@", &json_string(ctrl_url))
         .replace("@@NXTOKEN@@", &json_string(token));
+    let sw = INJECT_SW_NATIVE_JS
+        .replace("@@NXCTRL@@", &json_string(ctrl_url))
+        .replace("@@NXTOKEN@@", &json_string(token));
     write_file_atomic(&dir.join("inject.js"), NATIVE_INJECT_JS.as_bytes())?;
     write_file_atomic(&dir.join("bridge.js"), bridge.as_bytes())?;
-    write_file_atomic(&dir.join("sw.js"), INJECT_SW_NATIVE_JS.as_bytes())?;
+    write_file_atomic(&dir.join("sw.js"), sw.as_bytes())?;
     write_file_atomic(
         &dir.join("manifest.json"),
         INJECT_EXT_CONTROL_MANIFEST.as_bytes(),
@@ -535,8 +662,11 @@ mod tests {
         assert!(bridge.contains("\"tok-secret\""));
         assert!(!bridge.contains("@@NXCTRL@@") && !bridge.contains("@@NXTOKEN@@"));
         let sw = std::fs::read_to_string(ext.join("sw.js")).unwrap();
-        assert_eq!(sw, INJECT_SW_NATIVE_JS);
+        assert!(sw.contains("\"http://127.0.0.1:45678\""));
+        assert!(sw.contains("\"tok-secret\""));
+        assert!(!sw.contains("@@NXCTRL@@") && !sw.contains("@@NXTOKEN@@"));
         assert!(sw.contains("whorlReadNativeMain"));
+        assert!(sw.contains("probeOpenTabs"));
         assert!(sw.contains("toStringNative"));
         assert!(sw.contains("webdriverGetterNative"));
         assert!(sw.contains("mediaDevicesNative"));

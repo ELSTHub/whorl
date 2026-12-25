@@ -24,9 +24,12 @@ pub struct ShellConfig {
     pub port: u16,
     /// Whether a real quit stops the sidecar or leaves it running in the background.
     pub stop_backend_on_exit: bool,
-    /// Automatically check, download, install and restart desktop updates on launch.
-    /// Only applies to release builds (`tauri dev` never auto-installs).
+    /// Automatically check desktop updates on launch and notify the UI (`whorl://update-available`).
+    /// Only applies to release builds (`tauri dev` never auto-checks).
     pub auto_update: bool,
+    /// Optional HTTP/HTTPS/SOCKS5 proxy URL for updater checks and downloads.
+    #[serde(default)]
+    pub updater_proxy: Option<String>,
 }
 
 impl Default for ShellConfig {
@@ -36,6 +39,7 @@ impl Default for ShellConfig {
             port: DEFAULT_PORT,
             stop_backend_on_exit: true,
             auto_update: false,
+            updater_proxy: None,
         }
     }
 }
@@ -49,6 +53,15 @@ impl ShellConfig {
         } else {
             self.port
         }
+    }
+
+    /// Trimmed updater proxy URL, treating missing or whitespace-only values as `None`.
+    #[must_use]
+    pub fn effective_updater_proxy(&self) -> Option<&str> {
+        self.updater_proxy
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
     }
 }
 
@@ -120,13 +133,57 @@ mod tests {
             port: 52_999,
             stop_backend_on_exit: false,
             auto_update: true,
+            updater_proxy: Some("http://127.0.0.1:7890".to_string()),
         };
         save_to(&path, &cfg).expect("save");
         let raw = fs::read_to_string(&path).expect("read");
         assert!(raw.contains("\"minimizeToTray\": false"));
         assert!(raw.contains("\"port\": 52999"));
         assert!(raw.contains("\"autoUpdate\": true"));
+        assert!(raw.contains("\"updaterProxy\": \"http://127.0.0.1:7890\""));
         assert_eq!(load_from(&path), cfg);
+    }
+
+    #[test]
+    fn updater_proxy_json_round_trip_and_missing_compat() {
+        let cfg = ShellConfig {
+            updater_proxy: Some("socks5h://127.0.0.1:1080".to_string()),
+            ..ShellConfig::default()
+        };
+        let json = serde_json::to_string(&cfg).expect("serialize");
+        assert!(json.contains("\"updaterProxy\":\"socks5h://127.0.0.1:1080\""));
+        assert!(!json.contains("updater_proxy"));
+        let back: ShellConfig = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, cfg);
+
+        let legacy: ShellConfig = serde_json::from_str(
+            r#"{"minimizeToTray": false, "port": 52900, "stopBackendOnExit": false, "autoUpdate": true}"#,
+        )
+        .expect("legacy json");
+        assert!(!legacy.minimize_to_tray);
+        assert_eq!(legacy.port, 52_900);
+        assert!(!legacy.stop_backend_on_exit);
+        assert!(legacy.auto_update);
+        assert_eq!(legacy.updater_proxy, None);
+        assert_eq!(legacy.effective_updater_proxy(), None);
+    }
+
+    #[test]
+    fn effective_updater_proxy_trims_and_drops_blank() {
+        let mut cfg = ShellConfig {
+            updater_proxy: Some("  http://127.0.0.1:7890 \n".to_string()),
+            ..ShellConfig::default()
+        };
+        assert_eq!(cfg.effective_updater_proxy(), Some("http://127.0.0.1:7890"));
+
+        cfg.updater_proxy = Some("   \t  ".to_string());
+        assert_eq!(cfg.effective_updater_proxy(), None);
+
+        cfg.updater_proxy = Some(String::new());
+        assert_eq!(cfg.effective_updater_proxy(), None);
+
+        cfg.updater_proxy = None;
+        assert_eq!(cfg.effective_updater_proxy(), None);
     }
 
     #[test]

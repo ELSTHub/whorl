@@ -1,0 +1,160 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MotionConfig } from 'motion/react';
+import type { ReactNode } from 'react';
+import { WindowsWorkbench } from '../WindowsWorkbench';
+import { api } from '../../lib/api';
+import type { WindowModel } from '../../lib/types';
+
+vi.mock('sonner', () => ({
+  toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn(), info: vi.fn(), loading: vi.fn() }),
+  Toaster: () => null
+}));
+
+const hostMocks = vi.hoisted(() => ({
+  restartBackend: vi.fn().mockResolvedValue({ ok: true })
+}));
+
+vi.mock('../../lib/host', () => ({
+  restartBackend: hostMocks.restartBackend
+}));
+
+vi.mock('../../lib/api', () => ({
+  api: {
+    listWindows: vi.fn(),
+    listProxies: vi.fn(),
+    getSettings: vi.fn(),
+    openWindow: vi.fn(),
+    closeWindow: vi.fn(),
+    deleteWindow: vi.fn(),
+    updateWindow: vi.fn(),
+    riskCheck: vi.fn()
+  },
+  initHostConnection: vi.fn().mockResolvedValue(false),
+  state: { mockMode: 'off', degraded: false }
+}));
+
+const mockedApi = api as unknown as Record<string, ReturnType<typeof vi.fn>>;
+
+let currentWindows: WindowModel[] = [];
+
+function wrap(ui: ReactNode) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  return render(
+    <QueryClientProvider client={qc}>
+      <MotionConfig reducedMotion="always" transition={{ duration: 0 }}>{ui}</MotionConfig>
+    </QueryClientProvider>
+  );
+}
+
+function fixtureWindows(): WindowModel[] {
+  return [
+    {
+      id: 'w1', name: '东京主号', remark: '住宅 IP 日常养号', status: 'running', running: true,
+      seed: 998877, osType: 'windows', windowWidth: 1440, windowHeight: 900,
+      proxyId: 'p1',
+      proxy: { id: 'p1', protocol: 'socks5', host: '203.0.113.41', port: 10808, city: 'Tokyo', timezone: 'Asia/Tokyo' },
+      expectedScreen: { width: 2048, height: 1152, devicePixelRatio: 1.25, physicalWidth: 2560, physicalHeight: 1440 }
+    } as unknown as WindowModel,
+    {
+      id: 'w2', name: '美西店铺', remark: '跨境运营', status: 'stopped',
+      seed: 112233, osType: 'macos', windowWidth: 1280, windowHeight: 800,
+      proxyId: '', risk: { count: 2 },
+      expectedScreen: { width: 1920, height: 1080, devicePixelRatio: 2, physicalWidth: 3840, physicalHeight: 2160 }
+    } as unknown as WindowModel
+  ];
+}
+
+describe('WindowsWorkbench 真实数据接线', () => {
+  beforeEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    currentWindows = fixtureWindows();
+    mockedApi.listWindows.mockImplementation(() => Promise.resolve(currentWindows.map((w) => ({ ...w }))));
+    mockedApi.listProxies.mockResolvedValue([]);
+    mockedApi.getSettings.mockResolvedValue({ headless: false });
+    mockedApi.openWindow.mockImplementation((id: string) => {
+      currentWindows = currentWindows.map((w) => (w.id === id ? { ...w, status: 'running' } : w));
+      return Promise.resolve({ ok: true });
+    });
+    mockedApi.closeWindow.mockImplementation((id: string) => {
+      currentWindows = currentWindows.map((w) => (w.id === id ? { ...w, status: 'stopped' } : w));
+      return Promise.resolve({ ok: true });
+    });
+    mockedApi.deleteWindow.mockImplementation((id: string) => {
+      currentWindows = currentWindows.filter((w) => w.id !== id);
+      return Promise.resolve({ ok: true });
+    });
+  });
+
+  it('展示代理、2K/4K 屏幕摘要与窗口尺寸，绝不展示 Seed，并在风险时显示出口变化芯片', async () => {
+    const { container } = wrap(<WindowsWorkbench />);
+    expect(await screen.findByText('东京主号')).toBeInTheDocument();
+    expect(screen.getByText('SOCKS5 · 203.0.113.41:10808')).toBeInTheDocument();
+    expect(screen.getByText('Windows · 2K 125%')).toBeInTheDocument();
+    expect(screen.getByText('macOS · 4K 200%')).toBeInTheDocument();
+    expect(screen.getByText('窗 1440×900')).toBeInTheDocument();
+    expect(screen.getAllByText('直连').length).toBeGreaterThan(0);
+    expect(screen.getByRole('button', { name: '出口变化' })).toBeInTheDocument();
+    expect(container.textContent).not.toContain('998877');
+    expect(container.textContent?.toLowerCase()).not.toContain('seed');
+  });
+
+  it('支持搜索过滤与运行中筛选', async () => {
+    wrap(<WindowsWorkbench />);
+    await screen.findByText('东京主号');
+
+    fireEvent.change(screen.getByLabelText('搜索窗口'), { target: { value: '美西' } });
+    await waitFor(() => {
+      expect(screen.queryByText('东京主号')).toBeNull();
+      expect(screen.getByText('美西店铺')).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText('搜索窗口'), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('tab', { name: /运行中/ }));
+    await waitFor(() => {
+      expect(screen.getByText('东京主号')).toBeInTheDocument();
+      expect(screen.queryByText('美西店铺')).toBeNull();
+    });
+  });
+
+  it('空列表时展示创建引导空态', async () => {
+    currentWindows = [];
+    wrap(<WindowsWorkbench />);
+    expect(await screen.findByText('还没有隔离浏览器窗口')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /创建第一个窗口/ })).toBeInTheDocument();
+  });
+
+  it('打开 / 关闭按钮调用 api.openWindow / api.closeWindow 并刷新列表', async () => {
+    wrap(<WindowsWorkbench />);
+    await screen.findByText('美西店铺');
+
+    const findRowBtn = (rowName: string, btnText: string) =>
+      screen.getAllByRole('button').find(
+        (b) => b.textContent === btnText && b.closest('.grid')?.textContent?.includes(rowName)
+      );
+
+    fireEvent.click(findRowBtn('美西店铺', '打开')!);
+    await waitFor(() => expect(mockedApi.openWindow).toHaveBeenCalledWith('w2'));
+    await waitFor(() => expect(findRowBtn('美西店铺', '关闭')).toBeTruthy());
+
+    fireEvent.click(findRowBtn('东京主号', '关闭')!);
+    await waitFor(() => expect(mockedApi.closeWindow).toHaveBeenCalledWith('w1'));
+  });
+
+  it('更多菜单删除运行中窗口时经确认弹窗先关闭再删除', async () => {
+    wrap(<WindowsWorkbench />);
+    await screen.findByText('东京主号');
+
+    fireEvent.click(screen.getByLabelText('更多操作 东京主号'));
+    fireEvent.click(screen.getByRole('menuitem', { name: '删除窗口' }));
+
+    expect(await screen.findByRole('dialog', { name: '确认删除窗口' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '停止并删除' }));
+
+    await waitFor(() => expect(mockedApi.deleteWindow).toHaveBeenCalledWith('w1'));
+    expect(mockedApi.closeWindow).toHaveBeenCalledWith('w1');
+    expect(mockedApi.closeWindow.mock.invocationCallOrder[0]).toBeLessThan(mockedApi.deleteWindow.mock.invocationCallOrder[0]);
+  });
+});

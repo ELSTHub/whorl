@@ -347,7 +347,7 @@ fn aliasmode_webrtc_three_policies_and_locale_list() {
 #[test]
 fn aliasmode_screen_preset_overrides_seed_and_window_size() {
     let mut win = w("windows");
-    win.screen_preset = Some("1536x864".into());
+    win.screen_preset = Some("2048x1152".into());
     let o = Opts {
         flavor: KernelFlavor::AliasModeChromium,
         host_platform: "windows".into(),
@@ -355,17 +355,19 @@ fn aliasmode_screen_preset_overrides_seed_and_window_size() {
         ..Opts::default()
     };
     let a = args(&win, None, &o);
-    assert!(has(&a, "--fingerprint-screen-width=1536"), "{a:?}");
-    assert!(has(&a, "--fingerprint-screen-height=864"), "{a:?}");
+    assert!(has(&a, "--fingerprint-screen-width=2048"), "{a:?}");
+    assert!(has(&a, "--fingerprint-screen-height=1152"), "{a:?}");
     assert!(has(&a, "--force-device-scale-factor=1.25"), "{a:?}");
     let exp = whorl_kernel::expected_for(&win);
-    assert_eq!((exp.screen_width, exp.screen_height), (1536, 864));
+    assert_eq!((exp.screen_width, exp.screen_height), (2048, 1152));
     assert!((exp.device_pixel_ratio - 1.25).abs() < 1e-9);
 
-    for (preset, sw, sh, dpr) in [
-        ("1920x1080", 1920, 1080, "1"),
-        ("2560x1440", 2560, 1440, "1"),
-        ("3840x2160", 3840, 2160, "1"),
+    for (preset, sw, sh, dpr, pw, ph) in [
+        ("1920x1080", 1920, 1080, "1", 1920, 1080),
+        ("2560x1440", 2560, 1440, "1", 2560, 1440),
+        ("2048x1152", 2048, 1152, "1.25", 2560, 1440),
+        ("3840x2160", 2560, 1440, "1.5", 3840, 2160),
+        ("3840x2160@2", 1920, 1080, "2", 3840, 2160),
     ] {
         win.screen_preset = Some(preset.into());
         let a = args(&win, None, &o);
@@ -381,7 +383,25 @@ fn aliasmode_screen_preset_overrides_seed_and_window_size() {
             has(&a, &format!("--force-device-scale-factor={dpr}")),
             "{preset}"
         );
+        let fp = whorl_fpgen::from_window(&win);
+        assert_eq!(
+            whorl_kernel::expected_physical(&win, &fp),
+            (pw, ph),
+            "{preset} physical"
+        );
     }
+
+    // 已移除的 1080p 125% 预设不再生效（回退到 seed 派生屏幕，不再下发 1536x864 @ 1.25）。
+    win.screen_preset = Some("1536x864".into());
+    assert_eq!(whorl_fpgen::screen_preset_dims("1536x864"), None);
+    let a = args(&win, None, &o);
+    assert!(
+        !a.iter().any(|x| x.starts_with("--fingerprint-screen-")),
+        "{a:?}"
+    );
+    assert!(!has(&a, "--force-device-scale-factor=1.25"), "{a:?}");
+    let exp = whorl_kernel::expected_for(&win);
+    assert!((exp.screen_width, exp.screen_height) != (1536, 864));
 
     // None = 跟随 seed，不额外下发屏幕宽高（内核按自身 catalogue 抽取）。
     win.screen_preset = None;

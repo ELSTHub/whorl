@@ -164,6 +164,7 @@ pub fn run() -> tauri::Result<()> {
             commands::open_aux_window,
             commands::check_update,
             commands::install_update,
+            commands::open_external_url,
             commands::window_minimize,
             commands::window_toggle_maximize,
             commands::window_is_maximized,
@@ -209,4 +210,21 @@ pub fn run() -> tauri::Result<()> {
             _ => {}
         });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn default_window_icon_is_high_resolution() {
+        let ctx: tauri::Context<tauri::Wry> = tauri::generate_context!();
+        let icon = ctx
+            .default_window_icon()
+            .expect("default window icon must be embedded");
+        assert!(
+            icon.width() >= 256 && icon.height() >= 256,
+            "default_window_icon should be >= 256x256 HD, got {}x{}",
+            icon.width(),
+            icon.height()
+        );
+    }
 }

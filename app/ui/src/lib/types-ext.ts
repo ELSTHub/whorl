@@ -169,6 +169,7 @@ export interface ExportTypeDef { name: string; key: keyof WindowModel & string; 
 export interface HostUiConfig {
   minimizeToTray?: boolean;
   autoUpdate?: boolean;
+  updaterProxy?: string | null;
   shell?: ShellKind | string;
   port?: number;
   error?: string;

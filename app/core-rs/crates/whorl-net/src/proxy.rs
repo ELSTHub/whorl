@@ -58,6 +58,10 @@ struct IpApiResponse {
     #[serde(default)]
     isp: String,
     #[serde(default)]
+    organization: String,
+    #[serde(default)]
+    org: String,
+    #[serde(default)]
     connection: Option<IpApiConnection>,
     #[serde(default)]
     lat: f64,
@@ -90,7 +94,13 @@ impl IpApiResponse {
     }
 
     fn into_check_result(self, latency_ms: i64) -> CheckResult {
-        let ok = self.success.unwrap_or(self.status == "success");
+        let implicit_ok = self.success.is_none()
+            && self.status.is_empty()
+            && !self.ip.trim().is_empty()
+            && !self.country.trim().is_empty();
+        let ok = self
+            .success
+            .unwrap_or_else(|| self.status == "success" || implicit_ok);
         if !ok {
             let error = if self.message.is_empty() {
                 "ip-api 返回失败".to_string()
@@ -119,9 +129,16 @@ impl IpApiResponse {
         } else {
             self.region_name
         };
-        let isp = match self.connection {
-            Some(c) if self.isp.is_empty() => c.isp,
-            _ => self.isp,
+        let isp = if !self.isp.is_empty() {
+            self.isp
+        } else if let Some(c) = self.connection
+            && !c.isp.is_empty()
+        {
+            c.isp
+        } else if !self.organization.is_empty() {
+            self.organization
+        } else {
+            self.org
         };
         CheckResult {
             ok: true,
@@ -141,6 +158,12 @@ impl IpApiResponse {
 
 /// 检测地址：默认走 HTTPS `ipwho.is`。
 pub const CHECK_URL: &str = "https://ipwho.is/";
+/// 默认探测并行竞速 HTTPS 端点组（全部严格经同一代理，首个成功立即胜出）。
+const RACE_CHECK_URLS: &[&str] = &[
+    CHECK_URL,
+    "https://api.ip.sb/geoip",
+    "https://ipinfo.io/json",
+];
 
 /// 单次检测超时（Go `context.WithTimeout(ctx, 15*time.Second)`）。
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
@@ -182,7 +205,28 @@ pub async fn check_cancellable<F: Future<Output = ()>>(p: &Proxy, cancel: F) -> 
 }
 
 async fn check_once(p: &Proxy) -> CheckResult {
-    check_once_at(p, CHECK_URL).await
+    let mut set: tokio::task::JoinSet<(usize, CheckResult)> = tokio::task::JoinSet::new();
+    for (idx, &url) in RACE_CHECK_URLS.iter().enumerate() {
+        let px = p.clone();
+        set.spawn(async move { (idx, check_once_at(&px, url).await) });
+    }
+    let mut primary_err: Option<CheckResult> = None;
+    let mut any_err: Option<CheckResult> = None;
+    while let Some(joined) = set.join_next().await {
+        let Ok((idx, res)) = joined else {
+            continue;
+        };
+        if res.ok {
+            set.abort_all();
+            return res;
+        }
+        if idx == 0 {
+            primary_err = Some(res);
+        } else if any_err.is_none() {
+            any_err = Some(res);
+        }
+    }
+    primary_err.or(any_err).unwrap_or_default()
 }
 
 /// 检测实现本体：`url` 可注入，便于用本地 mock 服务器验证各响应分支。

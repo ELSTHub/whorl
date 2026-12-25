@@ -1,19 +1,24 @@
 //! Windows 原生窗口实现：`EnumWindows` / `GetWindowRect` / `SetWindowPos`。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongPtrW,
     GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, HWND_BOTTOM,
-    IsIconic, IsWindow, IsWindowVisible, IsZoomed, SW_RESTORE, SW_SHOWMINNOACTIVE, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindow,
-    WS_EX_TOOLWINDOW,
+    ICON_BIG, ICON_SMALL, IMAGE_ICON, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
+    LR_LOADFROMFILE, LoadImageW, PostMessageW, SMTO_ABORTIFHUNG, SW_RESTORE, SW_SHOWMINNOACTIVE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW, SetForegroundWindow,
+    SetWindowPos, ShowWindow, WM_CLOSE, WM_SETICON, WS_EX_TOOLWINDOW,
 };
+use windows::core::PCWSTR;
 
 use super::{OsWindowInfo, WindowRect};
 
@@ -223,4 +228,175 @@ pub(super) fn bring_window_to_front(handle: u64) -> Result<(), String> {
     // SAFETY: hwnd 有效，请求将窗口切为前台。
     let _ = unsafe { SetForegroundWindow(hwnd) };
     Ok(())
+}
+
+/// 进程级 HICON 缓存：按 `.ico` 路径只加载一次大/小图标并长期驻留，
+/// 防止 `WM_SETICON` 传给外部浏览器窗口的图标句柄被过早释放。
+fn cached_icon_handles(ico_path: &Path) -> Result<(isize, isize), String> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (isize, isize)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = ico_path.to_path_buf();
+    if let Ok(guard) = cache.lock()
+        && let Some(&pair) = guard.get(&key)
+    {
+        return Ok(pair);
+    }
+
+    let wide: Vec<u16> = ico_path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // 直接加载 256×256 大图标与 64×64 小图标，避免无 DPI manifest 时 GetSystemMetrics 返回 32px/16px 导致任务栏模糊。
+    const BIG_ICON_PX: i32 = 256;
+    const SMALL_ICON_PX: i32 = 64;
+    // SAFETY: wide 为以 0 结尾的 UTF-16 路径；LR_LOADFROMFILE 从磁盘加载多尺寸 .ico 文件。
+    let big = unsafe {
+        LoadImageW(
+            None,
+            PCWSTR(wide.as_ptr()),
+            IMAGE_ICON,
+            BIG_ICON_PX,
+            BIG_ICON_PX,
+            LR_LOADFROMFILE,
+        )
+    }
+    .map_err(|e| format!("LoadImageW(big) failed for {}: {e}", ico_path.display()))?;
+    // SAFETY: 同上，加载 64×64 清晰小图标；失败时回退复用 big。
+    let small = unsafe {
+        LoadImageW(
+            None,
+            PCWSTR(wide.as_ptr()),
+            IMAGE_ICON,
+            SMALL_ICON_PX,
+            SMALL_ICON_PX,
+            LR_LOADFROMFILE,
+        )
+    }
+    .unwrap_or(big);
+
+    let pair = (big.0 as isize, small.0 as isize);
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, pair);
+    }
+    Ok(pair)
+}
+
+pub(super) fn set_window_icon_from_ico(handle: u64, ico_path: &Path) -> Result<(), String> {
+    let hwnd = hwnd_of(handle);
+    // SAFETY: 只读句柄有效性。
+    if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+        return Err(format!("window handle {handle} is no longer valid"));
+    }
+    let (big, small) = cached_icon_handles(ico_path)?;
+    // ICON_SMALL2 = 2（Windows 任务栏/Alt-Tab 备用小图标槽位）
+    const ICON_SMALL2: usize = 2;
+    let mut res = 0usize;
+    // SAFETY: hwnd 已由 IsWindow 校验有效，SendMessageTimeoutW 带 SMTO_ABORTIFHUNG 与 500ms 超时不阻塞。
+    unsafe {
+        let _ = SendMessageTimeoutW(
+            hwnd,
+            WM_SETICON,
+            WPARAM(ICON_BIG as usize),
+            LPARAM(big),
+            SMTO_ABORTIFHUNG,
+            500,
+            Some(&raw mut res),
+        );
+        let _ = SendMessageTimeoutW(
+            hwnd,
+            WM_SETICON,
+            WPARAM(ICON_SMALL as usize),
+            LPARAM(small),
+            SMTO_ABORTIFHUNG,
+            500,
+            Some(&raw mut res),
+        );
+        let _ = SendMessageTimeoutW(
+            hwnd,
+            WM_SETICON,
+            WPARAM(ICON_SMALL2),
+            LPARAM(small),
+            SMTO_ABORTIFHUNG,
+            500,
+            Some(&raw mut res),
+        );
+    }
+    Ok(())
+}
+
+struct AllTopLevelCtx {
+    pids: HashSet<u32>,
+    out: Vec<(u64, bool)>,
+}
+
+unsafe extern "system" fn enum_all_top_level_proc(
+    hwnd: HWND,
+    lparam: LPARAM,
+) -> windows::core::BOOL {
+    // SAFETY: lparam 是调用栈上 AllTopLevelCtx 的指针，仅在 EnumWindows 期间有效。
+    let ctx = unsafe { &mut *(lparam.0 as *mut AllTopLevelCtx) };
+    // 跳过子对话框与工具浮窗，只针对顶层应用主窗口（包含尚未 ShowWindow 的隐藏主窗）。
+    // SAFETY: hwnd 有效。
+    if unsafe { GetWindow(hwnd, GW_OWNER) }.is_ok() {
+        return windows::core::BOOL(1);
+    }
+    // SAFETY: hwnd 有效，只读扩展样式。
+    let ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
+    if (ex as u32) & WS_EX_TOOLWINDOW.0 != 0 {
+        return windows::core::BOOL(1);
+    }
+    let mut pid: u32 = 0;
+    // SAFETY: hwnd 有效，pid 可写。
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut pid)) };
+    if !ctx.pids.contains(&pid) {
+        return windows::core::BOOL(1);
+    }
+    // SAFETY: hwnd 有效，只读可见状态。
+    let visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
+    ctx.out.push((handle_of(hwnd), visible));
+    windows::core::BOOL(1)
+}
+
+pub(super) fn set_all_top_level_windows_icon_for_pid(
+    root_pid: u32,
+    ico_path: &Path,
+) -> (usize, usize) {
+    let mut ctx = AllTopLevelCtx {
+        pids: pid_tree(root_pid),
+        out: Vec::new(),
+    };
+    // SAFETY: ctx 在 EnumWindows 返回前一直存活。
+    let _ = unsafe {
+        EnumWindows(
+            Some(enum_all_top_level_proc),
+            LPARAM((&raw mut ctx) as isize),
+        )
+    };
+    let mut total = 0usize;
+    let mut visible_count = 0usize;
+    for (handle, visible) in ctx.out {
+        if set_window_icon_from_ico(handle, ico_path).is_ok() {
+            total += 1;
+            if visible {
+                visible_count += 1;
+            }
+        }
+    }
+    (total, visible_count)
+}
+
+pub(super) fn post_close_windows_for_pid(root_pid: u32) -> usize {
+    let Ok(wins) = find_top_level_windows_for_pid(root_pid) else {
+        return 0;
+    };
+    let mut sent = 0usize;
+    for win in wins {
+        let hwnd = hwnd_of(win.handle);
+        // SAFETY: hwnd 来自刚枚举的顶层窗口；PostMessageW 异步投递 WM_CLOSE，不阻塞也不死锁。
+        if unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_ok() {
+            sent += 1;
+        }
+    }
+    sent
 }

@@ -16,6 +16,14 @@ use crate::wire::country_code;
 
 /// 默认出口探测地址（HTTPS，ipwho.is）。
 pub const DEFAULT_IP_CHECK_URL: &str = "https://ipwho.is/";
+/// 默认地址的并行竞速 HTTPS 端点组（严格沿用同一代理，不回退直连；谁先返回有效结果就用谁）。
+const RACE_IP_CHECK_URLS: &[&str] = &[
+    DEFAULT_IP_CHECK_URL,
+    "https://api.ip.sb/geoip",
+    "https://ipinfo.io/json",
+];
+/// 短时出口探测缓存 TTL：同一代理/直连在 45 秒内连续开窗直接复用，手动 risk-check 不走缓存。
+const EXIT_PROBE_CACHE_TTL: Duration = Duration::from_secs(45);
 /// 单窗口保留的事件条数上限。
 pub const MAX_RISK_EVENTS: usize = 200;
 const RISK_FILE_VERSION: i64 = 1;
@@ -146,6 +154,10 @@ struct ExitInfo {
     #[serde(default)]
     isp: String,
     #[serde(default)]
+    organization: String,
+    #[serde(default)]
+    org: String,
+    #[serde(default)]
     connection: Option<ExitConnection>,
 }
 
@@ -177,14 +189,18 @@ impl ExitInfo {
     }
 
     fn isp_str(&self) -> String {
-        if self.isp.is_empty() {
-            self.connection
-                .as_ref()
-                .map(|c| c.isp.clone())
-                .unwrap_or_default()
-        } else {
-            self.isp.clone()
+        if !self.isp.is_empty() {
+            return self.isp.clone();
         }
+        if let Some(c) = &self.connection
+            && !c.isp.is_empty()
+        {
+            return c.isp.clone();
+        }
+        if !self.organization.is_empty() {
+            return self.organization.clone();
+        }
+        self.org.clone()
     }
 
     fn into_probe(self, error: Option<String>) -> ExitProbe {
@@ -250,7 +266,109 @@ pub async fn probe_direct_exit(endpoint: &str) -> ExitProbe {
     .await
 }
 
+fn proxy_cache_key(p: Option<&Proxy>) -> String {
+    match p {
+        Some(px) => format!("{}|{}|{}|{}", px.protocol, px.host, px.port, px.username),
+        None => "direct".to_string(),
+    }
+}
+
+fn exit_probe_cache() -> &'static Mutex<HashMap<String, (Instant, ExitProbe)>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (Instant, ExitProbe)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn read_cached_probe(p: Option<&Proxy>) -> Option<ExitProbe> {
+    let key = proxy_cache_key(p);
+    let mut guard = exit_probe_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((at, probe)) = guard.get(&key) {
+        if at.elapsed() <= EXIT_PROBE_CACHE_TTL {
+            return Some(probe.clone());
+        }
+        guard.remove(&key);
+    }
+    None
+}
+
+fn write_cached_probe(p: Option<&Proxy>, probe: &ExitProbe) {
+    if probe.error.is_some() || probe.country.trim().is_empty() {
+        return;
+    }
+    let key = proxy_cache_key(p);
+    let mut guard = exit_probe_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.retain(|_, (at, _)| at.elapsed() <= EXIT_PROBE_CACHE_TTL);
+    guard.insert(key, (Instant::now(), probe.clone()));
+}
+
 async fn probe_exit_inner(
+    p: Option<&Proxy>,
+    endpoint: &str,
+    connect_timeout: Duration,
+    req_timeout: Duration,
+) -> ExitProbe {
+    probe_exit_with_cache(p, endpoint, connect_timeout, req_timeout, false).await
+}
+
+async fn probe_exit_with_cache(
+    p: Option<&Proxy>,
+    endpoint: &str,
+    connect_timeout: Duration,
+    req_timeout: Duration,
+    use_cache: bool,
+) -> ExitProbe {
+    let endpoint = if endpoint.trim().is_empty() {
+        DEFAULT_IP_CHECK_URL
+    } else {
+        endpoint.trim()
+    };
+    if endpoint != DEFAULT_IP_CHECK_URL {
+        return probe_exit_single(p, endpoint, connect_timeout, req_timeout).await;
+    }
+    if use_cache && let Some(cached) = read_cached_probe(p) {
+        return cached;
+    }
+
+    // 并行竞速 3 个 HTTPS GeoIP 端点（全部严格经同一代理 / 直连），首个成功结果立即胜出并取消其余请求。
+    let proxy_owned = p.cloned();
+    let mut set: tokio::task::JoinSet<(usize, ExitProbe)> = tokio::task::JoinSet::new();
+    for (idx, &url) in RACE_IP_CHECK_URLS.iter().enumerate() {
+        let px = proxy_owned.clone();
+        set.spawn(async move {
+            let res = probe_exit_single(px.as_ref(), url, connect_timeout, req_timeout).await;
+            (idx, res)
+        });
+    }
+
+    let mut primary_err: Option<ExitProbe> = None;
+    let mut any_err: Option<ExitProbe> = None;
+    while let Some(joined) = set.join_next().await {
+        let Ok((idx, res)) = joined else {
+            continue;
+        };
+        if res.error.is_none() {
+            set.abort_all();
+            write_cached_probe(p, &res);
+            return res;
+        }
+        if idx == 0 {
+            primary_err = Some(res);
+        } else if any_err.is_none()
+            || (!res.exit_ip.is_empty() && any_err.as_ref().is_some_and(|e| e.exit_ip.is_empty()))
+        {
+            any_err = Some(res);
+        }
+    }
+    primary_err.or(any_err).unwrap_or_else(|| ExitProbe {
+        error: Some("请求失败: 出口探测未返回结果".to_string()),
+        ..ExitProbe::default()
+    })
+}
+
+async fn probe_exit_single(
     p: Option<&Proxy>,
     endpoint: &str,
     connect_timeout: Duration,
@@ -259,11 +377,6 @@ async fn probe_exit_inner(
     let fail = |msg: String| ExitProbe {
         error: Some(msg),
         ..ExitProbe::default()
-    };
-    let endpoint = if endpoint.trim().is_empty() {
-        DEFAULT_IP_CHECK_URL
-    } else {
-        endpoint.trim()
     };
     if !endpoint_scheme_allowed(endpoint) {
         return fail("出口探测端点必须使用 HTTPS".to_string());
@@ -632,8 +745,8 @@ pub async fn risk_detect(app: &App, win: &Window, px: Option<&Proxy>) -> RiskChe
     risk_detect_with_options(app, win, px, false).await
 }
 
-/// `risk_detect` 的可选忽略开关版本：`ignore_switch = true` 时只跳过 `ip_location_pause_switch`，
-/// 无代理与全局直连仍然不探测。
+/// `risk_detect` 的可选忽略开关版本：`ignore_switch = true` 时（手动 `force` / `align` 核验）
+/// 跳过 `ip_location_pause_switch`，未绑定代理或全局直连时也探测当前实际出口（兼容 TUN / 流量分流）。
 pub async fn risk_detect_with_options(
     app: &App,
     win: &Window,
@@ -644,22 +757,27 @@ pub async fn risk_detect_with_options(
     if !ignore_switch && !win.ip_location_pause_switch {
         return res;
     }
-    let Some(px) = px.filter(|p| !p.host.is_empty()) else {
-        if ignore_switch {
-            res.error = "窗口未绑定代理".to_string();
-        }
-        return res;
+    let is_direct_mode = app.store.network_state().mode == whorl_model::network::DIRECT;
+    let effective_px = if is_direct_mode {
+        None
+    } else {
+        px.filter(|p| !p.host.is_empty())
     };
-    if app.store.network_state().mode == whorl_model::network::DIRECT {
-        if ignore_switch {
-            res.error = "当前全局网络模式为直连（direct），不进行代理出口对齐".to_string();
-        }
+    if !ignore_switch && effective_px.is_none() {
         return res;
     }
     res.checked = true;
     // Go `risk.go:428-433`：`res.ExitIP = exitIP` 先赋值、再判 err —— 探测失败（status 非
     // success / country 缺失）时响应里照样带 exitIp，UI 的「出口变化」事件表才拿得到出口 IP。
-    let probe = probe_exit(px, &ip_check_endpoint_with(&app.risk_check_endpoint)).await;
+    // 手动 risk-check（ignore_switch=true）跳过缓存强制实时探测；open 启动闸门允许复用 45s 短缓存。
+    let probe = probe_exit_with_cache(
+        effective_px,
+        &ip_check_endpoint_with(&app.risk_check_endpoint),
+        Duration::from_secs(5),
+        Duration::from_secs(8),
+        !ignore_switch,
+    )
+    .await;
     res.exit_ip = probe.exit_ip;
     if let Some(e) = probe.error {
         res.error = e;
@@ -762,6 +880,18 @@ pub async fn align_for_launch(
     px: Option<&Proxy>,
     via_direct: bool,
 ) -> Window {
+    align_for_launch_with_probe(app, win, px, via_direct, None).await
+}
+
+/// 与 [`align_for_launch`] 相同，但允许复用刚在 `risk_detect` 中拿到的出口探测结果，
+/// 避免单次 `open` 串行发两次重复出口请求。
+pub async fn align_for_launch_with_probe(
+    app: &App,
+    win: &Window,
+    px: Option<&Proxy>,
+    via_direct: bool,
+    reused_probe: Option<&ExitProbe>,
+) -> Window {
     if !app.preopen_locale_align {
         return win.clone();
     }
@@ -770,23 +900,31 @@ pub async fn align_for_launch(
     if !tz_auto && !lang_auto {
         return win.clone();
     }
-    let endpoint = ip_check_endpoint_with(&app.preopen_align_endpoint);
-    let probe = if !via_direct && px.is_some_and(|p| !p.host.is_empty() && p.port > 0) {
-        probe_exit_inner(
-            px,
-            &endpoint,
-            Duration::from_secs(2),
-            Duration::from_millis(3200),
-        )
-        .await
+    let probe = if let Some(p) =
+        reused_probe.filter(|p| p.error.is_none() && !p.timezone.trim().is_empty())
+    {
+        p.clone()
     } else {
-        probe_exit_inner(
-            None,
-            &endpoint,
-            Duration::from_secs(2),
-            Duration::from_millis(3200),
-        )
-        .await
+        let endpoint = ip_check_endpoint_with(&app.preopen_align_endpoint);
+        if !via_direct && px.is_some_and(|p| !p.host.is_empty() && p.port > 0) {
+            probe_exit_with_cache(
+                px,
+                &endpoint,
+                Duration::from_secs(2),
+                Duration::from_millis(3200),
+                true,
+            )
+            .await
+        } else {
+            probe_exit_with_cache(
+                None,
+                &endpoint,
+                Duration::from_secs(2),
+                Duration::from_millis(3200),
+                true,
+            )
+            .await
+        }
     };
 
     // 直连探测失败时回退到代理缓存的时区（若有）；代理探测失败且缓存非空同样回退。

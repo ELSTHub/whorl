@@ -1,0 +1,898 @@
+import { useQueryClient } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
+import { CheckCircle2, ChevronDown, Eye, EyeOff, Loader2, X, XCircle } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
+import { toast } from 'sonner';
+import { api } from '../lib/api';
+import { formatApiError } from '../lib/format';
+import type { ProxyModel, WindowModel } from '../lib/types';
+import {
+  COMMON_TIMEZONES,
+  WINDOW_SIZE_PRESETS,
+  detectHostOsType,
+  hostOsVersion,
+  parseProxyPaste,
+  randomSeed,
+  type ProxyMode,
+  type WebRtcPolicy,
+  type WindowSizePresetId
+} from '../lib/v01';
+import { queryKeys } from '../queries/keys';
+import { EASE_OUT, ERROR_SHAKE_X, SPRING_GLIDE } from './motion';
+
+export interface WindowFormDraft {
+  name: string;
+  remark: string;
+  proxyMode: ProxyMode;
+  proxyHost: string;
+  proxyPort: string;
+  proxyUser: string;
+  proxyPass: string;
+  windowWidth: number;
+  windowHeight: number;
+  autoFollowExit: boolean;
+  declaredTimezone: string;
+  declaredLocale: string;
+  webrtc: WebRtcPolicy;
+  startUrl: string;
+}
+
+export interface WindowFormModalProps {
+  open: boolean;
+  editing?: WindowModel | null;
+  nextAutoNumber?: number;
+  onClose: () => void;
+  onSubmit?: (draft: WindowFormDraft, editingId?: string) => void | Promise<void>;
+}
+
+const PROXY_MODES: Array<{ id: ProxyMode; label: string }> = [
+  { id: 'direct', label: '直连' },
+  { id: 'socks5', label: 'SOCKS5' },
+  { id: 'http', label: 'HTTP' },
+  { id: 'https', label: 'HTTPS' },
+  { id: 'system', label: '系统代理' }
+];
+
+function detectPreset(w: number, h: number): WindowSizePresetId {
+  const hit = WINDOW_SIZE_PRESETS.find((p) => p.width === w && p.height === h);
+  return hit ? hit.id : 'custom';
+}
+
+function proxyModeFromModel(p: ProxyModel | null | undefined): ProxyMode {
+  if (!p || !p.host) return 'direct';
+  const proto = String(p.protocol || '').toLowerCase();
+  if (proto === 'socks5' || proto === 'socks5h') return 'socks5';
+  if (proto === 'https') return 'https';
+  if (proto === 'system') return 'system';
+  return 'http';
+}
+
+function proxyUserOf(p: ProxyModel | null | undefined): string {
+  if (!p) return '';
+  return String(p.username || p.account || '');
+}
+
+function initialFormFromWin(win: WindowModel | null | undefined): Omit<WindowFormDraft, 'name' | 'nextAutoNumber'> & { name: string } {
+  if (win) {
+    const p = win.proxy || null;
+    const mode = proxyModeFromModel(p);
+    const w = win.windowWidth || 1280;
+    const h = win.windowHeight || 800;
+    void detectPreset(w, h);
+    return {
+      name: win.name || '',
+      remark: win.remark || '',
+      proxyMode: mode,
+      proxyHost: p?.host || '',
+      proxyPort: p?.port ? String(p.port) : '',
+      proxyUser: proxyUserOf(p),
+      proxyPass: '',
+      windowWidth: w,
+      windowHeight: h,
+      autoFollowExit: win.autoTimezoneFromProxy !== false && !win.timezoneManual && !win.languageManual,
+      declaredTimezone: win.timezone || 'Asia/Shanghai',
+      declaredLocale: win.languageView || 'zh-CN',
+      webrtc: (win.webRtc as WebRtcPolicy) || 'webRtcProxy',
+      startUrl: win.startupUrl || ''
+    };
+  }
+  return {
+    name: '',
+    remark: '',
+    proxyMode: 'direct',
+    proxyHost: '',
+    proxyPort: '',
+    proxyUser: '',
+    proxyPass: '',
+    windowWidth: 1280,
+    windowHeight: 800,
+    autoFollowExit: true,
+    declaredTimezone: 'Asia/Shanghai',
+    declaredLocale: 'zh-CN',
+    webrtc: 'webRtcProxy',
+    startUrl: ''
+  };
+}
+
+export function WindowFormModal({
+  open,
+  editing = null,
+  nextAutoNumber = 1,
+  onClose,
+  onSubmit
+}: WindowFormModalProps) {
+  const queryClient = useQueryClient();
+  const [name, setName] = useState('');
+  const [remark, setRemark] = useState('');
+  const [proxyMode, setProxyMode] = useState<ProxyMode>('direct');
+  const [proxyHost, setProxyHost] = useState('');
+  const [proxyPort, setProxyPort] = useState('');
+  const [proxyUser, setProxyUser] = useState('');
+  const [proxyPass, setProxyPass] = useState('');
+  const [showPass, setShowPass] = useState(false);
+
+  const [sizePreset, setSizePreset] = useState<WindowSizePresetId>('compact');
+  const [customW, setCustomW] = useState('1280');
+  const [customH, setCustomH] = useState('800');
+
+  const [advOpen, setAdvOpen] = useState(false);
+  const [autoFollowExit, setAutoFollowExit] = useState(true);
+  const [declaredTimezone, setDeclaredTimezone] = useState('Asia/Shanghai');
+  const [declaredLocale, setDeclaredLocale] = useState('zh-CN');
+  const [webrtc, setWebrtc] = useState<WebRtcPolicy>('webRtcProxy');
+  const [startUrl, setStartUrl] = useState('');
+
+  const [testing, setTesting] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const [errorField, setErrorField] = useState<'proxy' | 'size' | null>(null);
+  const [sizeErrorText, setSizeErrorText] = useState('');
+  const [, setShakeTick] = useState(0);
+
+  useEffect(() => {
+    if (!open) return;
+    const init = initialFormFromWin(editing);
+    setName(init.name);
+    setRemark(init.remark);
+    setProxyMode(init.proxyMode);
+    setProxyHost(init.proxyHost);
+    setProxyPort(init.proxyPort);
+    setProxyUser(init.proxyUser);
+    setProxyPass('');
+    setSizePreset(detectPreset(init.windowWidth, init.windowHeight));
+    setCustomW(String(init.windowWidth));
+    setCustomH(String(init.windowHeight));
+    setAutoFollowExit(init.autoFollowExit);
+    setDeclaredTimezone(init.declaredTimezone || 'Asia/Shanghai');
+    setDeclaredLocale(init.declaredLocale || 'zh-CN');
+    setWebrtc(init.webrtc);
+    setStartUrl(init.startUrl);
+    setAdvOpen(false);
+    setShowPass(false);
+    setTesting(false);
+    setSaving(false);
+    setTestResult(null);
+    setErrorField(null);
+    setSizeErrorText('');
+  }, [open, editing]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !saving) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, saving, onClose]);
+
+  const needsProxyFields = proxyMode === 'socks5' || proxyMode === 'http' || proxyMode === 'https';
+  const editingProxy: ProxyModel | null = editing?.proxy || null;
+
+  const proxyUnchanged = Boolean(
+    editing &&
+    editingProxy &&
+    proxyUnchangedFields(editingProxy, proxyHost, proxyPort, proxyUser)
+  );
+
+  const handleHostChange = (val: string) => {
+    setTestResult(null);
+    setErrorField(null);
+    const parsed = parseProxyPaste(val);
+    if (parsed && (val.includes('://') || val.includes(':'))) {
+      if (parsed.mode) setProxyMode(parsed.mode);
+      setProxyHost(parsed.host);
+      setProxyPort(parsed.port);
+      if (parsed.user !== undefined) setProxyUser(parsed.user);
+      if (parsed.pass !== undefined) setProxyPass(parsed.pass);
+      return;
+    }
+    setProxyHost(val);
+  };
+
+  const buildProxyPayload = () => ({
+    name: `${(name.trim() || '窗口').slice(0, 40)} · 代理`,
+    protocol: proxyMode,
+    host: proxyHost.trim(),
+    port: Number(proxyPort),
+    username: proxyUser.trim()
+  });
+
+  const handleTestProxy = async () => {
+    const portNum = Number(proxyPort);
+    if (!proxyHost.trim() || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+      setErrorField('proxy');
+      setShakeTick((t) => t + 1);
+      setTestResult({ ok: false, text: '请先填写合法的主机与端口 (1–65535)' });
+      return;
+    }
+    if (!needsProxyFields) {
+      setTestResult({ ok: false, text: '请先选择 SOCKS5 / HTTP / HTTPS 代理模式' });
+      return;
+    }
+    setTesting(true);
+    setTestResult(null);
+    try {
+      let result: ProxyModel | null = null;
+      if (proxyUnchanged && editing?.proxyId) {
+        result = (await api.checkProxy(editing.proxyId)) as ProxyModel;
+      } else {
+        const payload: Record<string, unknown> = buildProxyPayload();
+        if (proxyPass) payload.password = proxyPass;
+        const tmp = (await api.createProxy(payload)) as ProxyModel | null;
+        try {
+          if (!tmp?.id) throw new Error('后端未返回临时代理 ID');
+          result = (await api.checkProxy(tmp.id)) as ProxyModel;
+        } finally {
+          if (tmp?.id) {
+            await api.deleteProxy(tmp.id).catch(() => {});
+          }
+        }
+      }
+      const failed = result?.status === 'error' || result?.lastCheckOk === false || Boolean(result?.lastError);
+      if (failed) {
+        setTestResult({ ok: false, text: String(result?.lastError || '连接失败，请核对代理地址或鉴权') });
+      } else {
+        const ms = Number(result?.latencyMs ?? result?.latency ?? 0);
+        const loc = [result?.city || result?.country, result?.timezone].filter(Boolean).join(' · ');
+        setTestResult({
+          ok: true,
+          text: `可达${ms > 0 ? ` · ${Math.round(ms)}ms` : ''}${loc ? ` · ${loc}` : ''}`
+        });
+      }
+    } catch (err) {
+      setTestResult({ ok: false, text: formatApiError(err, '代理探测失败') });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const persistWindow = async (draft: WindowFormDraft, editingId?: string) => {
+    const isDirect = draft.proxyMode === 'direct' || draft.proxyMode === 'system';
+    const proxyDraftPayload: Record<string, unknown> = {
+      name: `${draft.name.slice(0, 40)} · 代理`,
+      protocol: draft.proxyMode,
+      host: draft.proxyHost,
+      port: Number(draft.proxyPort),
+      username: draft.proxyUser
+    };
+    if (draft.proxyPass) proxyDraftPayload.password = draft.proxyPass;
+
+    if (onSubmit) {
+      await onSubmit(draft, editingId);
+      return;
+    }
+
+    if (!editingId || !editing) {
+      const proxyId = isDirect
+        ? ''
+        : String(((await api.createProxy(proxyDraftPayload)) as ProxyModel | null)?.id || '');
+      const hostOs = detectHostOsType();
+      const body: Record<string, unknown> = {
+        name: draft.name,
+        remark: draft.remark,
+        seed: randomSeed(),
+        osType: hostOs,
+        osVersion: hostOsVersion(hostOs),
+        coreType: 'chrome',
+        coreVersion: '159.0.8154.34',
+        profileMode: 'stealth',
+        fingerprintNoise: false,
+        screenPreset: null,
+        windowWidth: draft.windowWidth,
+        windowHeight: draft.windowHeight,
+        proxyId,
+        autoTimezoneFromProxy: draft.autoFollowExit,
+        timezoneManual: !draft.autoFollowExit,
+        timezone: draft.autoFollowExit ? '' : draft.declaredTimezone,
+        languageManual: !draft.autoFollowExit,
+        languageView: draft.autoFollowExit ? '' : draft.declaredLocale,
+        webRtc: draft.webrtc,
+        startupUrl: draft.startUrl,
+        headless: null
+      };
+      await api.createWindow(body);
+      toast.success(`已创建「${draft.name}」`);
+    } else {
+      const curProxy = editing.proxy || null;
+      const curMode = proxyModeFromModel(curProxy);
+      const paramsUnchanged = !isDirect && curMode === draft.proxyMode && proxyUnchangedFields(curProxy, draft.proxyHost, draft.proxyPort, draft.proxyUser);
+
+      let proxyId = editing.proxyId || '';
+      if (isDirect) {
+        proxyId = '';
+      } else if (paramsUnchanged && curProxy?.id) {
+        proxyId = curProxy.id;
+        if (draft.proxyPass || draft.proxyUser !== proxyUserOf(curProxy)) {
+          const upd: Record<string, unknown> = {
+            protocol: draft.proxyMode,
+            host: draft.proxyHost,
+            port: Number(draft.proxyPort),
+            username: draft.proxyUser
+          };
+          if (draft.proxyPass) upd.password = draft.proxyPass;
+          await api.updateProxy(curProxy.id, upd);
+        }
+      } else {
+        proxyId = String(((await api.createProxy(proxyDraftPayload)) as ProxyModel | null)?.id || '');
+      }
+
+      const body: Record<string, unknown> = { ...editing };
+      [
+        'status', 'running', 'port', 'cdpWindowId', 'risk', 'proxy', 'group', 'expectedScreen',
+        'createdAt', 'updatedAt', 'lastOpenAt', 'injectionLost', 'injectionMode'
+      ].forEach((k) => delete body[k]);
+      Object.assign(body, {
+        name: draft.name,
+        remark: draft.remark,
+        seed: editing.seed,
+        proxyId,
+        windowWidth: draft.windowWidth,
+        windowHeight: draft.windowHeight,
+        autoTimezoneFromProxy: draft.autoFollowExit,
+        timezoneManual: !draft.autoFollowExit,
+        timezone: draft.autoFollowExit ? (editing.timezone || '') : draft.declaredTimezone,
+        languageManual: !draft.autoFollowExit,
+        languageView: draft.autoFollowExit ? (editing.languageView || '') : draft.declaredLocale,
+        webRtc: draft.webrtc,
+        startupUrl: draft.startUrl
+      });
+      await api.updateWindow(editing.id, body);
+      toast.success(`已保存「${draft.name}」`);
+    }
+  };
+
+  const handleSave = async () => {
+    if (saving) return;
+    if (needsProxyFields) {
+      const portNum = Number(proxyPort);
+      if (!proxyHost.trim() || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+        setErrorField('proxy');
+        setShakeTick((t) => t + 1);
+        return;
+      }
+    }
+
+    let width = 1280;
+    let height = 800;
+    if (sizePreset === 'custom') {
+      const w = Number(customW);
+      const h = Number(customH);
+      if (!Number.isInteger(w) || !Number.isInteger(h) || w < 800 || w > 3840 || h < 600 || h > 2160) {
+        setErrorField('size');
+        setSizeErrorText('窗口尺寸超出允许范围：宽 800–3840、高 600–2160，且必须为整数');
+        setShakeTick((t) => t + 1);
+        return;
+      }
+      width = w;
+      height = h;
+    } else {
+      const found = WINDOW_SIZE_PRESETS.find((p) => p.id === sizePreset) ?? WINDOW_SIZE_PRESETS[0];
+      width = found.width;
+      height = found.height;
+    }
+
+    const draft: WindowFormDraft = {
+      name: name.trim() || `窗口 ${nextAutoNumber}`,
+      remark: remark.trim(),
+      proxyMode,
+      proxyHost: needsProxyFields ? proxyHost.trim() : '',
+      proxyPort: needsProxyFields ? proxyPort.trim() : '',
+      proxyUser: needsProxyFields ? proxyUser.trim() : '',
+      proxyPass: needsProxyFields ? proxyPass : '',
+      windowWidth: width,
+      windowHeight: height,
+      autoFollowExit,
+      declaredTimezone,
+      declaredLocale: declaredLocale.trim() || 'zh-CN',
+      webrtc,
+      startUrl: startUrl.trim()
+    };
+
+    setSaving(true);
+    try {
+      await persistWindow(draft, editing?.id);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.windows.all }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.proxies.all })
+      ]);
+      onClose();
+    } catch (err) {
+      toast.error('保存窗口失败', { description: formatApiError(err) });
+      setSaving(false);
+    }
+  };
+
+  return (
+    <AnimatePresence>
+      {open && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16 }}
+            onClick={() => { if (!saving) onClose(); }}
+            className="fixed inset-0 bg-black/35 backdrop-blur-[2px]"
+          />
+
+          <motion.div
+            role="dialog"
+            aria-modal="true"
+            aria-label={editing ? '编辑窗口' : '新建窗口'}
+            initial={{ opacity: 0, scale: 0.96, y: 10 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.97, y: 6 }}
+            transition={{ duration: 0.2, ease: EASE_OUT }}
+            className="v01-modal relative z-10 flex max-h-[88vh] w-full max-w-[520px] flex-col overflow-hidden"
+          >
+            <div className="flex items-center justify-between px-5 py-4" style={{ borderBottom: '1px solid var(--w-border)' }}>
+              <div>
+                <h2 className="text-[15.5px] font-semibold leading-tight">{editing ? '编辑窗口' : '新建窗口'}</h2>
+                <p className="mt-0.5 text-[12px]" style={{ color: 'var(--w-text-muted)' }}>
+                  {editing ? '指纹标识已锁定保护，仅调整名称、网络与窗口尺寸' : '后台自动生成独立防关联指纹，无需手动调参'}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="关闭弹窗"
+                onClick={onClose}
+                className="inline-flex size-7 items-center justify-center rounded-[8px] transition-colors hover:bg-[var(--w-surface-subtle)]"
+                style={{ color: 'var(--w-text-muted)' }}
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+
+            <div className="whorl-scroll flex flex-1 flex-col gap-5 overflow-y-auto px-5 py-4">
+              <div className="flex flex-col gap-3">
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="v01-name" className="text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>
+                    窗口名称
+                  </label>
+                  <input
+                    id="v01-name"
+                    autoFocus
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder={`如：主号 / 跨境店铺 A（留空自动命名为「窗口 ${nextAutoNumber}」）`}
+                    className="rounded-[9px] px-3 py-2 text-[13px] outline-none transition-colors focus:border-[var(--w-brand)]"
+                    style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="v01-remark" className="text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>
+                    备注（可选）
+                  </label>
+                  <input
+                    id="v01-remark"
+                    autoComplete="off"
+                    value={remark}
+                    onChange={(e) => setRemark(e.target.value)}
+                    placeholder="用途、账号归属或节点备忘"
+                    className="rounded-[9px] px-3 py-2 text-[13px] outline-none transition-colors focus:border-[var(--w-brand)]"
+                    style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-2.5">
+                <span className="text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>网络代理</span>
+
+                <div
+                  role="radiogroup"
+                  aria-label="代理模式"
+                  className="grid grid-cols-5 gap-0.5 rounded-[10px] p-1"
+                  style={{ background: 'var(--w-surface-subtle)' }}
+                >
+                  {PROXY_MODES.map((m) => {
+                    const active = proxyMode === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        onClick={() => {
+                          setProxyMode(m.id);
+                          setTestResult(null);
+                          setErrorField(null);
+                        }}
+                        className="relative rounded-[7px] py-1.5 text-[12px] font-medium transition-colors"
+                        style={{ color: active ? 'var(--w-text)' : 'var(--w-text-muted)' }}
+                      >
+                        {active && (
+                          <motion.span
+                            layoutId="v01-proxy-mode-pill"
+                            transition={SPRING_GLIDE}
+                            className="absolute inset-0 rounded-[7px]"
+                            style={{ background: 'var(--w-surface)', boxShadow: '0 1px 2px rgba(0, 0, 0, 0.08)' }}
+                          />
+                        )}
+                        <span className="relative z-10">{m.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <AnimatePresence initial={false}>
+                  {needsProxyFields && (
+                    <motion.div
+                      key="proxy-fields"
+                      initial={{ opacity: 0, height: 0 }}
+                      animate={{ opacity: 1, height: 'auto' }}
+                      exit={{ opacity: 0, height: 0 }}
+                      transition={{ duration: 0.2, ease: EASE_OUT }}
+                      className="overflow-hidden"
+                    >
+                      <motion.div
+                        animate={errorField === 'proxy' ? { x: ERROR_SHAKE_X } : { x: 0 }}
+                        transition={{ duration: 0.45 }}
+                        className="flex flex-col gap-2.5 rounded-[12px] p-3"
+                        style={{
+                          background: 'var(--w-surface-subtle)',
+                          border: errorField === 'proxy' ? '1px solid var(--w-danger)' : '1px solid var(--w-border)'
+                        }}
+                      >
+                        <div className="grid grid-cols-12 gap-2">
+                          <input
+                            autoComplete="off"
+                            spellCheck={false}
+                            value={proxyHost}
+                            onChange={(e) => handleHostChange(e.target.value)}
+                            placeholder="主机地址（支持直接粘贴 socks5://user:pass@host:port）"
+                            aria-label="代理主机"
+                            className="t-mono col-span-8 rounded-[8px] px-2.5 py-1.5 text-[12.5px] outline-none"
+                            style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
+                          />
+                          <input
+                            autoComplete="off"
+                            spellCheck={false}
+                            value={proxyPort}
+                            onChange={(e) => { setProxyPort(e.target.value); setErrorField(null); setTestResult(null); }}
+                            placeholder="端口"
+                            aria-label="代理端口"
+                            className="t-mono col-span-4 rounded-[8px] px-2.5 py-1.5 text-[12.5px] outline-none"
+                            style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
+                          />
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <input
+                            autoComplete="off"
+                            spellCheck={false}
+                            value={proxyUser}
+                            onChange={(e) => { setProxyUser(e.target.value); setTestResult(null); }}
+                            placeholder="用户名（可选）"
+                            aria-label="代理用户名"
+                            className="rounded-[8px] px-2.5 py-1.5 text-[12.5px] outline-none"
+                            style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
+                          />
+                          <div className="relative flex items-center">
+                            <input
+                              type={showPass ? 'text' : 'password'}
+                              autoComplete="new-password"
+                              spellCheck={false}
+                              value={proxyPass}
+                              onChange={(e) => { setProxyPass(e.target.value); setTestResult(null); }}
+                              placeholder={editingProxy ? '留空保留原密码' : '密码（可选）'}
+                              aria-label="代理密码"
+                              className="w-full rounded-[8px] py-1.5 pl-2.5 pr-8 text-[12.5px] outline-none"
+                              style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
+                            />
+                            <button
+                              type="button"
+                              aria-label={showPass ? '隐藏密码' : '显示密码'}
+                              onClick={() => setShowPass((v) => !v)}
+                              className="absolute right-2"
+                              style={{ color: 'var(--w-text-muted)' }}
+                            >
+                              {showPass ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 pt-0.5">
+                          <div className="min-w-0 flex-1 text-[12px]">
+                            <AnimatePresence mode="wait">
+                              {testResult && (
+                                <motion.span
+                                  key={testResult.text}
+                                  initial={{ opacity: 0, y: 3 }}
+                                  animate={{ opacity: 1, y: 0 }}
+                                  exit={{ opacity: 0 }}
+                                  transition={{ duration: 0.16 }}
+                                  className="t-mono inline-flex items-center gap-1.5 truncate font-medium"
+                                  style={{ color: testResult.ok ? 'var(--w-running)' : 'var(--w-danger)' }}
+                                >
+                                  {testResult.ok ? <CheckCircle2 className="size-3.5 shrink-0" /> : <XCircle className="size-3.5 shrink-0" />}
+                                  <span className="truncate" title={testResult.text}>{testResult.text}</span>
+                                </motion.span>
+                              )}
+                            </AnimatePresence>
+                          </div>
+
+                          <motion.button
+                            type="button"
+                            whileTap={{ scale: 0.96 }}
+                            disabled={testing}
+                            onClick={() => void handleTestProxy()}
+                            className="inline-flex shrink-0 items-center gap-1.5 rounded-[8px] px-3 py-1 text-[12px] font-medium disabled:opacity-60"
+                            style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border-strong)' }}
+                          >
+                            {testing && <Loader2 className="size-3 animate-spin" />}
+                            <span>{testing ? '测试中…' : '测试连通'}</span>
+                          </motion.button>
+                        </div>
+                      </motion.div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
+
+              <div className="flex flex-col gap-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>启动窗口大小</span>
+                  <span className="text-[11.5px]" style={{ color: 'var(--w-text-faint)' }}>自动约束在虚拟屏幕可用区内</span>
+                </div>
+
+                <div className="grid grid-cols-4 gap-1.5">
+                  {WINDOW_SIZE_PRESETS.map((p) => {
+                    const active = sizePreset === p.id;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => {
+                          setSizePreset(p.id);
+                          setCustomW(String(p.width));
+                          setCustomH(String(p.height));
+                          setErrorField(null);
+                          setSizeErrorText('');
+                        }}
+                        className="flex flex-col items-center rounded-[10px] px-2 py-2 text-center transition-colors"
+                        style={{
+                          background: active ? 'var(--w-brand-soft)' : 'var(--w-surface-subtle)',
+                          border: active ? '1px solid var(--w-brand)' : '1px solid transparent'
+                        }}
+                      >
+                        <span className="t-mono text-[12px] font-semibold" style={{ color: active ? 'var(--w-brand)' : 'var(--w-text)' }}>
+                          {p.label}
+                        </span>
+                        <span className="mt-0.5 text-[10.5px]" style={{ color: 'var(--w-text-muted)' }}>{p.desc}</span>
+                      </button>
+                    );
+                  })}
+
+                  <button
+                    type="button"
+                    onClick={() => { setSizePreset('custom'); setErrorField(null); }}
+                    className="flex flex-col items-center justify-center rounded-[10px] px-2 py-2 text-center transition-colors"
+                    style={{
+                      background: sizePreset === 'custom' ? 'var(--w-brand-soft)' : 'var(--w-surface-subtle)',
+                      border: sizePreset === 'custom' ? '1px solid var(--w-brand)' : '1px solid transparent'
+                    }}
+                  >
+                    <span className="text-[12px] font-semibold" style={{ color: sizePreset === 'custom' ? 'var(--w-brand)' : 'var(--w-text)' }}>
+                      自定义宽高
+                    </span>
+                    <span className="mt-0.5 text-[10.5px]" style={{ color: 'var(--w-text-muted)' }}>手动输入</span>
+                  </button>
+                </div>
+
+                <AnimatePresence initial={false}>
+                  {sizePreset === 'custom' && (
+                    <motion.div
+                      initial={{ opacity: 0, height: 0 }}
+                      animate={{ opacity: 1, height: 'auto', x: errorField === 'size' ? ERROR_SHAKE_X : 0 }}
+                      exit={{ opacity: 0, height: 0 }}
+                      transition={{ duration: 0.2, ease: EASE_OUT }}
+                      className="overflow-hidden"
+                    >
+                      <div className="grid grid-cols-2 gap-2 pt-1">
+                        <div className="flex items-center gap-2 rounded-[9px] px-3 py-1.5" style={{ background: 'var(--w-surface-subtle)', border: errorField === 'size' ? '1px solid var(--w-danger)' : '1px solid var(--w-border)' }}>
+                          <span className="text-[12px]" style={{ color: 'var(--w-text-muted)' }}>宽</span>
+                          <input
+                            type="number"
+                            min={800}
+                            max={3840}
+                            aria-label="自定义宽度"
+                            value={customW}
+                            onChange={(e) => { setCustomW(e.target.value); setErrorField(null); setSizeErrorText(''); }}
+                            className="t-mono w-full bg-transparent text-[13px] outline-none"
+                          />
+                          <span className="t-mono text-[11px]" style={{ color: 'var(--w-text-faint)' }}>800–3840</span>
+                        </div>
+                        <div className="flex items-center gap-2 rounded-[9px] px-3 py-1.5" style={{ background: 'var(--w-surface-subtle)', border: errorField === 'size' ? '1px solid var(--w-danger)' : '1px solid var(--w-border)' }}>
+                          <span className="text-[12px]" style={{ color: 'var(--w-text-muted)' }}>高</span>
+                          <input
+                            type="number"
+                            min={600}
+                            max={2160}
+                            aria-label="自定义高度"
+                            value={customH}
+                            onChange={(e) => { setCustomH(e.target.value); setErrorField(null); setSizeErrorText(''); }}
+                            className="t-mono w-full bg-transparent text-[13px] outline-none"
+                          />
+                          <span className="t-mono text-[11px]" style={{ color: 'var(--w-text-faint)' }}>600–2160</span>
+                        </div>
+                      </div>
+                      {sizeErrorText && (
+                        <p role="alert" className="mt-1.5 text-[11.5px] font-medium" style={{ color: 'var(--w-danger)' }}>
+                          {sizeErrorText}
+                        </p>
+                      )}
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
+
+              <div className="rounded-[12px]" style={{ border: '1px solid var(--w-border)' }}>
+                <button
+                  type="button"
+                  onClick={() => setAdvOpen((v) => !v)}
+                  aria-expanded={advOpen}
+                  className="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-[12.5px] font-medium"
+                  style={{ color: 'var(--w-text-secondary)' }}
+                >
+                  <span>高级选项（时区语言 / WebRTC / 启动网址）</span>
+                  <motion.span animate={{ rotate: advOpen ? 180 : 0 }} transition={{ duration: 0.18 }}>
+                    <ChevronDown className="size-4" />
+                  </motion.span>
+                </button>
+
+                <AnimatePresence initial={false}>
+                  {advOpen && (
+                    <motion.div
+                      initial={{ opacity: 0, height: 0 }}
+                      animate={{ opacity: 1, height: 'auto' }}
+                      exit={{ opacity: 0, height: 0 }}
+                      transition={{ duration: 0.2, ease: EASE_OUT }}
+                      className="overflow-hidden"
+                    >
+                      <div className="flex flex-col gap-3.5 px-3.5 pb-3.5 pt-2.5" style={{ borderTop: '1px solid var(--w-border)' }}>
+                        <div className="flex flex-col gap-2">
+                          <div className="flex items-center justify-between">
+                            <div>
+                              <p className="text-[12.5px] font-medium">时区与语言自动跟随出口 IP</p>
+                              <p className="text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>每次启动自动对齐 IANA 时区与语言真值表</p>
+                            </div>
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-label="时区与语言自动跟随出口 IP"
+                              aria-checked={autoFollowExit}
+                              onClick={() => setAutoFollowExit((v) => !v)}
+                              className="relative h-5 w-9 shrink-0 rounded-full p-0.5 transition-colors"
+                              style={{ background: autoFollowExit ? 'var(--w-running)' : 'var(--w-border-strong)' }}
+                            >
+                              <motion.span
+                                layout
+                                transition={SPRING_GLIDE}
+                                className="block size-4 rounded-full bg-white shadow-sm"
+                                style={{ marginLeft: autoFollowExit ? 'auto' : 0 }}
+                              />
+                            </button>
+                          </div>
+
+                          {!autoFollowExit && (
+                            <div className="grid grid-cols-2 gap-2 pt-1">
+                              <select
+                                aria-label="手动时区"
+                                value={declaredTimezone}
+                                onChange={(e) => setDeclaredTimezone(e.target.value)}
+                                className="t-mono rounded-[8px] px-2.5 py-1.5 text-[12px] outline-none"
+                                style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
+                              >
+                                {Array.from(new Set([declaredTimezone, ...COMMON_TIMEZONES])).map((tz) => (
+                                  <option key={tz} value={tz}>{tz}</option>
+                                ))}
+                              </select>
+                              <input
+                                autoComplete="off"
+                                spellCheck={false}
+                                aria-label="手动语言"
+                                value={declaredLocale}
+                                onChange={(e) => setDeclaredLocale(e.target.value)}
+                                placeholder="如 en-US / ja-JP"
+                                className="t-mono rounded-[8px] px-2.5 py-1.5 text-[12px] outline-none"
+                                style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
+                              />
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex items-center justify-between gap-3">
+                          <label htmlFor="v01-webrtc" className="text-[12.5px] font-medium">WebRTC 策略</label>
+                          <select
+                            id="v01-webrtc"
+                            value={webrtc}
+                            onChange={(e) => setWebrtc(e.target.value as WebRtcPolicy)}
+                            className="rounded-[8px] px-2.5 py-1.5 text-[12.5px] outline-none"
+                            style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
+                          >
+                            <option value="webRtcProxy">跟随代理（推荐）</option>
+                            <option value="webRtcDisabled">完全禁用</option>
+                            <option value="webRtcReal">真实网络</option>
+                          </select>
+                        </div>
+
+                        <div className="flex flex-col gap-1.5">
+                          <label htmlFor="v01-start-url" className="text-[12.5px] font-medium">启动网址（可选）</label>
+                          <input
+                            id="v01-start-url"
+                            autoComplete="off"
+                            spellCheck={false}
+                            value={startUrl}
+                            onChange={(e) => setStartUrl(e.target.value)}
+                            placeholder="https://example.com（留空打开默认新标签页）"
+                            className="t-mono rounded-[8px] px-2.5 py-1.5 text-[12.5px] outline-none"
+                            style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
+                          />
+                        </div>
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 px-5 py-3.5" style={{ borderTop: '1px solid var(--w-border)' }}>
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-[9px] px-4 py-2 text-[13px] font-medium transition-colors hover:bg-[var(--w-surface-subtle)]"
+                style={{ color: 'var(--w-text-secondary)' }}
+              >
+                取消
+              </button>
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.97 }}
+                disabled={saving}
+                onClick={() => void handleSave()}
+                className="inline-flex items-center gap-1.5 rounded-[9px] px-5 py-2 text-[13px] font-medium disabled:opacity-60"
+                style={{ background: 'var(--w-accent)', color: 'var(--w-accent-fg)' }}
+              >
+                {saving && <Loader2 className="size-3.5 animate-spin" />}
+                <span>{saving ? '保存中…' : editing ? '保存修改' : '创建窗口'}</span>
+              </motion.button>
+            </div>
+          </motion.div>
+        </div>
+      )}
+    </AnimatePresence>
+  );
+}
+
+function proxyUnchangedFields(p: ProxyModel | null | undefined, host: string, port: string, user: string): boolean {
+  if (!p) return false;
+  return (
+    String(p.host || '') === host.trim() &&
+    String(p.port || '') === String(port.trim()) &&
+    proxyUserOf(p) === user.trim()
+  );
+}

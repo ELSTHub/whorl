@@ -5,8 +5,8 @@ use crate::gputable::kernel_gpu_for;
 use crate::rng::Rng;
 use crate::tables::{
     BRAND_TIERS, CPU_MEMORY_PAIRS, CPU_MEMORY_WEIGHTS, GpuTier, LINUX_VERSIONS, MACOS_VERSIONS,
-    SCREEN_TIERS, TIMEZONE_EXPECTATIONS, TIMEZONE_WEIGHTS, WEBGL_EXTENSIONS, WINDOWS_VERSIONS,
-    gpu_table_for,
+    SCREEN_TIERS_DESKTOP, SCREEN_TIERS_MACOS, TIMEZONE_EXPECTATIONS, TIMEZONE_WEIGHTS,
+    WEBGL_EXTENSIONS, WINDOWS_VERSIONS, gpu_table_for,
 };
 use crate::taskbar::taskbar_fallback_for;
 use crate::validate::validate;
@@ -156,9 +156,14 @@ pub(crate) fn generate_once(os_type: &str, seed: i64) -> Fingerprint {
     fp.memory_gb = CPU_MEMORY_PAIRS[ci].1;
     fp.device_memory = fp.memory_gb.min(8);
 
-    // 2) 屏幕档位 + DPR
-    let sw: Vec<i64> = SCREEN_TIERS.iter().map(|s| s.weight).collect();
-    let st = SCREEN_TIERS[rg.weighted(&sw)];
+    // 2) 屏幕档位 + DPR（macOS 走 Retina 表，Windows / Linux 走桌面表）
+    let tiers = if os_type == "macos" {
+        SCREEN_TIERS_MACOS
+    } else {
+        SCREEN_TIERS_DESKTOP
+    };
+    let sw: Vec<i64> = tiers.iter().map(|s| s.weight).collect();
+    let st = tiers[rg.weighted(&sw)];
     fp.screen_width = st.w;
     fp.screen_height = st.h;
     fp.device_pixel_ratio = st.dpr;
@@ -391,5 +396,99 @@ mod tests {
         assert!(
             crate::derive_user_agent("windows", "Edge", "150.0.0.0").ends_with(" Edg/150.0.0.0")
         );
+    }
+
+    #[test]
+    fn desktop_seed_screen_tiers_exclude_low_res_and_1080p_scaling() {
+        for os in ["windows", "linux"] {
+            for seed in 1..=1000i64 {
+                let fp = generate(os, seed);
+                let (sw, sh, dpr) = (fp.screen_width, fp.screen_height, fp.device_pixel_ratio);
+                for (bad_w, bad_h) in [(1536, 864), (1600, 900), (1440, 900), (1366, 768)] {
+                    assert_ne!(
+                        (sw, sh),
+                        (bad_w, bad_h),
+                        "{os}/{seed} 不应产出低分或 1080p 缩放档"
+                    );
+                }
+                assert!(
+                    SCREEN_TIERS_DESKTOP
+                        .iter()
+                        .any(|t| t.w == sw && t.h == sh && (t.dpr - dpr).abs() < 1e-9),
+                    "{os}/{seed}: {sw}x{sh}@{dpr} 不在桌面档位表"
+                );
+
+                let (pw, ph) = (
+                    (sw as f64 * dpr + 0.5) as i64,
+                    (sh as f64 * dpr + 0.5) as i64,
+                );
+                if (pw, ph) == (1920, 1080) {
+                    assert!(
+                        (dpr - 1.0).abs() < 1e-9,
+                        "{os}/{seed}: 1080p 物理屏禁止放大，实际 DPR={dpr}"
+                    );
+                }
+                if dpr > 1.0 {
+                    assert!(
+                        matches!((pw, ph), (2560, 1440) | (3840, 2160)),
+                        "{os}/{seed}: DPR={dpr} 只允许物理 2K/4K，实际 {pw}x{ph}"
+                    );
+                }
+                assert!(validate(&fp).is_empty(), "{os}/{seed}: {:?}", validate(&fp));
+            }
+        }
+    }
+
+    #[test]
+    fn macos_seed_screen_tiers_are_all_retina() {
+        for seed in 1..=200i64 {
+            let fp = generate("macos", seed);
+            assert!(
+                (fp.device_pixel_ratio - 2.0).abs() < 1e-9,
+                "macos/{seed}: DPR != 2.0"
+            );
+            assert!(
+                SCREEN_TIERS_MACOS.iter().any(|t| {
+                    t.w == fp.screen_width
+                        && t.h == fp.screen_height
+                        && (t.dpr - fp.device_pixel_ratio).abs() < 1e-9
+                }),
+                "macos/{seed}: {}x{}@{} 不在 SCREEN_TIERS_MACOS",
+                fp.screen_width,
+                fp.screen_height,
+                fp.device_pixel_ratio
+            );
+            assert!(
+                validate(&fp).is_empty(),
+                "macos/{seed}: {:?}",
+                validate(&fp)
+            );
+        }
+    }
+
+    #[test]
+    fn screen_presets_match_minimal_tiers() {
+        assert_eq!(crate::screen_preset_dims("1536x864"), None);
+        assert_eq!(
+            crate::screen_preset_dims("1920x1080"),
+            Some((1920, 1080, 1.0))
+        );
+        assert_eq!(
+            crate::screen_preset_dims("2560x1440"),
+            Some((2560, 1440, 1.0))
+        );
+        assert_eq!(
+            crate::screen_preset_dims("2048x1152"),
+            Some((2048, 1152, 1.25))
+        );
+        assert_eq!(
+            crate::screen_preset_dims("3840x2160"),
+            Some((2560, 1440, 1.5))
+        );
+        assert_eq!(
+            crate::screen_preset_dims("3840x2160@2"),
+            Some((1920, 1080, 2.0))
+        );
+        assert_eq!(crate::SCREEN_PRESETS.len(), 5);
     }
 }

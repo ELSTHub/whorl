@@ -1,7 +1,11 @@
 (function () {
-  var mode = 'light';
-  try { var raw = localStorage.getItem('whorl.theme'); if (raw === 'light' || raw === 'dark' || raw === 'system') mode = raw; } catch (e) {}
-  var dark = mode === 'dark' || (mode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-  document.documentElement.classList.toggle('dark', dark);
-  document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+  var theme = 'light';
+  try {
+    var raw = localStorage.getItem('whorl.v01.theme');
+    var allowed = ['light', 'glacier-slate', 'birch-paper', 'dark', 'deep-reef', 'midnight-pine', 'volcanic-basalt'];
+    if (raw && allowed.indexOf(raw) !== -1) theme = raw;
+  } catch (e) {}
+  document.documentElement.setAttribute('data-v01-theme', theme);
+  document.documentElement.style.colorScheme =
+    (theme === 'dark' || theme === 'deep-reef' || theme === 'midnight-pine' || theme === 'volcanic-basalt') ? 'dark' : 'light';
 })();

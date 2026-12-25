@@ -7,16 +7,16 @@ pub(crate) const CPU_MEMORY_PAIRS: [(i64, i64); 5] = [(4, 8), (8, 8), (12, 16), 
 
 pub(crate) const CPU_MEMORY_WEIGHTS: [i64; 5] = [20, 35, 15, 20, 10];
 
-/// 屏幕档位：逻辑分辨率、权重、DPR。
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct ScreenTier {
-    pub(crate) w: i64,
-    pub(crate) h: i64,
-    pub(crate) weight: i64,
-    pub(crate) dpr: f64,
+/// 屏幕档位：逻辑分辨率（CSS DIP）、权重、DPR（物理像素 = 逻辑像素 × DPR）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScreenTier {
+    pub w: i64,
+    pub h: i64,
+    pub weight: i64,
+    pub dpr: f64,
 }
 
-/// 显式屏幕预设规格（面向用户的精简档位，与 seed 随机权重表 `SCREEN_TIERS` 解耦）。
+/// 显式屏幕预设规格（面向用户的精简档位，与 seed 随机权重表 `SCREEN_TIERS_*` 解耦）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScreenPresetSpec {
     pub key: &'static str,
@@ -25,7 +25,8 @@ pub struct ScreenPresetSpec {
     pub device_pixel_ratio: f64,
 }
 
-/// 显式可选的屏幕档位（均为 >=1080p 物理档位或其缩放对应的 CSS 逻辑分辨率）。
+/// 显式可选的屏幕档位（key `"3840x2160"` / `"3840x2160@2"` 保留物理分辨率命名，
+/// `width` / `height` 字段存的是对应缩放下的 CSS 逻辑分辨率）。
 pub const SCREEN_PRESETS: &[ScreenPresetSpec] = &[
     ScreenPresetSpec {
         key: "1920x1080",
@@ -34,84 +35,89 @@ pub const SCREEN_PRESETS: &[ScreenPresetSpec] = &[
         device_pixel_ratio: 1.0,
     },
     ScreenPresetSpec {
-        key: "1536x864",
-        width: 1536,
-        height: 864,
-        device_pixel_ratio: 1.25,
-    },
-    ScreenPresetSpec {
         key: "2560x1440",
         width: 2560,
         height: 1440,
         device_pixel_ratio: 1.0,
     },
     ScreenPresetSpec {
+        key: "2048x1152",
+        width: 2048,
+        height: 1152,
+        device_pixel_ratio: 1.25,
+    },
+    ScreenPresetSpec {
         key: "3840x2160",
-        width: 3840,
-        height: 2160,
-        device_pixel_ratio: 1.0,
+        width: 2560,
+        height: 1440,
+        device_pixel_ratio: 1.5,
+    },
+    ScreenPresetSpec {
+        key: "3840x2160@2",
+        width: 1920,
+        height: 1080,
+        device_pixel_ratio: 2.0,
     },
 ];
 
-pub(crate) const SCREEN_TIERS: &[ScreenTier] = &[
-    ScreenTier {
-        w: 1366,
-        h: 768,
-        weight: 18,
-        dpr: 1.0,
-    },
-    ScreenTier {
-        w: 1440,
-        h: 900,
-        weight: 8,
-        dpr: 1.0,
-    },
-    ScreenTier {
-        w: 1536,
-        h: 864,
-        weight: 12,
-        dpr: 1.25,
-    },
-    ScreenTier {
-        w: 1600,
-        h: 900,
-        weight: 8,
-        dpr: 1.0,
-    },
+/// Windows / Linux 桌面随机档位：无 900p / 768p / 1080p 125%，仅 2K / 4K 放大（总权重 100）。
+pub const SCREEN_TIERS_DESKTOP: &[ScreenTier] = &[
     ScreenTier {
         w: 1920,
         h: 1080,
-        weight: 40,
+        weight: 60,
         dpr: 1.0,
     },
     ScreenTier {
         w: 2560,
         h: 1440,
-        weight: 10,
+        weight: 15,
         dpr: 1.0,
     },
     ScreenTier {
-        w: 3840,
-        h: 2160,
-        weight: 4,
+        w: 2048,
+        h: 1152,
+        weight: 15,
+        dpr: 1.25,
+    },
+    ScreenTier {
+        w: 2560,
+        h: 1440,
+        weight: 6,
         dpr: 1.5,
     },
     ScreenTier {
-        w: 1280,
-        h: 720,
-        weight: 3,
+        w: 1920,
+        h: 1080,
+        weight: 4,
+        dpr: 2.0,
+    },
+];
+
+/// macOS Retina 随机档位（全 DPR 2.0，总权重 100）。
+pub const SCREEN_TIERS_MACOS: &[ScreenTier] = &[
+    ScreenTier {
+        w: 1512,
+        h: 982,
+        weight: 35,
+        dpr: 2.0,
+    },
+    ScreenTier {
+        w: 1728,
+        h: 1117,
+        weight: 30,
         dpr: 2.0,
     },
     ScreenTier {
         w: 1440,
         h: 900,
-        weight: 5,
+        weight: 20,
         dpr: 2.0,
     },
     ScreenTier {
-        w: 1680,
-        h: 1050,
-        weight: 3,
+        w: 2560,
+        h: 1440,
+        weight: 15,
         dpr: 2.0,
     },
 ];

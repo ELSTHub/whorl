@@ -235,6 +235,7 @@ pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response
 
     // IP 归属地保护：启动前前置阻断闸门（开关没开 / ignoreRisk / 没绑代理 / 直连 → 零成本跳过）。
     let mut risk_warning: Option<Value> = None;
+    let mut reused_probe: Option<crate::risk::ExitProbe> = None;
     if win.ip_location_pause_switch
         && !input.ignore_risk
         && px.is_some()
@@ -264,13 +265,24 @@ pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response
             .with("warning", w.clone())
             .into_response();
         }
+        if !risk_res.exit_timezone.trim().is_empty() {
+            reused_probe = Some(crate::risk::ExitProbe {
+                country: risk_res.country,
+                exit_ip: risk_res.exit_ip,
+                city: risk_res.city,
+                timezone: risk_res.exit_timezone,
+                isp: risk_res.isp,
+                error: None,
+            });
+        }
     }
 
-    let aligned_win = crate::risk::align_for_launch(
+    let aligned_win = crate::risk::align_for_launch_with_probe(
         &app,
         &win,
         px.as_ref(),
         net_state.mode == whorl_model::network::DIRECT,
+        reused_probe.as_ref(),
     )
     .await;
     if aligned_win.timezone != win.timezone || aligned_win.language_view != win.language_view {

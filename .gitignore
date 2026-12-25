@@ -139,6 +139,9 @@ runtime.json*
 !/app/desktop-tauri/src-tauri/icons/*.png
 !/app/desktop-tauri/src-tauri/icons/*.ico
 !/app/desktop-tauri/src-tauri/icons/*.icns
+!/app/ui/public/favicon.ico
+!/app/ui/public/logo.png
+!/app/core-rs/crates/whorl-launcher/assets/browser-window.ico
 /app/desktop-tauri/src-tauri/binaries/
 /app/desktop-tauri/src-tauri/gen/
 

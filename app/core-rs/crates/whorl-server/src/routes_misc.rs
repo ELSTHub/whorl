@@ -1695,8 +1695,13 @@ pub async fn risk_check(State(app): State<SharedApp>, req: Request) -> Response 
     let ignore_switch = input.force || input.align;
     let res =
         crate::risk::risk_detect_with_options_timeout(&app, &win, px.as_ref(), ignore_switch).await;
+    let is_direct_mode = app.store.network_state().mode == whorl_model::network::DIRECT;
+    let probed_via_proxy = !is_direct_mode && px.as_ref().is_some_and(|p| !p.host.is_empty());
     let probed_ok = res.checked && res.error.is_empty();
-    if probed_ok && let Some(mut p) = px.clone() {
+    if probed_ok
+        && probed_via_proxy
+        && let Some(mut p) = px.clone()
+    {
         if res.exit_ip.parse::<std::net::IpAddr>().is_ok() {
             non_empty_into(&mut p.exit_ip, &res.exit_ip);
         }
@@ -1744,7 +1749,12 @@ pub async fn risk_check(State(app): State<SharedApp>, req: Request) -> Response 
             let ar = whorl_consistency::align(w, Some(&fresh_px));
             aligned = ar.applied;
             locale_repaired = ar.locale_repaired;
-            align_note = ar.note;
+            align_note = if !probed_via_proxy && ar.note == "窗口时区已按代理出口自动对齐"
+            {
+                "窗口时区已按当前出口自动对齐".to_string()
+            } else {
+                ar.note
+            };
         }) {
             Ok((Some(updated), true)) => current_win = updated,
             Ok(_) => return AppError::not_found(format!("窗口不存在: {id}")).into_response(),

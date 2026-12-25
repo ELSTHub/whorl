@@ -26,7 +26,10 @@ pub use platformversion::{
     WINDOWS10_PLATFORM_VERSION, WINDOWS11_DEFAULT_PLATFORM_VERSION, pin_platform_version,
     platform_version_for, platform_version_of,
 };
-pub use tables::{BRAND_TIERS, BrandTier, BrandVersion, SCREEN_PRESETS, ScreenPresetSpec};
+pub use tables::{
+    BRAND_TIERS, BrandTier, BrandVersion, SCREEN_PRESETS, SCREEN_TIERS_DESKTOP, SCREEN_TIERS_MACOS,
+    ScreenPresetSpec, ScreenTier,
+};
 pub use taskbar::{screen_warnings, taskbar_fallback_for, taskbar_for, taskbar_range_for};
 pub use validate::validate;
 pub use voices::{Voice, voice_names, voices_for};

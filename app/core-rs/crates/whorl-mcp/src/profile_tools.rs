@@ -60,7 +60,7 @@ fn fingerprint_spec_schema() -> Value {
         "userAgent": { "type": "string", "description": "手动 UA（保存到记录；当前 aliasmode 参数层不输出 --user-agent，返回 notes 会明确提示）" },
         "cpuCores": { "type": "integer", "minimum": 1, "maximum": 128, "description": "逻辑核数覆盖（记录在 Window.deviceCpu；aliasmode 参数层优先取 Expected.cpu_cores）" },
         "deviceMemory": { "type": "integer", "enum": [1, 2, 4, 8], "description": "内存档位 GB（navigator.deviceMemory 规范上限 8）" },
-        "screenPreset": { "type": "string", "enum": ["1920x1080", "1536x864", "2560x1440", "3840x2160"], "description": "屏幕分辨率预设：aliasmode 参数层唯一显式下发的屏幕档位（--fingerprint-screen-width/height）" },
+        "screenPreset": { "type": "string", "enum": ["1920x1080", "2560x1440", "2048x1152", "3840x2160", "3840x2160@2"], "description": "屏幕分辨率预设：aliasmode 参数层唯一显式下发的屏幕档位（--fingerprint-screen-width/height；3840x2160 为 2560x1440@1.5，3840x2160@2 为 1920x1080@2.0）" },
         "windowWidth": { "type": "integer", "minimum": 320, "maximum": 10000, "description": "窗口外框宽（--window-size）" },
         "windowHeight": { "type": "integer", "minimum": 240, "maximum": 10000, "description": "窗口外框高" },
         "screenLocation": { "type": "string", "enum": ["TOP_LEFT", "TOP_RIGHT", "BOTTOM_LEFT", "BOTTOM_RIGHT", "LEFT", "RIGHT", "CUSTOM"], "description": "窗口起始锚点（配合 windowX/windowY）" },

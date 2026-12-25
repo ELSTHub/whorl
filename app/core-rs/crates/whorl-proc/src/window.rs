@@ -115,6 +115,55 @@ pub fn bring_window_to_front(handle: u64) -> Result<(), String> {
     imp::bring_window_to_front(handle)
 }
 
+/// 用指定 `.ico` 文件替换指定 OS 顶层窗口的任务栏大图标与标题栏小图标（Windows 生效，Unix 静默忽略）。
+///
+/// # Errors
+/// 句柄无效、图标加载失败或系统调用失败时返回错误文案。
+pub fn set_window_icon_from_ico(handle: u64, ico_path: &std::path::Path) -> Result<(), String> {
+    if handle == 0 {
+        return Err("invalid os window handle 0".to_string());
+    }
+    imp::set_window_icon_from_ico(handle, ico_path)
+}
+
+/// 为 `root_pid`（含其子孙进程）的所有顶层无 owner 窗口（含刚创建尚未显示的隐藏窗口）应用 `.ico` 图标，
+/// 返回 `(总设置窗口数, 其中已可见窗口数)`；用于在窗口首次显示到任务栏前抢先写入图标避免闪烁。
+#[must_use]
+pub fn set_all_top_level_windows_icon_for_pid(
+    root_pid: u32,
+    ico_path: &std::path::Path,
+) -> (usize, usize) {
+    if root_pid == 0 {
+        return (0, 0);
+    }
+    imp::set_all_top_level_windows_icon_for_pid(root_pid, ico_path)
+}
+
+/// 为 `root_pid`（含其子孙进程）的所有可见顶层窗口应用指定 `.ico` 图标，返回成功设置的窗口数。
+#[must_use]
+pub fn set_windows_icon_for_pid(root_pid: u32, ico_path: &std::path::Path) -> usize {
+    let Ok(wins) = find_top_level_windows_for_pid(root_pid) else {
+        return 0;
+    };
+    let mut updated = 0usize;
+    for win in wins {
+        if set_window_icon_from_ico(win.handle, ico_path).is_ok() {
+            updated += 1;
+        }
+    }
+    updated
+}
+
+/// 向 `root_pid`（含其子孙进程）的顶层窗口异步投递优雅关闭消息（Windows 走 `PostMessageW(WM_CLOSE)`），
+/// 返回成功投递的窗口数（非 Windows 返回 0）。
+#[must_use]
+pub fn post_close_windows_for_pid(root_pid: u32) -> usize {
+    if root_pid == 0 {
+        return 0;
+    }
+    imp::post_close_windows_for_pid(root_pid)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

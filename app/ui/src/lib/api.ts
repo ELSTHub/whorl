@@ -271,7 +271,7 @@ export const api = {
     () => mock.updateWindow(id, p), 'window'),
   deleteWindow: (id: string) => call('/windows/' + id, { method: 'DELETE' }, () => mock.deleteWindow(id)),
   openWindow: (id: string) => call('/windows/' + id + '/open', { method: 'POST', timeoutMs: 50_000 }, () => mock.openWindow(id)),
-  closeWindow: (id: string) => call('/windows/' + id + '/close', { method: 'POST' }, () => mock.closeWindow(id)),
+  closeWindow: (id: string) => call('/windows/' + id + '/close', { method: 'POST', timeoutMs: 20_000 }, () => mock.closeWindow(id)),
   positionWindow: (id: string, rect?: PositionRect) => mutateJson('/windows/' + encodeURIComponent(id) + '/position',
     jsonOpts('POST', rect || {}), () => mock.positionWindow(id, rect)),
   stopAllWindows: (windowIds?: string[]) => mutateJson('/windows/stop-all',

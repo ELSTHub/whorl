@@ -2,121 +2,121 @@
   {
     "name": "win",
     "expectedPhysical": [
-      1600,
-      900
+      2560,
+      1440
     ],
-    "actualW": 1600,
-    "actualH": 900,
+    "actualW": 2560,
+    "actualH": 1440,
     "known": true,
     "result": {
-      "expectedWidth": 1600,
-      "expectedHeight": 900,
+      "expectedWidth": 2560,
+      "expectedHeight": 1440,
       "devicePixelRatio": 1,
-      "actualWidth": 1600,
-      "actualHeight": 900,
+      "actualWidth": 2560,
+      "actualHeight": 1440,
       "known": true,
       "leaks": false
     },
-    "string": "headful 屏幕一致：1600x900 @1（display 1600x900）"
+    "string": "headful 屏幕一致：2560x1440 @1（display 2560x1440）"
   },
   {
     "name": "win",
     "expectedPhysical": [
-      1600,
-      900
+      2560,
+      1440
     ],
-    "actualW": 1601,
-    "actualH": 900,
+    "actualW": 2561,
+    "actualH": 1440,
     "known": true,
     "result": {
-      "expectedWidth": 1600,
-      "expectedHeight": 900,
+      "expectedWidth": 2560,
+      "expectedHeight": 1440,
       "devicePixelRatio": 1,
-      "actualWidth": 1601,
-      "actualHeight": 900,
+      "actualWidth": 2561,
+      "actualHeight": 1440,
       "known": true,
       "leaks": true
     },
-    "string": "headful CSS 泄漏真实分辨率：期望 1600x900 @1，display 实际 1601x900 —— CSS @media (device-width:1601px) 会命中；需让 X display 等于 1600x900"
+    "string": "headful CSS 泄漏真实分辨率：期望 2560x1440 @1，display 实际 2561x1440 —— CSS @media (device-width:2561px) 会命中；需让 X display 等于 2560x1440"
   },
   {
     "name": "win",
     "expectedPhysical": [
-      1600,
-      900
+      2560,
+      1440
     ],
-    "actualW": 1600,
-    "actualH": 901,
+    "actualW": 2560,
+    "actualH": 1441,
     "known": true,
     "result": {
-      "expectedWidth": 1600,
-      "expectedHeight": 900,
+      "expectedWidth": 2560,
+      "expectedHeight": 1440,
       "devicePixelRatio": 1,
-      "actualWidth": 1600,
-      "actualHeight": 901,
+      "actualWidth": 2560,
+      "actualHeight": 1441,
       "known": true,
       "leaks": true
     },
-    "string": "headful CSS 泄漏真实分辨率：期望 1600x900 @1，display 实际 1600x901 —— CSS @media (device-width:1600px) 会命中；需让 X display 等于 1600x900"
+    "string": "headful CSS 泄漏真实分辨率：期望 2560x1440 @1，display 实际 2560x1441 —— CSS @media (device-width:2560px) 会命中；需让 X display 等于 2560x1440"
   },
   {
     "name": "win",
     "expectedPhysical": [
-      1600,
-      900
+      2560,
+      1440
     ],
     "actualW": 0,
     "actualH": 0,
     "known": true,
     "result": {
-      "expectedWidth": 1600,
-      "expectedHeight": 900,
+      "expectedWidth": 2560,
+      "expectedHeight": 1440,
       "devicePixelRatio": 1,
       "actualWidth": 0,
       "actualHeight": 0,
       "known": false,
       "leaks": false
     },
-    "string": "headful 屏幕一致性未知（display 几何读不到；期望 1600x900 @1）"
+    "string": "headful 屏幕一致性未知（display 几何读不到；期望 2560x1440 @1）"
   },
   {
     "name": "win",
     "expectedPhysical": [
-      1600,
-      900
+      2560,
+      1440
     ],
-    "actualW": 1600,
-    "actualH": 900,
+    "actualW": 2560,
+    "actualH": 1440,
     "known": false,
     "result": {
-      "expectedWidth": 1600,
-      "expectedHeight": 900,
+      "expectedWidth": 2560,
+      "expectedHeight": 1440,
       "devicePixelRatio": 1,
-      "actualWidth": 1600,
-      "actualHeight": 900,
+      "actualWidth": 2560,
+      "actualHeight": 1440,
       "known": false,
       "leaks": false
     },
-    "string": "headful 屏幕一致性未知（display 几何读不到；期望 1600x900 @1）"
+    "string": "headful 屏幕一致性未知（display 几何读不到；期望 2560x1440 @1）"
   },
   {
     "name": "win",
     "expectedPhysical": [
-      1600,
-      900
+      2560,
+      1440
     ],
-    "actualW": 1600,
+    "actualW": 2560,
     "actualH": 0,
     "known": true,
     "result": {
-      "expectedWidth": 1600,
-      "expectedHeight": 900,
+      "expectedWidth": 2560,
+      "expectedHeight": 1440,
       "devicePixelRatio": 1,
-      "actualWidth": 1600,
+      "actualWidth": 2560,
       "actualHeight": 0,
       "known": false,
       "leaks": false
     },
-    "string": "headful 屏幕一致性未知（display 几何读不到；期望 1600x900 @1）"
+    "string": "headful 屏幕一致性未知（display 几何读不到；期望 2560x1440 @1）"
   }
 ]

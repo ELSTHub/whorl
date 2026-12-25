@@ -25,6 +25,7 @@ pub struct UiConfig {
     pub auto_update: bool,
     pub shell: &'static str,
     pub port: u16,
+    pub updater_proxy: Option<String>,
 }
 
 /// Payload accepted by `set_ui_config`, under the IPC key `patch`.
@@ -33,6 +34,16 @@ pub struct UiConfig {
 pub struct SetUiConfig {
     pub minimize_to_tray: Option<bool>,
     pub auto_update: Option<bool>,
+    /// `None` when omitted; `Some(Value::Null)` when explicitly `null` (clears the proxy).
+    #[serde(default, deserialize_with = "deserialize_patch_value")]
+    pub updater_proxy: Option<serde_json::Value>,
+}
+
+fn deserialize_patch_value<'de, D>(deserializer: D) -> Result<Option<serde_json::Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    serde_json::Value::deserialize(deserializer).map(Some)
 }
 
 /// Payload returned by `host_versions`.
@@ -113,7 +124,60 @@ fn ui_config_from(cfg: &crate::config::ShellConfig) -> UiConfig {
         auto_update: cfg.auto_update,
         shell: "tauri",
         port: cfg.effective_port(),
+        updater_proxy: cfg.effective_updater_proxy().map(str::to_string),
     }
+}
+
+const UPDATER_PROXY_SCHEMES: [&str; 4] = ["http", "https", "socks5", "socks5h"];
+const EXTERNAL_URL_PREFIX: &str = "https://github.com/ELSTHub/whorl/";
+
+/// Validates an updater proxy URL and returns its trimmed form.
+///
+/// Allows `http`, `https`, `socks5`, `socks5h` with a non-empty host and no
+/// embedded whitespace or control characters.
+pub fn validate_updater_proxy(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("更新代理地址不能为空；如需直连请留空或清除该项。".into());
+    }
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("更新代理地址不能包含空白或控制字符。".into());
+    }
+    let url = tauri::Url::parse(trimmed).map_err(|e| format!("更新代理地址不是合法的 URL：{e}"))?;
+    if !UPDATER_PROXY_SCHEMES.contains(&url.scheme()) {
+        return Err("更新代理地址协议仅支持 http://、https://、socks5:// 或 socks5h://。".into());
+    }
+    // Reject `scheme:///path` forms that WHATWG parsing would coerce into a host.
+    let authority = trimmed
+        .split_once("://")
+        .map_or("", |(_, rest)| rest)
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("");
+    let raw_host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    if raw_host.is_empty() || raw_host.starts_with(':') || url.host_str().is_none_or(str::is_empty)
+    {
+        return Err("更新代理地址必须包含有效的主机地址（host）。".into());
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Validates an external URL against the Whorl GitHub Releases whitelist.
+pub fn validate_external_url(url: &str) -> Result<(), String> {
+    if url.is_empty() {
+        return Err("外部链接不能为空。".into());
+    }
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("外部链接不能包含空白或控制字符。".into());
+    }
+    if !url.starts_with(EXTERNAL_URL_PREFIX) {
+        return Err("出于安全考虑，仅允许打开 https://github.com/ELSTHub/whorl/ 下的链接。".into());
+    }
+    let parsed = tauri::Url::parse(url).map_err(|e| format!("外部链接不是合法的 URL：{e}"))?;
+    if parsed.scheme() != "https" || parsed.host_str() != Some("github.com") {
+        return Err("外部链接必须是 github.com 的 HTTPS 地址。".into());
+    }
+    Ok(())
 }
 
 /// `ui_config` command.
@@ -130,6 +194,23 @@ pub fn set_ui_config<R: Runtime>(
     patch: SetUiConfig,
 ) -> Result<UiConfig, String> {
     let mut cfg = state.shell_config();
+    let mut next_proxy = cfg.updater_proxy.clone();
+    let mut proxy_changed = false;
+    if let Some(raw) = patch.updater_proxy {
+        proxy_changed = true;
+        match raw {
+            serde_json::Value::Null => next_proxy = None,
+            serde_json::Value::String(text) if text.trim().is_empty() => next_proxy = None,
+            serde_json::Value::String(text) => {
+                next_proxy = Some(validate_updater_proxy(&text)?);
+            }
+            _ => {
+                return Err(
+                    "更新代理地址 updaterProxy 必须是字符串或 null，留空字符串可清除。".into(),
+                );
+            }
+        }
+    }
     let mut changed = false;
     if let Some(value) = patch.minimize_to_tray {
         cfg.minimize_to_tray = value;
@@ -138,6 +219,10 @@ pub fn set_ui_config<R: Runtime>(
     }
     if let Some(value) = patch.auto_update {
         cfg.auto_update = value;
+        changed = true;
+    }
+    if proxy_changed {
+        cfg.updater_proxy = next_proxy;
         changed = true;
     }
     if changed {
@@ -208,6 +293,39 @@ fn open_in_file_manager(dir: &Path) -> Result<(), String> {
     cmd.spawn()
         .map(|_| ())
         .map_err(|e| format!("open data dir: {e}"))
+}
+
+/// `open_external_url` command: opens a whitelisted Whorl GitHub URL in the default browser.
+///
+/// Uses direct OS process spawning without any shell interpretation.
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<(), String> {
+    validate_external_url(&url)?;
+    let mut cmd = external_url_command(&url);
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("打开外部浏览器失败：{e}"))
+}
+
+fn external_url_command(url: &str) -> StdCommand {
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = StdCommand::new("rundll32.exe");
+        cmd.arg("url.dll,FileProtocolHandler").arg(url);
+        cmd
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = StdCommand::new("open");
+        cmd.arg(url);
+        cmd
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        let mut cmd = StdCommand::new("xdg-open");
+        cmd.arg(url);
+        cmd
+    }
 }
 
 /// `host_versions` command.
@@ -362,11 +480,29 @@ fn build_app_updater<R: Runtime>(
     app: &AppHandle<R>,
 ) -> Result<tauri_plugin_updater::Updater, tauri_plugin_updater::Error> {
     let handle = app.clone();
-    app.updater_builder()
-        .on_before_exit(move || {
-            handle.cleanup_before_exit();
-        })
-        .build()
+    let mut builder = app.updater_builder().on_before_exit(move || {
+        handle.cleanup_before_exit();
+    });
+    if let Some(proxy) = app.try_state::<AppState>().and_then(|state| {
+        state
+            .shell_config()
+            .effective_updater_proxy()
+            .map(str::to_string)
+    }) {
+        match validate_updater_proxy(&proxy)
+            .ok()
+            .and_then(|valid| tauri::Url::parse(&valid).ok())
+        {
+            Some(parsed) => {
+                tracing::info!(proxy = %parsed, "updater using configured proxy");
+                builder = builder.proxy(parsed);
+            }
+            None => {
+                tracing::warn!(proxy = %proxy, "updater proxy in shell-config is invalid; ignoring");
+            }
+        }
+    }
+    builder.build()
 }
 
 /// `check_update` command: checks the updater endpoint, never failing the caller.
@@ -553,9 +689,10 @@ pub async fn install_update<R: Runtime>(app: AppHandle<R>) -> UpdateStatus {
     }
 }
 
-/// Spawns background auto-update check on launch when enabled in `shell-config.json`.
+/// Spawns background update check on launch when `auto_update` is enabled.
 ///
-/// Never runs in development mode (`tauri::is_dev()` is true for `tauri dev`).
+/// Only notifies the UI via `whorl://update-available`; never downloads, installs,
+/// or restarts automatically. Never runs in development mode (`tauri dev`).
 pub fn spawn_auto_update_if_enabled<R: Runtime>(app: &AppHandle<R>) {
     if tauri::is_dev() {
         return;
@@ -570,6 +707,7 @@ pub fn spawn_auto_update_if_enabled<R: Runtime>(app: &AppHandle<R>) {
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        let current = handle.package_info().version.to_string();
         let updater = match build_app_updater(&handle) {
             Ok(u) => u,
             Err(e) => {
@@ -580,18 +718,15 @@ pub fn spawn_auto_update_if_enabled<R: Runtime>(app: &AppHandle<R>) {
         match updater.check().await {
             Ok(Some(update)) => {
                 let version = update.version.clone();
-                tracing::info!(version = %version, "auto update: new version found, downloading");
+                tracing::info!(version = %version, "auto update: new version found, notifying UI");
                 let _ = handle.emit(
-                    "whorl://update-progress",
-                    serde_json::json!({ "phase": "auto-started", "version": version }),
+                    "whorl://update-available",
+                    serde_json::json!({
+                        "version": update.version,
+                        "body": update.body,
+                        "currentVersion": current,
+                    }),
                 );
-                if let Err(e) = download_and_install_inner(&handle, update).await {
-                    tracing::warn!(error = %e, "auto update failed");
-                    let _ = handle.emit(
-                        "whorl://update-progress",
-                        serde_json::json!({ "phase": "error", "version": version, "message": e }),
-                    );
-                }
             }
             Ok(None) => tracing::info!("auto update: already up to date"),
             Err(e) => {
@@ -687,5 +822,93 @@ mod tests {
         let path = build_ui_entry_path("http://127.0.0.1:1", None);
         assert!(!path.contains('#'));
         assert_eq!(path, "index.html?mock=0&base=http%3A%2F%2F127.0.0.1%3A1");
+    }
+
+    #[test]
+    fn validate_updater_proxy_accepts_supported_schemes_and_trims() {
+        for raw in [
+            "http://127.0.0.1:7890",
+            "https://proxy.example.com:8443",
+            "socks5://127.0.0.1:1080",
+            "socks5h://127.0.0.1:1080",
+            "socks5://user:pass@proxy.example.com:1080",
+        ] {
+            assert_eq!(validate_updater_proxy(raw), Ok(raw.to_string()));
+        }
+        assert_eq!(
+            validate_updater_proxy("  http://127.0.0.1:7890  "),
+            Ok("http://127.0.0.1:7890".to_string())
+        );
+    }
+
+    #[test]
+    fn validate_updater_proxy_rejects_invalid_inputs() {
+        for raw in [
+            "",
+            "   \t\n ",
+            "ftp://127.0.0.1:21",
+            "file:///tmp/proxy.sock",
+            "javascript:alert(1)",
+            "not-a-url",
+            "http://",
+            "http:///path-only",
+            "http://:8080",
+            "http://user:pass@:8080",
+            "socks5://",
+            "http://127.0.0.1:7890 extra",
+            "http://\n127.0.0.1:7890",
+        ] {
+            let err = validate_updater_proxy(raw).expect_err(raw);
+            assert!(!err.is_empty(), "expected Chinese message for {raw:?}");
+        }
+    }
+
+    #[test]
+    fn validate_external_url_allows_only_whorl_github_https() {
+        assert_eq!(
+            validate_external_url("https://github.com/ELSTHub/whorl/releases/latest"),
+            Ok(())
+        );
+        assert_eq!(
+            validate_external_url("https://github.com/ELSTHub/whorl/releases/tag/v0.1.1"),
+            Ok(())
+        );
+        for bad in [
+            "",
+            "https://github.com/ELSTHub/whorl",
+            "https://github.com/ELSTHub/other/releases",
+            "https://github.com/elsthub/whorl/releases/latest",
+            "https://github.com.evil.example/ELSTHub/whorl/releases",
+            "https://evil.example/?u=https://github.com/ELSTHub/whorl/",
+            "http://github.com/ELSTHub/whorl/releases/latest",
+            "file://github.com/ELSTHub/whorl/",
+            "javascript:alert(1)",
+            " https://github.com/ELSTHub/whorl/releases/latest",
+            "https://github.com/ELSTHub/whorl/releases/latest\n",
+            "https://github.com/ELSTHub/whorl/\t?a=b c",
+            "https://github.com/ELSTHub/whorl/\u{7}path",
+        ] {
+            assert!(
+                validate_external_url(bad).is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn set_ui_config_patch_distinguishes_missing_null_and_string() {
+        let omitted: SetUiConfig = serde_json::from_str(r#"{"autoUpdate": true}"#).unwrap();
+        assert_eq!(omitted.auto_update, Some(true));
+        assert_eq!(omitted.updater_proxy, None);
+
+        let cleared: SetUiConfig = serde_json::from_str(r#"{"updaterProxy": null}"#).unwrap();
+        assert_eq!(cleared.updater_proxy, Some(serde_json::Value::Null));
+
+        let set: SetUiConfig = serde_json::from_str(r#"{"updaterProxy":"http://127.0.0.1:7890"}"#)
+            .expect("parse patch");
+        assert_eq!(
+            set.updater_proxy,
+            Some(serde_json::Value::String("http://127.0.0.1:7890".into()))
+        );
     }
 }

@@ -207,3 +207,21 @@ pub(super) fn send_window_to_background(_handle: u64) -> Result<(), String> {
 pub(super) fn bring_window_to_front(_handle: u64) -> Result<(), String> {
     Err("os window focus control unsupported on this platform".to_string())
 }
+
+pub(super) fn set_window_icon_from_ico(
+    _handle: u64,
+    _ico_path: &std::path::Path,
+) -> Result<(), String> {
+    Ok(())
+}
+
+pub(super) fn set_all_top_level_windows_icon_for_pid(
+    _root_pid: u32,
+    _ico_path: &std::path::Path,
+) -> (usize, usize) {
+    (0, 0)
+}
+
+pub(super) fn post_close_windows_for_pid(_root_pid: u32) -> usize {
+    0
+}

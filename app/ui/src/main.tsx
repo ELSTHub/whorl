@@ -2,9 +2,9 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles/globals.css';
 import App from './App';
-import { initTheme } from './lib/theme';
 import { initHostConnection } from './lib/api';
-import { invalidateAllAfterModeChange } from './queries/hooks';
+import { getV01Theme, persistV01Theme } from './lib/v01';
+import { queryClient } from './queries/client';
 
 declare global {
   interface Window {
@@ -12,7 +12,6 @@ declare global {
   }
 }
 
-/* 与原 app.js 对齐的错误采集数组（冒烟脚本通过 window.__errs 断言零未捕获异常）。 */
 window.__errs = window.__errs || [];
 window.addEventListener('error', (e) => window.__errs?.push(String(e.message || e.error || 'error')));
 window.addEventListener('unhandledrejection', (e) => {
@@ -20,10 +19,10 @@ window.addEventListener('unhandledrejection', (e) => {
   window.__errs?.push('reject: ' + String(r && r.message ? r.message : r));
 });
 
-initTheme();
+persistV01Theme(getV01Theme());
 
 void initHostConnection()
-  .then((ok) => { if (ok) return invalidateAllAfterModeChange(); })
+  .then((ok) => { if (ok) return queryClient.invalidateQueries(); })
   .catch(() => {});
 
 const container = document.getElementById('root');

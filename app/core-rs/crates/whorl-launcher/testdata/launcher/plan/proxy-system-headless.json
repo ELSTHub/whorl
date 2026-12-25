@@ -117,7 +117,7 @@
       "--no-default-browser-check",
       "--headless=new",
       "--user-data-dir=<HOME>\\profiles\\win_plan_proxy",
-      "--window-size=1264,784",
+      "--window-size=1440,900",
       "--window-position=0,0",
       "--force-device-scale-factor=1",
       "--enable-blink-features=WebShare",

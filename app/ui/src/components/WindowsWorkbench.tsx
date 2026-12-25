@@ -1,0 +1,672 @@
+import { useQueryClient } from '@tanstack/react-query';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import NumberFlow from '@number-flow/react';
+import {
+  AlertTriangle,
+  AppWindow,
+  Archive,
+  Globe,
+  Loader2,
+  Monitor,
+  MoreHorizontal,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  Trash2,
+  Upload,
+  X
+} from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
+import { toast } from 'sonner';
+import { api, initHostConnection } from '../lib/api';
+import { formatApiError } from '../lib/format';
+import { restartBackend } from '../lib/host';
+import { formatScreenLabel, osLabelOf } from '../lib/v01';
+import type { ProxyModel, WindowModel } from '../lib/types';
+import { useProxies, useSettings, useWindows } from '../queries/hooks';
+import { queryKeys } from '../queries/keys';
+import { EASE_OUT, SPRING_GLIDE, SPRING_POP, staggerDelay } from './motion';
+import { WindowFormModal } from './WindowFormModal';
+import { BundleModal, DeleteConfirmModal, RiskCheckModal } from './SecondaryModals';
+
+type StatusFilter = 'all' | 'running';
+
+export interface WindowsWorkbenchProps {
+  onNewWindow?: () => void;
+  onEditWindow?: (win: WindowModel) => void;
+  onRiskCheck?: (win: WindowModel) => void;
+  onExportBundle?: (win: WindowModel) => void;
+  onImportBundle?: () => void;
+  onRequestDelete?: (win: WindowModel) => void;
+}
+
+export function isWindowRunning(w: WindowModel): boolean {
+  return w.status === 'running' || w.running === true;
+}
+
+function formatProxyLine(p: ProxyModel | null | undefined): string {
+  if (!p || !p.host) return '直连';
+  const proto = String(p.protocol || 'http').toUpperCase();
+  return `${proto} · ${p.host}:${p.port}`;
+}
+
+export function WindowsWorkbench({
+  onNewWindow,
+  onEditWindow,
+  onRiskCheck,
+  onExportBundle,
+  onImportBundle,
+  onRequestDelete
+}: WindowsWorkbenchProps) {
+  const queryClient = useQueryClient();
+  const windowsQuery = useWindows();
+  const settingsQuery = useSettings();
+  const proxiesQuery = useProxies();
+
+  const [filter, setFilter] = useState<StatusFilter>('all');
+  const [query, setQuery] = useState('');
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [pendingIds, setPendingIds] = useState<Set<string>>(() => new Set());
+  const [pulseId, setPulseId] = useState<string | null>(null);
+  const [restartingBackend, setRestartingBackend] = useState(false);
+  const [remarkEdit, setRemarkEdit] = useState<{ id: string; value: string } | null>(null);
+
+  // 独立渲染时的本地弹窗兜底（App 传入回调时由 App 统一托管）
+  const [localForm, setLocalForm] = useState<{ open: boolean; editing: WindowModel | null }>({ open: false, editing: null });
+  const [localRisk, setLocalRisk] = useState<WindowModel | null>(null);
+  const [localBundle, setLocalBundle] = useState<{ mode: 'import' | 'export' | null; win: WindowModel | null }>({ mode: null, win: null });
+  const [localDelete, setLocalDelete] = useState<WindowModel | null>(null);
+
+  const searchRef = useRef<HTMLInputElement>(null);
+  const openMenuRef = useRef<HTMLDivElement>(null);
+
+  const windows = useMemo(() => windowsQuery.data ?? [], [windowsQuery.data]);
+  const backendDown = windowsQuery.isError;
+  const settings = settingsQuery.data;
+
+  useEffect(() => {
+    if (!openMenuId) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (openMenuRef.current && !openMenuRef.current.contains(e.target as Node)) {
+        setOpenMenuId(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenMenuId(null);
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [openMenuId]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        searchRef.current?.focus();
+        searchRef.current?.select();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const proxiesById = useMemo(() => {
+    const m = new Map<string, ProxyModel>();
+    (proxiesQuery.data || []).forEach((p) => m.set(p.id, p));
+    return m;
+  }, [proxiesQuery.data]);
+
+  const proxyOf = (w: WindowModel): ProxyModel | null =>
+    w.proxy || (w.proxyId ? proxiesById.get(w.proxyId) || null : null);
+
+  const runningCount = useMemo(
+    () => windows.filter((w) => isWindowRunning(w)).length,
+    [windows]
+  );
+
+  const visibleRows = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return windows
+      .filter((w) => {
+        const running = isWindowRunning(w);
+        if (filter === 'running' && !running) return false;
+        if (!q) return true;
+        const p = proxyOf(w);
+        return `${w.name} ${w.remark || ''} ${p?.host || ''} ${p?.city || ''} ${p?.timezone || w.timezone || ''}`.toLowerCase().includes(q);
+      })
+      .sort((a, b) => Number(isWindowRunning(b)) - Number(isWindowRunning(a)));
+  }, [windows, filter, query, proxiesById]);
+
+  const refreshWindows = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.windows.all }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.proxies.all })
+    ]);
+
+  const handleToggleRun = async (win: WindowModel) => {
+    if (pendingIds.has(win.id)) return;
+    const wasRunning = isWindowRunning(win);
+    setPendingIds((prev) => new Set(prev).add(win.id));
+    const toastId = toast.loading(wasRunning ? `正在关闭「${win.name}」…` : `正在打开「${win.name}」…`);
+    try {
+      if (wasRunning) await api.closeWindow(win.id);
+      else await api.openWindow(win.id);
+      if (!wasRunning) {
+        setPulseId(win.id);
+        window.setTimeout(() => setPulseId((cur) => (cur === win.id ? null : cur)), 700);
+      }
+      toast.success(
+        wasRunning
+          ? `已关闭「${win.name}」`
+          : `已打开「${win.name}」 · ${win.windowWidth || 1280}×${win.windowHeight || 800}`,
+        { id: toastId }
+      );
+    } catch (err) {
+      toast.error(`${wasRunning ? '关闭' : '打开'}「${win.name}」失败`, {
+        id: toastId,
+        description: formatApiError(err)
+      });
+    } finally {
+      await refreshWindows();
+      setPendingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(win.id);
+        return next;
+      });
+    }
+  };
+
+  const handleRestartBackend = async () => {
+    if (restartingBackend) return;
+    setRestartingBackend(true);
+    try {
+      await restartBackend();
+      await initHostConnection();
+      await queryClient.invalidateQueries({ queryKey: queryKeys.windows.all });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.settings.all });
+      await windowsQuery.refetch();
+      toast.success('本地服务重启指令已执行');
+    } catch (err) {
+      toast.error('重启后端失败', { description: formatApiError(err) });
+    } finally {
+      setRestartingBackend(false);
+    }
+  };
+
+  const commitRemark = async (win: WindowModel) => {
+    if (!remarkEdit || remarkEdit.id !== win.id) return;
+    const next = remarkEdit.value.trim();
+    setRemarkEdit(null);
+    if (next === String(win.remark || '').trim()) return;
+    try {
+      await api.updateWindow(win.id, { ...win, remark: next });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.windows.all });
+      toast.success('备注已更新');
+    } catch (err) {
+      toast.error('备注保存失败', { description: formatApiError(err) });
+    }
+  };
+
+  const openNew = () => {
+    if (onNewWindow) onNewWindow();
+    else setLocalForm({ open: true, editing: null });
+  };
+  const openEdit = (w: WindowModel) => {
+    if (onEditWindow) onEditWindow(w);
+    else setLocalForm({ open: true, editing: w });
+  };
+  const openRisk = (w: WindowModel) => {
+    if (onRiskCheck) onRiskCheck(w);
+    else setLocalRisk(w);
+  };
+  const openExport = (w: WindowModel) => {
+    if (onExportBundle) onExportBundle(w);
+    else setLocalBundle({ mode: 'export', win: w });
+  };
+  const openImport = () => {
+    if (onImportBundle) onImportBundle();
+    else setLocalBundle({ mode: 'import', win: null });
+  };
+  const openDelete = (w: WindowModel) => {
+    if (onRequestDelete) onRequestDelete(w);
+    else setLocalDelete(w);
+  };
+
+  return (
+    <div className="mx-auto flex w-full max-w-[1120px] flex-col gap-4 px-5 py-5">
+      <AnimatePresence>
+        {backendDown && (
+          <motion.div
+            initial={{ opacity: 0, y: -8, height: 0 }}
+            animate={{ opacity: 1, y: 0, height: 'auto' }}
+            exit={{ opacity: 0, y: -6, height: 0 }}
+            transition={{ duration: 0.2, ease: EASE_OUT }}
+            className="overflow-hidden"
+          >
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] px-4 py-2.5 text-[13px]"
+              style={{
+                background: 'var(--w-danger-soft)',
+                border: '1px solid var(--w-danger)',
+                color: 'var(--w-danger)'
+              }}
+            >
+              <div className="flex items-center gap-2 font-medium">
+                <AlertTriangle className="size-4 shrink-0" />
+                <span>本地服务未响应，窗口启停与配置写入暂不可用。</span>
+              </div>
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.96 }}
+                disabled={restartingBackend}
+                onClick={() => void handleRestartBackend()}
+                className="inline-flex items-center gap-1.5 rounded-[8px] px-3 py-1 text-[12px] font-medium text-white disabled:opacity-60"
+                style={{ background: 'var(--w-danger)' }}
+              >
+                <RefreshCw className={`size-3.5 ${restartingBackend ? 'animate-spin' : ''}`} />
+                <span>{restartingBackend ? '重启中…' : '重启后端'}</span>
+              </motion.button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="relative flex w-72 items-center">
+            <Search className="pointer-events-none absolute left-3 size-3.5" style={{ color: 'var(--w-text-faint)' }} aria-hidden="true" />
+            <input
+              ref={searchRef}
+              type="search"
+              autoComplete="off"
+              spellCheck={false}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="搜索窗口、备注或代理…"
+              aria-label="搜索窗口"
+              className={`w-full rounded-[9px] py-1.5 pl-8 text-[13px] outline-none transition-colors ${query ? 'pr-8' : 'pr-12'}`}
+              style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
+            />
+            {query ? (
+              <button
+                type="button"
+                aria-label="清空搜索"
+                onClick={() => setQuery('')}
+                className="absolute right-2.5 rounded p-0.5 hover:bg-[var(--w-surface-subtle)]"
+                style={{ color: 'var(--w-text-muted)' }}
+              >
+                <X className="size-3.5" />
+              </button>
+            ) : (
+              <kbd
+                className="t-mono pointer-events-none absolute right-2 rounded px-1.5 py-0.5 text-[10.5px]"
+                style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text-faint)' }}
+              >
+                ⌘K
+              </kbd>
+            )}
+          </div>
+
+          <div
+            role="tablist"
+            aria-label="窗口状态筛选"
+            className="inline-flex items-center gap-0.5 rounded-[9px] p-0.5"
+            style={{ background: 'var(--w-surface-subtle)', border: '1px solid var(--w-border)' }}
+          >
+            {(
+              [
+                { id: 'all', label: '全部', count: windows.length },
+                { id: 'running', label: '运行中', count: runningCount }
+              ] as const
+            ).map((item) => {
+              const active = filter === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setFilter(item.id)}
+                  className="relative inline-flex items-center gap-1.5 rounded-[7px] px-3 py-1 text-[12.5px] font-medium transition-colors"
+                  style={{ color: active ? 'var(--w-text)' : 'var(--w-text-muted)' }}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="v01-status-filter-pill"
+                      transition={SPRING_GLIDE}
+                      className="absolute inset-0 rounded-[7px]"
+                      style={{ background: 'var(--w-surface)', boxShadow: '0 1px 2px rgba(0,0,0,0.06)' }}
+                    />
+                  )}
+                  <span className="relative z-10">{item.label}</span>
+                  <span
+                    className="t-nums relative z-10 text-[11.5px]"
+                    style={{ color: item.id === 'running' && item.count > 0 ? 'var(--w-running)' : 'var(--w-text-faint)' }}
+                  >
+                    (<NumberFlow value={item.count} />)
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.97 }}
+            onClick={openImport}
+            className="inline-flex items-center gap-1.5 rounded-[9px] px-3.5 py-1.5 text-[13px] font-medium transition-colors hover:bg-[var(--w-surface-hover)]"
+            style={{ background: 'var(--w-surface)', color: 'var(--w-text-secondary)', border: '1px solid var(--w-border)' }}
+          >
+            <Upload className="size-3.5" />
+            <span>导入备份</span>
+          </motion.button>
+
+          <motion.button
+            type="button"
+            whileHover={{ y: -0.5 }}
+            whileTap={{ scale: 0.97 }}
+            transition={SPRING_POP}
+            onClick={openNew}
+            className="inline-flex items-center gap-1.5 rounded-[9px] px-4 py-1.5 text-[13px] font-medium"
+            style={{ background: 'var(--w-accent)', color: 'var(--w-accent-fg)' }}
+          >
+            <Plus className="size-4" />
+            <span>新建窗口</span>
+          </motion.button>
+        </div>
+      </div>
+
+      {!windowsQuery.isLoading && windows.length === 0 ? (
+        <motion.div
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.24, ease: EASE_OUT }}
+          className="v01-card flex flex-col items-center justify-center px-6 py-20 text-center"
+        >
+          <div className="flex size-12 items-center justify-center rounded-[14px]" style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text-muted)' }}>
+            <Monitor className="size-6" />
+          </div>
+          <h2 className="mt-4 text-[16px] font-semibold">还没有隔离浏览器窗口</h2>
+          <p className="mt-1.5 max-w-[360px] text-[13px]" style={{ color: 'var(--w-text-muted)' }}>
+            每个窗口拥有独立的本地 Profile、确定性硬件指纹与代理出口，互不串号、零云端上传。
+          </p>
+          <motion.button
+            type="button"
+            whileHover={{ scale: 1.02 }}
+            whileTap={{ scale: 0.97 }}
+            onClick={openNew}
+            className="mt-6 inline-flex items-center gap-2 rounded-[10px] px-5 py-2.5 text-[13.5px] font-medium"
+            style={{ background: 'var(--w-accent)', color: 'var(--w-accent-fg)' }}
+          >
+            <Plus className="size-4" />
+            <span>创建第一个窗口</span>
+          </motion.button>
+        </motion.div>
+      ) : (
+        <section className="v01-card overflow-visible">
+          <div
+            className="hidden grid-cols-12 items-center gap-3 px-4 py-2.5 text-[11.5px] font-medium md:grid"
+            style={{ color: 'var(--w-text-faint)', borderBottom: '1px solid var(--w-border)' }}
+          >
+            <div className="col-span-4">状态与名称</div>
+            <div className="col-span-3">网络与出口</div>
+            <div className="col-span-3">环境摘要</div>
+            <div className="col-span-2 text-right">操作</div>
+          </div>
+
+          <div className="divide-y" style={{ borderColor: 'var(--w-border)' }}>
+            <AnimatePresence initial={false} mode="popLayout">
+              {visibleRows.length === 0 ? (
+                <motion.div
+                  key="no-match"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  className="py-14 text-center text-[13px]"
+                  style={{ color: 'var(--w-text-muted)' }}
+                >
+                  {windowsQuery.isLoading ? '正在加载窗口…' : '没有符合筛选条件的窗口'}
+                </motion.div>
+              ) : (
+                visibleRows.map((w, idx) => {
+                  const isRunning = isWindowRunning(w);
+                  const isPending = pendingIds.has(w.id);
+                  const isPulsing = pulseId === w.id;
+                  const menuOpen = openMenuId === w.id;
+                  const proxy = proxyOf(w);
+                  const screenLabel = formatScreenLabel(
+                    (w as WindowModel & { expectedScreen?: { width?: number; height?: number; devicePixelRatio?: number; physicalWidth?: number; physicalHeight?: number; dpr?: number } }).expectedScreen
+                  );
+                  const tz = proxy?.timezone || w.timezone || '';
+                  const city = proxy ? (proxy.city || proxy.region || proxy.country || proxy.exitIp || '') : '';
+
+                  return (
+                    <motion.div
+                      key={w.id}
+                      layout="position"
+                      initial={{ opacity: 0, y: 6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, height: 0, overflow: 'hidden', transition: { duration: 0.2, ease: EASE_OUT } }}
+                      transition={{ duration: 0.2, delay: staggerDelay(idx), ease: EASE_OUT }}
+                      className="grid min-h-[58px] grid-cols-1 items-center gap-3 px-4 py-2.5 transition-colors hover:bg-[var(--w-surface-hover)] md:grid-cols-12"
+                      style={{ borderColor: 'var(--w-border)' }}
+                    >
+                      <div className="col-span-4 flex min-w-0 items-center gap-3">
+                        <span
+                          aria-label={isRunning ? '运行中' : '已停止'}
+                          className={`size-2 shrink-0 rounded-full ${isRunning ? 'dot-running' : ''} ${isPulsing ? 'animate-pulse-confirm' : ''}`}
+                          style={{ background: isRunning ? 'var(--w-running)' : 'var(--w-stopped)' }}
+                        />
+                        <div
+                          className="min-w-0 flex-1"
+                          title="双击编辑备注"
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            setRemarkEdit({ id: w.id, value: w.remark || '' });
+                          }}
+                        >
+                          <p className="truncate text-[13.5px] font-medium leading-snug" style={{ color: 'var(--w-text)' }}>
+                            {w.name}
+                          </p>
+                          {remarkEdit?.id === w.id ? (
+                            <input
+                              autoFocus
+                              autoComplete="off"
+                              aria-label={`编辑备注 ${w.name}`}
+                              value={remarkEdit.value}
+                              onChange={(e) => setRemarkEdit((prev) => (prev ? { ...prev, value: e.target.value } : prev))}
+                              onBlur={() => void commitRemark(w)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') void commitRemark(w);
+                                if (e.key === 'Escape') setRemarkEdit(null);
+                              }}
+                              className="mt-0.5 w-full rounded border px-1 py-0.5 text-[11.5px] outline-none"
+                              style={{ background: 'var(--w-surface)', borderColor: 'var(--w-brand)', color: 'var(--w-text)' }}
+                            />
+                          ) : (
+                            <p className="truncate text-[11.5px] leading-snug" style={{ color: 'var(--w-text-faint)' }}>
+                              {w.remark || '双击添加备注'}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="col-span-3 flex min-w-0 flex-col gap-0.5">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="t-mono truncate text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>
+                            {formatProxyLine(proxy)}
+                          </span>
+                          {(w.risk?.count ?? 0) > 0 && (
+                            <motion.button
+                              type="button"
+                              whileTap={{ scale: 0.95 }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openRisk(w);
+                              }}
+                              className="shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+                              style={{ background: 'var(--w-warning-soft)', color: 'var(--w-warning)' }}
+                            >
+                              出口变化
+                            </motion.button>
+                          )}
+                        </div>
+                        <span className="t-mono truncate text-[11.5px]" style={{ color: 'var(--w-text-faint)' }}>
+                          {proxy ? [city, tz].filter(Boolean).join(' · ') || '出口待探测' : `直连${tz ? ` · ${tz}` : ''}`}
+                        </span>
+                      </div>
+
+                      <div className="col-span-3 flex flex-col items-start gap-0.5">
+                        <span className="t-mono text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>
+                          {[osLabelOf(w.osType), screenLabel].filter(Boolean).join(' · ')}
+                        </span>
+                        <span
+                          title={`启动窗口大小：${w.windowWidth || 1280} × ${w.windowHeight || 800}${settings?.headless ? '（默认无头模式）' : ''}`}
+                          className="t-mono inline-flex items-center gap-1 text-[11.5px]"
+                          style={{ color: 'var(--w-text-faint)' }}
+                        >
+                          <AppWindow className="size-3 shrink-0 opacity-80" aria-hidden="true" />
+                          <span>窗 {w.windowWidth || 1280}×{w.windowHeight || 800}</span>
+                        </span>
+                      </div>
+
+                      <div className="col-span-2 flex items-center justify-end gap-1.5">
+                        <motion.button
+                          type="button"
+                          disabled={isPending || backendDown}
+                          whileTap={{ scale: 0.95 }}
+                          transition={SPRING_POP}
+                          onClick={() => void handleToggleRun(w)}
+                          className="inline-flex min-w-[62px] items-center justify-center gap-1.5 rounded-[8px] px-3 py-1.5 text-[12.5px] font-medium disabled:cursor-not-allowed"
+                          style={
+                            isPending
+                              ? {
+                                  background: 'var(--w-surface-2)',
+                                  color: 'var(--w-text-secondary)'
+                                }
+                              : isRunning
+                                ? {
+                                    background: 'var(--w-danger-soft)',
+                                    color: 'var(--w-danger)'
+                                  }
+                                : {
+                                    background: 'var(--w-accent)',
+                                    color: 'var(--w-accent-fg)',
+                                    opacity: backendDown ? 0.5 : 1
+                                  }
+                          }
+                        >
+                          {isPending && <Loader2 className="size-3 animate-spin" />}
+                          <span>{isPending ? '处理' : isRunning ? '关闭' : '打开'}</span>
+                        </motion.button>
+
+                        <div ref={menuOpen ? openMenuRef : undefined} className="relative">
+                          <motion.button
+                            type="button"
+                            whileTap={{ scale: 0.92 }}
+                            aria-label={`更多操作 ${w.name}`}
+                            aria-expanded={menuOpen}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setOpenMenuId(menuOpen ? null : w.id);
+                            }}
+                            className="inline-flex size-8 items-center justify-center rounded-[8px] transition-colors hover:bg-[var(--w-surface-subtle)]"
+                            style={{ color: 'var(--w-text-muted)' }}
+                          >
+                            <MoreHorizontal className="size-4" />
+                          </motion.button>
+
+                          <AnimatePresence>
+                            {menuOpen && (
+                              <motion.div
+                                role="menu"
+                                initial={{ opacity: 0, scale: 0.94, y: -4 }}
+                                animate={{ opacity: 1, scale: 1, y: 0 }}
+                                exit={{ opacity: 0, scale: 0.95, y: -4 }}
+                                transition={{ duration: 0.14, ease: EASE_OUT }}
+                                style={{ transformOrigin: 'top right' }}
+                                className="v01-popover absolute right-0 top-9 z-50 w-[176px] p-1"
+                              >
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => { setOpenMenuId(null); openEdit(w); }}
+                                  className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--w-surface-subtle)]"
+                                >
+                                  <Pencil className="size-3.5" style={{ color: 'var(--w-text-muted)' }} />
+                                  <span>编辑窗口</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => { setOpenMenuId(null); openRisk(w); }}
+                                  className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--w-surface-subtle)]"
+                                >
+                                  <Globe className="size-3.5" style={{ color: 'var(--w-text-muted)' }} />
+                                  <span>核验出口 IP</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => { setOpenMenuId(null); openExport(w); }}
+                                  className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--w-surface-subtle)]"
+                                >
+                                  <Archive className="size-3.5" style={{ color: 'var(--w-text-muted)' }} />
+                                  <span>导出备份 (.whorl)</span>
+                                </button>
+
+                                <div className="my-1 h-px" style={{ background: 'var(--w-border)' }} />
+
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => { setOpenMenuId(null); openDelete(w); }}
+                                  className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--w-danger-soft)]"
+                                  style={{ color: 'var(--w-danger)' }}
+                                >
+                                  <Trash2 className="size-3.5" />
+                                  <span>删除窗口</span>
+                                </button>
+                              </motion.div>
+                            )}
+                          </AnimatePresence>
+                        </div>
+                      </div>
+                    </motion.div>
+                  );
+                })
+              )}
+            </AnimatePresence>
+          </div>
+        </section>
+      )}
+
+      {!onNewWindow && (
+        <WindowFormModal
+          open={localForm.open}
+          editing={localForm.editing}
+          nextAutoNumber={windows.length + 1}
+          onClose={() => setLocalForm({ open: false, editing: null })}
+        />
+      )}
+      {!onRiskCheck && <RiskCheckModal target={localRisk} onClose={() => setLocalRisk(null)} />}
+      {!onExportBundle && !onImportBundle && (
+        <BundleModal
+          mode={localBundle.mode}
+          targetWindow={localBundle.win}
+          targetName={localBundle.win?.name}
+          onClose={() => setLocalBundle({ mode: null, win: null })}
+        />
+      )}
+      {!onRequestDelete && <DeleteConfirmModal target={localDelete} onClose={() => setLocalDelete(null)} />}
+    </div>
+  );
+}

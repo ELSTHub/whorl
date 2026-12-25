@@ -241,6 +241,55 @@ export async function installUpdate(): Promise<HostUpdateStatus> {
   }
 }
 
+export interface UpdateAvailablePayload {
+  version: string;
+  body?: string | null;
+  currentVersion?: string;
+}
+
+function subscribeTauriEvent<T>(eventName: string, cb: (payload: T) => void): () => void {
+  const listen = globalWindow()?.__TAURI__?.event?.listen;
+  if (typeof listen !== 'function') return () => {};
+  let disposed = false;
+  let unlisten: (() => void) | null = null;
+  Promise.resolve(
+    listen(eventName, (ev) => {
+      cb((ev?.payload || {}) as T);
+    })
+  ).then((fn) => {
+    if (disposed) fn?.();
+    else unlisten = fn;
+  }).catch(() => {});
+  return () => {
+    disposed = true;
+    unlisten?.();
+  };
+}
+
+export function onUpdateAvailable(cb: (payload: UpdateAvailablePayload) => void): () => void {
+  return subscribeTauriEvent<UpdateAvailablePayload>('whorl://update-available', (payload) => {
+    if (payload && payload.version) cb(payload);
+  });
+}
+
+export async function openExternalUrl(url: string): Promise<boolean> {
+  if (!url) return false;
+  const invoke = readTauriInvoke();
+  if (invoke) {
+    try {
+      await invoke('open_external_url', { url });
+      return true;
+    } catch {
+      // Tauri 命令不可用时回落浏览器打开
+    }
+  }
+  if (typeof window !== 'undefined' && typeof window.open === 'function') {
+    window.open(url, '_blank', 'noopener,noreferrer');
+    return true;
+  }
+  return false;
+}
+
 export function onUpdateProgress(cb: (payload: UpdateProgressPayload) => void): () => void {
   const listen = globalWindow()?.__TAURI__?.event?.listen;
   if (typeof listen !== 'function') return () => {};
@@ -333,3 +382,8 @@ export async function windowStartDragging(): Promise<boolean> {
   if (shellKind() !== 'tauri') return false;
   return (await withWindowFallback('window_start_dragging', 'startDragging')) !== undefined;
 }
+
+export const minimizeWindow = windowMinimize;
+export const toggleMaximizeWindow = windowToggleMaximize;
+export const closeWindow = windowClose;
+export const startWindowDragging = windowStartDragging;

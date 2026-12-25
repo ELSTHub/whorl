@@ -307,15 +307,25 @@ impl Decorator {
         };
         v.insert("group".into(), group);
         v.insert("running".into(), json!(false));
-        // 与 Go windowView 的零值一致：列表路径不填 ExpectedScreen（只有 decorateOne 填）。
         v.insert("effectiveWindowWidth".into(), json!(0));
         v.insert("effectiveWindowHeight".into(), json!(0));
-        v.insert(
-            "expectedScreen".into(),
-            json!({"width": 0, "height": 0, "devicePixelRatio": 0, "physicalWidth": 0, "physicalHeight": 0}),
-        );
+        v.insert("expectedScreen".into(), expected_screen(w));
         v
     }
+}
+
+/// 列表与单条共用的派生屏幕视图（`expected_for` 的宽高/DPR + `expected_physical` 的物理像素）。
+fn expected_screen(w: &Window) -> Value {
+    let fp = whorl_fpgen::from_window(w);
+    let exp = whorl_fpgen::expected_for(w);
+    let (pw, ph) = expected_physical(w, &fp);
+    json!({
+        "width": exp.screen_width,
+        "height": exp.screen_height,
+        "devicePixelRatio": go_number(exp.device_pixel_ratio),
+        "physicalWidth": pw,
+        "physicalHeight": ph,
+    })
 }
 
 /// Go `alignView` 的替代：按窗口下标取对齐结果。
@@ -326,24 +336,9 @@ pub fn align_at(
     aligns.get(i)
 }
 
-/// Go `s.decorateOne(w)`：装饰 + expectedScreen 派生字段。
+/// 装饰单条窗口（`decorate` 已含真实 `expectedScreen`，与列表项保持一致）。
 pub fn decorate_one(store: &Store, w: &Window) -> Map<String, Value> {
-    let d = new_decorator(store);
-    let mut v = d.decorate(w);
-    let fp = whorl_fpgen::from_window(w);
-    let exp = whorl_fpgen::expected_for(w);
-    let (pw, ph) = expected_physical(w, &fp);
-    v.insert(
-        "expectedScreen".into(),
-        json!({
-            "width": exp.screen_width,
-            "height": exp.screen_height,
-            "devicePixelRatio": go_number(exp.device_pixel_ratio),
-            "physicalWidth": pw,
-            "physicalHeight": ph,
-        }),
-    );
-    v
+    new_decorator(store).decorate(w)
 }
 
 /// Go `s.withRuntime(v)`：补运行态（risk 摘要 / 端口 / 是否真活着 / 注入链 / 生效窗口尺寸）。

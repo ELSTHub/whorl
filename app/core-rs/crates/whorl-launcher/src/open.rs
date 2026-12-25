@@ -1156,6 +1156,10 @@ impl Manager {
             self.register_ephemeral_profile(&w.id, d);
         }
         let start_ticket = StartTicket::register(&self.inner, &w.id, pid);
+        // 立刻抢在 Chromium ShowWindow 之前开始设置自定义任务栏图标，避免先闪出原生 Chromium 图标再切换。
+        if !cfg.headless {
+            spawn_browser_window_icon_applier(&self.inner.home, pid);
+        }
         let (done_tx, _) = watch::channel(false);
         let started_at = whorl_model::now_millis();
         let session = Session {
@@ -1318,10 +1322,22 @@ impl Manager {
                         Err(e) => {
                             // 超时/关闭时若已收到扩展的失败上报，或配置的启动页本身就是
                             // 扩展无法注入的受限页面，把原因和可操作提示写进错误。
+                            let latest = ctl.latest();
+                            if let Some(ref r) = latest {
+                                tracing::warn!(
+                                    target: "inject",
+                                    "[inject] 窗口 {}: extctl wait_ready 失败 ({e}); latest=(mainApplied={}, preWebdriver={}, source={}, href={})",
+                                    w.id,
+                                    r.main_applied,
+                                    r.pre_webdriver,
+                                    r.source,
+                                    r.href
+                                );
+                            }
                             let base = format!(
                                 "注入不可用，拒绝启动裸指纹浏览器: 等待注入扩展就绪失败（生产零 CDP 模式）: {e}"
                             );
-                            let restricted = match ctl.latest() {
+                            let restricted = match &latest {
                                 Some(r) if !r.main_applied && !r.href.is_empty() => {
                                     restricted_page_reason(&r.href)
                                         .map(|reason| (r.href.clone(), reason))
@@ -1516,6 +1532,9 @@ impl Manager {
             ));
         };
         let start_ticket = StartTicket::register(&self.inner, &w.id, pid);
+        if !cfg.headless {
+            spawn_browser_window_icon_applier(home, pid);
+        }
         // 等宿主报告引导脚本已在文档就绪后执行；超时/早退则杀掉宿主并带日志尾部。
         let deadline = Instant::now() + cfg.ready_timeout.max(Duration::from_secs(5));
         let guard_arc = Arc::new(AsyncMutex::new(guard));
@@ -1666,6 +1685,8 @@ impl Manager {
                 .await
                 .is_ok_and(|r| matches!(r, Ok(true)));
         }
+        let mut cdp_closed = false;
+        let mut wm_closed = false;
         if !graceful_ok {
             if let Some(ctl) = &s.ext_ctl {
                 ctl.close();
@@ -1673,8 +1694,20 @@ impl Manager {
             if let Some(b) = &s.proxy_bridge {
                 b.close().await;
             }
-            let _ = crate::graceful::graceful_cdp_close(i64::from(s.port), Duration::from_secs(2))
-                .await;
+            if s.port > 0 {
+                cdp_closed =
+                    crate::graceful::graceful_cdp_close(i64::from(s.port), Duration::from_secs(2))
+                        .await;
+            } else if !host_mode && !s.headless {
+                // 零 CDP 有头窗口无调试端口且非控制模式：向顶层窗口投递 WM_CLOSE 让 Chromium
+                // 走原生优雅退出（刷盘 Cookies / LocalStorage，通常 200ms 内完成）。
+                let pid_u32 = s.pid;
+                wm_closed = tokio::task::spawn_blocking(move || {
+                    whorl_proc::window::post_close_windows_for_pid(pid_u32) > 0
+                })
+                .await
+                .unwrap_or(false);
+            }
         }
         if let Some(c) = &s.cdp {
             c.close();
@@ -1694,18 +1727,37 @@ impl Manager {
             } else {
                 let pid = i64::from(s.pid);
                 let wait_dur = if graceful_ok {
-                    Duration::from_secs(5)
+                    Some(Duration::from_secs(3))
+                } else if cdp_closed || wm_closed {
+                    Some(Duration::from_secs(2))
                 } else {
-                    Duration::from_secs(3)
+                    None
                 };
-                let gone =
-                    tokio::task::spawn_blocking(move || crate::graceful::wait_gone(pid, wait_dur))
-                        .await
-                        .unwrap_or(false);
+                let gone = match wait_dur {
+                    Some(d) => {
+                        tokio::task::spawn_blocking(move || crate::graceful::wait_gone(pid, d))
+                            .await
+                            .unwrap_or(false)
+                    }
+                    None => !crate::runtime::pid_alive(pid),
+                };
                 if !gone {
-                    let mut g = guard.lock().await;
-                    g.kill();
-                    let _ = g.wait_timeout(Duration::from_secs(2)).await;
+                    // Windows GUI Chromium 不吃控制台 CTRL_BREAK，直接短宽限终止进程树避免白等 5s。
+                    #[cfg(windows)]
+                    {
+                        let _ = tokio::task::spawn_blocking(move || {
+                            kill_external(pid, Duration::from_millis(200))
+                        })
+                        .await;
+                        let mut g = guard.lock().await;
+                        let _ = g.wait_timeout(Duration::from_secs(2)).await;
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        let mut g = guard.lock().await;
+                        g.kill();
+                        let _ = g.wait_timeout(Duration::from_secs(2)).await;
+                    }
                 }
             }
         }
@@ -1787,24 +1839,42 @@ impl Manager {
                 }
                 return Ok(());
             }
-            let port_u16 = u16::try_from(rec.port).ok();
+            let port_u16 = u16::try_from(rec.port).ok().filter(|&p| p > 0);
             let closed = match port_u16 {
                 Some(p) => {
                     crate::graceful::graceful_cdp_close(i64::from(p), Duration::from_secs(2)).await
+                }
+                None if !rec.headless => {
+                    let pid_u32 = u32::try_from(rec.pid).unwrap_or(0);
+                    tokio::task::spawn_blocking(move || {
+                        whorl_proc::window::post_close_windows_for_pid(pid_u32) > 0
+                    })
+                    .await
+                    .unwrap_or(false)
                 }
                 None => false,
             };
             if closed {
                 let pid = rec.pid;
-                let _ = tokio::task::spawn_blocking(move || {
-                    crate::graceful::wait_gone(pid, Duration::from_secs(3))
+                let gone = tokio::task::spawn_blocking(move || {
+                    crate::graceful::wait_gone(pid, Duration::from_secs(2))
                 })
-                .await;
+                .await
+                .unwrap_or(false);
+                if !gone {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        kill_external(pid, Duration::from_millis(200))
+                    })
+                    .await;
+                }
             } else {
                 let pid = rec.pid;
-                let _ =
-                    tokio::task::spawn_blocking(move || kill_external(pid, Duration::from_secs(5)))
-                        .await;
+                let grace = if cfg!(windows) {
+                    Duration::from_millis(200)
+                } else {
+                    Duration::from_secs(2)
+                };
+                let _ = tokio::task::spawn_blocking(move || kill_external(pid, grace)).await;
             }
             let _ = crate::runtime::remove_runtime(&self.inner.home, window_id);
             self.cleanup_extinject_after_exit(&rec.user_data_dir, rec.pid);
@@ -2099,6 +2169,9 @@ impl Manager {
             map.insert(rec.window_id.clone(), s.clone());
         }
         self.spawn_reattach_monitor(&s);
+        if !rec.headless {
+            spawn_browser_window_icon_applier(&self.inner.home, s.pid);
+        }
         let mut r2 = rec.clone();
         r2.injection_lost = false;
         r2.injection_mode = mode.as_str().to_string();
@@ -2569,10 +2642,91 @@ pub fn port_from_record(home: &str, window_id: &str) -> Option<i64> {
     crate::runtime::get_runtime(home, window_id).map(|r| r.port)
 }
 
+/// 打开的指纹浏览器窗口任务栏图标（内置多尺寸 ICO，避免依赖外部文件路径）。
+const BROWSER_WINDOW_ICO: &[u8] = include_bytes!("../assets/browser-window.ico");
+const BROWSER_WINDOW_ICO_NAME: &str = "browser-window.ico";
+
+/// 将内置浏览器窗口任务栏图标按需落盘到 `<home>/browser-window.ico`（内容相同不重复写）。
+fn ensure_browser_window_ico(home: &str) -> Option<PathBuf> {
+    if home.trim().is_empty() {
+        return None;
+    }
+    let dir = Path::new(home);
+    if std::fs::create_dir_all(dir).is_err() {
+        return None;
+    }
+    let path = dir.join(BROWSER_WINDOW_ICO_NAME);
+    let already_synced = std::fs::read(&path)
+        .map(|cur| cur == BROWSER_WINDOW_ICO)
+        .unwrap_or(false);
+    if !already_synced && std::fs::write(&path, BROWSER_WINDOW_ICO).is_err() {
+        return None;
+    }
+    Some(path)
+}
+
+/// 为有头启动的浏览器窗口应用自定义底部任务栏图标（Windows 走 `WM_SETICON`，非 Windows 为空操作）。
+///
+/// 在进程刚 spawn 后立即以 15ms 频率扫描含隐藏顶层窗的 HWND，抢在 `ShowWindow` 触发任务栏按钮创建前写入图标，
+/// 窗口可见后再按节拍补写防止 Chromium 首帧重置。
+#[cfg(windows)]
+fn spawn_browser_window_icon_applier(home: &str, pid: u32) {
+    if pid <= 2 {
+        return;
+    }
+    let Some(ico_path) = ensure_browser_window_ico(home) else {
+        return;
+    };
+    tokio::spawn(async move {
+        let mut seen_visible = false;
+        // 前 6 秒高频 15ms 轮询（400 次）：在窗口隐藏创建期就先写 WM_SETICON，杜绝闪烁。
+        for _ in 0..400 {
+            if !deps::proc_::is_alive(pid) {
+                return;
+            }
+            let (_total, visible) =
+                whorl_proc::window::set_all_top_level_windows_icon_for_pid(pid, &ico_path);
+            if visible > 0 {
+                seen_visible = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        if !seen_visible {
+            return;
+        }
+        // 窗口显示后分阶段补设，防止 Chromium 首帧渲染与标题更新重设图标。
+        for wait_ms in [150u64, 500u64, 1_200u64, 2_500u64] {
+            tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+            if !deps::proc_::is_alive(pid) {
+                return;
+            }
+            let _ = whorl_proc::window::set_all_top_level_windows_icon_for_pid(pid, &ico_path);
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn spawn_browser_window_icon_applier(_home: &str, _pid: u32) {
+    let _ = ensure_browser_window_ico;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn browser_window_ico_materializes_valid_ico_idempotently() {
+        let d = tempfile::tempdir().unwrap();
+        let h = d.path().to_str().unwrap();
+        let p1 = ensure_browser_window_ico(h).expect("ico path");
+        let bytes = std::fs::read(&p1).expect("read ico");
+        assert!(bytes.len() > 22, "ico should not be empty");
+        assert_eq!(&bytes[0..4], &[0x00, 0x00, 0x01, 0x00], "valid ICO header");
+        let p2 = ensure_browser_window_ico(h).expect("ico path second call");
+        assert_eq!(p1, p2);
+    }
 
     fn rec(id: &str, pid: i64) -> crate::runtime::RuntimeRecord {
         crate::runtime::RuntimeRecord {

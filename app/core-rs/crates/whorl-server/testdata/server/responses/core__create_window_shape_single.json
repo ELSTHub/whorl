@@ -20,11 +20,11 @@
     "effectiveWindowHeight": 900,
     "effectiveWindowWidth": 1440,
     "expectedScreen": {
-      "devicePixelRatio": 0,
-      "height": 0,
-      "physicalHeight": 0,
-      "physicalWidth": 0,
-      "width": 0
+      "devicePixelRatio": 2,
+      "height": 982,
+      "physicalHeight": 1964,
+      "physicalWidth": 3024,
+      "width": 1512
     },
     "fingerprintNoise": true,
     "fontRandomSwitch": false,

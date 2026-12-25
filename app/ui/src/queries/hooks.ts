@@ -3,7 +3,7 @@
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { getHostVersions } from '../lib/host';
-import type { ExtensionFilter, HostVersions, WindowFilter } from '../lib/types';
+import type { ExtensionFilter, HostVersions, KernelVersion, ProxyModel, SettingsModel, WindowFilter, WindowModel } from '../lib/types';
 import { queryClient } from './client';
 import { queryKeys } from './keys';
 
@@ -21,9 +21,9 @@ export function useHostVersions(): UseQueryResult<HostVersions, Error> {
 const WINDOWS_RUNNING_POLL_MS = 2_000;
 
 export function useWindows(filter?: WindowFilter) {
-  return useQuery({
+  return useQuery<WindowModel[]>({
     queryKey: queryKeys.windows.list(filter),
-    queryFn: () => api.listWindows(filter),
+    queryFn: async () => (await api.listWindows(filter)) as WindowModel[],
     refetchInterval: (query) => {
       const list = query.state.data;
       return Array.isArray(list) && list.some((w) => w.running === true || w.status === 'running')
@@ -47,7 +47,7 @@ export function useGroups() {
 }
 
 export function useProxies() {
-  return useQuery({ queryKey: queryKeys.proxies.list, queryFn: () => api.listProxies() });
+  return useQuery<ProxyModel[]>({ queryKey: queryKeys.proxies.list, queryFn: async () => (await api.listProxies()) as ProxyModel[] });
 }
 
 export function useNetwork() {
@@ -62,7 +62,7 @@ export function useExtensions(filter?: ExtensionFilter) {
 }
 
 export function useKernels() {
-  return useQuery({ queryKey: queryKeys.kernels.list, queryFn: () => api.kernelVersions() });
+  return useQuery<KernelVersion[]>({ queryKey: queryKeys.kernels.list, queryFn: async () => (await api.kernelVersions()) as KernelVersion[] });
 }
 
 export function useUpdates() {
@@ -70,7 +70,7 @@ export function useUpdates() {
 }
 
 export function useSettings() {
-  return useQuery({ queryKey: queryKeys.settings.detail, queryFn: () => api.getSettings() });
+  return useQuery<SettingsModel>({ queryKey: queryKeys.settings.detail, queryFn: async () => (await api.getSettings()) as SettingsModel });
 }
 
 export function useHealth(enabled = true): UseQueryResult<Awaited<ReturnType<typeof api.health>>, Error> {

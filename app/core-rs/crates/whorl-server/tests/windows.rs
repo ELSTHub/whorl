@@ -1050,9 +1050,10 @@ async fn test_window_decorated() {
     assert_eq!(w["group"]["name"], "分组A", "group 展开不对");
     assert_eq!(w["group"]["count"], 1, "group.count 应算出 1");
     assert_eq!(w["status"], "idle");
-    // 列表项只走 withRuntime：有 effectiveWindowWidth/Height，expectedScreen 保持零值（同 Go）
+    // 列表项直接带真实 expectedScreen（供极简列表页直读，无需逐个单窗请求）
     assert!(w["effectiveWindowWidth"].as_i64().unwrap() > 0);
-    assert_eq!(w["expectedScreen"]["width"], 0);
+    assert!(w["expectedScreen"]["width"].as_i64().unwrap() > 0);
+    assert!(w["expectedScreen"]["physicalWidth"].as_i64().unwrap() > 0);
     // 未绑代理/分组的窗口：proxy / group 为 null
     let _ = do_req(
         &s,
@@ -1075,6 +1076,10 @@ async fn test_window_decorated() {
     // 单条读的 expectedScreen 与 effective 尺寸
     assert!(r.json["expectedScreen"]["width"].as_i64().unwrap() > 0);
     assert!(r.json["expectedScreen"]["physicalWidth"].as_i64().unwrap() > 0);
+    assert_eq!(
+        w["expectedScreen"], r.json["expectedScreen"],
+        "列表与单条读取的 expectedScreen 必须一致"
+    );
     assert!(r.json["effectiveWindowHeight"].as_i64().unwrap() > 0);
     // 分组列表里 count 也反映
     let g = do_req(&s, "GET", "/groups", &s.key, None).await;
@@ -1375,26 +1380,47 @@ async fn window_screen_preset_and_language_manual_patch() {
         "PUT",
         &format!("/windows/{id}"),
         &s.key,
-        Some(json!({"screenPreset": "1536x864"})),
+        Some(json!({"screenPreset": "2048x1152"})),
     )
     .await;
     assert_eq!(r.code(), 200, "{}", r.raw);
-    assert_eq!(r.json["screenPreset"], "1536x864", "{}", r.json);
-    assert_eq!(r.json["expectedScreen"]["width"], 1536);
-    assert_eq!(r.json["expectedScreen"]["height"], 864);
+    assert_eq!(r.json["screenPreset"], "2048x1152", "{}", r.json);
+    assert_eq!(r.json["expectedScreen"]["width"], 2048);
+    assert_eq!(r.json["expectedScreen"]["height"], 1152);
     assert_eq!(r.json["expectedScreen"]["devicePixelRatio"], 1.25);
+    assert_eq!(r.json["expectedScreen"]["physicalWidth"], 2560);
+    assert_eq!(r.json["expectedScreen"]["physicalHeight"], 1440);
 
-    // 非法档位忽略不写入；null 清空回到按 seed 派生。
+    // 4K 150% 预设：逻辑 2560x1440，物理 3840x2160。
     let r = do_req(
         &s,
         "PUT",
         &format!("/windows/{id}"),
         &s.key,
-        Some(json!({"screenPreset": "1366x768"})),
+        Some(json!({"screenPreset": "3840x2160"})),
     )
     .await;
     assert_eq!(r.code(), 200, "{}", r.raw);
-    assert_eq!(r.json["screenPreset"], "1536x864");
+    assert_eq!(r.json["screenPreset"], "3840x2160");
+    assert_eq!(r.json["expectedScreen"]["width"], 2560);
+    assert_eq!(r.json["expectedScreen"]["height"], 1440);
+    assert_eq!(r.json["expectedScreen"]["devicePixelRatio"], 1.5);
+    assert_eq!(r.json["expectedScreen"]["physicalWidth"], 3840);
+    assert_eq!(r.json["expectedScreen"]["physicalHeight"], 2160);
+
+    // 已下线的 1536x864 与其余非法档位一样忽略不写入；null 清空回到按 seed 派生。
+    for bad in ["1536x864", "1366x768"] {
+        let r = do_req(
+            &s,
+            "PUT",
+            &format!("/windows/{id}"),
+            &s.key,
+            Some(json!({"screenPreset": bad})),
+        )
+        .await;
+        assert_eq!(r.code(), 200, "{}", r.raw);
+        assert_eq!(r.json["screenPreset"], "3840x2160", "bad preset {bad}");
+    }
 
     let r = do_req(
         &s,

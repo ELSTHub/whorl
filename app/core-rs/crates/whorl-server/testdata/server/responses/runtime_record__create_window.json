@@ -20,11 +20,11 @@
     "effectiveWindowHeight": 800,
     "effectiveWindowWidth": 1280,
     "expectedScreen": {
-      "devicePixelRatio": 0,
-      "height": 0,
-      "physicalHeight": 0,
-      "physicalWidth": 0,
-      "width": 0
+      "devicePixelRatio": 2,
+      "height": 1080,
+      "physicalHeight": 2160,
+      "physicalWidth": 3840,
+      "width": 1920
     },
     "fingerprintNoise": true,
     "fontRandomSwitch": false,
@@ -56,11 +56,11 @@
         "effectiveWindowHeight": 800,
         "effectiveWindowWidth": 1280,
         "expectedScreen": {
-          "devicePixelRatio": 0,
-          "height": 0,
-          "physicalHeight": 0,
-          "physicalWidth": 0,
-          "width": 0
+          "devicePixelRatio": 2,
+          "height": 1080,
+          "physicalHeight": 2160,
+          "physicalWidth": 3840,
+          "width": 1920
         },
         "fingerprintNoise": true,
         "fontRandomSwitch": false,

@@ -481,7 +481,7 @@ pub struct CreateArgs {
     /// 备注
     #[arg(long, default_value = "")]
     pub remark: String,
-    /// 屏幕预设（1920x1080|1536x864|2560x1440|3840x2160）
+    /// 屏幕预设（1920x1080|2560x1440|2048x1152|3840x2160|3840x2160@2）
     #[arg(long, default_value = "")]
     pub screen_preset: String,
     /// WebRTC 策略（webRtcProxy|webRtcDisabled|webRtcReal）

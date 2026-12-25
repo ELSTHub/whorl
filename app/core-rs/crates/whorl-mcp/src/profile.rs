@@ -41,7 +41,7 @@ pub struct FingerprintSpec {
     pub cpu_cores: Option<i64>,
     /// 内存 GB 档位：1 / 2 / 4 / 8。
     pub device_memory: Option<i64>,
-    /// 屏幕预设档位：`1920x1080` / `1536x864` / `2560x1440` / `3840x2160`。
+    /// 屏幕预设档位：`1920x1080` / `2560x1440` / `2048x1152` / `3840x2160` / `3840x2160@2`。
     /// 这是 aliasmode 参数层唯一直接下发的屏幕尺寸来源。
     pub screen_preset: Option<String>,
     /// 窗口外框宽（320..10000，影响启动窗口几何 `--window-size`）。

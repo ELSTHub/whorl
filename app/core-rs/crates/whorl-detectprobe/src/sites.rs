@@ -557,10 +557,12 @@ fn evaluate_browserleaks_webrtc(v: &Value, _site: &SiteDef) -> Vec<Item> {
     let leak = text(v, "leakTest");
     let local = text(v, "localIp");
     let public = text(v, "publicIp");
-    let no_leak = leak.to_lowercase().contains("no leak");
+    // 站点 Leak Test 自身判「No Leak」且本机内网 IP 为 "-" 即未泄漏局域网地址；
+    // 直连公网出口时 public 显示宿主机公网 srflx 属预期（docs/VERIFICATION.md L1.3.7）。
+    let ok = leak.to_lowercase().contains("no leak") && local == "-";
     vec![item(
         "browserleaks_webrtc.leak".into(),
-        no_leak && local == "-" && public == "-",
+        ok,
         format!("leakTest={leak} local={local} public={public}"),
     )]
 }

@@ -25,25 +25,16 @@ fi
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT" || exit 1
 
-if command -v pwsh >/dev/null 2>&1; then
-  PS_BIN="pwsh"
-elif command -v powershell.exe >/dev/null 2>&1; then
-  PS_BIN="powershell.exe"
-else
-  echo "[pre-push] ERROR: pwsh/powershell not found; cannot run fingerprint gate." >&2
+if ! command -v pwsh >/dev/null 2>&1; then
+  echo "[pre-push] ERROR: pwsh (PowerShell 7) not found in PATH; required by fingerprint gate scripts." >&2
   exit 1
 fi
 
-if [ "$PS_BIN" = "powershell.exe" ]; then
-  exec "$PS_BIN" -NoProfile -ExecutionPolicy Bypass -Command "& { \$PSVersionTable.PSVersion.Major -ge 7 -or \$true }" >/dev/null 2>&1
-  echo "[pre-push] WARNING: pwsh (PowerShell 7) not found; attempting Windows PowerShell..." >&2
-fi
-
 echo "[pre-push] Running fingerprint gate (L1 offline E2E + L2 5-site baseline)..."
-"$PS_BIN" -NoProfile -ExecutionPolicy Bypass -File "$REPO_ROOT/scripts/verify-fingerprint-gate.ps1" -Mode all
+pwsh -NoProfile -ExecutionPolicy Bypass -File "$REPO_ROOT/scripts/verify-fingerprint-gate.ps1" -Mode all
 status=$?
 if [ "$status" -ne 0 ]; then
-  echo "[pre-push] BLOCKED: fingerprint gate failed (exit=$status). Fix the failure or push with --no-verify to bypass local check (CI will still block)." >&2
+  echo "[pre-push] BLOCKED: fingerprint gate failed (exit=$status). Fix the failure before pushing (CI and release will also block)." >&2
   exit 1
 fi
 

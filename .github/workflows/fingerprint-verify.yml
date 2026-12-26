@@ -280,8 +280,8 @@ jobs:
           $env:WHORL_KERNEL = $env:KERNEL_EXE
           $whorl = '.\app\core-rs\target\release\whorl.exe'
           $probe = '.\app\core-rs\target\release\whorl-detectprobe.exe'
-          & $whorl create --name w1 --os windows --seed 104201 --json
-          $winId = (& $whorl list --json | ConvertFrom-Json)[0].id
+          $c = & $whorl create --name w1 --os windows --seed 104201 --json | ConvertFrom-Json
+          $winId = $c[0].id
           & $whorl open $winId --debug-cdp --detach
           Start-Sleep -Seconds 3
           $rt = Get-Content -Raw (Join-Path $env:WHORL_HOME 'runtime.json') | ConvertFrom-Json

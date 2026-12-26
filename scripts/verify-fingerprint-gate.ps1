@@ -66,6 +66,50 @@ if ($Mode -in @('all', 'l1')) {
     }
 }
 
+function Get-BareKernelFontCount([string]$KernelExe, [string]$ProbeExe) {
+    # 启动无指纹参数的原生内核到本地空页，再用 whorl-detectprobe sites --sites creepjs 测本机裸核字体加载数。
+    $tmpProfile = Join-Path ([IO.Path]::GetTempPath()) ('whorl-bare-fp-' + [guid]::NewGuid().ToString('N'))
+    $port = 19280 + (Get-Random -Minimum 0 -Maximum 2000)
+    $p = $null
+    try {
+        $p = Start-Process -FilePath $KernelExe -ArgumentList @(
+            "--remote-debugging-port=$port",
+            '--remote-allow-origins=*',
+            '--no-first-run',
+            '--no-default-browser-check',
+            "--user-data-dir=$tmpProfile",
+            'about:blank'
+        ) -PassThru -WindowStyle Normal
+        $deadline = [DateTime]::UtcNow.AddSeconds(20)
+        $ready = $false
+        while ([DateTime]::UtcNow -lt $deadline) {
+            try {
+                $v = Invoke-RestMethod -Uri "http://127.0.0.1:$port/json/version" -TimeoutSec 2 -NoProxy -ErrorAction Stop
+                if ($v.webSocketDebuggerUrl) { $ready = $true; break }
+            } catch {}
+            Start-Sleep -Milliseconds 250
+        }
+        if (-not $ready) { return $null }
+        $bareOut = & $ProbeExe sites --port $port --sites creepjs --json 2>$null
+        $bare = ($bareOut -join "`n") | ConvertFrom-Json
+        foreach ($s in @($bare.sites)) {
+            foreach ($it in @($s.items)) {
+                if ($it.id -eq 'creepjs.fonts' -and $it.detail -match 'load (\d+)/51') {
+                    return [int]$Matches[1]
+                }
+            }
+        }
+        return $null
+    } catch {
+        return $null
+    } finally {
+        if ($null -ne $p) {
+            try { & taskkill.exe /PID $p.Id /F /T 2>$null | Out-Null } catch {}
+        }
+        Remove-Item -LiteralPath $tmpProfile -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 if ($Mode -in @('all', 'l2')) {
     Write-Output '=== [L2] External 5-site detectprobe baseline ==='
     $outJson = Join-Path $OutDir ("l2-$stamp.json")
@@ -85,14 +129,46 @@ if ($Mode -in @('all', 'l2')) {
         if ($null -ne $report.PSObject.Properties['errors'] -and $null -ne $report.errors) {
             $errors = @($report.errors)
         }
+        # 若 creepjs.fonts 为红，先测本机裸核基线：Win10/Server2022 原生裸核为 12/51（缺 Win11 专属的 Segoe Fluent Icons），Win11 为 13/51。
+        $needBareFonts = $false
+        foreach ($site in @($report.sites)) {
+            foreach ($item in @($site.items)) {
+                if (-not $item.ok -and $item.id -eq 'creepjs.fonts') { $needBareFonts = $true }
+            }
+        }
+        $bareFonts = $null
+        if ($needBareFonts) {
+            $kernelForBare = $Kernel
+            if ([string]::IsNullOrWhiteSpace($kernelForBare)) {
+                $kernelForBare = (Get-ChildItem -Path (Join-Path $repo 'data\kernel'), (Join-Path $repo 'vendor') -Filter 'aliasmode-chromium*' -Directory -ErrorAction SilentlyContinue |
+                    Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName 'chrome.exe' } |
+                    Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1)
+            }
+            $probeBin = $Detectprobe
+            if ([string]::IsNullOrWhiteSpace($probeBin)) {
+                $probeBin = Join-Path $repo 'app\core-rs\target\release\whorl-detectprobe.exe'
+            }
+            if ($kernelForBare -and (Test-Path -LiteralPath $probeBin -PathType Leaf)) {
+                $bareFonts = Get-BareKernelFontCount $kernelForBare $probeBin
+            }
+            Write-Output "裸核字体对照: bareFonts=$bareFonts"
+        }
+
         $bad = [System.Collections.Generic.List[string]]::new()
         foreach ($site in @($report.sites)) {
+            # pixelscan.verdict 是其余卡片状态的逻辑与：除 proxy 卡外其它卡全绿时，verdict 红只由 proxy 引起。
+            $pixelOtherRed = @($site.items | Where-Object {
+                -not $_.ok -and $_.id -like 'pixelscan.*' -and $_.id -notin @('pixelscan.proxy', 'pixelscan.verdict')
+            }).Count -gt 0
             foreach ($item in @($site.items)) {
                 if ($item.ok) { continue }
                 $id = [string]$item.id
-                # 出口 IP 信誉与代理检测属网络属性：pixelscan 对任意机房/代理 IP 均报 Proxy detected，
-                # 与指纹注入无关（pixelscan.verdict 为 5 卡逻辑与，同样随之翻红）。
-                if ($id -eq 'pixelscan.proxy' -or $id -eq 'pixelscan.verdict') { continue }
+                # 出口 IP 信誉属网络属性：PixelScan 对机房/代理 IP 恒报 Proxy detected。
+                if ($id -eq 'pixelscan.proxy') { continue }
+                if ($id -eq 'pixelscan.verdict' -and -not $pixelOtherRed) { continue }
+                if ($id -eq 'creepjs.fonts' -and $null -ne $bareFonts -and $item.detail -match 'load (\d+)/51' -and [int]$Matches[1] -ge $bareFonts -and $bareFonts -ge 1) {
+                    continue
+                }
                 $bad.Add(("{0}: {1}" -f $id, $item.detail))
             }
         }
@@ -101,7 +177,7 @@ if ($Mode -in @('all', 'l2')) {
             foreach ($e in $errors) { Write-Error "L2 ERROR: $e" }
             $failed++
         } else {
-            Write-Output "L2 门禁通过：排除出口 IP 信誉项 (pixelscan.proxy/verdict) 后无红项、无站点 errors；原始证据: $outJson"
+            Write-Output "L2 门禁通过：除出口 IP 信誉项与裸核一致的字体基线外无红项、无站点 errors；原始证据: $outJson"
         }
     }
 }

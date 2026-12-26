@@ -468,6 +468,25 @@ pub async fn verify_with_client(c: &Client) -> Result<Actual, LauncherError> {
             Duration::from_secs(10),
         )
         .await;
+    // Target.createTarget 返回时文档往往还停在初始 about:blank（非安全上下文，deviceMemory 为 undefined）；
+    // 轮询确认探针页完成加载后再开始逐项读回，避免前几个字段偶发读到 null。
+    let wait_deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < wait_deadline {
+        let ready = eval_one(
+            c,
+            &sid,
+            "location.href.startsWith('http://127.0.0.1:') && isSecureContext === true",
+            Duration::from_secs(2),
+        )
+        .await
+        .ok()
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+        if ready {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     let mut act = Actual::default();
     let (fonts_json, mono, prop) = font_probe_tables();
     for (name, raw_js) in probe_items() {

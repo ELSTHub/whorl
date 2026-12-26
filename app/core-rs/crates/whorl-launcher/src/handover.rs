@@ -281,6 +281,22 @@ pub(crate) async fn background_windows_for_pid(pid: u32) {
     .await;
 }
 
+/// `open` 有头前台模式启动或复用实例后，把浏览器主窗口切到前台并脱离管理 UI 遮挡。
+pub(crate) async fn bring_windows_to_front(pid: u32) {
+    let _ = tokio::task::spawn_blocking(move || {
+        for _ in 0..25 {
+            if let Ok(wins) = crate::deps::proc_::window::find_top_level_windows_for_pid(pid)
+                && let Some(main_win) = wins.first()
+            {
+                let _ = crate::deps::proc_::window::bring_window_to_front(main_win.handle);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    })
+    .await;
+}
+
 /// 进程退出且无其它存活运行态占用时递归清理一次性临时 profile 目录。
 pub(crate) fn remove_ephemeral_dir_if_unused(home: &str, dir: &std::path::Path, exited_pid: i64) {
     if dir.as_os_str().is_empty() {

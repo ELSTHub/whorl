@@ -958,10 +958,16 @@ impl Manager {
                 existing.pid,
                 existing.port
             );
+            if !cfg.headless {
+                crate::handover::bring_windows_to_front(existing.pid).await;
+            }
             return Ok(existing);
         }
         if let Some(s) = self.adopt_existing_for_open(w).await? {
             cleanup_guard.ephemeral_dir = None;
+            if !cfg.headless {
+                crate::handover::bring_windows_to_front(s.pid).await;
+            }
             return Ok(s);
         }
         // 上次 launcher 被强杀/崩溃时退出清理不会跑：此时已确认本窗口没有复用/接管现有
@@ -1421,6 +1427,8 @@ impl Manager {
         self.spawn_child_monitor(&s, guard_arc);
         if !cfg.headless && cfg.no_activate {
             crate::handover::background_windows_for_pid(pid).await;
+        } else if !cfg.headless {
+            crate::handover::bring_windows_to_front(pid).await;
         }
         // session 已注册、runtime.json 已写：所有权交到调用方手里，摘掉起核登记。
         start_ticket.finish();

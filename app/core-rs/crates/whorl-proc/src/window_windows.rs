@@ -10,13 +10,15 @@ use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongPtrW,
-    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, HWND_BOTTOM,
-    ICON_BIG, ICON_SMALL, IMAGE_ICON, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
-    LR_LOADFROMFILE, LoadImageW, PostMessageW, SMTO_ABORTIFHUNG, SW_RESTORE, SW_SHOWMINNOACTIVE,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW, SetForegroundWindow,
-    SetWindowPos, ShowWindow, WM_CLOSE, WM_SETICON, WS_EX_TOOLWINDOW,
+    BringWindowToTop, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetForegroundWindow, GetWindow,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, HWND_BOTTOM, HWND_TOP, ICON_BIG, ICON_SMALL, IMAGE_ICON, IsIconic,
+    IsWindow, IsWindowVisible, IsZoomed, LR_LOADFROMFILE, LoadImageW, PostMessageW,
+    SMTO_ABORTIFHUNG, SW_RESTORE, SW_SHOW, SW_SHOWMINNOACTIVE, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW, SetForegroundWindow, SetWindowPos, ShowWindow,
+    WM_CLOSE, WM_SETICON, WS_EX_TOOLWINDOW,
 };
 use windows::core::PCWSTR;
 
@@ -218,15 +220,45 @@ pub(super) fn bring_window_to_front(handle: u64) -> Result<(), String> {
     if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
         return Err(format!("window handle {handle} is no longer valid"));
     }
-    // SAFETY: hwnd 有效，只读最小化状态位。
-    if unsafe { IsIconic(hwnd) }.as_bool() {
-        // SAFETY: hwnd 有效，恢复最小化窗口以便置前显示。
-        let _ = unsafe { ShowWindow(hwnd, SW_RESTORE) };
+    // 后台子进程（如 serve 拉起的浏览器）默认受 Windows 前台锁限制，SetForegroundWindow
+    // 会被系统吞掉导致管理 UI 仍压在顶层。绑定到当前前台窗口线程与目标窗口线程的输入队列后切换。
+    let cur_tid = unsafe { GetCurrentThreadId() };
+    let fg_hwnd = unsafe { GetForegroundWindow() };
+    let fg_tid = if fg_hwnd.0.is_null() {
+        0
+    } else {
+        unsafe { GetWindowThreadProcessId(fg_hwnd, None) }
+    };
+    let target_tid = unsafe { GetWindowThreadProcessId(hwnd, None) };
+
+    let mut attached = Vec::new();
+    for tid in [fg_tid, target_tid] {
+        if tid != 0 && tid != cur_tid && !attached.contains(&tid) {
+            // SAFETY: tid 来自系统有效顶层窗口线程；本函数返回前逐一解绑。
+            if unsafe { AttachThreadInput(cur_tid, tid, true) }.as_bool() {
+                attached.push(tid);
+            }
+        }
     }
-    // SAFETY: hwnd 有效，尝试提升到 Z-order 顶部（受系统前台锁限制时 best-effort）。
-    let _ = unsafe { BringWindowToTop(hwnd) };
-    // SAFETY: hwnd 有效，请求将窗口切为前台。
-    let _ = unsafe { SetForegroundWindow(hwnd) };
+
+    // SAFETY: hwnd 已验证有效，恢复窗口并提升到非置顶 Z 序顶部。
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        } else {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+        }
+        let _ = SetWindowPos(hwnd, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+    }
+
+    for tid in attached {
+        // SAFETY: 只解绑上面成功绑定过的线程 id。
+        unsafe {
+            let _ = AttachThreadInput(cur_tid, tid, false);
+        }
+    }
     Ok(())
 }
 

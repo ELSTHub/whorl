@@ -67,8 +67,9 @@ if ($Mode -in @('all', 'l1')) {
     }
 }
 
-function Get-BareKernelFontCount([string]$KernelExe, [string]$ProbeExe) {
-    # 返回 int 或 $null；诊断信息走 [Console]::Error，绝不污染返回值。
+function Get-BareKernelBaseline([string]$KernelExe, [string]$ProbeExe, [string[]]$BareExtraArgs = @()) {
+    # 返回 @{ fonts = [int]|$null; pixelFingerprint = 'green'|'red'|$null }
+    $result = @{ fonts = $null; pixelFingerprint = $null }
     $tmpProfile = Join-Path ([IO.Path]::GetTempPath()) ('whorl-bare-fp-' + [guid]::NewGuid().ToString('N'))
     $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
     $listener.Start()
@@ -78,14 +79,13 @@ function Get-BareKernelFontCount([string]$KernelExe, [string]$ProbeExe) {
     try {
         $psi = [System.Diagnostics.ProcessStartInfo]::new()
         $psi.FileName = $KernelExe
-        foreach ($a in @(
+        foreach ($a in (@(
             "--remote-debugging-port=$port",
             '--remote-allow-origins=*',
             '--no-first-run',
             '--no-default-browser-check',
-            "--user-data-dir=$tmpProfile",
-            'about:blank'
-        )) { [void]$psi.ArgumentList.Add($a) }
+            "--user-data-dir=$tmpProfile"
+        ) + $BareExtraArgs + @('about:blank'))) { [void]$psi.ArgumentList.Add($a) }
         $psi.UseShellExecute = $false
         $psi.CreateNoWindow = $true
         $proc = [System.Diagnostics.Process]::Start($psi)
@@ -101,13 +101,12 @@ function Get-BareKernelFontCount([string]$KernelExe, [string]$ProbeExe) {
         }
         if (-not $ready) {
             [Console]::Error.WriteLine('裸核基线: CDP 20s 未就绪')
-            return $null
+            return $result
         }
-        $bareFile = Join-Path $tmpProfile 'bare-creepjs.json'
-        $bareErr = Join-Path $tmpProfile 'bare-creepjs.err'
+        $bareFile = Join-Path $tmpProfile 'bare-sites.json'
         $psiP = [System.Diagnostics.ProcessStartInfo]::new()
         $psiP.FileName = $ProbeExe
-        foreach ($a in @('sites', '--port', "$port", '--sites', 'creepjs', '--json')) { [void]$psiP.ArgumentList.Add($a) }
+        foreach ($a in @('sites', '--port', "$port", '--sites', 'creepjs,pixelscan', '--json')) { [void]$psiP.ArgumentList.Add($a) }
         $psiP.UseShellExecute = $false
         $psiP.CreateNoWindow = $true
         $psiP.RedirectStandardOutput = $true
@@ -117,23 +116,23 @@ function Get-BareKernelFontCount([string]$KernelExe, [string]$ProbeExe) {
         [void]$pP.Start()
         $outTask = $pP.StandardOutput.ReadToEndAsync()
         $errTask = $pP.StandardError.ReadToEndAsync()
-        [void]$pP.WaitForExit(60000)
+        [void]$pP.WaitForExit(120000)
         [IO.File]::WriteAllText($bareFile, $outTask.GetAwaiter().GetResult(), [Text.UTF8Encoding]::new($false))
-        [IO.File]::WriteAllText($bareErr, $errTask.GetAwaiter().GetResult(), [Text.UTF8Encoding]::new($false))
         $bare = Get-Content -LiteralPath $bareFile -Raw -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop
         foreach ($s in @($bare.sites)) {
             foreach ($it in @($s.items)) {
                 if ($it.id -eq 'creepjs.fonts') {
                     $m = [regex]::Match([string]$it.detail, 'load (\d+)/51')
-                    if ($m.Success) { return [int]$m.Groups[1].Value }
+                    if ($m.Success) { $result.fonts = [int]$m.Groups[1].Value }
+                } elseif ($it.id -eq 'pixelscan.fingerprint') {
+                    $result.pixelFingerprint = if ($it.ok) { 'green' } else { 'red' }
                 }
             }
         }
-        [Console]::Error.WriteLine('裸核基线: 未匹配到 fonts 项')
-        return $null
+        return $result
     } catch {
         [Console]::Error.WriteLine("裸核基线异常: $($_.Exception.Message)")
-        return $null
+        return $result
     } finally {
         if ($null -ne $proc) {
             try { & taskkill.exe /PID $proc.Id /F /T 2>$null | Out-Null } catch {}
@@ -163,15 +162,17 @@ if ($Mode -in @('all', 'l2')) {
         if ($null -ne $report.PSObject.Properties['errors'] -and $null -ne $report.errors) {
             $errors = @($report.errors)
         }
-        # 若 creepjs.fonts 为红，先测本机裸核基线：Win10/Server2022 原生裸核为 12/51（缺 Win11 专属的 Segoe Fluent Icons），Win11 为 13/51。
-        $needBareFonts = $false
+        # 当 creepjs.fonts 或 pixelscan.fingerprint 红时，现场起无指纹裸核测同一台机器的对照基线：
+        # 裸核字体数作为 fonts 判绿基准；裸核自身也报 Masking 说明是宿主无 GPU / 环境噪声，而非 Whorl 引入。
+        $needBare = $false
         foreach ($site in @($report.sites)) {
             foreach ($item in @($site.items)) {
-                if (-not $item.ok -and $item.id -eq 'creepjs.fonts') { $needBareFonts = $true }
+                if (-not $item.ok -and $item.id -in @('creepjs.fonts', 'pixelscan.fingerprint')) { $needBare = $true }
             }
         }
         $bareFonts = $null
-        if ($needBareFonts) {
+        $barePixelFp = $null
+        if ($needBare) {
             $kernelForBare = $Kernel
             if ([string]::IsNullOrWhiteSpace($kernelForBare)) {
                 $kernelForBare = (Get-ChildItem -Path (Join-Path $repo 'data\kernel'), (Join-Path $repo 'vendor') -Filter 'aliasmode-chromium*' -Directory -ErrorAction SilentlyContinue |
@@ -183,23 +184,33 @@ if ($Mode -in @('all', 'l2')) {
                 $probeBin = Join-Path $repo 'app\core-rs\target\release\whorl-detectprobe.exe'
             }
             if ($kernelForBare -and (Test-Path -LiteralPath $probeBin -PathType Leaf)) {
-                $bareFonts = Get-BareKernelFontCount $kernelForBare $probeBin
+                $bareArgs = @()
+                if ($env:WHORL_SWIFTSHADER -in @('1', 'true', 'on', 'yes')) { $bareArgs += '--enable-unsafe-swiftshader' }
+                $bareBase = Get-BareKernelBaseline $kernelForBare $probeBin $bareArgs
+                $bareFonts = $bareBase.fonts
+                $barePixelFp = $bareBase.pixelFingerprint
             }
-            Write-Output "裸核字体对照: bareFonts=$bareFonts"
+            Write-Output "裸核现场对照: fonts=$bareFonts pixelscan.fingerprint=$barePixelFp"
         }
 
         $bad = [System.Collections.Generic.List[string]]::new()
         foreach ($site in @($report.sites)) {
-            # pixelscan.verdict 是其余卡片状态的逻辑与：除 proxy 卡外其它卡全绿时，verdict 红只由 proxy 引起。
-            $pixelOtherRed = @($site.items | Where-Object {
-                -not $_.ok -and $_.id -like 'pixelscan.*' -and $_.id -notin @('pixelscan.proxy', 'pixelscan.verdict')
-            }).Count -gt 0
+            # pixelscan.verdict 是其余卡片状态的逻辑与：被豁免的卡片不应导致 verdict 判红。
+            $pixelUnexcusedRed = 0
+            foreach ($it in @($site.items)) {
+                if ($it.ok) { continue }
+                $iid = [string]$it.id
+                if ($iid -in @('pixelscan.proxy', 'pixelscan.verdict')) { continue }
+                if ($iid -eq 'pixelscan.fingerprint' -and $barePixelFp -eq 'red') { continue }
+                $pixelUnexcusedRed++
+            }
             foreach ($item in @($site.items)) {
                 if ($item.ok) { continue }
                 $id = [string]$item.id
                 # 出口 IP 信誉属网络属性：PixelScan 对机房/代理 IP 恒报 Proxy detected。
                 if ($id -eq 'pixelscan.proxy') { continue }
-                if ($id -eq 'pixelscan.verdict' -and -not $pixelOtherRed) { continue }
+                if ($id -eq 'pixelscan.verdict' -and -not $pixelUnexcusedRed) { continue }
+                if ($id -eq 'pixelscan.fingerprint' -and $barePixelFp -eq 'red') { continue }
                 if ($id -eq 'creepjs.fonts' -and $null -ne $bareFonts -and $item.detail -match 'load (\d+)/51' -and [int]$Matches[1] -ge $bareFonts -and $bareFonts -ge 1) {
                     continue
                 }

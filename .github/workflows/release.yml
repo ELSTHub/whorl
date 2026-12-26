@@ -1123,7 +1123,6 @@ jobs:
 
   fingerprint-gate:
     name: Fingerprint Gate (L1 + L2)
-    if: ${{ github.event_name == 'push' || inputs.dry_run == false }}
     uses: ./.github/workflows/fingerprint-verify.yml
     with:
       mode: all

@@ -21,6 +21,11 @@ window.addEventListener('unhandledrejection', (e) => {
 
 persistV01Theme(getV01Theme());
 
+window.addEventListener('contextmenu', (e) => e.preventDefault(), true);
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) e.preventDefault();
+}, true);
+
 void initHostConnection()
   .then((ok) => { if (ok) return queryClient.invalidateQueries(); })
   .catch(() => {});

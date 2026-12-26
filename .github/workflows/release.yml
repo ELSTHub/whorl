@@ -1121,10 +1121,18 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  fingerprint-gate:
+    name: Fingerprint Gate (L1 + L2)
+    uses: ./.github/workflows/fingerprint-verify.yml
+    with:
+      mode: all
+    secrets:
+      WHORL_TEST_PROXY: ${{ secrets.WHORL_TEST_PROXY }}
+
   publish:
     name: Checksums and GitHub Release
-    needs: [build-windows, build-linux, build-macos]
-    if: ${{ always() && !cancelled() && needs.build-windows.result != 'failure' && needs.build-linux.result != 'failure' && (needs.build-windows.result == 'success' || needs.build-linux.result == 'success' || needs.build-macos.result == 'success') }}
+    needs: [fingerprint-gate, build-windows, build-linux, build-macos]
+    if: ${{ always() && !cancelled() && needs.fingerprint-gate.result == 'success' && needs.build-windows.result != 'failure' && needs.build-linux.result != 'failure' && (needs.build-windows.result == 'success' || needs.build-linux.result == 'success' || needs.build-macos.result == 'success') }}
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     permissions:

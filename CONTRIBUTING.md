@@ -34,13 +34,29 @@
 
 ## 4. 提交前必跑门禁（与 CI 一致）
 
-### 启用本地 `pre-commit` 自动门禁
+### 启用本地 `pre-commit` 与 `pre-push` 自动门禁
 
-仓库内置了版本化的 [`.githooks/pre-commit`](.githooks/pre-commit)，每次 `git commit` 前自动拦截敏感密钥、禁止入库的二进制/运行时数据、JS 语法错误、未格式化 Rust 代码和 PowerShell 语法错误：
+仓库内置了版本化的 [`.githooks/pre-commit`](.githooks/pre-commit) 与 [`.githooks/pre-push`](.githooks/pre-push)：
+`pre-commit` 在每次 `git commit` 前拦截敏感密钥、禁止入库的二进制/运行时数据、JS/Rust/PowerShell 格式问题；
+`pre-push` 在每次 `git push` 前强制运行 L1 离线真内核 E2E + L2 第三方 5 站指纹门禁（调用
+[`scripts/verify-fingerprint-gate.ps1`](scripts/verify-fingerprint-gate.ps1)，需要本机已装默认内核 `159.0.8154.34`、
+`pwsh` 7、Node.js 及已构建的 `whorl.exe` / `whorl-detectprobe.exe`），任一失败直接拒绝 push：
 
 ```bash
 git config core.hooksPath .githooks
+# 首次启用前确保 release 二进制和内核已就绪
+cargo build --manifest-path app/core-rs/Cargo.toml --release --locked -p whorl-cli -p whorl-detectprobe
+./app/core-rs/target/release/whorl.exe kernel install 159.0.8154.34
 ```
+
+手动单独运行指纹门禁：
+
+```powershell
+pwsh -NoProfile -File .\scripts\verify-fingerprint-gate.ps1 -Mode all   # all | l1 | l2
+```
+
+> `git push --no-verify` 可以跳过本地钩子，但 GitHub Actions 在 `push`（main）、所有 `pull_request` 和 `release.yml`
+> 发布流程中同样强制执行 L1 + L2（`.github/workflows/fingerprint-verify.yml`），失败不会发布任何产物。
 
 ### 全量门禁命令
 

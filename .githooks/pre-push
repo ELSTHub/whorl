@@ -1,0 +1,42 @@
+#!/usr/bin/env sh
+# Whorl pre-push gate: runs L1 offline real-kernel E2E and L2 external 5-site
+# fingerprint gate before allowing git push. Skips only when deleting branches/tags
+# (no local ref SHA) or via explicit --no-verify.
+#
+# Enable once per clone:
+#   git config core.hooksPath .githooks
+
+set -u
+
+# git pre-push stdin lines: <local ref> <local sha> <remote ref> <remote sha>
+has_push=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ -n "${local_sha:-}" ] || continue
+  # all-zero sha means branch deletion
+  case "$local_sha" in
+    *[!0]*) has_push=1 ;;
+  esac
+done
+
+if [ "$has_push" -eq 0 ]; then
+  exit 0
+fi
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT" || exit 1
+
+if ! command -v pwsh >/dev/null 2>&1; then
+  echo "[pre-push] ERROR: pwsh (PowerShell 7) not found in PATH; required by fingerprint gate scripts." >&2
+  exit 1
+fi
+
+echo "[pre-push] Running fingerprint gate (L1 offline E2E + L2 5-site baseline)..."
+pwsh -NoProfile -ExecutionPolicy Bypass -File "$REPO_ROOT/scripts/verify-fingerprint-gate.ps1" -Mode all
+status=$?
+if [ "$status" -ne 0 ]; then
+  echo "[pre-push] BLOCKED: fingerprint gate failed (exit=$status). Fix the failure before pushing (CI and release will also block)." >&2
+  exit 1
+fi
+
+echo "[pre-push] Fingerprint gate passed (L1 + L2)."
+exit 0

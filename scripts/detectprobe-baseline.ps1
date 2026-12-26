@@ -504,7 +504,18 @@ try {
             $resolvedPort = [int]$openPort
             $sourceLabel = "auto window $autoWinId (kernel=$autoKernelExe, home=$autoHome, proxy=$($testProxy.MaskedUrl), exit=$exitCountry/$exitTz)"
         } else {
-            $cr = Invoke-ExeCapture -FilePath $autoWhorlExe -ArgumentList @('create', '--name', 'detectprobe-auto', '--os', 'windows', '--json') -WorkingDirectory $script:RepoRoot -EnvOverrides $autoEnv
+            $directTz = ''
+            try {
+                $geo = Invoke-RestMethod -Uri 'https://ipwho.is/' -TimeoutSec 10 -NoProxy -ErrorAction Stop
+                if ($geo -and $geo.success -ne $false -and $geo.timezone) {
+                    $tzId = [string](Get-Prop $geo.timezone 'id')
+                    if ($tzId -match '^[A-Za-z_]+/[A-Za-z0-9_+/-]+$') { $directTz = $tzId }
+                }
+            } catch {}
+            $crArgs = @('create', '--name', 'detectprobe-auto', '--os', 'windows')
+            if ($directTz -ne '') { $crArgs += @('--timezone', $directTz) }
+            $crArgs += @('--json')
+            $cr = Invoke-ExeCapture -FilePath $autoWhorlExe -ArgumentList $crArgs -WorkingDirectory $script:RepoRoot -EnvOverrides $autoEnv
             if ($cr.ExitCode -ne 0) {
                 throw "-Auto 创建临时窗口失败 (exit=$($cr.ExitCode)): $($cr.StdErr)"
             }
@@ -537,7 +548,7 @@ try {
             if ($resolvedPort -le 0) {
                 throw "-Auto 未在 $rtFile 中等到窗口 $autoWinId 的 debug-CDP 端口"
             }
-            $sourceLabel = "auto window $autoWinId (kernel=$autoKernelExe, home=$autoHome)"
+            $sourceLabel = "auto window $autoWinId (kernel=$autoKernelExe, home=$autoHome, directTz=$directTz)"
         }
     } elseif ($hasPort) {
         if ($Port -lt 1 -or $Port -gt 65535) { throw "-Port 必须在 1..65535，收到 $Port" }

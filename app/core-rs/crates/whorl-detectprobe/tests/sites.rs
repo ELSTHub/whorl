@@ -438,6 +438,15 @@ fn browserleaks_canvas_and_webrtc() {
     assert!(w[0].ok);
     assert!(w[0].detail.contains("No Leak"));
 
+    let direct = eval(
+        "browserleaks-webrtc",
+        json!({"ready": true, "leakTest": "✔ No Leak", "localIp": "-", "publicIp": "20.246.54.192"}),
+    );
+    assert!(
+        direct[0].ok,
+        "direct egress with public srflx is not a local leak"
+    );
+
     let leak = eval(
         "browserleaks-webrtc",
         json!({"ready": true, "leakTest": "Leak detected", "localIp": "192.168.1.7", "publicIp": "203.0.113.9"}),

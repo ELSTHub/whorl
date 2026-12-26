@@ -239,3 +239,53 @@ jobs:
           path: app/evidence/detectprobe
           if-no-files-found: warn
           retention-days: 30
+
+  debug-l2-variants:
+    name: Debug L2 Variants
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [default, swiftshader, nonoise]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Setup Rust
+        shell: pwsh
+        run: rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: |
+            app/core-rs -> target
+      - name: Build release
+        shell: pwsh
+        run: cargo build --manifest-path app/core-rs/Cargo.toml --release --locked -p whorl-cli -p whorl-detectprobe
+      - name: Install kernel
+        shell: pwsh
+        run: |
+          $env:WHORL_HOME = Join-Path $env:RUNNER_TEMP 'khome'
+          .\app\core-rs\target\release\whorl.exe kernel install '159.0.8154.34'
+          $k = Join-Path $env:WHORL_HOME 'kernel\aliasmode-chromium-159.0.8154.34-windows-x64\chrome.exe'
+          "KERNEL_EXE=$k" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Run variant
+        shell: pwsh
+        env:
+          WHORL_HOME: ${{ runner.temp }}\whome-${{ matrix.variant }}
+          WHORL_SWIFTSHADER: ${{ matrix.variant == 'swiftshader' && '1' || '0' }}
+          WHORL_KERNEL_NOISE: ${{ matrix.variant == 'nonoise' && '0' || '1' }}
+        run: |
+          $env:WHORL_KERNEL = $env:KERNEL_EXE
+          $whorl = '.\app\core-rs\target\release\whorl.exe'
+          $probe = '.\app\core-rs\target\release\whorl-detectprobe.exe'
+          & $whorl create --name w1 --os windows --seed 104201 --json
+          $winId = (& $whorl list --json | ConvertFrom-Json)[0].id
+          & $whorl open $winId --debug-cdp --detach
+          Start-Sleep -Seconds 3
+          $rt = Get-Content -Raw (Join-Path $env:WHORL_HOME 'runtime.json') | ConvertFrom-Json
+          $port = $rt.sessions.$winId.port
+          & $probe sites --port $port --sites pixelscan,creepjs --json | Out-File -Encoding utf8 sites.json
+          node -e "const fs=require('fs'); const d=JSON.parse(fs.readFileSync('sites.json','utf8').replace(/^﻿/,'')); for(const s of d.sites){for(const i of s.items){console.log(i.ok?'[G]':'[RED]', i.id, i.detail)}}"
+          & $whorl close $winId

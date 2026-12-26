@@ -17,6 +17,7 @@
 !/.githooks/
 /.githooks/*
 !/.githooks/pre-commit
+!/.githooks/pre-push
 !.gitignore
 !LICENSE
 !/*.md

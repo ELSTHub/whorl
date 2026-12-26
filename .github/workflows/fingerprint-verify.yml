@@ -1,29 +1,30 @@
-# Fingerprint Verification Workflow (L1 offline kernel E2E + L2 third-party sites baseline)
+# Fingerprint Verification Gate (L1 offline kernel E2E + L2 third-party sites)
 #
-# Deliberately separated from `.github/workflows/ci.yml` so routine pushes stay fast and
-# deterministic without downloading the ~205 MB Chromium kernel or touching external sites.
-#
-# Jobs:
-#   l1-kernel-e2e     Offline real-kernel fingerprint E2E (runs on PRs touching core
-#                     fingerprint/launcher/kernel crates or verification scripts, plus manual dispatch).
-#   l2-sites-baseline External 5-site detectprobe baseline (weekly schedule or manual dispatch ONLY;
-#                     never blocks routine PRs/pushes).
+# Hard gate: push to main, every PR, every release tag (via release.yml workflow_call)
+# runs BOTH L1 and L2 and fails the gate on any failure. Also runs weekly on schedule
+# and on manual dispatch (where `mode` can select l1 / l2 / all).
 
 name: Fingerprint Verify
 
 on:
+  push:
+    branches: [main]
   pull_request:
-    paths:
-      - 'app/core-rs/crates/whorl-launcher/**'
-      - 'app/core-rs/crates/whorl-fpgen/**'
-      - 'app/core-rs/crates/whorl-kernel/**'
-      - 'app/core-rs/crates/whorl-inject/**'
-      - 'app/core-rs/crates/whorl-consistency/**'
-      - 'app/core-rs/crates/whorl-detectprobe/**'
-      - 'app/core-rs/crates/whorl-proxybridge/**'
-      - 'scripts/verify-fingerprint-e2e*'
-      - 'scripts/verify-profile-cycles.ps1'
-      - '.github/workflows/fingerprint-verify.yml'
+  workflow_call:
+    inputs:
+      mode:
+        description: 'Verification tier to run'
+        required: false
+        default: 'all'
+        type: string
+      sites:
+        description: 'Optional comma-separated site ids for L2 (empty = all 5 built-in sites)'
+        required: false
+        default: ''
+        type: string
+    secrets:
+      WHORL_TEST_PROXY:
+        required: false
   schedule:
     - cron: '0 3 * * 1' # Weekly Monday 03:00 UTC
   workflow_dispatch:
@@ -31,7 +32,7 @@ on:
       mode:
         description: 'Verification tier to run'
         required: true
-        default: 'l1'
+        default: 'all'
         type: choice
         options:
           - l1
@@ -59,9 +60,8 @@ jobs:
   l1-kernel-e2e:
     name: L1 / Offline Real-Kernel Fingerprint E2E (Windows)
     if: >-
-      github.event_name == 'pull_request' ||
-      (github.event_name == 'workflow_dispatch' &&
-        (inputs.mode == 'l1' || inputs.mode == 'all'))
+      github.event_name != 'workflow_dispatch' ||
+      inputs.mode == 'l1' || inputs.mode == 'all'
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -149,12 +149,12 @@ jobs:
   l2-sites-baseline:
     name: L2 / External 5-Site Detectprobe Baseline (Windows)
     if: >-
-      github.event_name == 'schedule' ||
-      (github.event_name == 'workflow_dispatch' &&
-        (inputs.mode == 'l2' || inputs.mode == 'all'))
+      github.event_name != 'workflow_dispatch' ||
+      inputs.mode == 'l2' || inputs.mode == 'all'
     runs-on: windows-latest
     timeout-minutes: 45
-    continue-on-error: ${{ github.event_name == 'schedule' }}
+    env:
+      WHORL_TEST_PROXY: ${{ secrets.WHORL_TEST_PROXY }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

@@ -350,6 +350,9 @@ export function DemoApp() {
                     setRoute('windows');
                   }}
                   isEmptyDemo={backupWindows !== null}
+                  onRequestRemoveKernel={() => {
+                    setWindows((prev) => prev.map((w) => (w.status === 'running' ? { ...w, status: 'stopped' } : w)));
+                  }}
                 />
               </motion.div>
             )}
@@ -368,7 +371,7 @@ export function DemoApp() {
           open={onboardingOpen}
           onComplete={() => {
             setOnboardingOpen(false);
-            toast.success('内核安装并校验完成');
+            toast.success('内核已就绪');
           }}
           onClose={() => setOnboardingOpen(false)}
         />

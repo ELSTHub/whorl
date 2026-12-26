@@ -10,13 +10,14 @@ import {
   FolderOpen,
   Loader2,
   RefreshCw,
-  ShieldCheck
+  ShieldCheck,
+  Trash2
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { toast } from 'sonner';
 import { api } from '../lib/api';
 import { formatTagVersion, isDevMode } from '../lib/appVersion';
-import { formatApiError } from '../lib/format';
+import { formatApiError, formatUpdateError, fmtBytes, isKernelMissingError } from '../lib/format';
 import {
   checkUpdate,
   getHostVersions,
@@ -34,7 +35,7 @@ import { queryKeys } from '../queries/keys';
 import { useKernels, useSettings, useWindows } from '../queries/hooks';
 import { AnimatedCheckDraw, AnimatedCopyCheckIcon } from './AnimatedIcons';
 import { EASE_OUT, SPRING_GLIDE } from './motion';
-import { UpdateGuardModal } from './SecondaryModals';
+import { RemoveKernelModal, UpdateGuardModal } from './SecondaryModals';
 
 export const GITHUB_RELEASES_URL = 'https://github.com/ELSTHub/whorl/releases/latest';
 
@@ -67,11 +68,12 @@ export function SettingsView({
   const runningCount = controlledRunningCount ?? derivedRunningCount;
 
   // Card 1: Kernel state
-  const [kernelBusy, setKernelBusy] = useState<'download' | 'verify' | null>(null);
+  const [kernelBusy, setKernelBusy] = useState<'download' | 'verify' | 'remove' | null>(null);
   const [kernelProgress, setKernelProgress] = useState(100);
   const [kernelNote, setKernelNote] = useState('');
   const [kernelError, setKernelError] = useState<string | null>(null);
   const [verifyState, setVerifyState] = useState<'idle' | 'ok' | 'fail'>('idle');
+  const [removeKernelOpen, setRemoveKernelOpen] = useState(false);
 
   const kernelReady = isDefaultKernelReady(kernelsQuery.data, settingsQuery.data);
 
@@ -80,7 +82,7 @@ export function SettingsView({
     setKernelBusy('download');
     setKernelError(null);
     setKernelProgress(0);
-    setKernelNote('正在提交内核下载任务…');
+    setKernelNote('下载中 · 0%');
     try {
       await downloadDefaultKernel(true, {
         onProgress: (pct, note) => {
@@ -88,10 +90,13 @@ export function SettingsView({
           setKernelNote(note);
         }
       });
-      toast.success('内核下载与校验完成', { description: DEFAULT_KERNEL_LABEL });
+      setKernelError(null);
+      setVerifyState('idle');
+      toast.success('内核已就绪');
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.kernels.all }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.settings.all })
+        queryClient.invalidateQueries({ queryKey: queryKeys.settings.all }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.windows.all })
       ]);
     } catch (err) {
       const msg = formatApiError(err, '内核下载失败');
@@ -110,20 +115,65 @@ export function SettingsView({
       const res = await api.kernelIntegrity();
       if (res && (res as { ok?: boolean }).ok === false) {
         setVerifyState('fail');
-        setKernelError(String((res as { error?: string }).error || '内核完整性校验未通过，请点击「下载 / 修复内核」修复'));
+        const rawErr = (res as { error?: unknown }).error;
+        const detail = typeof rawErr === 'string'
+          ? rawErr
+          : (rawErr && typeof rawErr === 'object' && typeof (rawErr as { message?: unknown }).message === 'string')
+            ? String((rawErr as { message?: string }).message)
+            : '';
+        if (isKernelMissingError(res) || (detail && isKernelMissingError(new Error(detail)))) {
+          setKernelError('尚未安装浏览器内核，请先点击「下载内核」');
+        } else {
+          setKernelError(detail || '内核完整性校验未通过，请点击「下载 / 修复内核」修复');
+        }
       } else {
         setVerifyState('ok');
         toast.success('内核完整性校验通过');
       }
     } catch (err) {
       setVerifyState('fail');
-      setKernelError(formatApiError(err, '完整性校验失败'));
+      setKernelError(
+        isKernelMissingError(err)
+          ? '尚未安装浏览器内核，请先点击「下载内核」'
+          : formatApiError(err, '完整性校验失败')
+      );
     } finally {
       setKernelBusy(null);
     }
   };
 
-  // Card 2: Updater state
+  const handleRemoveKernel = async () => {
+    if (kernelBusy) return;
+    setKernelBusy('remove');
+    setKernelError(null);
+    try {
+      if (runningCount > 0) {
+        await api.stopAllWindows();
+      }
+      const res = await api.removeKernel();
+      setRemoveKernelOpen(false);
+      setKernelError(null);
+      setVerifyState('idle');
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.kernels.all }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.settings.all }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.windows.all })
+      ]);
+      const freed = Number(res?.freedBytes || 0);
+      if (freed > 0) {
+        toast.success('已移除浏览器内核', { description: `已释放 ${fmtBytes(freed)}` });
+      } else {
+        toast.success('已移除浏览器内核');
+      }
+    } catch (err) {
+      const msg = formatApiError(err, '移除内核失败');
+      setRemoveKernelOpen(false);
+      setKernelError(msg);
+      toast.error('移除内核失败', { description: msg });
+    } finally {
+      setKernelBusy(null);
+    }
+  };
   const [versionInfo, setVersionInfo] = useState<{ text: string; full: string; build: string | null; dev: boolean }>({
     text: '',
     full: '',
@@ -251,11 +301,11 @@ export function SettingsView({
       const res = await checkUpdate();
       const reason = String(res?.reason || '').trim();
       if (res?.error) {
-        setUpdateError(String(res.error));
+        setUpdateError(formatUpdateError(String(res.error)));
         return;
       }
       if (reason.startsWith('check_failed')) {
-        setUpdateError(`检查更新失败（${reason}），请检查网络或更新代理后重试`);
+        setUpdateError(formatUpdateError(reason));
         return;
       }
       if (reason === 'updater_not_configured') {
@@ -306,7 +356,7 @@ export function SettingsView({
         } else if (reason === 'dev_mode') {
           setUpdateError('开发模式不支持在线安装更新（dev_mode），请前往 GitHub Releases 手动下载');
         } else if (reason.startsWith('check_failed')) {
-          setUpdateError(`下载并安装更新失败（${reason}）`);
+          setUpdateError(formatUpdateError(reason));
         } else {
           setUpdateError(reason);
         }
@@ -393,15 +443,15 @@ export function SettingsView({
           <span
             className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11.5px] font-medium"
             style={
-              kernelBusy === 'download'
+              kernelBusy === 'download' || kernelBusy === 'remove'
                 ? { background: 'var(--w-brand-soft)', color: 'var(--w-brand)' }
                 : kernelReady
                   ? { background: 'var(--w-running-soft)', color: 'var(--w-running)' }
                   : { background: 'var(--w-warning-soft)', color: 'var(--w-warning)' }
             }
           >
-            {kernelReady && kernelBusy !== 'download' && <AnimatedCheckDraw className="size-3.5" />}
-            <span>{kernelBusy === 'download' ? '安装中' : kernelReady ? '已就绪' : '未安装'}</span>
+            {kernelReady && kernelBusy !== 'download' && kernelBusy !== 'remove' && <AnimatedCheckDraw className="size-3.5" />}
+            <span>{kernelBusy === 'download' ? '安装中' : kernelBusy === 'remove' ? '移除中' : kernelReady ? '已就绪' : '未安装'}</span>
           </span>
         </div>
 
@@ -414,7 +464,7 @@ export function SettingsView({
               className="mt-4 overflow-hidden"
             >
               <div className="flex items-center justify-between text-[12px]">
-                <span style={{ color: 'var(--w-text-secondary)' }}>{kernelNote || '正在下载并校验 SHA256…'}</span>
+                <span style={{ color: 'var(--w-text-secondary)' }}>{kernelNote || '正在下载…'}</span>
                 <span className="t-mono font-semibold">
                   <NumberFlow value={kernelProgress} />%
                 </span>
@@ -475,6 +525,20 @@ export function SettingsView({
             <FolderOpen className="size-3.5" />
             <span>打开数据目录</span>
           </motion.button>
+
+          {kernelReady && (
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.97 }}
+              disabled={kernelBusy !== null}
+              onClick={() => setRemoveKernelOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-[9px] px-3.5 py-1.5 text-[12.5px] font-medium disabled:opacity-50"
+              style={{ background: 'var(--w-danger-soft)', color: 'var(--w-danger)', border: '1px solid transparent' }}
+            >
+              <Trash2 className="size-3.5" />
+              <span>移除内核</span>
+            </motion.button>
+          )}
         </div>
       </motion.section>
 
@@ -527,7 +591,7 @@ export function SettingsView({
           <div>
             <p className="text-[13px] font-medium">启动时自动检查更新</p>
             <p className="text-[12px]" style={{ color: 'var(--w-text-muted)' }}>
-              检测到新版本仅在标题栏显示轻量提示胶囊，绝不自动打断或重启窗口
+              发现新版本时在顶部提示，不自动重启
             </p>
           </div>
           <button
@@ -560,7 +624,7 @@ export function SettingsView({
               spellCheck={false}
               value={updaterProxy}
               onChange={(e) => { setUpdaterProxy(e.target.value); setProxyError(null); }}
-              placeholder="例如 http://127.0.0.1:7890（留空直连 GitHub）"
+              placeholder="例如 http://127.0.0.1:7890（留空跟随系统代理）"
               className="t-mono min-w-0 flex-1 rounded-[9px] px-3 py-1.5 text-[12.5px] outline-none focus:border-[var(--w-brand)]"
               style={{
                 background: 'var(--w-surface-subtle)',
@@ -806,6 +870,13 @@ export function SettingsView({
         targetVersion={updateVersion || DEFAULT_KERNEL_VERSION}
         onClose={() => setUpdateGuardOpen(false)}
         onConfirm={runInstallUpdate}
+      />
+
+      <RemoveKernelModal
+        open={removeKernelOpen}
+        runningCount={runningCount}
+        onClose={() => { if (!kernelBusy) setRemoveKernelOpen(false); }}
+        onConfirm={handleRemoveKernel}
       />
     </div>
   );

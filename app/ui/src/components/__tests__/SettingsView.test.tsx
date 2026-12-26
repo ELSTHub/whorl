@@ -20,6 +20,7 @@ vi.mock('../../lib/api', () => ({
     kernelDownload: vi.fn(),
     kernelDownloadStatus: vi.fn(),
     kernelIntegrity: vi.fn(),
+    removeKernel: vi.fn(),
     stopAllWindows: vi.fn()
   },
   initHostConnection: vi.fn().mockResolvedValue(false),
@@ -110,12 +111,13 @@ describe('SettingsView 真实接线', () => {
     fireEvent.click(await screen.findByRole('button', { name: '检查更新' }));
 
     const manualBtn = await screen.findByRole('button', { name: /前往 GitHub Releases 手动下载/ });
-    expect(screen.getByText('连接 GitHub Releases 超时')).toBeInTheDocument();
+    expect(screen.getByText(/检查更新失败：连接超时/)).toBeInTheDocument();
+    expect(screen.queryByText('当前已是最新版本')).toBeNull();
     fireEvent.click(manualBtn);
     expect(mockedHost.openExternalUrl).toHaveBeenCalledWith(GITHUB_RELEASES_URL);
   });
 
-  it('checkUpdate 返回 { available: false, reason: "check_failed: timeout" } 时显示错误与手动下载按钮', async () => {
+  it('checkUpdate 返回 { available: false, reason: "check_failed: timeout" } 时显示「连接超时」与手动下载按钮', async () => {
     mockedHost.getHostVersions.mockResolvedValue({ app: 'v0.1.0-20261201.aaaa111', dev: false, shell: 'tauri' });
     mockedHost.checkUpdate.mockResolvedValue({ available: false, dev: false, reason: 'check_failed: timeout' });
 
@@ -123,10 +125,186 @@ describe('SettingsView 真实接线', () => {
     fireEvent.click(await screen.findByRole('button', { name: '检查更新' }));
 
     const manualBtn = await screen.findByRole('button', { name: /前往 GitHub Releases 手动下载/ });
-    expect(screen.getByText(/check_failed: timeout/).textContent).not.toContain('当前已是最新版本');
+    const errNode = screen.getByText('检查更新失败：连接超时');
+    expect(errNode.textContent).not.toContain('当前已是最新版本');
+    expect(errNode.textContent).not.toContain('check_failed');
     expect(screen.queryByText('当前已是最新版本')).toBeNull();
     fireEvent.click(manualBtn);
     expect(mockedHost.openExternalUrl).toHaveBeenCalledWith(GITHUB_RELEASES_URL);
+  });
+
+  it('checkUpdate 返回完整 reqwest URL 报错时只展示简洁中文原因，不糊原始 URL', async () => {
+    mockedHost.getHostVersions.mockResolvedValue({ app: 'v0.1.0-20261201.aaaa111', dev: false, shell: 'tauri' });
+    mockedHost.checkUpdate.mockResolvedValue({
+      available: false,
+      reason: 'check_failed: error sending request for url (https://github.com/ELSTHub/whorl/releases/latest/download/latest.json): operation timed out'
+    });
+
+    wrap(<SettingsView />);
+    fireEvent.click(await screen.findByRole('button', { name: '检查更新' }));
+
+    expect(await screen.findByText('检查更新失败：连接超时')).toBeInTheDocument();
+    expect(screen.queryByText(/latest\.json/)).toBeNull();
+    expect(screen.queryByText(/error sending request/)).toBeNull();
+    expect(screen.getByRole('button', { name: /前往 GitHub Releases 手动下载/ })).toBeInTheDocument();
+  });
+
+  it('自动更新副标题与更新代理 placeholder 精简为系统代理文案', async () => {
+    mockedHost.getHostVersions.mockResolvedValue({ app: 'v0.1.0', dev: false, shell: 'tauri' });
+    wrap(<SettingsView />);
+    expect(await screen.findByText('发现新版本时在顶部提示，不自动重启')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('例如 http://127.0.0.1:7890（留空跟随系统代理）')).toBeInTheDocument();
+  });
+
+  it('完整性校验缺内核时显示「尚未安装浏览器内核」，不显示 [object Object] 或 cargo 帮助', async () => {
+    mockedHost.getHostVersions.mockResolvedValue({ app: 'v0.1.0', dev: false, shell: 'tauri' });
+    mockedApi.kernelVersions.mockResolvedValue([]);
+    const err = Object.assign(new Error('未配置内核路径（KernelPath 为空）'), {
+      status: 400,
+      code: 'invalid',
+      body: { error: { code: 'invalid', message: '未配置内核路径（KernelPath 为空）' } }
+    });
+    mockedApi.kernelIntegrity.mockRejectedValue(err);
+
+    wrap(<SettingsView />);
+    fireEvent.click(await screen.findByRole('button', { name: '校验完整性' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('尚未安装浏览器内核，请先点击「下载内核」');
+    expect(alert).not.toHaveTextContent('[object Object]');
+    expect(alert).not.toHaveTextContent('cargo');
+    expect(screen.getByRole('button', { name: '重新校验完整性' })).toBeInTheDocument();
+  });
+
+  it('完整性校验返回 ok:false 且 error 为对象时不渲染 [object Object]', async () => {
+    mockedHost.getHostVersions.mockResolvedValue({ app: 'v0.1.0', dev: false, shell: 'tauri' });
+    mockedApi.kernelIntegrity.mockResolvedValue({
+      ok: false,
+      error: { code: 'invalid', message: '内核文件 SHA256 不匹配' }
+    });
+
+    wrap(<SettingsView />);
+    fireEvent.click(await screen.findByRole('button', { name: '校验完整性' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('内核文件 SHA256 不匹配');
+    expect(alert).not.toHaveTextContent('[object Object]');
+  });
+
+  it('下载内核成功后提示「内核已就绪」并刷新 kernels / settings / windows', async () => {
+    const { toast } = await import('sonner');
+    mockedHost.getHostVersions.mockResolvedValue({ app: 'v0.1.0', dev: false, shell: 'tauri' });
+    mockedApi.kernelVersions.mockResolvedValue([]);
+    mockedApi.getSettings.mockResolvedValue({ headless: false, kernelPath: '' });
+    mockedApi.kernelDownload.mockResolvedValue({ jobId: 'j1', state: 'running' });
+    mockedApi.kernelDownloadStatus.mockResolvedValue({ state: 'done', percent: 100 });
+
+    wrap(<SettingsView />);
+    await waitFor(() => expect(mockedApi.getSettings).toHaveBeenCalledTimes(1));
+    const listCallsBefore = mockedApi.listWindows.mock.calls.length;
+
+    fireEvent.click(await screen.findByRole('button', { name: '下载内核' }));
+
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('内核已就绪'));
+    await waitFor(() => expect(mockedApi.getSettings.mock.calls.length).toBeGreaterThan(1));
+    await waitFor(() => expect(mockedApi.listWindows.mock.calls.length).toBeGreaterThan(listCallsBefore));
+    await waitFor(() => expect(mockedApi.kernelVersions.mock.calls.length).toBeGreaterThan(1));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('内核未安装时不显示「移除内核」按钮', async () => {
+    mockedHost.getHostVersions.mockResolvedValue({ app: 'v0.1.0', dev: false, shell: 'tauri' });
+    mockedApi.kernelVersions.mockResolvedValue([]);
+    mockedApi.getSettings.mockResolvedValue({ headless: false, kernelPath: '' });
+
+    wrap(<SettingsView />);
+    await screen.findByText('未安装');
+    expect(screen.queryByRole('button', { name: '移除内核' })).toBeNull();
+  });
+
+  it('内核已就绪且无运行中窗口时：确认弹窗显示「确认移除」，调用 removeKernel 并提示释放空间', async () => {
+    const { toast } = await import('sonner');
+    mockedHost.getHostVersions.mockResolvedValue({ app: 'v0.1.0', dev: false, shell: 'tauri' });
+    mockedApi.listWindows.mockResolvedValue([]);
+    mockedApi.removeKernel.mockImplementation(async () => {
+      mockedApi.kernelVersions.mockResolvedValue([]);
+      mockedApi.getSettings.mockResolvedValue({ headless: false, kernelPath: '' });
+      return { ok: true, removed: ['aliasmode-chromium-159.0.8154.34'], freedBytes: 180_000_000 };
+    });
+
+    const { qcSpy } = (() => {
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+      const spy = vi.spyOn(qc, 'invalidateQueries');
+      render(<QueryClientProvider client={qc}><SettingsView /></QueryClientProvider>);
+      return { qcSpy: spy };
+    })();
+
+    const removeBtn = await screen.findByRole('button', { name: '移除内核' });
+    fireEvent.click(removeBtn);
+
+    const dialog = await screen.findByRole('dialog', { name: '移除浏览器内核' });
+    expect(dialog).toHaveTextContent('移除浏览器内核？');
+    expect(dialog).toHaveTextContent('将删除本地已下载的浏览器内核文件，之后需重新下载才能打开窗口。');
+    expect(mockedApi.removeKernel).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: '确认移除' }));
+
+    await waitFor(() => expect(mockedApi.removeKernel).toHaveBeenCalledTimes(1));
+    expect(mockedApi.stopAllWindows).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith('已移除浏览器内核', expect.objectContaining({ description: expect.stringContaining('已释放') }))
+    );
+    await waitFor(() => {
+      const keys = qcSpy.mock.calls.map((c) => JSON.stringify(c[0]?.queryKey));
+      expect(keys.some((k) => k.includes('kernels'))).toBe(true);
+      expect(keys.some((k) => k.includes('settings'))).toBe(true);
+      expect(keys.some((k) => k.includes('windows'))).toBe(true);
+    });
+    await screen.findByText('未安装');
+    expect(screen.queryByRole('button', { name: '移除内核' })).toBeNull();
+  });
+
+  it('有运行中窗口时先调 stopAllWindows 再调 removeKernel，弹窗按钮为「关闭窗口并移除」', async () => {
+    const { toast } = await import('sonner');
+    mockedHost.getHostVersions.mockResolvedValue({ app: 'v0.1.0', dev: false, shell: 'tauri' });
+    mockedApi.listWindows.mockResolvedValue([
+      { id: 'w1', name: '运行窗口', status: 'running', running: true }
+    ]);
+    mockedApi.stopAllWindows.mockImplementation(async () => {
+      mockedApi.listWindows.mockResolvedValue([]);
+      return { ok: true };
+    });
+    mockedApi.removeKernel.mockResolvedValue({ ok: true, removed: [], freedBytes: 0 });
+
+    wrap(<SettingsView />);
+    fireEvent.click(await screen.findByRole('button', { name: '移除内核' }));
+
+    const dialog = await screen.findByRole('dialog', { name: '移除浏览器内核' });
+    expect(dialog).toHaveTextContent('当前有 1 个窗口正在运行，移除内核将先关闭这些窗口并删除本地内核文件，之后需重新下载才能打开窗口。');
+    fireEvent.click(screen.getByRole('button', { name: '关闭窗口并移除' }));
+
+    await waitFor(() => expect(mockedApi.removeKernel).toHaveBeenCalledTimes(1));
+    expect(mockedApi.stopAllWindows).toHaveBeenCalledTimes(1);
+    expect(mockedApi.stopAllWindows.mock.invocationCallOrder[0]).toBeLessThan(mockedApi.removeKernel.mock.invocationCallOrder[0]);
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('已移除浏览器内核'));
+  });
+
+  it('移除内核失败时显示后端干净错误文案且不显示 [object Object]', async () => {
+    const { toast } = await import('sonner');
+    mockedHost.getHostVersions.mockResolvedValue({ app: 'v0.1.0', dev: false, shell: 'tauri' });
+    mockedApi.removeKernel.mockRejectedValue(
+      Object.assign(new Error('存在正在运行的内核进程'), { status: 409, code: 'conflict', body: { error: { code: 'conflict', message: '存在正在运行的内核进程' } } })
+    );
+
+    wrap(<SettingsView />);
+    fireEvent.click(await screen.findByRole('button', { name: '移除内核' }));
+    await screen.findByRole('dialog', { name: '移除浏览器内核' });
+    fireEvent.click(screen.getByRole('button', { name: '确认移除' }));
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('移除内核失败', { description: '存在正在运行的内核进程' }));
+    const alerts = await screen.findAllByRole('alert');
+    expect(alerts.some((a) => a.textContent === '存在正在运行的内核进程')).toBe(true);
+    expect(screen.queryByText(/\[object Object\]/)).toBeNull();
   });
 
   it('installUpdate 返回下载失败 reason 时显示错误，返回 restarting 时不报错', async () => {

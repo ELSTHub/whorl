@@ -176,6 +176,22 @@ pub fn resolve_kernel_with(getenv: GetEnv<'_>, starts: &[String]) -> PathBuf {
     PathBuf::new()
 }
 
+/// 按给定的 `home`（而不是进程默认 `WHORL_HOME`）解析内核路径。
+///
+/// 显式 `WHORL_KERNEL`（文件）→ `WHORL_KERNEL_DIR` → `<home>/kernel`（含 macOS `.app`）
+/// → `vendor` → Playwright。
+#[must_use]
+pub fn resolve_kernel_for_home(home: &str) -> PathBuf {
+    let home = home.to_string();
+    let getenv = move |k: &str| -> String {
+        if k == crate::ENV_HOME {
+            return home.clone();
+        }
+        env_get()(k)
+    };
+    resolve_kernel_with(&getenv, &[])
+}
+
 /// vendor 候选只看目录树，不读环境变量（签名与其它候选一致便于排进同一张表）。
 fn kernel_from_vendor_ignoring_env(_getenv: GetEnv<'_>, starts: &[String]) -> String {
     kernel_from_vendor(starts)
@@ -453,6 +469,11 @@ pub fn kernel_search_help_with_home(home: &str) -> String {
 #[must_use]
 pub fn kernel_search_help_for(platform: &str, root: &str, home: &str) -> String {
     let exe = exec_name_for_platform(platform);
+    let search_exe = if platform == "macos" {
+        "Chromium.app/Contents/MacOS/Chromium"
+    } else {
+        exe
+    };
 
     // 版本与目录名都从清单里**同一平台**的条目取，不写死。
     let mut dir_name = String::from("<版本目录>");
@@ -483,8 +504,8 @@ pub fn kernel_search_help_for(platform: &str, root: &str, home: &str) -> String 
         crate::ENV_KERNEL_DIR,
         crate::ENV_KERNEL,
         crate::ENV_KERNEL_DIR,
-        paths::join(&[home, "kernel", "*", exe]),
-        paths::join(&[root, "vendor", "*", exe]),
+        paths::join(&[home, "kernel", "*", search_exe]),
+        paths::join(&[root, "vendor", "*", search_exe]),
         playwright_fallback_help(platform, exe)
     )
 }

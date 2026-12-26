@@ -172,6 +172,10 @@ function WorkbenchApp() {
     setFormOpen(true);
   }, []);
 
+  const handleOpenKernelSetup = useCallback(() => {
+    navigate('settings');
+  }, [navigate]);
+
   return (
     <MotionConfig reducedMotion="user">
       <div className="flex h-dvh flex-col overflow-hidden" style={{ background: 'var(--w-bg)', color: 'var(--w-text)' }}>
@@ -206,6 +210,7 @@ function WorkbenchApp() {
                   onExportBundle={(win) => setBundleState({ mode: 'export', win })}
                   onImportBundle={() => setBundleState({ mode: 'import', win: null })}
                   onRequestDelete={(win) => setDeleteTarget(win)}
+                  onOpenKernelSetup={handleOpenKernelSetup}
                 />
               </motion.div>
             ) : (
@@ -240,7 +245,9 @@ function WorkbenchApp() {
           onComplete={() => {
             setOnboardingOpen(false);
             void queryClient.invalidateQueries({ queryKey: queryKeys.kernels.all });
-            toast.success('内核安装并校验完成');
+            void queryClient.invalidateQueries({ queryKey: queryKeys.settings.all });
+            void queryClient.invalidateQueries({ queryKey: queryKeys.windows.all });
+            toast.success('内核已就绪');
           }}
           onClose={() => {
             rememberKernelDismiss();

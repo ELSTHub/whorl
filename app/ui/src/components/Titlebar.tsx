@@ -57,6 +57,9 @@ export function V01Titlebar({
   const [baseUrl, setBaseUrl] = useState(() => apiState.baseUrl);
   const [maximized, setMaximized] = useState(false);
   const desktop = isDesktopShell();
+  const [isMac, setIsMac] = useState(
+    () => isDesktopShell() && typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent || '')
+  );
   const health = useHealth(true);
 
   useEffect(() => subscribeApiState((s) => setBaseUrl(s.baseUrl)), []);
@@ -66,6 +69,7 @@ export function V01Titlebar({
     void getHostVersions()
       .then((v) => {
         if (!alive) return;
+        if (v && v.platform) setIsMac(v.platform === 'macos');
         if (v.shell === 'web' && !desktop) {
           setVersionLabel({ text: 'Web', full: 'Web 浏览器模式', dev: false, web: true });
           return;
@@ -172,7 +176,10 @@ export function V01Titlebar({
       }}
       className="v01-glass-bar relative z-40 h-[52px] shrink-0 select-none"
     >
-      <div className="flex h-full w-full items-center justify-between px-4">
+      <div
+        data-testid="titlebar-inner"
+        className={`flex h-full w-full items-center justify-between ${desktop && isMac ? 'pl-[84px] pr-4' : 'px-4'}`}
+      >
         <div className="flex items-center gap-2.5">
           <button
             type="button"
@@ -415,7 +422,7 @@ export function V01Titlebar({
             <AnimatedGearIcon active={inSettings} className="size-4" />
           </motion.button>
 
-          {desktop && (
+          {desktop && !isMac && (
             <>
               <span className="mx-1 h-4 w-px" style={{ background: 'var(--w-border-strong)' }} aria-hidden="true" />
               <div className="flex items-center gap-0.5" data-no-drag="true">

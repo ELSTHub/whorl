@@ -356,6 +356,9 @@ pub type AdoptOk = (SessionView, RuntimeOwnership, Option<String>);
 ///
 /// 同步方法只在内存上取快照；会碰进程 / 网络的都是返回 boxed future 的异步方法。
 pub trait WindowRuntime: Send + Sync {
+    /// 热更新运行时使用的内核路径（默认空实现，便于测试替身无需关心）。
+    fn set_kernel_path(&self, _path: &str) {}
+
     /// 实现名（"launcher" / "noop" / 测试替身）。
     fn name(&self) -> &'static str;
 
@@ -496,6 +499,10 @@ impl LauncherRuntime {
 }
 
 impl WindowRuntime for LauncherRuntime {
+    fn set_kernel_path(&self, path: &str) {
+        self.manager.set_kernel_path(path);
+    }
+
     fn name(&self) -> &'static str {
         "launcher"
     }
@@ -617,7 +624,7 @@ impl WindowRuntime for LauncherRuntime {
             route: req.route.clone(),
             font_shield: String::new(),
             bound_extensions: Some(&hook),
-            bin: Some(self.manager.kernel_path().to_path_buf()),
+            bin: Some(self.manager.kernel_path()),
             debug_cdp: req.debug_cdp,
             swiftshader: req.swiftshader,
             host_cpu_cores: whorl_proc::host_cpu_cores(),
@@ -1299,7 +1306,13 @@ pub fn open_error_parts(e: &RuntimeError, id: &str, app: &App) -> (bool, &'stati
         let _ = app
             .store
             .patch_window(id, |w| w.status = whorl_model::status::ERROR.to_string());
-        (false, crate::error::codes::OPEN_FAILED, e.message())
+        let msg = e.message();
+        let code = if msg.contains("未找到指纹内核") || msg.contains("内核不可用:") {
+            crate::error::codes::KERNEL_NOT_FOUND
+        } else {
+            crate::error::codes::OPEN_FAILED
+        };
+        (false, code, msg)
     }
 }
 

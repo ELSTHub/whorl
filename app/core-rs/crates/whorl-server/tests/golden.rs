@@ -53,7 +53,7 @@ fn openapi_counts() {
             }
         }
     }
-    assert_eq!(paths, 47, "paths");
+    assert_eq!(paths, 48, "paths");
     assert_eq!(schemas, 15, "schemas");
     assert_eq!(writes, 35, "写操作");
     assert_eq!(with_body, 35, "带 requestBody 的写操作");
@@ -69,19 +69,19 @@ fn route_table_matches_go_golden() {
         .filter(|l| !l.is_empty())
         .map(str::to_string)
         .collect();
-    assert_eq!(golden.len(), 62, "核心路由清单应有 62 条");
+    assert_eq!(golden.len(), 63, "核心路由清单应有 63 条");
     let actual = whorl_server::route_table();
     for r in &golden {
         assert!(actual.contains(r), "历史路由缺失: {r}");
     }
-    assert_eq!(whorl_server::IMPLEMENTED_ROUTES.len(), 62);
+    assert_eq!(whorl_server::IMPLEMENTED_ROUTES.len(), 63);
 }
 
 #[test]
 fn route_table_is_wellformed_and_consistent() {
     // Rust 已成为唯一实现：对路由表做自洽断言（不再读取已删除的 Go 源文件）。
     let routes = whorl_server::route_table();
-    assert_eq!(routes.len(), 62, "路由数");
+    assert_eq!(routes.len(), 63, "路由数");
     let mut sorted = routes.clone();
     sorted.sort();
     sorted.dedup();

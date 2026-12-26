@@ -41,6 +41,8 @@ pub struct ResolveInput {
     pub app_data: Option<PathBuf>,
     pub xdg_data_home: Option<PathBuf>,
     pub home: Option<PathBuf>,
+    /// 注入安装目录可写性探测结果（`None` 时真实探测文件系统）。
+    pub exe_dir_writable: Option<bool>,
     pub target_os: TargetOs,
 }
 
@@ -55,6 +57,7 @@ impl Default for ResolveInput {
             app_data: None,
             xdg_data_home: None,
             home: None,
+            exe_dir_writable: None,
             target_os: TargetOs::current(),
         }
     }
@@ -71,6 +74,8 @@ pub enum DataDirSource {
     Portable,
     /// 开发仓库态（同时存在 `start.sh` 与 `app/core-rs/Cargo.toml`）。
     DevRepo,
+    /// Windows 默认：安装目录下的 `data`（安装目录可写时）。
+    InstallDir,
     /// 三端标准用户数据目录。
     Standard,
 }
@@ -100,7 +105,8 @@ fn is_repo_root(root: &Path) -> bool {
 /// 2. `env_whorl_home`
 /// 3. `exe_dir/whorl.portable` 存在 → `exe_dir/data`
 /// 4. `repo_root` 含仓库标记 → `repo_root/data`
-/// 5. 三端标准目录
+/// 5. 仅 Windows：安装目录可写 → `<安装目录>/data`（`binaries` 子目录自动取上级安装根）
+/// 6. 三端标准目录
 #[must_use]
 pub fn resolve_data_dir(input: &ResolveInput) -> ResolvedDataDir {
     if let Some(dir) = nonempty(&input.override_dir) {
@@ -131,9 +137,54 @@ pub fn resolve_data_dir(input: &ResolveInput) -> ResolvedDataDir {
             source: DataDirSource::DevRepo,
         };
     }
+    if input.target_os == TargetOs::Windows
+        && let Some(exe_dir) = nonempty(&input.exe_dir)
+    {
+        let install_dir = install_dir_from_exe_dir(exe_dir);
+        let writable = input
+            .exe_dir_writable
+            .unwrap_or_else(|| dir_is_writable(&install_dir));
+        if writable {
+            return ResolvedDataDir {
+                path: install_dir.join("data"),
+                source: DataDirSource::InstallDir,
+            };
+        }
+    }
     ResolvedDataDir {
         path: standard_data_dir(input),
         source: DataDirSource::Standard,
+    }
+}
+
+/// Tauri 外置二进制位于 `<安装目录>/binaries` 时取上级安装目录。
+fn install_dir_from_exe_dir(exe_dir: &Path) -> PathBuf {
+    if exe_dir.file_name().is_some_and(|n| n == "binaries")
+        && let Some(parent) = exe_dir.parent()
+        && parent.join("Whorl.exe").is_file()
+    {
+        return parent.to_path_buf();
+    }
+    exe_dir.to_path_buf()
+}
+
+/// 真实探测目录是否可写：优先探测已有的 `data` 子目录，避免凭空留下空 `data/`。
+#[must_use]
+pub fn dir_is_writable(dir: &Path) -> bool {
+    let data = dir.join("data");
+    let probe_dir = if data.is_dir() { &data } else { dir };
+    let probe = probe_dir.join(format!(".whorl-write-probe-{}", std::process::id()));
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(f) => {
+            drop(f);
+            let _ = fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
     }
 }
 
@@ -235,6 +286,7 @@ pub fn current_resolve_input(override_dir: Option<&Path>) -> ResolveInput {
         app_data,
         xdg_data_home: env_path("XDG_DATA_HOME"),
         home,
+        exe_dir_writable: None,
         target_os,
     }
 }

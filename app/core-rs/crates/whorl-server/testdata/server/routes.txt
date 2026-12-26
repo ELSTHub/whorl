@@ -1,6 +1,7 @@
 DELETE /accounts/{id}
 DELETE /extensions/{id}
 DELETE /groups/{id}
+DELETE /kernel
 DELETE /proxies/{id}
 DELETE /windows/{id}
 GET /accounts

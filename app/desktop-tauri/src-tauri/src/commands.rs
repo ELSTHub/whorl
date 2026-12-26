@@ -11,11 +11,13 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_updater::UpdaterExt;
 
-use crate::BACKGROUND;
 use crate::config::ShellConfig;
 use crate::sidecar::ShutdownPolicy;
 use crate::state::AppState;
 use crate::tray;
+use crate::{
+    apply_platform_window_chrome, configure_webview_window, with_platform_webview_data_dir,
+};
 
 /// Payload returned by `ui_config`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -404,15 +406,15 @@ fn build_aux_window<R: Runtime>(
     let window_title = title
         .filter(|t| !t.is_empty())
         .map_or_else(|| format!("Whorl 控制窗 {label} :{port}"), str::to_string);
-    let window = WebviewWindowBuilder::new(app, label, WebviewUrl::App(path.into()))
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(path.into()))
         .title(window_title)
-        .decorations(false)
-        .resizable(true)
         .inner_size(640.0, 480.0)
-        .min_inner_size(420.0, 320.0)
-        .background_color(BACKGROUND)
+        .min_inner_size(420.0, 320.0);
+    let window = with_platform_webview_data_dir(configure_webview_window(builder), app);
+    let window = window
         .build()
         .map_err(|e| format!("create aux window: {e}"))?;
+    apply_platform_window_chrome(&window);
     Ok(serde_json::json!({
         "label": window.label(),
         "route": normalize_route(route),
@@ -454,6 +456,9 @@ pub fn window_start_dragging(window: tauri::WebviewWindow) -> Result<(), String>
     window.start_dragging().map_err(|e| e.to_string())
 }
 
+const UPDATE_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(25);
+const UPDATE_DIRECT_RETRY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(12);
+
 fn updater_configured<R: Runtime>(app: &AppHandle<R>) -> bool {
     app.config().plugins.0.get("updater").is_some_and(|v| {
         let pubkey = v.get("pubkey").and_then(|p| p.as_str()).unwrap_or("");
@@ -476,19 +481,142 @@ fn dev_update_status(current: &str) -> UpdateStatus {
     }
 }
 
+/// Formats an error and its `source()` chain without noisy outer wrappers.
+///
+/// Outer wrappers such as `"error sending request for url (...)"` are dropped when
+/// deeper, more specific causes (DNS, connection refused, TLS, timeout, proxy)
+/// exist. Duplicate or substring-repeated layers are collapsed. A single-layer
+/// error is returned verbatim.
+#[must_use]
+pub fn format_error_chain(err: &dyn std::error::Error) -> String {
+    let mut layers: Vec<String> = Vec::new();
+    let mut cur = Some(err);
+    while let Some(e) = cur {
+        let text = e.to_string();
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            layers.push(trimmed.to_string());
+        }
+        cur = e.source();
+    }
+    if layers.len() <= 1 {
+        return layers.into_iter().next().unwrap_or_else(|| err.to_string());
+    }
+    let specific: Vec<&str> = layers
+        .iter()
+        .map(String::as_str)
+        .filter(|s| !is_wrapper_layer(s))
+        .collect();
+    let chosen = if specific.is_empty() {
+        layers.iter().map(String::as_str).collect::<Vec<_>>()
+    } else {
+        specific
+    };
+    let mut out: Vec<&str> = Vec::new();
+    for item in chosen {
+        if out.iter().any(|kept| kept.contains(item)) {
+            continue;
+        }
+        out.retain(|kept| !item.contains(kept));
+        out.push(item);
+    }
+    out.join(": ")
+}
+
+fn is_wrapper_layer(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.starts_with("error sending request for url")
+        || lower == "error sending request"
+        || lower.starts_with("error sending request:")
+        || lower.starts_with("client error (")
+        || lower.starts_with("error trying to connect")
+}
+
+/// Parses `scutil --proxy` output into `socks5h://<host>:<port>`.
+///
+/// Returns `Some` only when neither HTTP nor HTTPS proxy is enabled, `SOCKSEnable`
+/// is `1`, `SOCKSProxy` is non-empty, and `SOCKSPort` is in `1..=65535`.
+#[must_use]
+pub fn parse_macos_scutil_socks_proxy(output: &str) -> Option<String> {
+    let mut http_enable = false;
+    let mut https_enable = false;
+    let mut socks_enable = false;
+    let mut socks_host: Option<&str> = None;
+    let mut socks_port: Option<u16> = None;
+
+    for line in output.lines() {
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let key = key.trim();
+        let value = value.trim();
+        match key {
+            "HTTPEnable" => http_enable = value == "1",
+            "HTTPSEnable" => https_enable = value == "1",
+            "SOCKSEnable" => socks_enable = value == "1",
+            "SOCKSProxy" => socks_host = Some(value),
+            "SOCKSPort" => socks_port = value.parse::<u16>().ok(),
+            _ => {}
+        }
+    }
+
+    if http_enable || https_enable || !socks_enable {
+        return None;
+    }
+    let host = socks_host.filter(|h| {
+        !h.is_empty()
+            && !h.contains("://")
+            && !h.chars().any(|c| c.is_whitespace() || c.is_control())
+    })?;
+    let port = socks_port.filter(|p| *p > 0)?;
+    Some(format!("socks5h://{host}:{port}"))
+}
+
+fn proxy_env_is_set() -> bool {
+    const KEYS: [&str; 6] = [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+    ];
+    KEYS.iter()
+        .any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()))
+}
+
+#[cfg(target_os = "macos")]
+fn detect_macos_socks_proxy() -> Option<String> {
+    let output = StdCommand::new("/usr/sbin/scutil")
+        .arg("--proxy")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_macos_scutil_socks_proxy(&String::from_utf8_lossy(&output.stdout))
+}
+
 fn build_app_updater<R: Runtime>(
     app: &AppHandle<R>,
+    no_proxy: bool,
 ) -> Result<tauri_plugin_updater::Updater, tauri_plugin_updater::Error> {
     let handle = app.clone();
     let mut builder = app.updater_builder().on_before_exit(move || {
         handle.cleanup_before_exit();
     });
-    if let Some(proxy) = app.try_state::<AppState>().and_then(|state| {
+    if no_proxy {
+        return builder.no_proxy().build();
+    }
+    let configured_proxy = app.try_state::<AppState>().and_then(|state| {
         state
             .shell_config()
             .effective_updater_proxy()
             .map(str::to_string)
-    }) {
+    });
+    if let Some(proxy) = configured_proxy {
         match validate_updater_proxy(&proxy)
             .ok()
             .and_then(|valid| tauri::Url::parse(&valid).ok())
@@ -501,8 +629,55 @@ fn build_app_updater<R: Runtime>(
                 tracing::warn!(proxy = %proxy, "updater proxy in shell-config is invalid; ignoring");
             }
         }
+    } else if !proxy_env_is_set() {
+        #[cfg(target_os = "macos")]
+        if let Some(socks) = detect_macos_socks_proxy()
+            && let Ok(parsed) = tauri::Url::parse(&socks)
+        {
+            tracing::info!(proxy = %parsed, "updater using macOS system SOCKS proxy");
+            builder = builder.proxy(parsed);
+        }
     }
     builder.build()
+}
+
+async fn check_once(
+    updater: &tauri_plugin_updater::Updater,
+    timeout: std::time::Duration,
+) -> Result<Option<tauri_plugin_updater::Update>, String> {
+    match tokio::time::timeout(timeout, updater.check()).await {
+        Ok(Ok(found)) => Ok(found),
+        Ok(Err(e)) => Err(format_error_chain(&e)),
+        Err(_) => Err(format!("request timed out ({}s)", timeout.as_secs())),
+    }
+}
+
+/// Runs `updater.check()` with a 25s timeout and a 12s direct-connection retry when
+/// no explicit `updater_proxy` was configured by the user.
+async fn check_for_update<R: Runtime>(
+    app: &AppHandle<R>,
+) -> Result<Option<tauri_plugin_updater::Update>, String> {
+    let has_user_proxy = app
+        .try_state::<AppState>()
+        .and_then(|s| {
+            s.shell_config()
+                .effective_updater_proxy()
+                .map(str::to_string)
+        })
+        .is_some();
+
+    let updater = build_app_updater(app, false).map_err(|e| format_error_chain(&e))?;
+    match check_once(&updater, UPDATE_CHECK_TIMEOUT).await {
+        Ok(found) => Ok(found),
+        Err(first_err) if !has_user_proxy => {
+            tracing::warn!(error = %first_err, "updater check failed; retrying direct without proxy");
+            match build_app_updater(app, true) {
+                Ok(direct) => check_once(&direct, UPDATE_DIRECT_RETRY_TIMEOUT).await,
+                Err(e) => Err(format_error_chain(&e)),
+            }
+        }
+        Err(first_err) => Err(first_err),
+    }
 }
 
 /// `check_update` command: checks the updater endpoint, never failing the caller.
@@ -522,20 +697,7 @@ pub async fn check_update<R: Runtime>(app: AppHandle<R>) -> UpdateStatus {
             reason: Some("updater_not_configured".into()),
         };
     }
-    let updater = match build_app_updater(&app) {
-        Ok(u) => u,
-        Err(_) => {
-            return UpdateStatus {
-                available: false,
-                dev: false,
-                current_version: Some(current),
-                version: None,
-                body: None,
-                reason: Some("updater_not_configured".into()),
-            };
-        }
-    };
-    match updater.check().await {
+    match check_for_update(&app).await {
         Ok(Some(update)) => UpdateStatus {
             available: true,
             dev: false,
@@ -552,13 +714,13 @@ pub async fn check_update<R: Runtime>(app: AppHandle<R>) -> UpdateStatus {
             body: None,
             reason: Some("up_to_date".into()),
         },
-        Err(e) => UpdateStatus {
+        Err(reason) => UpdateStatus {
             available: false,
             dev: false,
             current_version: Some(current),
             version: None,
             body: None,
-            reason: Some(format!("check_failed: {e}")),
+            reason: Some(format!("check_failed: {reason}")),
         },
     }
 }
@@ -634,20 +796,7 @@ pub async fn install_update<R: Runtime>(app: AppHandle<R>) -> UpdateStatus {
             reason: Some("updater_not_configured".into()),
         };
     }
-    let updater = match build_app_updater(&app) {
-        Ok(u) => u,
-        Err(e) => {
-            return UpdateStatus {
-                available: false,
-                dev: false,
-                current_version: Some(current),
-                version: None,
-                body: None,
-                reason: Some(format!("check_failed: {e}")),
-            };
-        }
-    };
-    match updater.check().await {
+    match check_for_update(&app).await {
         Ok(None) => UpdateStatus {
             available: false,
             dev: false,
@@ -678,13 +827,13 @@ pub async fn install_update<R: Runtime>(app: AppHandle<R>) -> UpdateStatus {
                 },
             }
         }
-        Err(e) => UpdateStatus {
+        Err(reason) => UpdateStatus {
             available: false,
             dev: false,
             current_version: Some(current),
             version: None,
-            body: Some(e.to_string()),
-            reason: Some(format!("check_failed: {e}")),
+            body: Some(reason.clone()),
+            reason: Some(format!("check_failed: {reason}")),
         },
     }
 }
@@ -708,14 +857,7 @@ pub fn spawn_auto_update_if_enabled<R: Runtime>(app: &AppHandle<R>) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         let current = handle.package_info().version.to_string();
-        let updater = match build_app_updater(&handle) {
-            Ok(u) => u,
-            Err(e) => {
-                tracing::warn!(error = %e, "auto update: build updater failed");
-                return;
-            }
-        };
-        match updater.check().await {
+        match check_for_update(&handle).await {
             Ok(Some(update)) => {
                 let version = update.version.clone();
                 tracing::info!(version = %version, "auto update: new version found, notifying UI");
@@ -729,11 +871,11 @@ pub fn spawn_auto_update_if_enabled<R: Runtime>(app: &AppHandle<R>) {
                 );
             }
             Ok(None) => tracing::info!("auto update: already up to date"),
-            Err(e) => {
-                tracing::warn!(error = %e, "auto update: check failed");
+            Err(reason) => {
+                tracing::warn!(error = %reason, "auto update: check failed");
                 let _ = handle.emit(
                     "whorl://update-progress",
-                    serde_json::json!({ "phase": "error", "message": e.to_string() }),
+                    serde_json::json!({ "phase": "error", "message": reason }),
                 );
             }
         }
@@ -892,6 +1034,93 @@ mod tests {
                 validate_external_url(bad).is_err(),
                 "expected rejection for {bad:?}"
             );
+        }
+    }
+
+    #[test]
+    fn format_error_chain_unwraps_to_specific_root_cause() {
+        use std::fmt;
+        #[derive(Debug)]
+        struct Layer {
+            msg: String,
+            source: Option<Box<Layer>>,
+        }
+        impl fmt::Display for Layer {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.msg)
+            }
+        }
+        impl std::error::Error for Layer {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                self.source
+                    .as_deref()
+                    .map(|s| s as &(dyn std::error::Error + 'static))
+            }
+        }
+
+        let single = Layer {
+            msg: "connection refused".into(),
+            source: None,
+        };
+        assert_eq!(format_error_chain(&single), "connection refused");
+
+        let chained = Layer {
+            msg: "error sending request for url (https://github.com/ELSTHub/whorl/releases/latest/download/latest.json)".into(),
+            source: Some(Box::new(Layer {
+                msg: "client error (Connect)".into(),
+                source: Some(Box::new(Layer {
+                    msg: "tcp connect error: Connection refused (os error 111)".into(),
+                    source: Some(Box::new(Layer {
+                        msg: "Connection refused (os error 111)".into(),
+                        source: None,
+                    })),
+                })),
+            })),
+        };
+        assert_eq!(
+            format_error_chain(&chained),
+            "tcp connect error: Connection refused (os error 111)"
+        );
+
+        let dns = Layer {
+            msg: "error sending request for url (https://example.com)".into(),
+            source: Some(Box::new(Layer {
+                msg: "dns error: failed to lookup address information".into(),
+                source: None,
+            })),
+        };
+        assert_eq!(
+            format_error_chain(&dns),
+            "dns error: failed to lookup address information"
+        );
+    }
+
+    #[test]
+    fn parse_macos_scutil_socks_proxy_cases() {
+        let socks_only =
+            "<dictionary> {\n  SOCKSEnable : 1\n  SOCKSPort : 7890\n  SOCKSProxy : 127.0.0.1\n}\n";
+        assert_eq!(
+            parse_macos_scutil_socks_proxy(socks_only),
+            Some("socks5h://127.0.0.1:7890".to_string())
+        );
+
+        let http_also_on = "HTTPEnable : 1\nHTTPSEnable : 1\nSOCKSEnable : 1\nSOCKSProxy : 127.0.0.1\nSOCKSPort : 7890\n";
+        assert_eq!(parse_macos_scutil_socks_proxy(http_also_on), None);
+
+        let http_only_on =
+            "HTTPEnable : 1\nSOCKSEnable : 1\nSOCKSProxy : 127.0.0.1\nSOCKSPort : 7890\n";
+        assert_eq!(parse_macos_scutil_socks_proxy(http_only_on), None);
+
+        for bad in [
+            "SOCKSEnable : 0\nSOCKSProxy : 127.0.0.1\nSOCKSPort : 7890",
+            "SOCKSEnable : 1\nSOCKSProxy : \nSOCKSPort : 7890",
+            "SOCKSEnable : 1\nSOCKSProxy : 127.0.0.1\nSOCKSPort : 0",
+            "SOCKSEnable : 1\nSOCKSProxy : 127.0.0.1\nSOCKSPort : 99999",
+            "SOCKSEnable : 1\nSOCKSProxy : 127.0.0.1",
+            "SOCKSEnable : 1\nSOCKSPort : 7890",
+            "",
+        ] {
+            assert_eq!(parse_macos_scutil_socks_proxy(bad), None, "input: {bad:?}");
         }
     }
 

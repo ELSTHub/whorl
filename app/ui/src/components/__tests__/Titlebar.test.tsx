@@ -1,0 +1,137 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { ReactNode } from 'react';
+import { V01Titlebar } from '../Titlebar';
+
+const hostMocks = vi.hoisted(() => ({
+  isDesktopShell: vi.fn(() => true),
+  getHostVersions: vi.fn(async () => ({ shell: 'tauri', app: '0.1.0', platform: 'windows' })),
+  minimizeWindow: vi.fn(async () => true),
+  toggleMaximizeWindow: vi.fn(async () => true),
+  closeWindow: vi.fn(async () => true),
+  startWindowDragging: vi.fn(async () => true),
+  windowIsMaximized: vi.fn(async () => false),
+  shellKind: vi.fn(() => 'tauri')
+}));
+
+vi.mock('../../lib/host', () => hostMocks);
+
+vi.mock('../../lib/api', () => ({
+  state: { baseUrl: 'http://127.0.0.1:52800', mockMode: 'off', degraded: false },
+  subscribeApiState: () => () => {}
+}));
+
+vi.mock('../../queries/hooks', () => ({
+  useHealth: () => ({ data: { ok: true }, isError: false })
+}));
+
+const originalPlatform = navigator.platform;
+
+function setPlatform(value: string) {
+  Object.defineProperty(navigator, 'platform', { value, configurable: true });
+}
+
+function renderTitlebar() {
+  const props = {
+    route: 'windows' as const,
+    themeId: 'light' as const,
+    resolvedDark: false,
+    onNavigate: vi.fn(),
+    onClickUpdatePill: vi.fn(),
+    onSelectTheme: vi.fn(),
+    onToggleLightDark: vi.fn()
+  };
+  return render(<V01Titlebar {...props} /> as ReactNode);
+}
+
+describe('V01Titlebar 平台窗口控制按钮', () => {
+  beforeEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    hostMocks.isDesktopShell.mockReturnValue(true);
+    hostMocks.shellKind.mockReturnValue('tauri');
+    hostMocks.windowIsMaximized.mockResolvedValue(false);
+  });
+
+  afterEach(() => {
+    setPlatform(originalPlatform);
+    cleanup();
+  });
+
+  it('macOS 桌面端隐藏右上角自定义三键与分隔符，并留出左侧安全内边距', async () => {
+    setPlatform('MacIntel');
+    hostMocks.getHostVersions.mockResolvedValue({ shell: 'tauri', app: '0.1.0', platform: 'macos' });
+
+    const { container } = renderTitlebar();
+    expect(screen.queryByLabelText('最小化窗口')).toBeNull();
+    expect(screen.queryByLabelText('最大化窗口')).toBeNull();
+    expect(screen.queryByLabelText('关闭窗口')).toBeNull();
+
+    await waitFor(() => {
+      expect(screen.getByTestId('titlebar-inner').className).toContain('pl-[84px]');
+    });
+    expect(screen.getByTestId('titlebar-inner').className).toContain('pr-4');
+    expect(screen.getByText('Whorl')).toBeInTheDocument();
+
+    // 原生 Overlay 下仍保留拖拽与双击最大化
+    fireEvent.mouseDown(container.querySelector('header')!, { button: 0, detail: 1 });
+    expect(hostMocks.startWindowDragging).toHaveBeenCalled();
+    fireEvent.doubleClick(container.querySelector('header')!);
+    expect(hostMocks.toggleMaximizeWindow).toHaveBeenCalled();
+  });
+
+  it('navigator.platform 未识别时由 getHostVersions().platform === macos 精确校正', async () => {
+    setPlatform('Linux x86_64');
+    hostMocks.getHostVersions.mockResolvedValue({ shell: 'tauri', app: '0.1.0', platform: 'macos' });
+
+    renderTitlebar();
+    expect(screen.getByLabelText('最小化窗口')).toBeInTheDocument();
+
+    await waitFor(() => expect(screen.queryByLabelText('最小化窗口')).toBeNull());
+    expect(screen.queryByLabelText('最大化窗口')).toBeNull();
+    expect(screen.queryByLabelText('关闭窗口')).toBeNull();
+    expect(screen.getByTestId('titlebar-inner').className).toContain('pl-[84px]');
+    expect(screen.getByTestId('titlebar-inner').className).not.toContain('px-4');
+  });
+
+  it('v.platform 存在且非 macos 时以 v.platform 为准（纠正误判的 navigator.platform）', async () => {
+    setPlatform('MacIntel');
+    hostMocks.getHostVersions.mockResolvedValue({ shell: 'tauri', app: '0.1.0', platform: 'windows' });
+
+    renderTitlebar();
+    await waitFor(() => expect(screen.getByLabelText('最小化窗口')).toBeInTheDocument());
+    expect(screen.getByLabelText('最大化窗口')).toBeInTheDocument();
+    expect(screen.getByLabelText('关闭窗口')).toBeInTheDocument();
+    expect(screen.getByTestId('titlebar-inner').className).toContain('px-4');
+  });
+
+  it('Windows / Linux 桌面端完整保留最小化 / 最大化 / 关闭三个自定义按钮', async () => {
+    setPlatform('Win32');
+    hostMocks.getHostVersions.mockResolvedValue({ shell: 'tauri', app: '0.1.0', platform: 'windows' });
+
+    renderTitlebar();
+    await waitFor(() => expect(hostMocks.getHostVersions).toHaveBeenCalled());
+
+    const minBtn = screen.getByLabelText('最小化窗口');
+    const maxBtn = screen.getByLabelText('最大化窗口');
+    const closeBtn = screen.getByLabelText('关闭窗口');
+    expect(maxBtn).toBeInTheDocument();
+    expect(closeBtn).toBeInTheDocument();
+    expect(screen.getByTestId('titlebar-inner').className).toContain('px-4');
+
+    fireEvent.click(minBtn);
+    expect(hostMocks.minimizeWindow).toHaveBeenCalledTimes(1);
+    fireEvent.click(closeBtn);
+    expect(hostMocks.closeWindow).toHaveBeenCalledTimes(1);
+  });
+
+  it('Web 浏览器模式不渲染窗口控制三键，也没有 mac 左内边距', async () => {
+    setPlatform('MacIntel');
+    hostMocks.isDesktopShell.mockReturnValue(false);
+    hostMocks.getHostVersions.mockResolvedValue({ shell: 'web', app: '', platform: 'macos' });
+
+    renderTitlebar();
+    expect(screen.queryByLabelText('最小化窗口')).toBeNull();
+    expect(screen.getByTestId('titlebar-inner').className).toContain('px-4');
+  });
+});

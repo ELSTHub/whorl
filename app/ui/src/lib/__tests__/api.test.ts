@@ -203,6 +203,104 @@ describe('api.ts 防假成功守卫、超时与 AbortSignal', () => {
     const res = await p2;
     expect((res as { name?: string }).name).toBe('AbortError');
   });
+
+  it('kernelOps.integrity 遇到 400 {error:{code,message}} 抛出干净 message，绝不出现 [object Object]', async () => {
+    const mod = await loadApi('?mock=0');
+    mod.setMockMode('off');
+    mod.setBaseUrl('http://127.0.0.1:52800');
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(
+      JSON.stringify({ error: { code: 'invalid', message: '未配置内核路径（KernelPath 为空）' } }),
+      { status: 400, headers: { 'content-type': 'application/json' } }
+    )));
+
+    const err = await mod.kernelOps.integrity().catch((e: unknown) => e) as {
+      message: string; status?: number; code?: string; body?: unknown;
+    };
+    expect(err).toBeInstanceOf(Error);
+    expect(err.message).toBe('未配置内核路径（KernelPath 为空）');
+    expect(err.status).toBe(400);
+    expect(err.code).toBe('invalid');
+    expect(err.body).toEqual({ error: { code: 'invalid', message: '未配置内核路径（KernelPath 为空）' } });
+    expect(err.message).not.toContain('[object Object]');
+    expect(String(err.message)).not.toContain('HTTP 400');
+
+    const { formatApiError, isKernelMissingError } = await import('../format');
+    expect(isKernelMissingError(err)).toBe(true);
+    expect(formatApiError(err)).not.toContain('[object Object]');
+  });
+
+  it('kernelOps.download / status 对字符串或对象 error 均提取可读文本', async () => {
+    const mod = await loadApi('?mock=0');
+    mod.setMockMode('off');
+    mod.setBaseUrl('http://127.0.0.1:52800');
+
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      const body = String(url).includes('/kernel/download/job-1')
+        ? { error: '任务不存在' }
+        : { message: '清单版本不存在' };
+      return new Response(JSON.stringify(body), { status: 404, headers: { 'content-type': 'application/json' } });
+    }));
+
+    const dlErr = await mod.kernelOps.download('159.0.8154.34').catch((e: unknown) => e) as { message: string; status?: number };
+    expect(dlErr.message).toBe('清单版本不存在');
+    expect(dlErr.status).toBe(404);
+
+    const stErr = await mod.kernelOps.status('job-1').catch((e: unknown) => e) as { message: string; status?: number };
+    expect(stErr.message).toBe('任务不存在');
+    expect(stErr.status).toBe(404);
+
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('plain failure', { status: 502 })));
+    const nonJsonErr = await mod.kernelOps.integrity().catch((e: unknown) => e) as { message: string; status?: number };
+    expect(nonJsonErr.status).toBe(502);
+    expect(nonJsonErr.message).not.toContain('[object Object]');
+    expect(nonJsonErr.message.length).toBeGreaterThan(0);
+  });
+
+  it('api.removeKernel 发送 DELETE /kernel 并解析成功结果与 409 错误对象', async () => {
+    const mod = await loadApi('?mock=0');
+    mod.setMockMode('off');
+    mod.setBaseUrl('http://127.0.0.1:52800');
+    mod.setApiKey('remove-key');
+
+    let seenUrl = '';
+    let seenInit: RequestInit | undefined;
+    const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
+      seenUrl = String(url);
+      seenInit = init;
+      return new Response(JSON.stringify({
+        ok: true, removed: ['aliasmode-chromium-159.0.8154.34'], freedBytes: 180_000_000
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await mod.api.removeKernel();
+    expect(seenUrl).toBe('http://127.0.0.1:52800/kernel');
+    expect(seenInit?.method).toBe('DELETE');
+    expect(new Headers(seenInit?.headers).get('authorization')).toBe('Bearer remove-key');
+    expect(res).toEqual({ ok: true, removed: ['aliasmode-chromium-159.0.8154.34'], freedBytes: 180_000_000 });
+
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(
+      JSON.stringify({ error: { code: 'kernel_in_use', message: '内核仍被运行中的窗口占用' } }),
+      { status: 409, headers: { 'content-type': 'application/json' } }
+    )));
+    const err = await mod.api.removeKernel().catch((e: unknown) => e) as {
+      message: string; status?: number; code?: string; body?: unknown;
+    };
+    expect(err).toBeInstanceOf(Error);
+    expect(err.status).toBe(409);
+    expect(err.code).toBe('kernel_in_use');
+    expect(err.message).toBe('内核仍被运行中的窗口占用');
+    expect(err.message).not.toContain('[object Object]');
+    expect(err.body).toEqual({ error: { code: 'kernel_in_use', message: '内核仍被运行中的窗口占用' } });
+  });
+
+  it('mock 模式下 api.removeKernel 调用 mock.kernelRemove 返回已释放字节', async () => {
+    const mod = await loadApi('?mock=1');
+    const res = await mod.api.removeKernel();
+    expect(res.ok).toBe(true);
+    expect(res.removed).toEqual(['aliasmode-chromium-159.0.8154.34']);
+    expect(res.freedBytes).toBe(180_000_000);
+  });
 });
 
 describe('bundle HTTP 契约（.whorl 导出 / 导入）', () => {

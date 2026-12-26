@@ -69,7 +69,7 @@ impl Config {
 /// 进程内共享状态。
 pub struct App {
     pub store: Store,
-    pub kernel_path: String,
+    pub kernel_path: RwLock<String>,
     pub addr: String,
     /// 当前生效的 key（reset 会改写）。
     api_key: RwLock<String>,
@@ -104,7 +104,7 @@ impl App {
             inject_lost: InjectionLostList::new(cfg.injection_lost),
             verify_locks: VerifyLocks::default(),
             store: cfg.store,
-            kernel_path: cfg.kernel_path,
+            kernel_path: RwLock::new(cfg.kernel_path),
             addr: cfg.addr,
             api_key: RwLock::new(cfg.api_key),
             ui_dir: cfg.ui_dir,
@@ -174,6 +174,62 @@ impl App {
     /// 数据目录（≡ Go `Manager.Home`）。
     pub fn home(&self) -> &std::path::Path {
         self.store.home()
+    }
+
+    /// 当前配置的 `kernel_path`（不触发热发现）。
+    #[must_use]
+    pub fn configured_kernel_path(&self) -> String {
+        self.kernel_path
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    /// 热更新 `kernel_path`（同步到底层 `WindowRuntime`）。
+    pub fn set_kernel_path(&self, path: impl Into<String>) {
+        let p = path.into();
+        if let Ok(mut g) = self.kernel_path.write() {
+            *g = p.clone();
+        }
+        self.runtime.set_kernel_path(&p);
+    }
+
+    /// 当前生效的内核路径：优先非空配置（指向文件已不存在但 `<home>/kernel` 下有新内核时自动切换）；
+    /// 为空时查 `store.settings().kernel_path` 与 `<home>/kernel`，都不中返回空串。
+    #[must_use]
+    pub fn effective_kernel_path(&self) -> String {
+        let cur = self.configured_kernel_path();
+        if !cur.is_empty() {
+            if !std::path::Path::new(&cur).exists() {
+                let found = self.scan_home_kernel();
+                if !found.is_empty() {
+                    self.set_kernel_path(&found);
+                    return found;
+                }
+            }
+            return cur;
+        }
+        let st_kp = self.store.settings().kernel_path;
+        if !st_kp.trim().is_empty() && std::path::Path::new(&st_kp).is_file() {
+            self.set_kernel_path(&st_kp);
+            return st_kp;
+        }
+        let found = self.scan_home_kernel();
+        if !found.is_empty() {
+            self.set_kernel_path(&found);
+            return found;
+        }
+        String::new()
+    }
+
+    fn scan_home_kernel(&self) -> String {
+        let root = self.home().join("kernel").to_string_lossy().into_owned();
+        let found = whorl_launcher::kernelpath::chrome_in(&root);
+        if !found.is_empty() && std::path::Path::new(&found).is_file() {
+            found
+        } else {
+            String::new()
+        }
     }
 }
 

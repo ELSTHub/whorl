@@ -120,6 +120,7 @@ fn partial_repo_markers_do_not_trigger_dev_mode() {
 fn windows_standard_dir_prefers_local_app_data() {
     let input = ResolveInput {
         target_os: TargetOs::Windows,
+        exe_dir: None,
         local_app_data: Some(PathBuf::from("C:/Users/runner/AppData/Local")),
         app_data: Some(PathBuf::from("C:/Users/runner/AppData/Roaming")),
         home: Some(PathBuf::from("C:/Users/runner")),
@@ -128,6 +129,63 @@ fn windows_standard_dir_prefers_local_app_data() {
     let r = resolve_data_dir(&input);
     assert_eq!(r.source, DataDirSource::Standard);
     assert_eq!(r.path, PathBuf::from("C:/Users/runner/AppData/Local/Whorl"));
+}
+
+#[test]
+fn windows_install_dir_used_when_writable() {
+    let tmp = tempdir().unwrap();
+    let install = tmp.path().join("Whorl");
+    fs::create_dir_all(install.join("binaries")).unwrap();
+    fs::write(install.join("Whorl.exe"), b"exe").unwrap();
+
+    // 1) exe_dir 直接是安装目录（真实探测可写）。
+    let input = ResolveInput {
+        target_os: TargetOs::Windows,
+        exe_dir: Some(install.clone()),
+        local_app_data: Some(PathBuf::from("C:/Users/runner/AppData/Local")),
+        ..ResolveInput::default()
+    };
+    let r = resolve_data_dir(&input);
+    assert_eq!(r.source, DataDirSource::InstallDir);
+    assert_eq!(r.path, install.join("data"));
+    assert!(!install.join("data").exists(), "探测不应留下空 data 目录");
+
+    // 2) exe_dir 是 binaries 且父目录含 Whorl.exe → 规整到安装根。
+    let input2 = ResolveInput {
+        exe_dir: Some(install.join("binaries")),
+        exe_dir_writable: Some(true),
+        ..input.clone()
+    };
+    let r2 = resolve_data_dir(&input2);
+    assert_eq!(r2.source, DataDirSource::InstallDir);
+    assert_eq!(r2.path, install.join("data"));
+}
+
+#[test]
+fn windows_install_dir_unwritable_falls_back_to_local_app_data() {
+    let tmp = tempdir().unwrap();
+    let install = tmp.path().join("ProgramFiles").join("Whorl");
+    fs::create_dir_all(&install).unwrap();
+
+    let input = ResolveInput {
+        target_os: TargetOs::Windows,
+        exe_dir: Some(install.clone()),
+        exe_dir_writable: Some(false),
+        local_app_data: Some(PathBuf::from("C:/Users/runner/AppData/Local")),
+        ..ResolveInput::default()
+    };
+    let r = resolve_data_dir(&input);
+    assert_eq!(r.source, DataDirSource::Standard);
+    assert_eq!(r.path, PathBuf::from("C:/Users/runner/AppData/Local/Whorl"));
+
+    // 不存在的安装目录真实探测也不可写 → Standard。
+    let input_missing = ResolveInput {
+        exe_dir: Some(tmp.path().join("missing").join("Whorl")),
+        exe_dir_writable: None,
+        ..input
+    };
+    let r2 = resolve_data_dir(&input_missing);
+    assert_eq!(r2.source, DataDirSource::Standard);
 }
 
 #[test]

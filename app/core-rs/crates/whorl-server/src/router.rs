@@ -1,4 +1,4 @@
-//! 路由表（62 条：核心窗口/代理/分组/网络/扩展/内核/设置/导入导出/更新 + 账号池 CRUD）与分发。
+//! 路由表（63 条：核心窗口/代理/分组/网络/扩展/内核/设置/导入导出/更新 + 账号池 CRUD）与分发。
 //!
 //! axum 0.8 的 `matchit` 对 `{id}` 与 `{*rest}` 在同一层级混用有限制，这里用**单条兜底路由**
 //! `Router::fallback(dispatch)`，按 [`ROUTES`] 的"方法 + 路径形状"匹配后分发到处理器或
@@ -18,11 +18,12 @@ use crate::{
     server,
 };
 
-/// 全部 62 条路由（`METHOD`, 路径形状），按「方法 + 路径」排序。
-pub const ROUTES: [(&str, &str); 62] = [
+/// 全部 63 条路由（`METHOD`, 路径形状），按「方法 + 路径」排序。
+pub const ROUTES: [(&str, &str); 63] = [
     ("DELETE", "/accounts/{id}"),
     ("DELETE", "/extensions/{id}"),
     ("DELETE", "/groups/{id}"),
+    ("DELETE", "/kernel"),
     ("DELETE", "/proxies/{id}"),
     ("DELETE", "/windows/{id}"),
     ("GET", "/accounts"),
@@ -84,8 +85,8 @@ pub const ROUTES: [(&str, &str); 62] = [
     ("PUT", "/windows/{id}"),
 ];
 
-/// 本轮完整实现的 62 条路由（"METHOD /path"）。
-pub const IMPLEMENTED_ROUTES: [&str; 62] = [
+/// 本轮完整实现的 63 条路由（"METHOD /path"）。
+pub const IMPLEMENTED_ROUTES: [&str; 63] = [
     "GET /health",
     "GET /openapi.json",
     "GET /windows",
@@ -136,6 +137,7 @@ pub const IMPLEMENTED_ROUTES: [&str; 62] = [
     "GET /updates",
     "POST /updates/check",
     "GET /kernel/versions",
+    "DELETE /kernel",
     "GET /kernel/integrity",
     "POST /kernel/integrity",
     "GET /kernel/download/{jobId}",
@@ -347,6 +349,7 @@ pub async fn dispatch(State(app): State<SharedApp>, req: Request) -> Response {
         }
         "GET /updates" | "POST /updates/check" => routes_misc::updates(State(app), req).await,
         "GET /kernel/versions" => routes_misc::kernel_versions(State(app), req).await,
+        "DELETE /kernel" => routes_misc::kernel_remove(State(app), req).await,
         "GET /kernel/integrity" | "POST /kernel/integrity" => {
             routes_misc::kernel_integrity(State(app), req).await
         }

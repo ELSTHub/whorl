@@ -259,6 +259,12 @@ pub fn cancel_all_jobs() -> usize {
     n
 }
 
+/// 是否有未终结的下载 / 安装 job。
+#[must_use]
+pub fn has_running_jobs() -> bool {
+    lock_jobs().jobs.values().any(|j| !is_terminal(&j.state))
+}
+
 fn update_job(id: &str, f: impl FnOnce(&mut KernelJob)) {
     let mut g = lock_jobs();
     if let Some(j) = g.jobs.get_mut(id) {
@@ -452,6 +458,7 @@ pub fn spawn_kernel_install(app: std::sync::Arc<App>, job_id: String, entry: Ent
         let _guard = CancelOnDrop(Arc::clone(&cancel));
         match install_kernel(&app, &job_id, entry, force, Arc::clone(&cancel), sweep).await {
             Ok(res) => {
+                app.set_kernel_path(&res.chrome_path);
                 finish_job(&job_id, state::DONE, "", |j| {
                     j.computed_sha256 = res.sha256.clone();
                     j.installed_path = res.dir.clone();
@@ -565,8 +572,7 @@ pub fn kernel_integrity(exe_path: &str, force: bool) -> Result<Value, String> {
     if exe_path.is_empty() {
         return Err("未配置内核路径（KernelPath 为空）".to_string());
     }
-    let p = Path::new(exe_path);
-    let mut dir = p.parent().map(Path::to_path_buf).unwrap_or_default();
+    let mut dir = whorl_kernel::kernel_root_dir_from_exec(Path::new(exe_path));
     if dir.as_os_str().is_empty() {
         dir = PathBuf::from(".");
     }
@@ -805,6 +811,42 @@ mod tests {
         assert!(b.cancel.is_canceled());
         finish_job(&a.id, state::FAILED, "context canceled", |_| {});
         assert_eq!(cancel_all_jobs(), 1);
+    }
+
+    /// 下载中 job 触发 `DELETE /kernel` 的 409 保护，并验证 `has_running_jobs`。
+    #[tokio::test]
+    async fn delete_kernel_route_409_while_job_running() {
+        let _serial = SERIAL.lock().await;
+        let home = tempfile::tempdir().expect("home");
+        let store = whorl_store::Store::open(home.path()).expect("store open");
+        let key = store.ensure_api_key().expect("api key");
+        let app = Arc::new(App::new(crate::Config::new(store, key.clone())));
+        let router = crate::build_router(app);
+
+        let ver = "t-delete-guard-9.9.9";
+        let running_count =
+            |g: &JobsTable| g.jobs.values().filter(|j| !is_terminal(&j.state)).count();
+        let before = running_count(&lock_jobs());
+        let (job, created) = add_job(ver, "u", "s", 1, false, "d");
+        assert!(created);
+        assert!(has_running_jobs());
+        assert_eq!(running_count(&lock_jobs()), before + 1);
+
+        use axum::body::Body;
+        use axum::http::{Method, Request, StatusCode, header};
+        use tower::ServiceExt;
+        let req = Request::builder()
+            .method(Method::DELETE)
+            .uri("/kernel")
+            .header(header::AUTHORIZATION, format!("Bearer {key}"))
+            .header(header::HOST, "127.0.0.1:52800")
+            .body(Body::empty())
+            .unwrap();
+        let resp = router.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+
+        finish_job(&job.id, state::FAILED, "test cleanup", |_| {});
+        assert_eq!(running_count(&lock_jobs()), before);
     }
 
     /// 清扫只删超时的 `.whorl-fetch-*.part` / `.whorl-extract-*`，缓存归档与新鲜半成品都留着。

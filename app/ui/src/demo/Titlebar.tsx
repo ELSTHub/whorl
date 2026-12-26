@@ -36,6 +36,7 @@ export function V01Titlebar({
 }: V01TitlebarProps) {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [updateHover, setUpdateHover] = useState(false);
+  const [isMac] = useState(() => typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent || ''));
   const paletteRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -75,7 +76,7 @@ export function V01Titlebar({
 
   return (
     <header className="v01-glass-bar relative z-40 h-[52px] shrink-0 select-none">
-      <div className="flex h-full w-full items-center justify-between px-4">
+      <div className={`flex h-full w-full items-center justify-between ${isMac ? 'pl-[84px] pr-4' : 'px-4'}`}>
         {/* Left: Brand + compact SemVer tag (full long build on hover) + Breadcrumb */}
         <div className="flex items-center gap-2.5">
           <button
@@ -293,19 +294,22 @@ export function V01Titlebar({
             <AnimatedGearIcon active={inSettings} className="size-4" />
           </motion.button>
 
-          <span className="mx-1 h-4 w-px" style={{ background: 'var(--w-border-strong)' }} aria-hidden="true" />
-
-          <div className="flex items-center gap-0.5" aria-hidden="true">
-            <span className="inline-flex size-8 items-center justify-center rounded-[8px] text-[var(--w-text-muted)] opacity-75">
-              <Minus className="size-4" />
-            </span>
-            <span className="inline-flex size-8 items-center justify-center rounded-[8px] text-[var(--w-text-muted)] opacity-75">
-              <Maximize2 className="size-3.5" />
-            </span>
-            <span className="inline-flex size-8 items-center justify-center rounded-[8px] text-[var(--w-text-muted)] opacity-75">
-              <X className="size-4" />
-            </span>
-          </div>
+          {!isMac && (
+            <>
+              <span className="mx-1 h-4 w-px" style={{ background: 'var(--w-border-strong)' }} aria-hidden="true" />
+              <div className="flex items-center gap-0.5" aria-hidden="true">
+                <span className="inline-flex size-8 items-center justify-center rounded-[8px] text-[var(--w-text-muted)] opacity-75">
+                  <Minus className="size-4" />
+                </span>
+                <span className="inline-flex size-8 items-center justify-center rounded-[8px] text-[var(--w-text-muted)] opacity-75">
+                  <Maximize2 className="size-3.5" />
+                </span>
+                <span className="inline-flex size-8 items-center justify-center rounded-[8px] text-[var(--w-text-muted)] opacity-75">
+                  <X className="size-4" />
+                </span>
+              </div>
+            </>
+          )}
         </div>
       </div>
     </header>

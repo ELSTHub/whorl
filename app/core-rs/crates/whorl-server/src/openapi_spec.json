@@ -1024,6 +1024,36 @@
     "summary": "导入全量数据"
    }
   },
+  "/kernel": {
+   "delete": {
+    "responses": {
+     "200": {
+      "description": "已移除托管内核（removed / freedBytes）"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "鉴权失败"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "有运行中的窗口或正在下载内核"
+     }
+    },
+    "summary": "移除 <home>/kernel 下的托管内核与下载缓存"
+   }
+  },
   "/kernel/download": {
    "post": {
     "responses": {

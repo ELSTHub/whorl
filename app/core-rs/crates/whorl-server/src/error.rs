@@ -42,6 +42,8 @@ pub mod codes {
     pub const INJECTION_UNAVAILABLE: &str = "injection_unavailable";
     /// 500 内核启动失败。
     pub const OPEN_FAILED: &str = "open_failed";
+    /// 500 未找到指纹内核 / 内核文件不可用。
+    pub const KERNEL_NOT_FOUND: &str = "kernel_not_found";
     /// 500 指纹校验失败。
     pub const VERIFY_FAILED: &str = "verify_failed";
     /// 400 tar 包损坏 / 路径穿越 / 条目超限。

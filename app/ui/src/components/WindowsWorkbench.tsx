@@ -20,7 +20,7 @@ import {
 import { AnimatePresence, motion } from 'motion/react';
 import { toast } from 'sonner';
 import { api, initHostConnection } from '../lib/api';
-import { formatApiError } from '../lib/format';
+import { formatApiError, isKernelMissingError } from '../lib/format';
 import { restartBackend } from '../lib/host';
 import { formatScreenLabel, osLabelOf } from '../lib/v01';
 import type { ProxyModel, WindowModel } from '../lib/types';
@@ -39,6 +39,7 @@ export interface WindowsWorkbenchProps {
   onExportBundle?: (win: WindowModel) => void;
   onImportBundle?: () => void;
   onRequestDelete?: (win: WindowModel) => void;
+  onOpenKernelSetup?: () => void;
 }
 
 export function isWindowRunning(w: WindowModel): boolean {
@@ -57,7 +58,8 @@ export function WindowsWorkbench({
   onRiskCheck,
   onExportBundle,
   onImportBundle,
-  onRequestDelete
+  onRequestDelete,
+  onOpenKernelSetup
 }: WindowsWorkbenchProps) {
   const queryClient = useQueryClient();
   const windowsQuery = useWindows();
@@ -167,10 +169,22 @@ export function WindowsWorkbench({
         { id: toastId }
       );
     } catch (err) {
-      toast.error(`${wasRunning ? '关闭' : '打开'}「${win.name}」失败`, {
-        id: toastId,
-        description: formatApiError(err)
-      });
+      if (isKernelMissingError(err)) {
+        toast.error(`打开「${win.name}」失败`, {
+          id: toastId,
+          description: '尚未安装浏览器内核',
+          duration: 6000,
+          ...(onOpenKernelSetup
+            ? { action: { label: '去下载', onClick: () => onOpenKernelSetup() } }
+            : {})
+        });
+      } else {
+        toast.error(`${wasRunning ? '关闭' : '打开'}「${win.name}」失败`, {
+          id: toastId,
+          description: formatApiError(err),
+          duration: 5000
+        });
+      }
     } finally {
       await refreshWindows();
       setPendingIds((prev) => {

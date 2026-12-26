@@ -794,11 +794,15 @@ fn check_tar_member_name(name: &str) -> Result<(), KernelError> {
 /// 安全口径（每条都对应一种真实归档攻击）：
 /// - 拒绝绝对路径与任何含 `..` 的成员名（zip slip）；
 /// - 落盘路径必须仍在临时目录内（前缀比较，兜住分隔符变体）；
-/// - 只创建普通文件与目录，符号链接/设备号一律跳过；
+/// - unix 下恢复普通文件权限（owner 保证可读写，保留原 `+x`），并两阶段创建不逃逸出解压目录的相对符号链接；
+///   非 unix 平台跳过符号链接；设备/管道等特殊条目一律跳过；
 /// - 单成员声明大小超过 [`MAX_ZIP_ENTRY_BYTES`] 直接拒绝（zip 炸弹）。
 pub fn extract_zip(archive: &Path, dest_parent: &Path) -> Result<PathBuf, KernelError> {
     extract_zip_with(archive, dest_parent, None)
 }
+
+/// 待创建的符号链接：(链接落盘路径, 链接目标原始字节)。
+type PendingSymlink = (PathBuf, Vec<u8>);
 
 /// 同 [`extract_zip`]，带取消标志（每个成员前查一次）。
 pub fn extract_zip_with(
@@ -819,6 +823,8 @@ pub fn extract_zip_with(
             .map_err(|e| KernelError::Other(format!("打开 zip 失败 {}: {e}", archive.display())))?;
         let tmp_real = fs::canonicalize(&tmp_dir)
             .map_err(|e| KernelError::Other(format!("解析解压临时目录失败: {}", io_err(&e))))?;
+        // 阶段 1：解出目录与普通文件；符号链接先收集，等所有目标文件就位后再建，避免指向未解压条目的顺序问题。
+        let mut links: Vec<PendingSymlink> = Vec::new();
         for i in 0..zr.len() {
             if let Some(c) = cancel {
                 c.check()?;
@@ -826,8 +832,15 @@ pub fn extract_zip_with(
             let mut f = zr
                 .by_index(i)
                 .map_err(|e| KernelError::Other(format!("打开 zip 成员失败: {e}")))?;
-            extract_zip_entry(&mut f, &tmp_dir, &tmp_real)?;
+            extract_zip_entry(&mut f, &tmp_dir, &tmp_real, &mut links)?;
         }
+        // 阶段 2：校验链接目标不逃逸后创建相对符号链接（仅 unix）。
+        #[cfg(unix)]
+        for (target, raw_target) in &links {
+            create_safe_relative_symlink(&tmp_dir, target, raw_target)?;
+        }
+        #[cfg(not(unix))]
+        drop(links);
         finish_extract(&tmp_dir, &parent_abs)
     })();
     if result.is_err() {
@@ -836,11 +849,104 @@ pub fn extract_zip_with(
     result
 }
 
-/// 解出单个 zip 成员，路径与类型都经过校验。
+#[cfg(unix)]
+fn create_safe_relative_symlink(
+    tmp_dir: &Path,
+    target: &Path,
+    raw_target: &[u8],
+) -> Result<(), KernelError> {
+    const MAX_LINK_TARGET_BYTES: usize = 4096;
+    if raw_target.is_empty() || raw_target.len() > MAX_LINK_TARGET_BYTES {
+        return Err(KernelError::Other(format!(
+            "zip 符号链接目标长度异常（{} 字节），拒绝创建: {}",
+            raw_target.len(),
+            target.display()
+        )));
+    }
+    let link_target = std::str::from_utf8(raw_target).map_err(|_| {
+        KernelError::Other(format!(
+            "zip 符号链接目标不是有效 UTF-8，拒绝创建: {}",
+            target.display()
+        ))
+    })?;
+    if link_target.is_empty()
+        || link_target.contains('\0')
+        || link_target.starts_with('/')
+        || link_target.starts_with('\\')
+    {
+        return Err(KernelError::Other(format!(
+            "zip 符号链接目标非法（空 / NUL / 绝对路径），拒绝创建: {link_target:?}"
+        )));
+    }
+    let parent = target.parent().ok_or_else(|| {
+        KernelError::Other(format!("zip 符号链接没有父目录: {}", target.display()))
+    })?;
+    let resolved = clean_path(&parent.join(link_target));
+    if !within_dir(tmp_dir, &resolved) {
+        return Err(KernelError::Other(format!(
+            "zip 符号链接目标逃逸出解压目录，拒绝创建: {} -> {link_target}",
+            target.display()
+        )));
+    }
+    // 再按真实文件系统逐级解析，杜绝中间路径含已建符号链接时 `..` 穿透出去。
+    if let Some(canon) = canonicalize_existing_prefix(&resolved)
+        && let Ok(tmp_real) = fs::canonicalize(tmp_dir)
+        && !within_dir(&tmp_real, &canon)
+    {
+        return Err(KernelError::Other(format!(
+            "zip 符号链接真实目标逃逸出解压目录，拒绝创建: {} -> {link_target}",
+            target.display()
+        )));
+    }
+    fs::create_dir_all(parent).map_err(|e| {
+        KernelError::Other(format!(
+            "创建符号链接父目录失败 {}: {}",
+            parent.display(),
+            io_err(&e)
+        ))
+    })?;
+    if fs::symlink_metadata(target).is_ok() {
+        fs::remove_file(target).map_err(|e| {
+            KernelError::Other(format!(
+                "清理已存在的同名条目失败 {}: {}",
+                target.display(),
+                io_err(&e)
+            ))
+        })?;
+    }
+    std::os::unix::fs::symlink(link_target, target).map_err(|e| {
+        KernelError::Other(format!(
+            "创建符号链接失败 {} -> {link_target}: {}",
+            target.display(),
+            io_err(&e)
+        ))
+    })
+}
+
+#[cfg(unix)]
+fn canonicalize_existing_prefix(p: &Path) -> Option<PathBuf> {
+    let mut suffix = Vec::new();
+    let mut cur = p;
+    loop {
+        if let Ok(canon) = fs::canonicalize(cur) {
+            let mut out = canon;
+            for seg in suffix.iter().rev() {
+                out.push(seg);
+            }
+            return Some(clean_path(&out));
+        }
+        let name = cur.file_name()?.to_os_string();
+        suffix.push(name);
+        cur = cur.parent()?;
+    }
+}
+
+/// 解出单个 zip 成员（目录或普通文件；符号链接进入待建列表），路径与类型都经过校验。
 fn extract_zip_entry<R: Read + ?Sized>(
     f: &mut ZipFile<'_, R>,
     tmp_dir: &Path,
     tmp_real: &Path,
+    links: &mut Vec<PendingSymlink>,
 ) -> Result<(), KernelError> {
     // zip 规范要求 "/" 作分隔符，但现实里的归档会混 "\\"；统一成 "/" 再判。
     let orig = f
@@ -880,9 +986,27 @@ fn extract_zip_entry<R: Read + ?Sized>(
         })?;
         return Ok(());
     }
-    // 符号链接/设备/管道：不做特殊处理，直接跳过。
+    // 符号链接单独收集到阶段 2；设备/管道/FIFO 等特殊类型跳过。
     if let Some(m) = mode {
         let ty = m & 0o170000;
+        if ty == 0o120000 {
+            #[cfg(unix)]
+            {
+                if f.size() > 4096 {
+                    return Err(KernelError::Other(format!(
+                        "zip 符号链接目标超长（>4096 字节），拒绝解压: {orig}"
+                    )));
+                }
+                let mut buf = Vec::with_capacity(f.size().min(4096) as usize);
+                (&mut *f).take(4097).read_to_end(&mut buf).map_err(|e| {
+                    KernelError::Other(format!("读取符号链接目标失败 {orig}: {}", io_err(&e)))
+                })?;
+                links.push((target, buf));
+            }
+            #[cfg(not(unix))]
+            let _ = &mut *links;
+            return Ok(());
+        }
         if ty != 0 && ty != 0o100000 {
             return Ok(());
         }
@@ -935,6 +1059,15 @@ fn extract_zip_entry<R: Read + ?Sized>(
     }
     // Go 在这里显式 out.Close() 并映射成"关闭 zip 成员文件失败"；Rust 只能靠 Drop（已知差异）。
     drop(out);
+    #[cfg(unix)]
+    if let Some(m) = mode
+        && m & 0o170000 == 0o100000
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&target, fs::Permissions::from_mode((m & 0o777) | 0o600)).map_err(
+            |e| KernelError::Other(format!("设置 zip 成员权限失败 {orig}: {}", io_err(&e))),
+        )?;
+    }
     Ok(())
 }
 
@@ -1407,25 +1540,34 @@ pub fn install(opt: &InstallOptions) -> Result<InstallResult, KernelError> {
             clear_macos_quarantine(&target);
         }
 
+        let computed_exe = if !exec_rel.is_empty() {
+            exec_rel
+                .split(['/', '\\'])
+                .filter(|s| !s.is_empty())
+                .fold(target.clone(), |p, seg| p.join(seg))
+        } else {
+            let cands = crate::exec_candidates_for_target(&target_id);
+            cands
+                .iter()
+                .map(|n| target.join(n))
+                .find(|p| p.is_file())
+                .unwrap_or_else(|| target.join(cands[0]))
+        };
+        let verified_exe = match fs::metadata(&computed_exe) {
+            Ok(st) if st.is_file() && st.len() > 0 => computed_exe,
+            _ => crate::find_installed_exec_for(&target_id, &target).ok_or_else(|| {
+                KernelError::Other(format!(
+                    "内核安装后未找到有效主程序（已检查 {} 与目录 {}）",
+                    computed_exe.display(),
+                    target.display()
+                ))
+            })?,
+        };
+
         Ok(InstallResult {
             version: version.clone(),
             dir: target.to_string_lossy().into_owned(),
-            chrome_path: {
-                let exe = if !exec_rel.is_empty() {
-                    exec_rel
-                        .split(['/', '\\'])
-                        .filter(|s| !s.is_empty())
-                        .fold(target.clone(), |p, seg| p.join(seg))
-                } else {
-                    let cands = crate::exec_candidates_for_target(&target_id);
-                    cands
-                        .iter()
-                        .map(|n| target.join(n))
-                        .find(|p| p.is_file())
-                        .unwrap_or_else(|| target.join(cands[0]))
-                };
-                exe.to_string_lossy().into_owned()
-            },
+            chrome_path: verified_exe.to_string_lossy().into_owned(),
             sha256: got_sha.clone(),
             size_bytes,
             dir_name: dir_name.clone(),
@@ -1508,6 +1650,67 @@ fn find_app_bundle(dir: &Path, depth: usize) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// 从内核主程序路径反推内核安装根目录。
+///
+/// - `.../<root>/Chromium.app/Contents/MacOS/Chromium` → `.../<root>`；
+/// - 其他 `<root>/<name>.app/Contents/MacOS/<exe>` 结构 → `<root>`；
+/// - 其余 → `exe_path.parent()`（无父目录或为空时 `.`）。
+#[must_use]
+pub fn kernel_root_dir_from_exec(exe_path: &Path) -> PathBuf {
+    let norm = PathBuf::from(exe_path.to_string_lossy().replace('\\', "/"));
+    let cleaned = clean_path(&norm);
+    let comps: Vec<std::ffi::OsString> = cleaned
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s.to_os_string()),
+            _ => None,
+        })
+        .collect();
+    let pop_tail = |n: usize| -> Option<PathBuf> {
+        if comps.len() < n {
+            return None;
+        }
+        let mut p = cleaned.clone();
+        for _ in 0..n {
+            p.pop();
+        }
+        if p.as_os_str().is_empty() {
+            Some(PathBuf::from("."))
+        } else {
+            Some(p)
+        }
+    };
+    for cand in crate::MACOS_EXEC_CANDIDATES {
+        let want: Vec<&str> = cand.split('/').collect();
+        if comps.len() >= want.len() {
+            let tail = &comps[comps.len() - want.len()..];
+            if tail.iter().zip(&want).all(|(a, b)| a == b)
+                && let Some(root) = pop_tail(want.len())
+            {
+                return root;
+            }
+        }
+    }
+    // `<root>/<name>.app/Contents/MacOS/<exe>`：末尾 4 段为 `<name>.app` / `Contents` / `MacOS` / `<exe>`。
+    if comps.len() >= 5 {
+        let n = comps.len();
+        let app_name = comps[n - 4].to_string_lossy();
+        if app_name.ends_with(".app")
+            && app_name.len() > 4
+            && comps[n - 3] == "Contents"
+            && comps[n - 2] == "MacOS"
+            && let Some(root) = pop_tail(4)
+        {
+            return root;
+        }
+    }
+    exe_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// 原子写 `kernel.json`（先临时文件再 rename，避免半截 JSON）。

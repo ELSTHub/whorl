@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use axum::extract::{Request, State};
@@ -606,12 +606,16 @@ async fn query_kernel_version(kernel_path: String) -> Option<String> {
 
 async fn current_kernel_version(app: &App) -> String {
     let mut v = String::new();
-    if whorl_kernel::detect_flavor_from_path(Path::new(&app.kernel_path))
-        == whorl_kernel::KernelFlavor::MiniBlink
+    let kp = app.effective_kernel_path();
+    if !kp.is_empty()
+        && whorl_kernel::detect_flavor_from_path(Path::new(&kp))
+            == whorl_kernel::KernelFlavor::MiniBlink
     {
         // MiniBlink 是 DLL，没有 `--version`；版本以 SDK 文件版本常量标识。
         v = whorl_miniblink::MINIBLINK_VERSION.to_string();
-    } else if let Some(parsed) = query_kernel_version(app.kernel_path.clone()).await {
+    } else if !kp.is_empty()
+        && let Some(parsed) = query_kernel_version(kp).await
+    {
         v = parsed;
     }
     if v.is_empty() {
@@ -792,11 +796,13 @@ fn core_type_of(t: &str) -> &'static str {
 }
 
 fn entry_for_kernel_path(kernel_path: &str, current_version: &str) -> whorl_kernel::Entry {
-    if !kernel_path.is_empty()
-        && let Some(parent) = Path::new(kernel_path).parent().and_then(Path::file_name)
-        && let Some(e) = whorl_kernel::lookup_dir(&parent.to_string_lossy())
-    {
-        return e;
+    if !kernel_path.is_empty() {
+        let root_dir = whorl_kernel::kernel_root_dir_from_exec(Path::new(kernel_path));
+        if let Some(name) = root_dir.file_name()
+            && let Some(e) = whorl_kernel::lookup_dir(&name.to_string_lossy())
+        {
+            return e;
+        }
     }
     whorl_kernel::lookup(current_version).unwrap_or_else(|| whorl_kernel::Entry {
         version: String::new(),
@@ -823,30 +829,44 @@ fn entry_downloadable(e: &whorl_kernel::Entry) -> bool {
 
 /// `GET /kernel/versions`：当前内核一行 + 内置清单逐项状态。
 pub async fn kernel_versions(State(app): State<SharedApp>, _req: Request) -> Response {
+    let path = app.effective_kernel_path();
     let current = current_kernel_version(&app).await;
-    let path = app.kernel_path.clone();
-    let size_bytes = fs::metadata(&path).map(|m| m.len() as i64).unwrap_or(0);
+    let size_bytes = if path.is_empty() {
+        0
+    } else {
+        fs::metadata(&path).map(|m| m.len() as i64).unwrap_or(0)
+    };
+    let has_current = !path.is_empty() && size_bytes > 0;
     let entry = entry_for_kernel_path(&path, &current);
-    let mut installed_at = fs::metadata(&path)
-        .ok()
-        .and_then(|m| m.modified().ok())
-        .map(|t| {
-            chrono::DateTime::<Local>::from(t)
-                .format("%Y-%m-%d")
-                .to_string()
-        })
-        .unwrap_or_default();
+    let mut installed_at = if path.is_empty() {
+        String::new()
+    } else {
+        fs::metadata(&path)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .map(|t| {
+                chrono::DateTime::<Local>::from(t)
+                    .format("%Y-%m-%d")
+                    .to_string()
+            })
+            .unwrap_or_default()
+    };
     if !entry.published_at.is_empty() {
         installed_at = entry.published_at.clone();
     }
     let mut rows = Vec::new();
-    let flavor = whorl_kernel::detect_flavor_from_path(Path::new(&path));
+    let flavor = if path.is_empty() {
+        whorl_kernel::KernelFlavor::default()
+    } else {
+        whorl_kernel::detect_flavor_from_path(Path::new(&path))
+    };
     let is_mb = flavor == whorl_kernel::KernelFlavor::MiniBlink;
     let current_type = if is_mb { "miniblink" } else { "chrome" };
     rows.push(json!({
         "id": "k1", "version": current, "type": current_type, "coreType": current_type,
         "size": go_number(size_bytes as f64 / (1024.0 * 1024.0)), "sizeBytes": size_bytes,
-        "installed": true, "available": false, "status": "installed",
+        "installed": has_current, "available": false,
+        "status": if has_current { "installed" } else { "missing" },
         "publishedAt": installed_at,
         "minMajor": if is_mb { 0 } else { whorl_kernel::KERNEL_MAJOR_CURRENT },
         "minKernelMajor": if is_mb { 0 } else { whorl_kernel::KERNEL_MAJOR_CURRENT },
@@ -857,7 +877,7 @@ pub async fn kernel_versions(State(app): State<SharedApp>, _req: Request) -> Res
     let root = app.home().join("kernel");
     for (idx, e) in whorl_kernel::entries().into_iter().enumerate() {
         let ready = entry_downloadable(&e);
-        let installed = dirs.contains(&e.dir_name) || e.version == current;
+        let installed = dirs.contains(&e.dir_name) || (has_current && e.version == current);
         let mut row = json!({
             "id": format!("k{}", idx + 2), "version": e.version,
             "type": core_type_of(&e.kind_type), "coreType": core_type_of(&e.kind_type),
@@ -897,7 +917,7 @@ pub async fn kernel_integrity(State(app): State<SharedApp>, req: Request) -> Res
     // `kernel_jobs::kernel_integrity` 是同步函数：遍历 + sha256 整个内核目录（数百 MB ~ 数 GB，
     // 内部 4 个 worker 并行哈希），直接在 handler 里调会独占一个 tokio worker 数十秒；几个并发
     // force 请求就能把所有 worker 占满、整个 API 停止响应。搬进 spawn_blocking。
-    let path = app.kernel_path.clone();
+    let path = app.effective_kernel_path();
     let computed =
         tokio::task::spawn_blocking(move || crate::kernel_jobs::kernel_integrity(&path, force))
             .await;
@@ -915,6 +935,151 @@ pub async fn kernel_integrity(State(app): State<SharedApp>, req: Request) -> Res
         )
         .into_response(),
     }
+}
+
+// ---- kernel remove ----
+
+fn dir_size_bytes(path: &Path) -> u64 {
+    let Ok(md) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if md.is_file() {
+        return md.len();
+    }
+    if !md.is_dir() {
+        return 0;
+    }
+    let mut total = 0u64;
+    if let Ok(rd) = fs::read_dir(path) {
+        for ent in rd.flatten() {
+            total = total.saturating_add(dir_size_bytes(&ent.path()));
+        }
+    }
+    total
+}
+
+fn strip_verbatim(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    let stripped = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    PathBuf::from(stripped)
+}
+
+fn path_for_compare(p: &Path) -> PathBuf {
+    let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let mut cur = abs.as_path();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    while !cur.exists() {
+        let Some(name) = cur.file_name() else {
+            break;
+        };
+        tail.push(name.to_os_string());
+        let Some(parent) = cur.parent() else {
+            break;
+        };
+        cur = parent;
+    }
+    let mut base = fs::canonicalize(cur)
+        .map(|c| strip_verbatim(&c))
+        .unwrap_or_else(|_| strip_verbatim(cur));
+    for seg in tail.iter().rev() {
+        base.push(seg);
+    }
+    base
+}
+
+/// 路径 `p` 是否位于根目录 `root` 内（规范化后比较）。
+fn path_within(root: &Path, p: &str) -> bool {
+    if p.trim().is_empty() {
+        return false;
+    }
+    let canon_root = path_for_compare(root);
+    let canon_p = path_for_compare(Path::new(p));
+    whorl_kernel::download::within_dir(&canon_root, &canon_p) && canon_p != canon_root
+}
+
+/// `DELETE /kernel`：移除 `<home>/kernel` 下的托管内核与下载缓存（绝不动外部 `WHORL_KERNEL` / `vendor/`）。
+pub async fn kernel_remove(State(app): State<SharedApp>, _req: Request) -> Response {
+    if !app.runtime().list().is_empty()
+        || whorl_launcher::runtime::list_runtime(&app.home().to_string_lossy())
+            .iter()
+            .any(|r| whorl_launcher::runtime::pid_alive(r.pid))
+    {
+        return AppError::new(
+            StatusCode::CONFLICT,
+            codes::ALREADY_RUNNING,
+            "有运行中的浏览器窗口，请先关闭所有窗口后再移除内核",
+        )
+        .into_response();
+    }
+    if crate::kernel_jobs::has_running_jobs() {
+        return AppError::new(
+            StatusCode::CONFLICT,
+            codes::ALREADY_RUNNING,
+            "内核正在下载中，请等待完成后再移除",
+        )
+        .into_response();
+    }
+
+    let kernel_root = app.home().join("kernel");
+    let mut removed: Vec<String> = Vec::new();
+    let mut freed_bytes: u64 = 0;
+    if let Ok(rd) = fs::read_dir(&kernel_root) {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            let Ok(ft) = ent.file_type() else {
+                continue;
+            };
+            if !(ft.is_dir() || ft.is_file() || ft.is_symlink()) {
+                continue;
+            }
+            let name = ent.file_name().to_string_lossy().into_owned();
+            let sz = dir_size_bytes(&p);
+            let ok = if ft.is_dir() {
+                fs::remove_dir_all(&p).is_ok()
+            } else {
+                fs::remove_file(&p).is_ok()
+            };
+            if ok {
+                removed.push(name);
+                freed_bytes = freed_bytes.saturating_add(sz);
+            }
+        }
+    }
+    removed.sort();
+
+    let mut st = app.store.settings();
+    let mut settings_changed = false;
+    if path_within(&kernel_root, &st.kernel_path) {
+        st.kernel_path.clear();
+        settings_changed = true;
+    }
+    if settings_changed {
+        let _ = app.store.put_settings(st);
+    }
+    app.set_kernel_path("");
+    crate::kernel_jobs::invalidate_integrity();
+
+    let mut resp = json!({
+        "ok": true,
+        "removed": removed,
+        "freedBytes": freed_bytes,
+    });
+    if removed.is_empty() {
+        let mut notes = vec!["<home>/kernel 下没有可移除的托管内核".to_string()];
+        let st_kp = app.store.settings().kernel_path;
+        if !st_kp.is_empty() && !path_within(&kernel_root, &st_kp) {
+            notes.push(format!("外部配置的内核路径未删除（请手工清理）: {st_kp}"));
+        }
+        let ext_env = std::env::var("WHORL_KERNEL").unwrap_or_default();
+        if !ext_env.trim().is_empty() {
+            notes.push(format!(
+                "环境变量 WHORL_KERNEL 指向的外部内核未删除: {}",
+                ext_env.trim()
+            ));
+        }
+        resp["note"] = json!(notes.join("；"));
+    }
+    ok(&resp)
 }
 
 #[derive(Debug, Default, Deserialize)]

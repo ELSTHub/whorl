@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -437,7 +437,7 @@ type BoundExtensionsHook = Arc<dyn Fn(&str) -> Vec<String> + Send + Sync>;
 
 struct Inner {
     home: String,
-    kernel_path: PathBuf,
+    kernel_path: RwLock<PathBuf>,
     sessions: Mutex<HashMap<String, Session>>,
     profile_locks: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
     bound_extensions: Mutex<Option<BoundExtensionsHook>>,
@@ -519,7 +519,7 @@ impl std::fmt::Debug for Manager {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Manager")
             .field("home", &self.inner.home)
-            .field("kernel_path", &self.inner.kernel_path)
+            .field("kernel_path", &self.kernel_path())
             .finish_non_exhaustive()
     }
 }
@@ -537,7 +537,7 @@ enum AdoptState {
 }
 
 impl Manager {
-    /// 建 Manager；home 为空走 WHORL_HOME / 默认路径并绝对化，kernel_path 为空走 [`crate::kernelpath::resolve_kernel`]。
+    /// 建 Manager；home 为空走 WHORL_HOME / 默认路径并绝对化，kernel_path 为空时按传入的 `home` 热发现（[`crate::kernelpath::resolve_kernel_for_home`]）。
     #[must_use]
     pub fn new(home: impl AsRef<Path>, kernel_path: impl AsRef<Path>) -> Self {
         let mut h = home.as_ref().to_string_lossy().into_owned();
@@ -549,12 +549,12 @@ impl Manager {
         }
         let mut kp = kernel_path.as_ref().to_path_buf();
         if kp.as_os_str().is_empty() {
-            kp = crate::kernelpath::resolve_kernel();
+            kp = crate::kernelpath::resolve_kernel_for_home(&h);
         }
         Self {
             inner: Arc::new(Inner {
                 home: h,
-                kernel_path: kp,
+                kernel_path: RwLock::new(kp),
                 sessions: Mutex::new(HashMap::new()),
                 profile_locks: Mutex::new(HashMap::new()),
                 bound_extensions: Mutex::new(None),
@@ -604,10 +604,36 @@ impl Manager {
     ) -> Result<crate::LaunchPlan, LauncherError> {
         crate::launchargs::plan_launch(Path::new(&self.inner.home), w, opts)
     }
-    /// 内核可执行文件路径。
+    /// 内核可执行文件路径（当前缓存值）。
     #[must_use]
-    pub fn kernel_path(&self) -> &Path {
-        &self.inner.kernel_path
+    pub fn kernel_path(&self) -> PathBuf {
+        self.inner
+            .kernel_path
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    /// 热更新内核可执行文件路径（空路径会在下次启动时重新热发现）。
+    pub fn set_kernel_path(&self, path: impl Into<PathBuf>) {
+        if let Ok(mut g) = self.inner.kernel_path.write() {
+            *g = path.into();
+        }
+    }
+
+    /// 生效的内核可执行文件路径：缓存为空或对应文件不存在时，按 `home` 自动热发现并写回缓存。
+    #[must_use]
+    pub fn effective_kernel_path(&self) -> PathBuf {
+        let cur = self.kernel_path();
+        if !cur.as_os_str().is_empty() && cur.is_file() {
+            return cur;
+        }
+        let found = crate::kernelpath::resolve_kernel_for_home(&self.inner.home);
+        if !found.as_os_str().is_empty() && found.is_file() {
+            self.set_kernel_path(found.clone());
+            return found;
+        }
+        cur
     }
     /// 安装"环境 → 用户扩展目录"钩子（server 注入）。
     pub fn set_bound_extensions(&self, f: BoundExtensionsHook) {
@@ -836,7 +862,7 @@ impl Manager {
                 "headful 模式需要 DISPLAY（可用 xvfb-run，或改用 headless）".to_string(),
             ));
         }
-        let effective_kernel = self.inner.kernel_path.clone();
+        let effective_kernel = self.effective_kernel_path();
         let kp = &effective_kernel;
         if kp.as_os_str().is_empty() {
             return Err(LauncherError::Other(
@@ -1428,11 +1454,11 @@ impl Manager {
         }
 
         let explicit = std::env::var("WHORL_MINIBLINK_DLL").unwrap_or_default();
-        let dll = whorl_miniblink::find_dll(&explicit, &self.inner.kernel_path, Path::new(home))
+        let dll = whorl_miniblink::find_dll(&explicit, &self.kernel_path(), Path::new(home))
             .ok_or_else(|| {
                 LauncherError::Other(format!(
                     "未找到 MiniBlink DLL（mb132_x64.dll）。请从 https://github.com/weolar/miniblink49/releases 下载 SDK 放到 <home>/kernel/<目录>/ 或设置 WHORL_MINIBLINK_DLL；当前内核路径: {}",
-                    self.inner.kernel_path.display()
+                    self.kernel_path().display()
                 ))
             })?;
         let exp = whorl_fpgen::expected_for(w);
@@ -2051,7 +2077,7 @@ impl Manager {
                     proxy_auth: None,
                     ext_ctl: None,
                     proxy_bridge: None,
-                    kernel_bin: self.inner.kernel_path.clone(),
+                    kernel_bin: self.kernel_path(),
                     done_tx: Arc::new(done_tx),
                 };
                 if let Ok(mut map) = self.inner.sessions.lock() {
@@ -2107,7 +2133,7 @@ impl Manager {
                 proxy_auth: None,
                 ext_ctl: None,
                 proxy_bridge: None,
-                kernel_bin: self.inner.kernel_path.clone(),
+                kernel_bin: self.kernel_path(),
                 done_tx: Arc::new(done_tx),
             };
             if let Ok(mut map) = self.inner.sessions.lock() {
@@ -2162,7 +2188,7 @@ impl Manager {
             proxy_auth: None,
             ext_ctl: None,
             proxy_bridge: None,
-            kernel_bin: self.inner.kernel_path.clone(),
+            kernel_bin: self.kernel_path(),
             done_tx: Arc::new(done_tx),
         };
         if let Ok(mut map) = self.inner.sessions.lock() {

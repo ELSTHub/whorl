@@ -576,7 +576,7 @@ pub fn manifest_entries() -> Vec<Entry> {
     ]
 }
 
-/// 按版本号精确匹配清单条目，优先当前运行平台；找不到返回 None。
+/// 按版本号精确匹配清单条目，优先当前构建目标（区分 macOS arm64 / x64）；找不到返回 None。
 #[must_use]
 pub fn lookup(version: &str) -> Option<Entry> {
     let v = version.trim();
@@ -585,6 +585,9 @@ pub fn lookup(version: &str) -> Option<Entry> {
     }
     let want = platform();
     let all = manifest_entries();
+    if let Some(e) = select_entry_for_target(&all, Some(v), current_target()) {
+        return Some(e.clone());
+    }
     if let Some(e) = all
         .iter()
         .find(|e| e.version == v && entry_platform(e) == want)
@@ -617,10 +620,27 @@ pub fn lookup_dir(dir_name: &str) -> Option<Entry> {
     manifest_entries().into_iter().find(|e| e.dir_name == d)
 }
 
-/// 当前平台的清单条目（按声明顺序）。
+/// 当前构建目标的清单条目（macOS 区分 arm64 / x64，绝不同时列两条同名条目）。
 #[must_use]
 pub fn entries() -> Vec<Entry> {
+    let targeted = entries_for_target(current_target());
+    if !targeted.is_empty() {
+        return targeted;
+    }
     entries_for(platform())
+}
+
+/// 指定跨平台目标（`macos-arm64` / `macos-x64` / `windows-x64` / `linux-x64`）的清单条目。
+#[must_use]
+pub fn entries_for_target(target: &str) -> Vec<Entry> {
+    let t = target.trim();
+    if t.is_empty() {
+        return Vec::new();
+    }
+    manifest_entries()
+        .into_iter()
+        .filter(|e| select_entry_for_target(std::slice::from_ref(e), None, t).is_some())
+        .collect()
 }
 
 /// 指定平台的全部清单条目。

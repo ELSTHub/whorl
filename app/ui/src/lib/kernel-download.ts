@@ -20,8 +20,10 @@ export function isDefaultKernelReady(
   settings?: SettingsModel | Record<string, unknown> | null
 ): boolean {
   if (rows && rows.length > 0) {
-    const exact = rows.find((k) => k && (k.version === DEFAULT_KERNEL_VERSION || k.id === DEFAULT_KERNEL_VERSION));
-    if (exact) return isKernelRowInstalled(exact);
+    const hit = rows.some(
+      (k) => Boolean(k && (k.version === DEFAULT_KERNEL_VERSION || k.id === DEFAULT_KERNEL_VERSION) && isKernelRowInstalled(k))
+    );
+    if (hit) return true;
   }
   if (settings && typeof settings.kernelPath === 'string' && settings.kernelPath.trim()) return true;
   return false;
@@ -67,21 +69,21 @@ export async function downloadDefaultKernel(
       const st = (await api.kernelDownloadStatus(jobId, signal || null)) as KernelDownloadJob;
       const pct = jobPercent(st);
       if (st.state === 'done') {
-        onProgress?.(100, '下载并校验完成');
+        onProgress?.(100, '安装完成');
         return;
       }
       if (st.state === 'failed' || st.state === 'error') {
         throw new Error(st.error || '内核下载失败');
       }
-      const phaseText = st.state === 'verifying' || st.state === 'verify' ? 'SHA256 校验中'
-        : st.state === 'extracting' || st.state === 'extract' || st.state === 'installing' ? '解压安装中'
-        : '下载内核包中';
+      const phaseText = st.state === 'verifying' || st.state === 'verify' ? '校验中'
+        : st.state === 'extracting' || st.state === 'extract' || st.state === 'installing' ? '安装中'
+        : '下载中';
       onProgress?.(pct, `${phaseText} · ${pct}%`);
       await sleep(POLL_MS);
     }
   };
 
-  onProgress?.(0, '正在提交内核下载任务…');
+  onProgress?.(0, '下载中 · 0%');
   let initial: KernelDownloadJob;
   try {
     initial = (await api.kernelDownload(DEFAULT_KERNEL_VERSION, force, signal || null)) as KernelDownloadJob;
@@ -95,7 +97,7 @@ export async function downloadDefaultKernel(
   }
 
   if (initial?.state === 'done') {
-    onProgress?.(100, '下载并校验完成');
+    onProgress?.(100, '安装完成');
     return;
   }
   if (!initial?.jobId) throw new Error('后端未返回下载任务 jobId');

@@ -57,6 +57,8 @@ pub const FILE_KEY: &str = "main-store.key";
 /// Windows DPAPI 保护后的密钥文件名。
 #[cfg(windows)]
 pub const FILE_KEY_DPAPI: &str = "main-store.key.dpapi";
+/// Windows 升级迁移旧数据目录后写入的一次性标记文件（内容为旧数据目录绝对路径）。
+pub const FILE_MIGRATED_FROM: &str = ".migrated-from";
 /// api-key 前缀。
 pub const KEY_PREFIX: &str = "whorl_";
 
@@ -451,16 +453,16 @@ impl Store {
             last_good: std::sync::Arc::new(Mutex::new(None)),
             read_cache: std::sync::Arc::new(RwLock::new(None)),
         };
-        match store.load() {
+        let store = match store.load() {
             Ok(d) => {
                 store.remember(Arc::new(d));
-                Ok(store)
+                store
             }
             Err(main_err) => match store.load_from(&home.join(FILE_PREVIOUS)) {
                 Ok(mut data) => {
                     ensure_workspace_defaults(&mut data);
                     store.persist(&mut data)?;
-                    Ok(store)
+                    store
                 }
                 Err(prev_err) => {
                     // 只有"主文件与备份都不存在"才是全新目录（空库）。
@@ -469,13 +471,17 @@ impl Store {
                     if matches!(main_err, LoadError::Missing)
                         && matches!(prev_err, LoadError::Missing)
                     {
-                        Ok(store)
+                        store
                     } else {
-                        Err(StoreError::Corrupt(format!("{main_err} / {prev_err}")))
+                        return Err(StoreError::Corrupt(format!("{main_err} / {prev_err}")));
                     }
                 }
             },
-        }
+        };
+        // 先释放 open 持有的排它文件锁，避免迁移内部的 update 在另一文件句柄上重复加锁。
+        drop(_flock);
+        store.apply_migration_marker_if_present()?;
+        Ok(store)
     }
 
     /// 数据目录。
@@ -911,6 +917,45 @@ impl Store {
     }
 
     // ---- 内部：加载与落盘 ----
+
+    /// 检查并应用 `<home>/.migrated-from`：把 `settings.kernel_path` 与 `extensions[].path`
+    /// 中位于旧根目录下的绝对路径重写到当前数据目录，成功后删除标记（一次性执行）。
+    ///
+    /// 读取或更新失败时上抛错误且不删除标记，`main-store.json` 因 `update` 的原子写保持不变。
+    fn apply_migration_marker_if_present(&self) -> Result<(), StoreError> {
+        let marker = self.dir.join(FILE_MIGRATED_FROM);
+        if !marker.is_file() {
+            return Ok(());
+        }
+        let raw = fs::read_to_string(&marker)?;
+        let old_root_str = raw.trim();
+        if old_root_str.is_empty() {
+            fs::remove_file(&marker)?;
+            return Ok(());
+        }
+
+        let main_store = self.dir.join(FILE_STORE);
+        if !main_store.is_file() {
+            // 主库尚未落盘：保留标记，等后续打开已有主库时再一次性迁移。
+            return Ok(());
+        }
+
+        let old_root = PathBuf::from(old_root_str);
+        let new_root = self.dir.clone();
+        self.update(|data| {
+            if let Some(p) = rewrite_migrated_path(&data.settings.kernel_path, &old_root, &new_root)
+            {
+                data.settings.kernel_path = p;
+            }
+            for ext in &mut data.extensions {
+                if let Some(p) = rewrite_migrated_path(&ext.path, &old_root, &new_root) {
+                    ext.path = p;
+                }
+            }
+        })?;
+        fs::remove_file(&marker)?;
+        Ok(())
+    }
 
     /// 空库 + default 工作空间三件套（Go `Open` 在没有任何文件时的形状）。
     fn empty_data(&self) -> Data {
@@ -1351,6 +1396,88 @@ fn new_api_key() -> Result<String, StoreError> {
         out.push(HEX[usize::from(byte & 0x0F)] as char);
     }
     Ok(out)
+}
+
+fn has_windows_drive_prefix(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+}
+
+/// 把路径按 `/` 与 `\` 拆成 `(前缀, 组件列表)`，折叠重复分隔符、`.` 与 `..`。
+fn normalize_path_parts(s: &str) -> (String, Vec<String>) {
+    let unified = s.replace('\\', "/");
+    let prefix = if unified.starts_with("//") {
+        "//"
+    } else if unified.starts_with('/') {
+        "/"
+    } else {
+        ""
+    };
+    let mut comps: Vec<String> = Vec::new();
+    for seg in unified[prefix.len()..].split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            if comps.last().is_some_and(|c| c != "..") {
+                comps.pop();
+            } else if prefix.is_empty() {
+                comps.push(seg.to_string());
+            }
+            continue;
+        }
+        comps.push(seg.to_string());
+    }
+    (prefix.to_string(), comps)
+}
+
+/// 若 `path` 等于 `old_root` 或位于 `old_root` 目录边界之内，返回拼到 `new_root` 下的新路径。
+///
+/// - `/` 与 `\` 等价；`cfg!(windows)` 或任一参数带盘符（如 `C:`）时按 ASCII 大小写不敏感比对；
+/// - 严格按组件边界匹配（`Whorl2` 不会命中 `Whorl`），未命中或新旧根相同返回 `None`。
+#[must_use]
+pub fn rewrite_migrated_path(path: &str, old_root: &Path, new_root: &Path) -> Option<String> {
+    if path.is_empty() || old_root.as_os_str().is_empty() || new_root.as_os_str().is_empty() {
+        return None;
+    }
+    let old_str = old_root.to_string_lossy();
+    let new_str = new_root.to_string_lossy();
+    let ignore_case = cfg!(windows)
+        || has_windows_drive_prefix(path)
+        || has_windows_drive_prefix(&old_str)
+        || has_windows_drive_prefix(&new_str);
+
+    let eq = |a: &str, b: &str| {
+        if ignore_case {
+            a.eq_ignore_ascii_case(b)
+        } else {
+            a == b
+        }
+    };
+
+    let (path_prefix, path_comps) = normalize_path_parts(path);
+    let (old_prefix, old_comps) = normalize_path_parts(&old_str);
+    let (new_prefix, new_comps) = normalize_path_parts(&new_str);
+
+    if path_prefix != old_prefix || old_comps.len() > path_comps.len() {
+        return None;
+    }
+    if !old_comps.iter().zip(&path_comps).all(|(o, p)| eq(o, p)) {
+        return None;
+    }
+
+    let same_root = path_prefix == new_prefix
+        && old_comps.len() == new_comps.len()
+        && old_comps.iter().zip(&new_comps).all(|(o, n)| eq(o, n));
+    if same_root || old_root == new_root {
+        return None;
+    }
+
+    let mut out = PathBuf::from(new_root);
+    for comp in &path_comps[old_comps.len()..] {
+        out.push(comp);
+    }
+    Some(out.to_string_lossy().into_owned())
 }
 
 /// Go `Data.ensureWorkspaceDefaults`：空库补 default 工作空间 + 默认额度 + owner 成员。

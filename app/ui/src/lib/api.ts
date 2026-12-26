@@ -50,7 +50,32 @@ async function parseHttpError(res: Response, method: string, path: string): Prom
   const text = await res.text().catch(() => '');
   let data: unknown;
   if (text) { try { data = JSON.parse(text); } catch { data = undefined; } }
-  return makeHttpError(`HTTP ${res.status} ${method} ${path}${text ? ' · ' + text.slice(0, 240) : ''}`, res.status, data);
+  const clean = extractJsonError(data);
+  return makeHttpError(clean || `HTTP ${res.status} ${method} ${path}${text ? ' · ' + text.slice(0, 240) : ''}`, res.status, data);
+}
+
+/** 解包后端错误响应（{ error: { message, code } } / { error: string } / { message: string }），绝不拼出 [object Object]。 */
+function extractJsonError(data: unknown): string {
+  if (!data) return '';
+  if (typeof data === 'string') return data.trim();
+  if (typeof data !== 'object') return '';
+  const rec = data as Record<string, unknown>;
+  const rawErr = rec.error;
+  if (typeof rawErr === 'string' && rawErr.trim()) return rawErr.trim();
+  if (rawErr && typeof rawErr === 'object') {
+    const nested = (rawErr as Record<string, unknown>).message;
+    if (typeof nested === 'string' && nested.trim()) return nested.trim();
+  }
+  if (typeof rec.message === 'string' && rec.message.trim()) return rec.message.trim();
+  return '';
+}
+
+async function kernelHttpError(res: Response, fallbackLabel: string): Promise<Error> {
+  const text = await res.text().catch(() => '');
+  let data: unknown = {};
+  if (text) { try { data = JSON.parse(text); } catch { data = undefined; } }
+  const msg = extractJsonError(data) || (text.trim() ? text.trim().slice(0, 200) : `HTTP ${res.status} ${fallbackLabel}`);
+  return makeHttpError(msg || `HTTP ${res.status} ${fallbackLabel}`, res.status, data);
 }
 
 export const windowArchive = {
@@ -142,20 +167,18 @@ export const kernelOps = {
       method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ version, force: Boolean(force) }), signal: signal || undefined
     });
+    if (!res.ok) throw await kernelHttpError(res, `POST /kernel/download`);
     const ct = res.headers.get('content-type') || '';
-    const data = ct.includes('json') ? await res.json().catch(() => ({})) : {};
-    if (!res.ok) throw new Error(`HTTP ${res.status} POST /kernel/download${data && (data as { error?: string }).error ? ' · ' + (data as { error?: string }).error : ''}`);
-    return data;
+    return ct.includes('json') ? res.json().catch(() => ({})) : {};
   },
   async status(jobId: string, signal?: AbortSignal | null) {
     if (state.mockMode === 'on') return mock.kernelDownloadStatus(jobId);
     const res = await bareFetch('/kernel/download/' + encodeURIComponent(jobId), {
       method: 'GET', headers: authHeaders(), signal: signal || undefined
     });
+    if (!res.ok) throw await kernelHttpError(res, `GET /kernel/download/${jobId}`);
     const ct = res.headers.get('content-type') || '';
-    const data = ct.includes('json') ? await res.json().catch(() => ({})) : {};
-    if (!res.ok) throw new Error(`HTTP ${res.status} GET /kernel/download/${jobId}${data && (data as { error?: string }).error ? ' · ' + (data as { error?: string }).error : ''}`);
-    return data;
+    return ct.includes('json') ? res.json().catch(() => ({})) : {};
   },
   async integrity(signal?: AbortSignal | null) {
     if (state.mockMode === 'on') return mock.kernelIntegrity();
@@ -165,10 +188,20 @@ export const kernelOps = {
     });
     const ct = res.headers.get('content-type') || '';
     const data = ct.includes('json') ? await res.json().catch(() => ({})) : {};
-    if (!res.ok && data && (data as { ok?: boolean }).ok === undefined) {
-      throw new Error(`HTTP ${res.status} POST /kernel/integrity${data && (data as { error?: string }).error ? ' · ' + (data as { error?: string }).error : ''}`);
-    }
+    if (!res.ok) throw makeHttpError(
+      extractJsonError(data) || `HTTP ${res.status} POST /kernel/integrity`,
+      res.status,
+      data
+    );
     return data;
+  },
+  async remove(signal?: AbortSignal | null): Promise<{ ok: boolean; removed?: string[]; freedBytes?: number }> {
+    if (state.mockMode === 'on') return mock.kernelRemove();
+    const res = await bareFetch('/kernel', {
+      method: 'DELETE', headers: authHeaders(), signal: signal || undefined
+    });
+    if (!res.ok) throw await kernelHttpError(res, 'DELETE /kernel');
+    return (await res.json().catch(() => ({ ok: true }))) as { ok: boolean; removed?: string[]; freedBytes?: number };
   }
 };
 
@@ -327,6 +360,7 @@ export const api = {
   startKernelDownload: (version: string, force?: boolean, signal?: AbortSignal | null) => kernelOps.download(version, force, signal),
   getKernelDownload: (jobId: string, signal?: AbortSignal | null) => kernelOps.status(jobId, signal),
   kernelIntegrity: (signal?: AbortSignal | null) => kernelOps.integrity(signal),
+  removeKernel: (signal?: AbortSignal | null) => kernelOps.remove(signal),
 
   updates: (signal?: AbortSignal | null) => realOr('/updates', { signal }, () => mock.updates()),
   updatesCheck: (signal?: AbortSignal | null) => realOr('/updates/check', { method: 'POST', body: {}, signal }, () => mock.updates()),

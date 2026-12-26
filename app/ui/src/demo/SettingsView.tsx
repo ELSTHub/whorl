@@ -9,13 +9,15 @@ import {
   FolderOpen,
   Loader2,
   RefreshCw,
-  ShieldCheck
+  ShieldCheck,
+  Trash2
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { toast } from 'sonner';
 import { AnimatedCheckDraw, AnimatedCopyCheckIcon } from './AnimatedIcons';
 import { splitVersionTag, V01_THEMES, type ThemeId } from './mockData';
 import { EASE_OUT, SPRING_GLIDE } from './motion';
+import { RemoveKernelModal } from './SecondaryModals';
 
 export interface SettingsViewProps {
   themeId: ThemeId;
@@ -33,6 +35,7 @@ export interface SettingsViewProps {
   backendDown: boolean;
   onToggleEmptyDemo: () => void;
   isEmptyDemo: boolean;
+  onRequestRemoveKernel?: () => void;
 }
 
 /**
@@ -56,12 +59,26 @@ export function SettingsView({
   onToggleBackendDown,
   backendDown,
   onToggleEmptyDemo,
-  isEmptyDemo
+  isEmptyDemo,
+  onRequestRemoveKernel
 }: SettingsViewProps) {
   // Card 1: Kernel state
-  const [kernelBusy, setKernelBusy] = useState<'download' | 'verify' | null>(null);
+  const [kernelBusy, setKernelBusy] = useState<'download' | 'verify' | 'remove' | null>(null);
   const [kernelProgress, setKernelProgress] = useState(100);
   const [kernelVerified, setKernelVerified] = useState(true);
+  const [removeKernelOpen, setRemoveKernelOpen] = useState(false);
+
+  const handleConfirmRemoveKernel = async () => {
+    setKernelBusy('remove');
+    try {
+      if (onRequestRemoveKernel) await onRequestRemoveKernel();
+      setKernelVerified(false);
+      setRemoveKernelOpen(false);
+      toast.success('已移除浏览器内核', { description: '已释放 171.7 MB' });
+    } finally {
+      setKernelBusy(null);
+    }
+  };
 
   // Card 2: Updater state
   const [autoCheckUpdate, setAutoCheckUpdate] = useState(true);
@@ -93,7 +110,7 @@ export function SettingsView({
         if (next >= 100) {
           setKernelBusy(null);
           setKernelVerified(true);
-          toast.success('内核修复与校验完成');
+          toast.success('内核已就绪');
         }
         return next;
       });
@@ -152,10 +169,14 @@ export function SettingsView({
           </div>
           <span
             className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11.5px] font-medium"
-            style={{ background: 'var(--w-running-soft)', color: 'var(--w-running)' }}
+            style={
+              kernelVerified
+                ? { background: 'var(--w-running-soft)', color: 'var(--w-running)' }
+                : { background: 'var(--w-warning-soft)', color: 'var(--w-warning)' }
+            }
           >
             {kernelVerified && <AnimatedCheckDraw className="size-3.5" />}
-            <span>已就绪</span>
+            <span>{kernelVerified ? '已就绪' : '未安装'}</span>
           </span>
         </div>
 
@@ -168,7 +189,7 @@ export function SettingsView({
               className="mt-4 overflow-hidden"
             >
               <div className="flex items-center justify-between text-[12px]">
-                <span style={{ color: 'var(--w-text-secondary)' }}>正在下载并校验 SHA256…</span>
+                <span style={{ color: 'var(--w-text-secondary)' }}>正在下载…</span>
                 <span className="t-mono font-semibold">
                   <NumberFlow value={kernelProgress} />%
                 </span>
@@ -239,7 +260,28 @@ export function SettingsView({
             <FolderOpen className="size-3.5" />
             <span>打开数据目录</span>
           </motion.button>
+
+          {kernelVerified && (
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.97 }}
+              disabled={kernelBusy !== null}
+              onClick={() => setRemoveKernelOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-[9px] px-3.5 py-1.5 text-[12.5px] font-medium disabled:opacity-50"
+              style={{ background: 'var(--w-danger-soft)', color: 'var(--w-danger)', border: '1px solid transparent' }}
+            >
+              <Trash2 className="size-3.5" />
+              <span>移除内核</span>
+            </motion.button>
+          )}
         </div>
+
+        <RemoveKernelModal
+          open={removeKernelOpen}
+          runningCount={runningCount}
+          onClose={() => setRemoveKernelOpen(false)}
+          onConfirm={handleConfirmRemoveKernel}
+        />
       </motion.section>
 
       {/* Card 2: GitHub Online Updates */}
@@ -309,7 +351,7 @@ export function SettingsView({
           <div>
             <p className="text-[13px] font-medium">启动时自动检查更新</p>
             <p className="text-[12px]" style={{ color: 'var(--w-text-muted)' }}>
-              检测到新版本仅在标题栏显示轻量提示胶囊，绝不自动打断或重启窗口
+              发现新版本时在顶部提示，不自动重启
             </p>
           </div>
           <button
@@ -338,7 +380,7 @@ export function SettingsView({
             id="v01-updater-proxy"
             value={updaterProxy}
             onChange={(e) => setUpdaterProxy(e.target.value)}
-            placeholder="例如 http://127.0.0.1:7890（留空直连 GitHub）"
+            placeholder="例如 http://127.0.0.1:7890（留空跟随系统代理）"
             className="t-mono rounded-[9px] px-3 py-1.5 text-[12.5px] outline-none focus:border-[var(--w-brand)]"
             style={{
               background: 'var(--w-surface-subtle)',

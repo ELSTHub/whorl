@@ -72,7 +72,7 @@ export function KernelOnboardingModal({ open, onComplete, onClose }: KernelOnboa
           <motion.div
             role="dialog"
             aria-modal="true"
-            aria-label="首次内核一键安装"
+            aria-label="安装浏览器内核"
             initial={{ opacity: 0, scale: 0.96, y: 10 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.97, y: 6 }}
@@ -96,18 +96,21 @@ export function KernelOnboardingModal({ open, onComplete, onClose }: KernelOnboa
               {stage === 'done' ? <AnimatedCheckDraw className="size-6" /> : <Download className="size-5" />}
             </div>
 
-            <h2 className="mt-4 text-[16px] font-semibold">安装 Whorl 浏览器内核</h2>
+            <h2 className="mt-4 text-[16px] font-semibold">安装浏览器内核</h2>
             <p className="mt-1.5 text-[12.5px]" style={{ color: 'var(--w-text-muted)' }}>
-              首次启动需要拉取原生防关联内核 <span className="t-mono">aliasmode-chromium 159.0.8154.34</span> 并完成 SHA256 校验。
+              首次启动需下载浏览器内核
+            </p>
+            <p className="t-mono mt-1.5 text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>
+              aliasmode-chromium 159.0.8154.34
             </p>
 
             {stage !== 'idle' && (
               <div className="mt-5 text-left">
                 <div className="flex items-center justify-between text-[12px]">
                   <span style={{ color: 'var(--w-text-secondary)' }}>
-                    {stage === 'downloading' && '正在下载预编译内核包…'}
-                    {stage === 'verifying' && '正在校验 SHA256 完整性…'}
-                    {stage === 'done' && '校验通过，正在进入工作台…'}
+                    {stage === 'downloading' && '正在下载…'}
+                    {stage === 'verifying' && '校验中…'}
+                    {stage === 'done' && '安装完成'}
                     {stage === 'error' && '下载连接中断，请检查网络后重试'}
                   </span>
                   <span className="t-mono font-semibold">
@@ -139,11 +142,11 @@ export function KernelOnboardingModal({ open, onComplete, onClose }: KernelOnboa
               >
                 {(stage === 'downloading' || stage === 'verifying') && <Loader2 className="size-3.5 animate-spin" />}
                 <span>
-                  {stage === 'idle' && '一键下载并校验内核'}
+                  {stage === 'idle' && '立即下载'}
                   {stage === 'downloading' && '下载中…'}
                   {stage === 'verifying' && '校验中…'}
                   {stage === 'done' && '已就绪'}
-                  {stage === 'error' && '重新下载'}
+                  {stage === 'error' && '重试'}
                 </span>
               </motion.button>
             </div>
@@ -588,6 +591,89 @@ export function DeleteConfirmModal({ target, onClose, onConfirm }: DeleteConfirm
                 style={{ background: 'var(--w-danger)' }}
               >
                 {target.status === 'running' ? '停止并删除' : '确认删除'}
+              </motion.button>
+            </div>
+          </motion.div>
+        </div>
+      )}
+    </AnimatePresence>
+  );
+}
+
+/* ==========================================================================
+   Remove Kernel Confirmation Modal
+   ========================================================================== */
+export interface RemoveKernelModalProps {
+  open: boolean;
+  runningCount: number;
+  onClose: () => void;
+  onConfirm: () => void | Promise<void>;
+}
+
+export function RemoveKernelModal({ open, runningCount, onClose, onConfirm }: RemoveKernelModalProps) {
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => { if (!open) setBusy(false); }, [open]);
+
+  const hasRunning = runningCount > 0;
+
+  return (
+    <AnimatePresence>
+      {open && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => { if (!busy) onClose(); }} className="fixed inset-0 bg-black/35 backdrop-blur-[2px]" />
+          <motion.div
+            role="dialog"
+            aria-modal="true"
+            aria-label="移除浏览器内核"
+            initial={{ opacity: 0, scale: 0.96, y: 8 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.97, y: 5 }}
+            transition={{ duration: 0.18, ease: EASE_OUT }}
+            className="v01-modal relative z-10 w-full max-w-[390px] p-5"
+          >
+            <div className="flex items-start gap-3">
+              <div className="flex size-9 shrink-0 items-center justify-center rounded-[10px]" style={{ background: 'var(--w-danger-soft)', color: 'var(--w-danger)' }}>
+                <Trash2 className="size-4" />
+              </div>
+              <div>
+                <h2 className="text-[15px] font-semibold">移除浏览器内核？</h2>
+                <p className="mt-1 text-[12.5px] leading-relaxed" style={{ color: 'var(--w-text-muted)' }}>
+                  {hasRunning
+                    ? `当前有 ${runningCount} 个窗口正在运行，移除内核将先关闭这些窗口并删除本地内核文件，之后需重新下载才能打开窗口。`
+                    : '将删除本地已下载的浏览器内核文件，之后需重新下载才能打开窗口。'}
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onClose}
+                className="rounded-[9px] px-4 py-1.5 text-[13px] font-medium hover:bg-[var(--w-surface-subtle)] disabled:opacity-60"
+                style={{ color: 'var(--w-text-secondary)' }}
+              >
+                取消
+              </button>
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.96 }}
+                disabled={busy}
+                onClick={async () => {
+                  if (busy) return;
+                  setBusy(true);
+                  try {
+                    await onConfirm();
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-[9px] px-4 py-1.5 text-[13px] font-medium text-white disabled:opacity-60"
+                style={{ background: 'var(--w-danger)' }}
+              >
+                {busy && <Loader2 className="size-3.5 animate-spin" />}
+                <span>{hasRunning ? '关闭窗口并移除' : '确认移除'}</span>
               </motion.button>
             </div>
           </motion.div>

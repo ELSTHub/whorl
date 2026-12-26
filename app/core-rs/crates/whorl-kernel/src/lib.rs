@@ -25,15 +25,15 @@ pub use args::{
 pub use download::{
     Cancel, FetchOptions, InstallOptions, InstallResult, Integrity, KernelError, KernelMeta,
     ProgressFn, StageFn, expected_digest, extract_archive, extract_tar_gz, extract_tar_xz,
-    extract_tar_zst, extract_zip, fetch, file_sha256, install, integrity_of, normalize_sha256,
-    verify_file, version_from_meta, write_kernel_meta,
+    extract_tar_zst, extract_zip, fetch, file_sha256, install, integrity_of,
+    kernel_root_dir_from_exec, normalize_sha256, verify_file, version_from_meta, write_kernel_meta,
 };
 pub use explain::{NativePersona, parse_fingerprint_explain, query_native_persona};
 pub use manifest::{
     ENV_KERNEL_MANIFEST, Entry, KernelManifest, MACOS_EXEC_CANDIDATES, PLATFORM_LINUX,
     PLATFORM_MACOS, PLATFORM_WINDOWS, TARGET_LINUX_X64, TARGET_MACOS_ARM64, TARGET_MACOS_X64,
-    TARGET_WINDOWS_X64, alt_exec_name, current_target, entries, entries_for, exec_candidates,
-    exec_candidates_for_target, exec_name, exec_name_for, find_installed_exec,
+    TARGET_WINDOWS_X64, alt_exec_name, current_target, entries, entries_for, entries_for_target,
+    exec_candidates, exec_candidates_for_target, exec_name, exec_name_for, find_installed_exec,
     find_installed_exec_for, load_manifest_from_env, load_manifest_source, lookup, lookup_dir,
     lookup_for, manifest_entries, parse_manifest_json, platform, platform_for,
     select_entry_for_target, target_for, validate_dir_name, validate_exec_rel_path,

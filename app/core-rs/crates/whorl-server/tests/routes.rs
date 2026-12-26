@@ -1,4 +1,4 @@
-//! 路由覆盖：62 条路由逐条探测（已实现的不回 501；占位的返回 501 `not_implemented` 信封）。
+//! 路由覆盖：63 条路由逐条探测（已实现的不回 501；占位的返回 501 `not_implemented` 信封）。
 
 mod common;
 
@@ -21,11 +21,11 @@ async fn every_route_is_wired_implemented_or_501_placeholder() {
     let s = new_test_server();
     let implemented: Vec<&str> = whorl_server::IMPLEMENTED_ROUTES.to_vec();
     let table = whorl_server::route_table();
-    assert_eq!(table.len(), 62);
+    assert_eq!(table.len(), 63);
     assert_eq!(
         implemented.len(),
-        62,
-        "IMPLEMENTED_ROUTES 应覆盖全部 62 条路由"
+        63,
+        "IMPLEMENTED_ROUTES 应覆盖全部 63 条路由"
     );
     let mut placeholders = 0usize;
     for entry in &table {
@@ -77,8 +77,8 @@ async fn every_route_is_wired_implemented_or_501_placeholder() {
     }
     assert_eq!(
         placeholders,
-        62 - implemented.len(),
-        "占位路由数 = 62 - IMPLEMENTED_ROUTES.len()"
+        63 - implemented.len(),
+        "占位路由数 = 63 - IMPLEMENTED_ROUTES.len()"
     );
 }
 

@@ -157,4 +157,75 @@ describe('WindowsWorkbench 真实数据接线', () => {
     expect(mockedApi.closeWindow).toHaveBeenCalledWith('w1');
     expect(mockedApi.closeWindow.mock.invocationCallOrder[0]).toBeLessThan(mockedApi.deleteWindow.mock.invocationCallOrder[0]);
   });
+
+  it('无内核打开窗口时弹出简洁提示与「去下载」跳转动作，不暴露 CLI 长文', async () => {
+    const { toast } = await import('sonner');
+    const onOpenKernelSetup = vi.fn();
+    const cliHelp =
+      '未找到指纹内核（chrome.exe）。请按以下任一方式提供：\n' +
+      '1) whorl kernel install\n2) 设置 WHORL_KERNEL\n3) cargo run --manifest-path app/core-rs/Cargo.toml -- kernel install（见 SETUP.md）';
+    mockedApi.openWindow.mockRejectedValueOnce(Object.assign(new Error(cliHelp), { code: 'kernel_not_found', status: 500 }));
+
+    wrap(<WindowsWorkbench onOpenKernelSetup={onOpenKernelSetup} />);
+    await screen.findByText('美西店铺');
+
+    const openBtn = screen.getAllByRole('button').find(
+      (b) => b.textContent === '打开' && b.closest('.grid')?.textContent?.includes('美西店铺')
+    )!;
+    fireEvent.click(openBtn);
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
+      '打开「美西店铺」失败',
+      expect.objectContaining({
+        description: '尚未安装浏览器内核',
+        duration: 6000,
+        action: expect.objectContaining({ label: '去下载' })
+      })
+    ));
+
+    const calls = (toast.error as ReturnType<typeof vi.fn>).mock.calls;
+    const lastOpts = calls[calls.length - 1]?.[1] as { action?: { label: string; onClick: () => void } };
+    expect(lastOpts.action?.label).toBe('去下载');
+    lastOpts.action?.onClick();
+    expect(onOpenKernelSetup).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(calls)).not.toContain('cargo run');
+    expect(JSON.stringify(calls)).not.toContain('SETUP.md');
+  });
+
+  it('未传 onOpenKernelSetup 时缺内核提示仍可正常展示且不附带 action', async () => {
+    const { toast } = await import('sonner');
+    mockedApi.openWindow.mockRejectedValueOnce(new Error('未配置内核路径（KernelPath 为空）'));
+
+    wrap(<WindowsWorkbench />);
+    await screen.findByText('美西店铺');
+
+    const openBtn = screen.getAllByRole('button').find(
+      (b) => b.textContent === '打开' && b.closest('.grid')?.textContent?.includes('美西店铺')
+    )!;
+    fireEvent.click(openBtn);
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+    const calls = (toast.error as ReturnType<typeof vi.fn>).mock.calls;
+    const lastOpts = calls[calls.length - 1]?.[1] as Record<string, unknown>;
+    expect(lastOpts.description).toBe('尚未安装浏览器内核');
+    expect('action' in lastOpts).toBe(false);
+  });
+
+  it('普通打开失败错误走 formatApiError 并展示具体原因', async () => {
+    const { toast } = await import('sonner');
+    mockedApi.openWindow.mockRejectedValueOnce(new Error('代理握手失败'));
+
+    wrap(<WindowsWorkbench />);
+    await screen.findByText('美西店铺');
+
+    const openBtn = screen.getAllByRole('button').find(
+      (b) => b.textContent === '打开' && b.closest('.grid')?.textContent?.includes('美西店铺')
+    )!;
+    fireEvent.click(openBtn);
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
+      '打开「美西店铺」失败',
+      expect.objectContaining({ description: '代理握手失败', duration: 5000 })
+    ));
+  });
 });

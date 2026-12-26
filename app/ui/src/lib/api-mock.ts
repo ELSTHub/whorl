@@ -423,6 +423,10 @@ const mockCore = {
     await wait(60);
     return { ok: false, version: '', path: '', digest: '', expectedDigest: '', chromeSha256: '', files: 0, sizeBytes: 0, checkedAt: nowIso(), elapsedMs: 0, error: 'mock 模式没有真实内核文件，无法校验', mock: true };
   },
+  async kernelRemove() {
+    await wait(60);
+    return { ok: true, removed: ['aliasmode-chromium-159.0.8154.34'], freedBytes: 180_000_000 };
+  },
 };
 
 export const mock = Object.assign({}, mockCore, mockExt);

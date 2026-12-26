@@ -477,8 +477,8 @@ async fn kernel_versions_rows_and_features() {
     assert!(rows.len() >= 2);
     let k1 = &rows[0];
     assert_eq!(k1["id"], "k1");
-    assert_eq!(k1["status"], "installed");
-    assert_eq!(k1["installed"], true);
+    assert_eq!(k1["status"], "missing");
+    assert_eq!(k1["installed"], false);
     assert_eq!(k1["available"], false);
     assert_eq!(k1["sizeBytes"], 0, "/x/chrome 不存在");
     assert_eq!(k1["path"], "/x/chrome");

@@ -818,11 +818,7 @@ pub fn settings_view(app: &SharedApp) -> Value {
         Value::Null
     };
     let api_addr = st.api_addr.clone();
-    let kernel_path = if st.kernel_path.is_empty() {
-        app.kernel_path.clone()
-    } else {
-        st.kernel_path.clone()
-    };
+    let kernel_path = app.effective_kernel_path();
     let default_os = if st.default_os_type.is_empty() {
         os_type::WINDOWS.to_string()
     } else {
@@ -1017,6 +1013,10 @@ pub async fn put_settings(State(app): State<SharedApp>, req: Request) -> Respons
             e.to_string(),
         )
         .into_response();
+    }
+    if let Some(v) = &input.kernel_path {
+        app.set_kernel_path(v.clone());
+        crate::kernel_jobs::invalidate_integrity();
     }
     ok(&json!({"ok": true, "settings": settings_view(&app)}))
 }

@@ -415,6 +415,7 @@ pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response
 }
 
 /// open 失败的统一映射：注入不可用 → 500 `injection_unavailable` + status=idle；
+/// 内核缺失/不可用 → 500 `kernel_not_found` + status=error；
 /// 其余（含 45s 超时）→ 500 `open_failed` + status=error。
 async fn open_failure(app: &SharedApp, id: &str, e: &RuntimeError) -> Response {
     if e.is_injection_unavailable() {
@@ -431,12 +432,13 @@ async fn open_failure(app: &SharedApp, id: &str, e: &RuntimeError) -> Response {
         let _ = app
             .store
             .patch_window(id, |w| w.status = whorl_model::status::ERROR.to_string());
-        AppError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            codes::OPEN_FAILED,
-            e.message(),
-        )
-        .into_response()
+        let msg = e.message();
+        let code = if msg.contains("未找到指纹内核") || msg.contains("内核不可用:") {
+            codes::KERNEL_NOT_FOUND
+        } else {
+            codes::OPEN_FAILED
+        };
+        AppError::new(StatusCode::INTERNAL_SERVER_ERROR, code, msg).into_response()
     }
 }
 
@@ -905,7 +907,8 @@ pub async fn args_window(State(app): State<SharedApp>, req: Request) -> Response
         }
     };
     let core = plan.args;
-    let plan_flavor = whorl_kernel::detect_flavor_from_path(Path::new(&app.kernel_path));
+    let kp = app.effective_kernel_path();
+    let plan_flavor = whorl_kernel::detect_flavor_from_path(Path::new(&kp));
     let explain = whorl_kernel::explain_for(plan_flavor, &core);
     let proxy_v = match &px {
         Some(p) => Value::Object(crate::wire::new_proxy_view(p)),

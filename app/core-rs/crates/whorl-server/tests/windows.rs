@@ -1528,3 +1528,80 @@ async fn core_type_and_version_stay_in_sync_for_miniblink() {
     assert_eq!(r.code(), 201, "{}", r.raw);
     assert_eq!(r.json["coreVersion"], "159.0.8154.34");
 }
+
+#[tokio::test]
+async fn put_auto_timezone_unlocks_manual_flags_and_aligns_with_new_proxy() {
+    let s = new_test_server();
+    let px = call(
+        &s,
+        "POST",
+        "/proxies",
+        Some(json!({"host": "127.0.0.1", "port": 7898, "protocol": "socks5", "timezone": "America/Chicago"})),
+    )
+    .await;
+    let pid = px.json["id"].as_str().unwrap().to_string();
+    let w = do_req(
+        &s,
+        "POST",
+        "/windows",
+        &s.key,
+        Some(json!({
+            "name": "locked",
+            "timezone": "Asia/Seoul",
+            "languageView": "ko-KR",
+            "autoTimezoneFromProxy": true
+        })),
+    )
+    .await;
+    assert_eq!(w.code(), 201, "{}", w.raw);
+    let wid = w.json["id"].as_str().unwrap().to_string();
+    assert!(
+        w.json.get("timezoneManual").is_none(),
+        "非空 timezone 也不应锁手工: {}",
+        w.raw
+    );
+
+    // 模拟已被旧版误锁 timezoneManual=true 的窗口：再提交完整窗口表单改绑代理并开启跟随出口。
+    s.app
+        .store
+        .patch_window(&wid, |x| x.timezone_manual = true)
+        .unwrap();
+    let r = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{wid}"),
+        &s.key,
+        Some(json!({
+            "proxyId": pid,
+            "autoTimezoneFromProxy": true,
+            "timezoneManual": false,
+            "languageManual": false,
+            "timezone": "",
+            "languageView": ""
+        })),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["timezone"], "America/Chicago");
+    assert_eq!(r.json["languageView"], "en-US");
+    assert!(r.json.get("timezoneManual").is_none());
+    assert!(r.json.get("languageManual").is_none());
+
+    // 即便旧客户端回传非空 timezone 但显式 timezoneManual=false，也不得重新锁死。
+    let r2 = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{wid}"),
+        &s.key,
+        Some(json!({
+            "autoTimezoneFromProxy": true,
+            "timezoneManual": false,
+            "languageManual": false,
+            "timezone": "Asia/Tokyo"
+        })),
+    )
+    .await;
+    assert_eq!(r2.code(), 200, "{}", r2.raw);
+    assert_eq!(r2.json["timezone"], "America/Chicago");
+    assert!(r2.json.get("timezoneManual").is_none());
+}

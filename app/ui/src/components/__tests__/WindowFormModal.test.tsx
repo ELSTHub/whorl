@@ -168,3 +168,33 @@ describe('WindowFormModal 极简表单', () => {
     expect(mockedApi.updateWindow.mock.calls[0][1]).toMatchObject({ proxyId: '', seed: 123456 });
   });
 });
+
+describe('WindowFormModal 跟随出口保存', () => {
+  beforeEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    mockedApi.createProxy.mockResolvedValue({ id: 'p-new' });
+    mockedApi.updateWindow.mockResolvedValue({ id: 'w-edit' });
+  });
+
+  it('开启跟随出口时提交空 timezone/languageView 与 manual=false，解锁旧手工锁', async () => {
+    const editing = {
+      id: 'w-edit', name: '原窗口', status: 'stopped', seed: 123,
+      proxyId: 'px-1', timezone: 'Asia/Seoul', timezoneManual: true, languageView: 'ko-KR', languageManual: true,
+      autoTimezoneFromProxy: true,
+      proxy: { id: 'px-1', protocol: 'socks5', host: '127.0.0.1', port: 7897 }
+    } as unknown as WindowModel;
+    wrap(<WindowFormModal open editing={editing} onClose={() => {}} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /高级选项/ }));
+    fireEvent.click(screen.getByRole('switch', { name: '时区与语言自动跟随出口 IP' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
+    await waitFor(() => expect(mockedApi.updateWindow).toHaveBeenCalledTimes(1));
+    const [, body] = mockedApi.updateWindow.mock.calls[0] as [string, Record<string, unknown>];
+    expect(body.timezone).toBe('');
+    expect(body.languageView).toBe('');
+    expect(body.timezoneManual).toBe(false);
+    expect(body.languageManual).toBe(false);
+    expect(body.autoTimezoneFromProxy).toBe(true);
+  });
+});

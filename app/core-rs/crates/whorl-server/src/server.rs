@@ -210,26 +210,33 @@ pub fn apply_patch(w: &mut Window, in_map: &Map<String, Value>) {
     set_str(in_map, "ownerUserId", &mut w.owner_user_id);
     set_str(in_map, "proxyId", &mut w.proxy_id);
     set_str(in_map, "platformId", &mut w.platform_id);
+    let explicit_lang_manual = in_map.get("languageManual").and_then(Value::as_bool);
     if let Some(raw) = in_map.get("languageView")
         && let Some(v) = json_string(raw)
     {
-        w.language_manual = !v.trim().is_empty();
-        if v.trim().is_empty() {
-            w.language_view.clear();
-        } else {
-            w.language_view = v;
-        }
+        w.language_manual = explicit_lang_manual.unwrap_or(!v.trim().is_empty());
+        w.language_view = v;
     }
-    if let Some(raw) = in_map.get("languageManual")
-        && let Some(b) = raw.as_bool()
-    {
+    if let Some(b) = explicit_lang_manual {
         w.language_manual = b;
     }
+    let explicit_tz_manual = in_map.get("timezoneManual").and_then(Value::as_bool);
     if let Some(raw) = in_map.get("timezone")
         && let Some(v) = json_string(raw)
     {
-        w.timezone_manual = !v.trim().is_empty();
+        w.timezone_manual = explicit_tz_manual.unwrap_or(!v.trim().is_empty());
         w.timezone = v;
+    }
+    if let Some(b) = explicit_tz_manual {
+        w.timezone_manual = b;
+    }
+    if in_map.get("autoTimezoneFromProxy").and_then(Value::as_bool) == Some(true) {
+        if explicit_tz_manual != Some(true) {
+            w.timezone_manual = false;
+        }
+        if explicit_lang_manual != Some(true) {
+            w.language_manual = false;
+        }
     }
     set_str(in_map, "screenLocation", &mut w.screen_location);
     set_str(in_map, "locationAssable", &mut w.location_assable);
@@ -702,7 +709,7 @@ pub async fn update_window(State(app): State<SharedApp>, req: Request) -> Respon
     if let Err(e) = candidate.validate() {
         return AppError::invalid(e.to_string()).into_response();
     }
-    let px = proxy_of_window(&app.store, &cur);
+    let px = proxy_of_window(&app.store, &candidate);
     let mut align_holder = crate::model_ext::AlignResult::default();
     let patched = app.store.patch_window(&id, |w| {
         apply_patch(w, &in_map);

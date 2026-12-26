@@ -351,9 +351,9 @@ export function WindowFormModal({
         windowHeight: draft.windowHeight,
         autoTimezoneFromProxy: draft.autoFollowExit,
         timezoneManual: !draft.autoFollowExit,
-        timezone: draft.autoFollowExit ? (editing.timezone || '') : draft.declaredTimezone,
+        timezone: draft.autoFollowExit ? '' : draft.declaredTimezone,
         languageManual: !draft.autoFollowExit,
-        languageView: draft.autoFollowExit ? (editing.languageView || '') : draft.declaredLocale,
+        languageView: draft.autoFollowExit ? '' : draft.declaredLocale,
         webRtc: draft.webrtc,
         startupUrl: draft.startUrl
       });

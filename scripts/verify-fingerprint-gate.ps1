@@ -111,6 +111,7 @@ function Get-BareKernelBaseline([string]$KernelExe, [string]$ProbeExe, [string[]
         $psiP.CreateNoWindow = $true
         $psiP.RedirectStandardOutput = $true
         $psiP.RedirectStandardError = $true
+        $psiP.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
         $pP = [System.Diagnostics.Process]::new()
         $pP.StartInfo = $psiP
         [void]$pP.Start()
@@ -186,6 +187,19 @@ if ($Mode -in @('all', 'l2')) {
             if ($kernelForBare -and (Test-Path -LiteralPath $probeBin -PathType Leaf)) {
                 $bareArgs = @()
                 if ($env:WHORL_SWIFTSHADER -in @('1', 'true', 'on', 'yes')) { $bareArgs += '--enable-unsafe-swiftshader' }
+                if (-not $NoTestProxy -and -not [string]::IsNullOrWhiteSpace($env:WHORL_TEST_PROXY)) {
+                    $bareArgs += ('--proxy-server=' + $env:WHORL_TEST_PROXY.Trim())
+                } elseif (-not $NoTestProxy) {
+                    foreach ($envF in @((Join-Path $repo '.env.local'), (Join-Path $repo '.env'))) {
+                        if (Test-Path -LiteralPath $envF -PathType Leaf) {
+                            $mPx = [regex]::Match((Get-Content -LiteralPath $envF -Raw -Encoding UTF8), '(?m)^\s*(?:export\s+)?WHORL_TEST_PROXY\s*=\s*["'']?([^\r\n"'']+)["'']?\s*$')
+                            if ($mPx.Success -and -not [string]::IsNullOrWhiteSpace($mPx.Groups[1].Value)) {
+                                $bareArgs += ('--proxy-server=' + $mPx.Groups[1].Value.Trim())
+                                break
+                            }
+                        }
+                    }
+                }
                 $bareBase = Get-BareKernelBaseline $kernelForBare $probeBin $bareArgs
                 $bareFonts = $bareBase.fonts
                 $barePixelFp = $bareBase.pixelFingerprint

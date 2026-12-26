@@ -664,7 +664,7 @@ impl RiskStore {
             if let Some(last) = wr.events.last() {
                 out.insert(
                     id.clone(),
-                    json!({"count": wr.events.len(), "last": last.to_value()}),
+                    json!({"count": wr.events.len(), "last": last.to_value(), "changed": risk_changed(wr)}),
                 );
             }
         }
@@ -700,11 +700,34 @@ pub fn risk_summary(app: &App, window_id: &str) -> Option<Value> {
     if events.is_empty() {
         return None;
     }
-    let last = events
+    let last_ref = events.last()?;
+    let last_country = risk_store(app).snapshot(window_id).0;
+    let changed = risk_changed_in(&last_country, last_ref);
+    let last = last_ref.to_value();
+    Some(json!({"count": events.len(), "last": last, "changed": changed}))
+}
+
+fn country_eq(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim())
+}
+
+fn risk_changed_in(last_country: &str, ev: &RiskEvent) -> bool {
+    let from = ev.from.trim();
+    let to = ev.to.trim();
+    let cur = last_country.trim();
+    if to.is_empty() {
+        return false;
+    }
+    if !cur.is_empty() {
+        return !country_eq(cur, to);
+    }
+    !country_eq(from, to)
+}
+
+fn risk_changed(wr: &WindowRisk) -> bool {
+    wr.events
         .last()
-        .map(RiskEvent::to_value)
-        .unwrap_or(Value::Null);
-    Some(json!({"count": events.len(), "last": last}))
+        .is_some_and(|ev| risk_changed_in(&wr.last_country, ev))
 }
 
 /// 批量 `riskSummary` 映射（供列表接口一次加锁汇总，结果与逐条 [`risk_summary`] 一致）。

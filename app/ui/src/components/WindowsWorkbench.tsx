@@ -71,6 +71,7 @@ export function WindowsWorkbench({
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [pendingIds, setPendingIds] = useState<Set<string>>(() => new Set());
   const [pulseId, setPulseId] = useState<string | null>(null);
+  const [aligningId, setAligningId] = useState<string | null>(null);
   const [restartingBackend, setRestartingBackend] = useState(false);
   const [remarkEdit, setRemarkEdit] = useState<{ id: string; value: string } | null>(null);
 
@@ -155,19 +156,53 @@ export function WindowsWorkbench({
     const wasRunning = isWindowRunning(win);
     setPendingIds((prev) => new Set(prev).add(win.id));
     const toastId = toast.loading(wasRunning ? `正在关闭「${win.name}」…` : `正在打开「${win.name}」…`);
+    const confirmOpened = async (): Promise<boolean> => {
+      for (let i = 0; i < 6; i += 1) {
+        try {
+          const list = await api.listWindows();
+          const fresh = (Array.isArray(list) ? list : []).find((w) => w.id === win.id);
+          if (fresh && isWindowRunning(fresh)) return true;
+        } catch {
+          // keep polling within the confirmation window
+        }
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+      return false;
+    };
     try {
-      if (wasRunning) await api.closeWindow(win.id);
-      else await api.openWindow(win.id);
+      let recovered = false;
+      if (wasRunning) {
+        await api.closeWindow(win.id);
+      } else {
+        try {
+          await api.openWindow(win.id);
+        } catch (openErr) {
+          const e = openErr as { code?: string; name?: string; message?: string };
+          const uncertain =
+            e?.code === 'already_running' ||
+            e?.name === 'AbortError' ||
+            String(e?.message || '').includes('请求超时');
+          if (!uncertain || !(await confirmOpened())) throw openErr;
+          recovered = true;
+        }
+      }
       if (!wasRunning) {
         setPulseId(win.id);
         window.setTimeout(() => setPulseId((cur) => (cur === win.id ? null : cur)), 700);
       }
-      toast.success(
-        wasRunning
-          ? `已关闭「${win.name}」`
-          : `已打开「${win.name}」 · ${win.windowWidth || 1280}×${win.windowHeight || 800}`,
-        { id: toastId }
-      );
+      if (recovered) {
+        toast.info(`窗口「${win.name}」已在运行（启动前的网络检查曾超时或未完成）`, {
+          id: toastId,
+          duration: 6000
+        });
+      } else {
+        toast.success(
+          wasRunning
+            ? `已关闭「${win.name}」`
+            : `已打开「${win.name}」 · ${win.windowWidth || 1280}×${win.windowHeight || 800}`,
+          { id: toastId }
+        );
+      }
     } catch (err) {
       if (isKernelMissingError(err)) {
         toast.error(`打开「${win.name}」失败`, {
@@ -192,6 +227,34 @@ export function WindowsWorkbench({
         next.delete(win.id);
         return next;
       });
+    }
+  };
+
+  const handleAlignExit = async (win: WindowModel) => {
+    if (aligningId === win.id) return;
+    setAligningId(win.id);
+    const toastId = toast.loading(`正在按出口 IP 对齐「${win.name}」的时区与语言…`);
+    try {
+      const r = await api.riskCheck(win.id, { force: true, align: true, overrideManual: true });
+      if (r?.error) {
+        toast.error('对齐失败', { id: toastId, description: String(r.error), duration: 6000 });
+      } else {
+        const parts: string[] = [];
+        if (r.declaredTimezone) parts.push(r.declaredTimezone);
+        if (r.declaredLocale) parts.push(r.declaredLocale);
+        const suffix = parts.length ? `（${parts.join(' · ')}）` : '';
+        if (r.restartRequired || (isWindowRunning(win) && (r.aligned || r.localeRepaired))) {
+          toast.info(`已对齐「${win.name}」${suffix}，重启窗口后生效`, { id: toastId, duration: 5000 });
+        } else {
+          toast.success(`已按出口 IP 对齐「${win.name}」${suffix}`, { id: toastId });
+        }
+      }
+      await refreshWindows();
+      await queryClient.invalidateQueries({ queryKey: queryKeys.settings.all });
+    } catch (err) {
+      toast.error('对齐失败', { id: toastId, description: formatApiError(err), duration: 6000 });
+    } finally {
+      setAligningId((cur) => (cur === win.id ? null : cur));
     }
   };
 
@@ -518,7 +581,7 @@ export function WindowsWorkbench({
                           <span className="t-mono truncate text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>
                             {formatProxyLine(proxy)}
                           </span>
-                          {(w.risk?.count ?? 0) > 0 && (
+                          {(w.risk?.changed ?? (w.risk?.count ?? 0) > 0) && (
                             <motion.button
                               type="button"
                               whileTap={{ scale: 0.95 }}
@@ -533,9 +596,25 @@ export function WindowsWorkbench({
                             </motion.button>
                           )}
                         </div>
-                        <span className="t-mono truncate text-[11.5px]" style={{ color: 'var(--w-text-faint)' }}>
-                          {proxy ? [city, tz].filter(Boolean).join(' · ') || '出口待探测' : `直连${tz ? ` · ${tz}` : ''}`}
-                        </span>
+                        <div className="flex min-w-0 items-center gap-1">
+                          <span className="t-mono truncate text-[11.5px]" style={{ color: 'var(--w-text-faint)' }}>
+                            {proxy ? [city, tz].filter(Boolean).join(' · ') || '出口待探测' : `直连${tz ? ` · ${tz}` : ''}`}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={aligningId === w.id}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleAlignExit(w);
+                            }}
+                            title="按当前出口 IP 重新探测并对齐时区与语言"
+                            aria-label={`按出口对齐时区与语言 ${w.name}`}
+                            className="inline-flex shrink-0 items-center justify-center rounded-[6px] p-0.5 transition-colors hover:bg-[var(--w-surface-subtle)] disabled:opacity-60"
+                            style={{ color: 'var(--w-text-faint)' }}
+                          >
+                            <RefreshCw className={`size-3 ${aligningId === w.id ? 'animate-spin' : ''}`} />
+                          </button>
+                        </div>
                       </div>
 
                       <div className="col-span-3 flex flex-col items-start gap-0.5">

@@ -76,6 +76,7 @@ export interface RiskSummary {
 }
 
 export interface WindowRiskSummary extends RiskSummary {
+  changed?: boolean;
   last?: {
     type?: string;
     from?: string;

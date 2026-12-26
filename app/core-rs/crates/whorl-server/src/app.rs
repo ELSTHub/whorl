@@ -223,7 +223,9 @@ impl App {
     }
 
     fn scan_home_kernel(&self) -> String {
-        let root = self.home().join("kernel").to_string_lossy().into_owned();
+        let root = whorl_kernel::kernel_root_dir(self.home())
+            .to_string_lossy()
+            .into_owned();
         let found = whorl_launcher::kernelpath::chrome_in(&root);
         if !found.is_empty() && std::path::Path::new(&found).is_file() {
             found

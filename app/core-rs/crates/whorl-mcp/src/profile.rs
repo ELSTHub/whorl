@@ -482,12 +482,19 @@ pub fn compile_profile(
         let l = loc.trim().to_ascii_uppercase();
         let ok = matches!(
             l.as_str(),
-            "TOP_LEFT" | "TOP_RIGHT" | "BOTTOM_LEFT" | "BOTTOM_RIGHT" | "LEFT" | "RIGHT" | "CUSTOM"
+            "CENTER"
+                | "TOP_LEFT"
+                | "TOP_RIGHT"
+                | "BOTTOM_LEFT"
+                | "BOTTOM_RIGHT"
+                | "LEFT"
+                | "RIGHT"
+                | "CUSTOM"
         );
         if !ok {
             return Err(SpecError {
                 field: "screenLocation".into(),
-                message: "必须是 TOP_LEFT / TOP_RIGHT / BOTTOM_LEFT / BOTTOM_RIGHT / LEFT / RIGHT / CUSTOM".into(),
+                message: "必须是 CENTER / TOP_LEFT / TOP_RIGHT / BOTTOM_LEFT / BOTTOM_RIGHT / LEFT / RIGHT / CUSTOM".into(),
             });
         }
         w.screen_location = l;

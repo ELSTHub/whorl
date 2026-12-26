@@ -63,7 +63,7 @@ fn fingerprint_spec_schema() -> Value {
         "screenPreset": { "type": "string", "enum": ["1920x1080", "2560x1440", "2048x1152", "3840x2160", "3840x2160@2"], "description": "屏幕分辨率预设：aliasmode 参数层唯一显式下发的屏幕档位（--fingerprint-screen-width/height；3840x2160 为 2560x1440@1.5，3840x2160@2 为 1920x1080@2.0）" },
         "windowWidth": { "type": "integer", "minimum": 320, "maximum": 10000, "description": "窗口外框宽（--window-size）" },
         "windowHeight": { "type": "integer", "minimum": 240, "maximum": 10000, "description": "窗口外框高" },
-        "screenLocation": { "type": "string", "enum": ["TOP_LEFT", "TOP_RIGHT", "BOTTOM_LEFT", "BOTTOM_RIGHT", "LEFT", "RIGHT", "CUSTOM"], "description": "窗口起始锚点（配合 windowX/windowY）" },
+        "screenLocation": { "type": "string", "enum": ["CENTER", "TOP_LEFT", "TOP_RIGHT", "BOTTOM_LEFT", "BOTTOM_RIGHT", "LEFT", "RIGHT", "CUSTOM"], "description": "窗口起始锚点（配合 windowX/windowY）" },
         "windowX": { "type": "integer" },
         "windowY": { "type": "integer" },
         "language": { "type": "string", "description": "如 en-US / zh-CN / de-DE（--fingerprint-locale，提供即锁定 languageManual）" },
@@ -404,7 +404,7 @@ impl<'a> ProfileCtx<'a> {
                 "webRtc": ["proxy", "disabled", "real"],
                 "locationMode": ["ask", "autoIp", "manual", "deny"],
                 "deviceMemory": [1, 2, 4, 8],
-                "screenLocation": ["TOP_LEFT", "TOP_RIGHT", "BOTTOM_LEFT", "BOTTOM_RIGHT", "LEFT", "RIGHT", "CUSTOM"]
+                "screenLocation": ["CENTER", "TOP_LEFT", "TOP_RIGHT", "BOTTOM_LEFT", "BOTTOM_RIGHT", "LEFT", "RIGHT", "CUSTOM"]
             },
             "runningSessions": self.current_running_ids(),
         })
@@ -998,7 +998,7 @@ fn whorl_miniblink_dll(home: &Path, resolved_kernel: &str) -> Option<PathBuf> {
     } else {
         PathBuf::from(resolved_kernel)
     };
-    let candidates = [rk.clone(), home.join("kernel")];
+    let candidates = [rk.clone(), whorl_kernel::kernel_root_dir(home)];
     for c in candidates {
         if c.as_os_str().is_empty() {
             continue;

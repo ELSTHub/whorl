@@ -55,7 +55,7 @@
     "proxyId": "",
     "remark": "",
     "running": false,
-    "screenLocation": "TOP_LEFT",
+    "screenLocation": "CENTER",
     "searchEngine": "google",
     "seed": 333333,
     "seq": 4,

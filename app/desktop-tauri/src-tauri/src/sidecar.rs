@@ -23,6 +23,8 @@ pub const ENV_ALLOW_ORIGINS: &str = "WHORL_ALLOW_ORIGINS";
 pub const ENV_WHORL_BIN: &str = "WHORL_BIN";
 /// Environment variable pinning the backend data directory.
 pub const ENV_WHORL_HOME: &str = "WHORL_HOME";
+/// Managed kernel root override passed to the sidecar.
+pub const ENV_WHORL_KERNEL_DIR: &str = "WHORL_KERNEL_DIR";
 
 const HEALTH_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(15);
@@ -201,9 +203,10 @@ pub fn redact_log_line(line: &str, known_key: Option<&str>) -> String {
     out
 }
 
-/// Resolves the backend data directory with the same precedence as `whorl-store`.
+/// Resolves the backend data directory.
 ///
-/// When `exe_dir` is not known to be writable, Windows falls back to `%LOCALAPPDATA%\Whorl`.
+/// Precedence: `WHORL_HOME` > `exe_dir/whorl.portable` (`exe_dir/data`) > dev repo (`repo_root/data`)
+/// > OS standard directory (`%LOCALAPPDATA%\Whorl` on Windows).
 #[must_use]
 pub fn resolve_data_dir(
     env_home: Option<&Path>,
@@ -213,34 +216,6 @@ pub fn resolve_data_dir(
     home: Option<&Path>,
     xdg_data_home: Option<&Path>,
     target_os: &str,
-) -> PathBuf {
-    resolve_data_dir_with_writable(
-        env_home,
-        exe_dir,
-        repo_root,
-        local_app_data,
-        home,
-        xdg_data_home,
-        target_os,
-        false,
-    )
-}
-
-/// Resolves the backend data directory with an explicit Windows install-dir writability result.
-///
-/// Precedence: `WHORL_HOME` > `exe_dir/whorl.portable` (`exe_dir/data`) > dev repo (`repo_root/data`)
-/// > writable Windows install dir (`<install>/data`) > OS standard directory.
-#[must_use]
-#[allow(clippy::too_many_arguments)]
-pub fn resolve_data_dir_with_writable(
-    env_home: Option<&Path>,
-    exe_dir: &Path,
-    repo_root: Option<&Path>,
-    local_app_data: Option<&Path>,
-    home: Option<&Path>,
-    xdg_data_home: Option<&Path>,
-    target_os: &str,
-    exe_dir_writable: bool,
 ) -> PathBuf {
     if let Some(dir) = env_home.filter(|p| !p.as_os_str().is_empty()) {
         return dir.to_path_buf();
@@ -259,9 +234,6 @@ pub fn resolve_data_dir_with_writable(
         return root.join("data");
     }
     if target_os.eq_ignore_ascii_case("windows") {
-        if exe_dir_writable {
-            return windows_install_data_dir(exe_dir);
-        }
         if let Some(local) = local_app_data.filter(|p| !p.as_os_str().is_empty()) {
             return local.join("Whorl");
         }
@@ -282,46 +254,35 @@ pub fn resolve_data_dir_with_writable(
     )
 }
 
-/// Default Windows install-dir data directory (`<install>/data`).
-///
-/// When the shell runs from a Tauri `binaries/` subdirectory next to `Whorl.exe`,
-/// uses the parent install root so data lands beside `Whorl.exe`.
+/// Legacy default Windows data directory (`<install>/data`) used by older builds.
 #[must_use]
 pub fn windows_install_data_dir(exe_dir: &Path) -> PathBuf {
-    let is_binaries = exe_dir
+    install_root_for_exe_dir(exe_dir).join("data")
+}
+
+/// Managed kernel root directory: `<install_root>/kernel` beside the shell executable.
+///
+/// `WHORL_KERNEL_DIR` overrides the location when set explicitly.
+#[must_use]
+pub fn resolve_kernel_dir(exe_dir: &Path, env_override: Option<&Path>) -> PathBuf {
+    if let Some(dir) = env_override.filter(|p| !p.as_os_str().is_empty()) {
+        return dir.to_path_buf();
+    }
+    install_root_for_exe_dir(exe_dir).join("kernel")
+}
+
+/// Install root backing `exe_dir` (unwraps a Tauri `binaries/` subdirectory).
+#[must_use]
+pub fn install_root_for_exe_dir(exe_dir: &Path) -> PathBuf {
+    if exe_dir
         .file_name()
-        .is_some_and(|name| name.eq_ignore_ascii_case("binaries"));
-    if is_binaries
+        .is_some_and(|name| name.eq_ignore_ascii_case("binaries"))
         && let Some(parent) = exe_dir.parent()
         && parent.join("Whorl.exe").is_file()
     {
-        return parent.join("data");
+        return parent.to_path_buf();
     }
-    exe_dir.join("data")
-}
-
-/// Probes whether the install root backing `dir` can be written without pre-creating `data`.
-///
-/// Probes inside `install_root/data` when that directory already exists, otherwise
-/// probes directly inside `install_root`.
-#[must_use]
-pub fn dir_is_writable(dir: &Path) -> bool {
-    let data_dir = windows_install_data_dir(dir);
-    let probe_dir = if data_dir.is_dir() {
-        data_dir
-    } else if let Some(parent) = data_dir.parent() {
-        parent.to_path_buf()
-    } else {
-        return false;
-    };
-    let probe = probe_dir.join(format!(".whorl-write-probe-{}", std::process::id()));
-    match std::fs::write(&probe, b"probe") {
-        Ok(()) => {
-            let _ = std::fs::remove_file(&probe);
-            true
-        }
-        Err(_) => false,
-    }
+    exe_dir.to_path_buf()
 }
 
 /// Current-OS slug used by `resolve_data_dir`.
@@ -370,6 +331,7 @@ pub struct Sidecar {
     base_url: String,
     binary: Option<PathBuf>,
     data_dir: Option<PathBuf>,
+    kernel_dir: Option<PathBuf>,
     http: reqwest::Client,
     inner: Mutex<Inner>,
 }
@@ -377,7 +339,12 @@ pub struct Sidecar {
 impl Sidecar {
     /// Builds a supervisor; no process is started until [`Sidecar::start`].
     #[must_use]
-    pub fn new(port: u16, binary: Option<PathBuf>, data_dir: Option<PathBuf>) -> Self {
+    pub fn new(
+        port: u16,
+        binary: Option<PathBuf>,
+        data_dir: Option<PathBuf>,
+        kernel_dir: Option<PathBuf>,
+    ) -> Self {
         let http = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(2))
@@ -388,6 +355,7 @@ impl Sidecar {
             base_url: format!("http://127.0.0.1:{port}"),
             binary,
             data_dir,
+            kernel_dir,
             http,
             inner: Mutex::new(Inner {
                 child: None,
@@ -562,6 +530,11 @@ impl Sidecar {
                 cmd.env(ENV_WHORL_HOME, dir);
             }
             cmd.current_dir(dir);
+        }
+        if let Some(dir) = self.kernel_dir.as_deref()
+            && std::env::var_os(ENV_WHORL_KERNEL_DIR).is_none_or(|v| v.is_empty())
+        {
+            cmd.env(ENV_WHORL_KERNEL_DIR, dir);
         }
         let mut child = cmd
             .spawn()
@@ -874,41 +847,23 @@ mod tests {
     }
 
     #[test]
-    fn windows_writable_exe_dir_defaults_to_install_data() {
-        let exe = Path::new("C:/Program Files/Whorl");
-        let got = resolve_data_dir_with_writable(
+    fn windows_defaults_to_local_app_data_even_when_install_dir_writable() {
+        let got = resolve_data_dir(
             None,
-            exe,
-            None,
-            Some(Path::new("C:/Users/u/AppData/Local")),
-            Some(Path::new("C:/Users/u")),
-            None,
-            "windows",
-            true,
-        );
-        assert_eq!(got, PathBuf::from("C:/Program Files/Whorl/data"));
-    }
-
-    #[test]
-    fn windows_unwritable_exe_dir_falls_back_to_local_app_data() {
-        let exe = Path::new("C:/Program Files/Whorl");
-        let got = resolve_data_dir_with_writable(
-            None,
-            exe,
+            Path::new("C:/Program Files/Whorl"),
             None,
             Some(Path::new("C:/Users/u/AppData/Local")),
             Some(Path::new("C:/Users/u")),
             None,
             "windows",
-            false,
         );
         assert_eq!(got, PathBuf::from("C:/Users/u/AppData/Local/Whorl"));
     }
 
     #[test]
-    fn windows_binaries_exe_dir_uses_parent_install_data_when_whorl_exe_present() {
+    fn windows_kernel_dir_lives_under_install_root() {
         let base = std::env::temp_dir().join(format!(
-            "whorl-binaries-test-{}-{}",
+            "whorl-kdir-test-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -917,37 +872,26 @@ mod tests {
         std::fs::create_dir_all(base.join("binaries")).expect("create binaries dir");
         std::fs::write(base.join("Whorl.exe"), b"stub").expect("write Whorl.exe");
 
-        let got = resolve_data_dir_with_writable(
-            None,
-            &base.join("binaries"),
-            None,
-            Some(Path::new("C:/Users/u/AppData/Local")),
-            None,
-            None,
-            "windows",
-            true,
+        assert_eq!(resolve_kernel_dir(&base, None), base.join("kernel"));
+        assert_eq!(
+            resolve_kernel_dir(&base.join("binaries"), None),
+            base.join("kernel")
         );
-        assert_eq!(got, base.join("data"));
-
-        std::fs::remove_file(base.join("Whorl.exe")).expect("remove Whorl.exe");
-        let fallback = resolve_data_dir_with_writable(
-            None,
-            &base.join("binaries"),
-            None,
-            Some(Path::new("C:/Users/u/AppData/Local")),
-            None,
-            None,
-            "windows",
-            true,
+        assert_eq!(
+            windows_install_data_dir(&base.join("binaries")),
+            base.join("data")
         );
-        assert_eq!(fallback, base.join("binaries").join("data"));
+        assert_eq!(
+            resolve_kernel_dir(&base, Some(Path::new("E:/custom-kernels"))),
+            PathBuf::from("E:/custom-kernels")
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
-    fn windows_env_home_and_portable_still_beat_install_data() {
+    fn windows_env_home_and_portable_still_override_default_data_dir() {
         let exe = Path::new("C:/Apps/Whorl");
-        let env_wins = resolve_data_dir_with_writable(
+        let env_wins = resolve_data_dir(
             Some(Path::new("D:/custom-home")),
             exe,
             None,
@@ -955,11 +899,10 @@ mod tests {
             None,
             None,
             "windows",
-            true,
         );
         assert_eq!(env_wins, PathBuf::from("D:/custom-home"));
 
-        let mac = resolve_data_dir_with_writable(
+        let mac = resolve_data_dir(
             None,
             Path::new("/Applications/Whorl.app/Contents/MacOS"),
             None,
@@ -967,62 +910,8 @@ mod tests {
             Some(Path::new("/Users/u")),
             None,
             "macos",
-            true,
         );
         assert!(mac.ends_with(Path::new("Library/Application Support/Whorl")));
-    }
-
-    #[test]
-    fn dir_is_writable_probes_without_pre_creating_data_dir() {
-        let base = std::env::temp_dir().join(format!(
-            "whorl-writable-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos())
-        ));
-        std::fs::create_dir_all(&base).expect("create base");
-        assert!(dir_is_writable(&base));
-        assert!(
-            !base.join("data").exists(),
-            "probe must not pre-create a missing data directory"
-        );
-        assert!(
-            std::fs::read_dir(&base)
-                .expect("read base")
-                .next()
-                .is_none(),
-            "probe file should be cleaned up"
-        );
-
-        std::fs::create_dir_all(base.join("data")).expect("pre-create data");
-        assert!(dir_is_writable(&base));
-        assert!(
-            std::fs::read_dir(base.join("data"))
-                .expect("read data dir")
-                .next()
-                .is_none(),
-            "probe file in existing data dir should be cleaned up"
-        );
-
-        std::fs::create_dir_all(base.join("binaries")).expect("create binaries");
-        std::fs::write(base.join("Whorl.exe"), b"stub").expect("write Whorl.exe");
-        assert!(dir_is_writable(&base.join("binaries")));
-        assert!(
-            std::fs::read_dir(base.join("binaries"))
-                .expect("read binaries")
-                .next()
-                .is_none(),
-            "binaries subdir probe must target install root, not binaries/"
-        );
-        assert!(
-            std::fs::read_dir(&base).expect("read base").all(|e| e
-                .map(|x| x.file_name().to_string_lossy().to_string())
-                .is_ok_and(|n| n == "data" || n == "binaries" || n == "Whorl.exe")),
-            "install root should contain only data, binaries and Whorl.exe"
-        );
-
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

@@ -83,7 +83,7 @@ function win(o: Partial<WindowModel> & { id: string; name: string; seq: number; 
   return Object.assign({
     remark: '', groupId: 'g1', platformId: '', pluginId: [],
     languageView: 'en-US', timezone: 'America/Los_Angeles', profileMode: 'stealth',
-    screenLocation: 'TOP_LEFT', windowWidth: 1280, windowHeight: 800, windowX: 40, windowY: 40,
+    screenLocation: 'CENTER', windowWidth: 1280, windowHeight: 800, windowX: 40, windowY: 40,
     audioSwitch: true, pictureSwitch: true, videoSwitch: true,
     startupUrl: 'https://www.google.com', linkEngine: 'linkEngineGoogle',
     startupWorkbenchSwitch: true,

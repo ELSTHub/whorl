@@ -143,6 +143,43 @@ describe('WindowsWorkbench 真实数据接线', () => {
     await waitFor(() => expect(mockedApi.closeWindow).toHaveBeenCalledWith('w1'));
   });
 
+  it('出口时区旁刷新图标触发按出口对齐并提示结果', async () => {
+    const { toast } = await import('sonner');
+    mockedApi.riskCheck.mockResolvedValueOnce({
+      checked: true, error: '', aligned: true, localeRepaired: false, restartRequired: false,
+      declaredTimezone: 'America/Perth', declaredLocale: 'en-AU', exitTimezone: 'America/Perth', country: 'AU'
+    } as never);
+    wrap(<WindowsWorkbench />);
+    await screen.findByText('美西店铺');
+    fireEvent.click(screen.getByRole('button', { name: '按出口对齐时区与语言 美西店铺' }));
+    await waitFor(() => expect(mockedApi.riskCheck).toHaveBeenCalledWith('w2', {
+      force: true, align: true, overrideManual: true
+    }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith(
+      expect.stringContaining('已按出口 IP 对齐'), expect.any(Object)
+    ));
+  });
+
+  it('openWindow 超时但窗口实际已运行时按已打开收尾，不再报错', async () => {
+    const { toast } = await import('sonner');
+    mockedApi.openWindow.mockImplementationOnce((id: string) => {
+      currentWindows = currentWindows.map((w) => (w.id === id ? { ...w, status: 'running' } : w));
+      const err = Object.assign(new Error('请求超时（50s），请稍后重试或检查代理连通性'), { name: 'AbortError' });
+      return Promise.reject(err);
+    });
+    wrap(<WindowsWorkbench />);
+    await screen.findByText('美西店铺');
+    const btn = screen.getAllByRole('button').find(
+      (b) => b.textContent === '打开' && b.closest('.grid')?.textContent?.includes('美西店铺')
+    );
+    fireEvent.click(btn!);
+    await waitFor(() => expect(toast.info).toHaveBeenCalledWith(
+      expect.stringContaining('已在运行'),
+      expect.any(Object)
+    ), { timeout: 5000 });
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
   it('更多菜单删除运行中窗口时经确认弹窗先关闭再删除', async () => {
     wrap(<WindowsWorkbench />);
     await screen.findByText('东京主号');

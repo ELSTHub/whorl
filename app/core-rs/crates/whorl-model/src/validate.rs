@@ -15,7 +15,8 @@ fn is_valid_os_type(v: &str) -> bool {
 fn is_valid_screen_location(v: &str) -> bool {
     matches!(
         v,
-        screen_location::TOP_LEFT
+        screen_location::CENTER
+            | screen_location::TOP_LEFT
             | screen_location::TOP_RIGHT
             | screen_location::BOTTOM_LEFT
             | screen_location::BOTTOM_RIGHT
@@ -78,7 +79,7 @@ impl Window {
             errs.push("osType 必须是 windows|macos|linux".to_string());
         }
         if self.screen_location.is_empty() {
-            self.screen_location = screen_location::TOP_LEFT.to_string();
+            self.screen_location = screen_location::CENTER.to_string();
         }
         if !is_valid_screen_location(&self.screen_location) {
             errs.push("screenLocation 取值非法".to_string());

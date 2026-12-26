@@ -59,6 +59,7 @@ pub const FILE_KEY: &str = "main-store.key";
 pub const FILE_KEY_DPAPI: &str = "main-store.key.dpapi";
 /// Windows 升级迁移旧数据目录后写入的一次性标记文件（内容为旧数据目录绝对路径）。
 pub const FILE_MIGRATED_FROM: &str = ".migrated-from";
+pub const FILE_CENTER_DEFAULT_APPLIED: &str = ".center-default-applied";
 /// api-key 前缀。
 pub const KEY_PREFIX: &str = "whorl_";
 
@@ -481,6 +482,7 @@ impl Store {
         // 先释放 open 持有的排它文件锁，避免迁移内部的 update 在另一文件句柄上重复加锁。
         drop(_flock);
         store.apply_migration_marker_if_present()?;
+        store.apply_center_default_once()?;
         Ok(store)
     }
 
@@ -954,6 +956,24 @@ impl Store {
             }
         })?;
         fs::remove_file(&marker)?;
+        Ok(())
+    }
+
+    fn apply_center_default_once(&self) -> Result<(), StoreError> {
+        let marker = self.dir.join(FILE_CENTER_DEFAULT_APPLIED);
+        if marker.is_file() {
+            return Ok(());
+        }
+        if self.dir.join(FILE_STORE).is_file() {
+            self.update(|data| {
+                for w in &mut data.windows {
+                    if w.screen_location == whorl_model::screen_location::TOP_LEFT {
+                        w.screen_location = whorl_model::screen_location::CENTER.to_string();
+                    }
+                }
+            })?;
+        }
+        fs::write(&marker, b"")?;
         Ok(())
     }
 

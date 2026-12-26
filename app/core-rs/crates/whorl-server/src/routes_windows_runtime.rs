@@ -308,19 +308,13 @@ pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response
         swiftshader: whorl_launcher::resolve_swiftshader(input.swiftshader),
     };
     let open_fut = app.runtime().open(oreq);
-    let sess: SessionView = match tokio::time::timeout(Duration::from_secs(45), open_fut).await {
-        Ok(Ok(s)) => s,
-        Ok(Err(e)) => {
-            let _ = &e;
-            return open_failure(&app, &id, &e).await;
-        }
-        Err(_) => {
-            // 45s 请求级超时（Go `context.WithTimeout(r.Context(), 45*time.Second)`）：
-            // 尽力收掉可能已起的实例，再按 open_failed 报（超时不等于注入不可用）。
-            if let Err(e) = app.runtime().close(&id).await {
-                tracing::warn!("[whorl] open 超时后回收窗口 {id} 失败: {e}");
-            }
-            let e = RuntimeError::Failed("context deadline exceeded".to_string());
+    let sess: SessionView = match open_with_budget(&app, &id, Duration::from_secs(32), open_fut)
+        .await
+    {
+        Ok(s) => s,
+        Err(err) => {
+            let e = err
+                .unwrap_or_else(|| RuntimeError::Failed("context deadline exceeded".to_string()));
             return open_failure(&app, &id, &e).await;
         }
     };
@@ -408,6 +402,44 @@ pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response
         resp.insert("screenConsistency".into(), leak_v);
     }
     ok(&Value::Object(resp))
+}
+
+/// Runs `open_fut` with a request budget that fits inside the 50s client timeout.
+///
+/// When a window session was already registered, returns it (avoids killing a window that
+/// actually finished opening). On timeout, reclaims any in-flight kernel via `pending_ownership`
+/// and falls back to `close` only when `close_owned` did not already reclaim it.
+async fn open_with_budget<F>(
+    app: &SharedApp,
+    id: &str,
+    budget: Duration,
+    open_fut: F,
+) -> Result<SessionView, Option<RuntimeError>>
+where
+    F: std::future::Future<Output = Result<SessionView, RuntimeError>>,
+{
+    match tokio::time::timeout(budget, open_fut).await {
+        Ok(Ok(sess)) => Ok(sess),
+        Ok(Err(e)) => Err(Some(e)),
+        Err(_) => {
+            if let Some(sess) = runtime::live_session(app, id).await {
+                return Ok(sess);
+            }
+            let mut reclaimed = false;
+            if let Some(own) = app.runtime().pending_ownership(id)
+                && own.owned
+            {
+                reclaimed = true;
+                if let Err(e) = app.runtime().close_owned(id, own).await {
+                    tracing::warn!("[whorl] open {id}: 超时后回收起核中断实例失败: {e}");
+                }
+            }
+            if !reclaimed {
+                let _ = app.runtime().close(id).await;
+            }
+            Err(None)
+        }
+    }
 }
 
 /// open 失败的统一映射：注入不可用 → 500 `injection_unavailable` + status=idle；
@@ -1521,6 +1553,30 @@ mod tests {
     }
 
     /// 没接运行时就没有可回收的登记（超时分支的第二条路径是空转）。
+    #[tokio::test]
+    async fn open_budget_timeout_reclaims_in_flight_kernel_via_close_owned() {
+        let rt = Arc::new(StartCutOff::default());
+        let (_dir, app) = app_with(rt.clone());
+        let id = WINDOW_ID.to_string();
+        let fut = app.runtime().open(OpenRequest {
+            window: window_of(&app, &id),
+            proxy: None,
+            headless: true,
+            display: String::new(),
+            start_port: 9300,
+            route: None,
+            debug_cdp: false,
+            enable_control: false,
+            suppress_cleanup: false,
+            no_activate: false,
+            swiftshader: false,
+        });
+        let out = open_with_budget(&app, &id, Duration::from_millis(200), fut).await;
+        assert!(out.is_err());
+        let closed = rt.closed.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(*closed, vec![(id.clone(), 4242)]);
+    }
+
     #[test]
     fn noop_runtime_reports_no_pending_ownership() {
         assert!(NoopRuntime.pending_ownership(WINDOW_ID).is_none());

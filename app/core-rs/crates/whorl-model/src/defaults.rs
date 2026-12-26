@@ -16,7 +16,7 @@ pub fn default_window_fingerprint(os: &str) -> Window {
         core_type: core_type::CHROME.to_string(),
         core_version: "159.0.8154.34".to_string(),
         status: status::IDLE.to_string(),
-        screen_location: screen_location::TOP_LEFT.to_string(),
+        screen_location: screen_location::CENTER.to_string(),
         window_width: 1280,
         window_height: 800,
         location_assable: location::ASK.to_string(),

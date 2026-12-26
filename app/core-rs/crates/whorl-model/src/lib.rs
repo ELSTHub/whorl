@@ -96,6 +96,8 @@ pub fn now_millis() -> i64 {
 
 /// 屏幕起始位置。
 pub mod screen_location {
+    /// 居中。
+    pub const CENTER: &str = "CENTER";
     /// 左上。
     pub const TOP_LEFT: &str = "TOP_LEFT";
     /// 右上。

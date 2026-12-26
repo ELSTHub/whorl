@@ -576,7 +576,7 @@ fn read_version_file(path: &Path, current: &str) -> Result<Option<VersionEntry>,
 
 fn installed_dirs(app: &App) -> HashSet<String> {
     let mut out = HashSet::new();
-    let root = app.home().join("kernel");
+    let root = whorl_kernel::kernel_root_dir(&app.home());
     let Ok(rd) = fs::read_dir(root) else {
         return out;
     };
@@ -716,7 +716,7 @@ async fn kernel_update(app: &App) -> Value {
         info["notes"] = json!("读不到正在使用的内核版本");
         return Value::Object(info);
     }
-    let root = app.home().join("kernel");
+    let root = whorl_kernel::kernel_root_dir(&app.home());
     let mut installed: Vec<String> = Vec::new();
     if let Ok(rd) = fs::read_dir(&root) {
         for ent in rd.flatten() {
@@ -874,7 +874,7 @@ pub async fn kernel_versions(State(app): State<SharedApp>, _req: Request) -> Res
         "downloadReady": entry_downloadable(&entry),
     }));
     let dirs = installed_dirs(&app);
-    let root = app.home().join("kernel");
+    let root = whorl_kernel::kernel_root_dir(&app.home());
     for (idx, e) in whorl_kernel::entries().into_iter().enumerate() {
         let ready = entry_downloadable(&e);
         let installed = dirs.contains(&e.dir_name) || (has_current && e.version == current);
@@ -1020,7 +1020,7 @@ pub async fn kernel_remove(State(app): State<SharedApp>, _req: Request) -> Respo
         .into_response();
     }
 
-    let kernel_root = app.home().join("kernel");
+    let kernel_root = whorl_kernel::kernel_root_dir(&app.home());
     let mut removed: Vec<String> = Vec::new();
     let mut freed_bytes: u64 = 0;
     if let Ok(rd) = fs::read_dir(&kernel_root) {

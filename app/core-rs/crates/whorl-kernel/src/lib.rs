@@ -269,10 +269,25 @@ pub fn window_size_of(w: &Window, fp: &Fingerprint) -> (i64, i64) {
     window_size(w, fp)
 }
 
+/// 托管内核根目录环境变量；桌面端用它把内核放到 `<安装目录>\kernel`，与数据目录分离。
+pub const ENV_KERNEL_ROOT: &str = "WHORL_KERNEL_DIR";
+
+/// 托管内核根目录：`WHORL_KERNEL_DIR`（非空时优先）→ `<home>/kernel`。
+#[must_use]
+pub fn kernel_root_dir(home: &std::path::Path) -> std::path::PathBuf {
+    if let Some(dir) = std::env::var_os(ENV_KERNEL_ROOT)
+        .map(std::path::PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty())
+    {
+        return dir;
+    }
+    home.join("kernel")
+}
+
 /// 解析内核可执行文件：`env_kernel` 是 `WHORL_KERNEL` 的值（文件或目录），`home` 是 `<home>`。
 ///
 /// 优先级：显式文件 → 显式目录（`<dir>/chrome(.exe)` 或 `<dir>/<版本>/chrome(.exe)` 取最高版本）
-/// → `<home>/kernel` 同样两种布局。找不到返回 `None`。
+/// → `kernel_root_dir(home)` 同样两种布局。找不到返回 `None`。
 #[must_use]
 pub fn resolve_kernel(home: &str, env_kernel: &str) -> Option<std::path::PathBuf> {
     let name = exec_name();
@@ -311,7 +326,7 @@ pub fn resolve_kernel(home: &str, env_kernel: &str) -> Option<std::path::PathBuf
         }
     }
     if !home.is_empty()
-        && let Some(found) = chrome_in(&std::path::Path::new(home).join("kernel"))
+        && let Some(found) = chrome_in(&kernel_root_dir(std::path::Path::new(home)))
     {
         return Some(found);
     }

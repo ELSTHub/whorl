@@ -450,24 +450,357 @@ fn target_is_initialized(target_data_dir: &Path) -> bool {
         .any(|name| target_data_dir.join(name).exists())
 }
 
-/// Returns whether this launch uses the default Windows `<install_dir>\data`
-/// location rather than `WHORL_HOME`, a dev repo, or `%LOCALAPPDATA%` fallback.
+/// Marker written into target data dir once the user-data + install-kernel layout settles.
+pub const FILE_LAYOUT_MIGRATION_DONE: &str = ".layout-v2-done";
+
+/// Migrates Windows installs onto the split layout:
+/// - user data (`main-store*`, `profiles`, `logs`, ...) lives in `target_data_dir` (`%LOCALAPPDATA%\Whorl`);
+/// - managed kernels live in `kernel_dir` (`<install>\kernel`).
+///
+/// Sources handled:
+/// 1. `install_data_dir` (`<install>\data`) from the intermediate install-dir build.
+/// 2. `target_data_dir/kernel` left behind by pre-`<install>\data` builds.
+///
+/// Kernels from both locations are moved per version directory into `kernel_dir`. User data
+/// from `install_data_dir` is authoritative: any pre-existing leftover data in `target_data_dir`
+/// is moved into a sibling backup directory before being replaced.
 #[must_use]
-pub fn should_run_windows_install_migration(
-    target_os: &str,
-    whorl_home: Option<&Path>,
-    exe_dir: &Path,
-    is_dev_repo: bool,
-    data_dir: &Path,
-) -> bool {
-    if !target_os.eq_ignore_ascii_case("windows") || is_dev_repo {
-        return false;
+pub fn migrate_to_user_data_and_install_kernel(
+    install_data_dir: &Path,
+    target_data_dir: &Path,
+    kernel_dir: &Path,
+    legacy_config_dir: Option<&Path>,
+    legacy_webview_dir: Option<&Path>,
+) -> MigrationReport {
+    migrate_layout_inner(
+        install_data_dir,
+        target_data_dir,
+        kernel_dir,
+        legacy_config_dir,
+        legacy_webview_dir,
+        false,
+    )
+}
+
+fn migrate_layout_inner(
+    install_data_dir: &Path,
+    target_data_dir: &Path,
+    kernel_dir: &Path,
+    legacy_config_dir: Option<&Path>,
+    legacy_webview_dir: Option<&Path>,
+    force_copy: bool,
+) -> MigrationReport {
+    let mut report = MigrationReport::default();
+    if is_ancestor_path(install_data_dir, target_data_dir)
+        || is_ancestor_path(target_data_dir, install_data_dir)
+        || is_ancestor_path(kernel_dir, target_data_dir)
+        || is_ancestor_path(target_data_dir, kernel_dir)
+    {
+        report.warnings.push(format!(
+            "unsafe data/kernel directory nesting; skipped layout migration (data={}, kernel={}, install_data={})",
+            target_data_dir.display(),
+            kernel_dir.display(),
+            install_data_dir.display()
+        ));
+        return report;
     }
-    if whorl_home.is_some_and(|p| !p.as_os_str().is_empty()) {
-        return false;
+
+    let done_marker = target_data_dir.join(FILE_LAYOUT_MIGRATION_DONE);
+    if done_marker.is_file() {
+        return report;
     }
-    let expected = crate::sidecar::windows_install_data_dir(exe_dir);
-    paths_equal(data_dir, &expected)
+
+    let install_user_items: Vec<&'static str> =
+        if paths_equal(install_data_dir, target_data_dir) || !install_data_dir.is_dir() {
+            Vec::new()
+        } else {
+            USER_DATA_ITEMS
+                .iter()
+                .copied()
+                .filter(|name| fs::symlink_metadata(install_data_dir.join(name)).is_ok())
+                .collect()
+        };
+
+    let install_kernel_has_entries = dir_has_entries(&install_data_dir.join("kernel"));
+    let target_kernel_dir = target_data_dir.join("kernel");
+    let target_kernel_has_entries =
+        !paths_equal(&target_kernel_dir, kernel_dir) && dir_has_entries(&target_kernel_dir);
+
+    if install_user_items.is_empty() && !install_kernel_has_entries && !target_kernel_has_entries {
+        migrate_shell_config(
+            legacy_config_dir,
+            &target_data_dir.join("shell-config"),
+            &mut report,
+        );
+        return report;
+    }
+
+    if let Err(e) = fs::create_dir_all(target_data_dir) {
+        report.warnings.push(format!(
+            "create target data dir {} failed: {e}",
+            target_data_dir.display()
+        ));
+        return report;
+    }
+
+    // 1. Move kernels from legacy locations into kernel_dir per version directory.
+    if install_kernel_has_entries {
+        move_kernel_subdirs(
+            &install_data_dir.join("kernel"),
+            kernel_dir,
+            force_copy,
+            &mut report,
+        );
+    }
+    if target_kernel_has_entries {
+        move_kernel_subdirs(&target_kernel_dir, kernel_dir, force_copy, &mut report);
+    }
+
+    // 2. Move user data items from install_data_dir into target_data_dir.
+    let mut moved_data = false;
+    if !install_user_items.is_empty() {
+        let backup_dir = target_data_dir.join(format!(".pre-layout-backup-{}", std::process::id()));
+        remove_path_best_effort(&backup_dir);
+        let mut backups_made = false;
+        let mut failures = Vec::new();
+
+        for name in &install_user_items {
+            let src = install_data_dir.join(name);
+            let dst = target_data_dir.join(name);
+            if fs::symlink_metadata(&src).is_ok_and(|m| is_reparse_or_symlink(&m)) {
+                failures.push(format!("refusing symlink/reparse point {}", src.display()));
+                continue;
+            }
+            if let Err(e) = fs::create_dir_all(dst.parent().unwrap_or(target_data_dir)) {
+                failures.push(format!("create parent for {} failed: {e}", dst.display()));
+                continue;
+            }
+            let needs_backup = fs::symlink_metadata(&dst).is_ok();
+            if needs_backup {
+                let bpath = backup_dir.join(name);
+                if let Some(bp) = bpath.parent() {
+                    let _ = fs::create_dir_all(bp);
+                }
+                if let Err(e) = move_entry(&dst, &bpath, false) {
+                    failures.push(format!("backup existing {} failed: {e}", dst.display()));
+                    continue;
+                }
+                // move_entry moved dst into backup; restore cleanup below on failure.
+                backups_made = true;
+            }
+
+            match move_entry(&src, &dst, force_copy) {
+                Ok(()) => {
+                    report.entries.push((*name).to_string());
+                    moved_data = true;
+                }
+                Err(e) => {
+                    failures.push(format!(
+                        "move {} -> {} failed: {e}",
+                        src.display(),
+                        dst.display()
+                    ));
+                    if needs_backup {
+                        let bpath = backup_dir.join(name);
+                        let _ = move_entry(&bpath, &dst, false);
+                    }
+                }
+            }
+        }
+
+        if failures.is_empty() {
+            if backups_made {
+                report.warnings.push(format!(
+                    "pre-existing data in {} backed up to {}",
+                    target_data_dir.display(),
+                    backup_dir.display()
+                ));
+            }
+            // Rewrite absolute paths embedded in store/extensions from old root.
+            if !paths_equal(install_data_dir, target_data_dir) {
+                let marker = target_data_dir.join(FILE_MIGRATED_FROM);
+                let _ = fs::write(&marker, format!("{}\n", install_data_dir.to_string_lossy()));
+            }
+            cleanup_empty_legacy_data(install_data_dir, &mut report);
+            let leftover_kernel = dir_has_entries(&install_data_dir.join("kernel"))
+                || (!paths_equal(&target_kernel_dir, kernel_dir)
+                    && dir_has_entries(&target_kernel_dir));
+            if !leftover_kernel {
+                let _ = fs::write(&done_marker, b"");
+            }
+        } else {
+            report.warnings.extend(failures);
+            if backups_made {
+                report.warnings.push(format!(
+                    "partial layout migration left backup at {}",
+                    backup_dir.display()
+                ));
+            }
+        }
+    } else {
+        let leftover_kernel =
+            !paths_equal(&target_kernel_dir, kernel_dir) && dir_has_entries(&target_kernel_dir);
+        if !leftover_kernel {
+            let _ = fs::write(&done_marker, b"");
+        }
+    }
+
+    if moved_data {
+        report.migrated = true;
+    }
+
+    migrate_shell_config(
+        legacy_config_dir,
+        &target_data_dir.join("shell-config"),
+        &mut report,
+    );
+
+    if report.migrated
+        && let Some(webview) = legacy_webview_dir
+        && webview.exists()
+    {
+        let target_webview = target_data_dir.join("webview");
+        let safe = !paths_equal(webview, &target_webview)
+            && !is_ancestor_path(webview, &target_webview)
+            && !is_ancestor_path(webview, target_data_dir)
+            && !is_ancestor_path(webview, install_data_dir);
+        if safe {
+            remove_path_best_effort(webview);
+        }
+    }
+
+    report
+}
+
+const USER_DATA_ITEMS: &[&str] = &[
+    "main-store.json",
+    "main-store.json.previous",
+    "main-store.key.dpapi",
+    "main-store.key",
+    "risk-events.json",
+    "runtime.json",
+    "browser-window.ico",
+    "client-versions.json",
+    "extension-versions.json",
+    "profiles",
+    "logs",
+    "archives",
+    "plugins",
+    "extensions",
+    "shell-config",
+];
+
+fn dir_has_entries(dir: &Path) -> bool {
+    fs::read_dir(dir)
+        .map(|mut rd| rd.next().is_some())
+        .unwrap_or(false)
+}
+
+fn move_entry(src: &Path, dst: &Path, force_copy: bool) -> std::io::Result<()> {
+    if !force_copy && fs::rename(src, dst).is_ok() {
+        return Ok(());
+    }
+    copy_tree(src, dst)?;
+    let (src_files, src_bytes) = measure_tree(src)?;
+    let (dst_files, dst_bytes) = measure_tree(dst)?;
+    if (src_files, src_bytes) != (dst_files, dst_bytes) {
+        return Err(std::io::Error::other("copied tree size mismatch"));
+    }
+    if src.is_dir() {
+        fs::remove_dir_all(src)
+    } else {
+        fs::remove_file(src)
+    }
+}
+
+fn move_kernel_subdirs(
+    src_root: &Path,
+    kernel_dir: &Path,
+    force_copy: bool,
+    report: &mut MigrationReport,
+) {
+    let Ok(rd) = fs::read_dir(src_root) else {
+        return;
+    };
+    for ent in rd.flatten() {
+        let src = ent.path();
+        let name = ent.file_name();
+        let dst = kernel_dir.join(&name);
+        if let Ok(meta) = fs::symlink_metadata(&src)
+            && is_reparse_or_symlink(&meta)
+        {
+            report
+                .warnings
+                .push(format!("skip symlink kernel entry {}", src.display()));
+            continue;
+        }
+        if paths_equal(&src, &dst) {
+            continue;
+        }
+        if fs::symlink_metadata(&dst).is_ok() {
+            match remove_entry_path(&src) {
+                Ok(bytes) => report.freed_bytes += bytes,
+                Err(e) => report.warnings.push(format!(
+                    "remove duplicate kernel {} failed: {e}",
+                    src.display()
+                )),
+            }
+            continue;
+        }
+        if let Err(e) = fs::create_dir_all(kernel_dir) {
+            report.warnings.push(format!(
+                "create kernel root {} failed: {e}",
+                kernel_dir.display()
+            ));
+            return;
+        }
+        match move_entry(&src, &dst, force_copy) {
+            Ok(()) => {
+                report.migrated = true;
+            }
+            Err(e) => {
+                report.warnings.push(format!(
+                    "move kernel {} -> {} failed: {e}",
+                    src.display(),
+                    dst.display()
+                ));
+            }
+        }
+    }
+    let _ = fs::remove_dir(src_root);
+}
+
+fn remove_entry_path(p: &Path) -> std::io::Result<u64> {
+    let bytes = measure_tree(p).map_or(0, |(_, b)| b);
+    if p.is_dir() {
+        fs::remove_dir_all(p)?;
+    } else {
+        fs::remove_file(p)?;
+    }
+    Ok(bytes)
+}
+
+fn cleanup_empty_legacy_data(install_data_dir: &Path, report: &mut MigrationReport) {
+    for name in DATA_WHITELIST {
+        if name == &"kernel" {
+            continue;
+        }
+        let leftover = install_data_dir.join(name);
+        if leftover.exists() {
+            remove_path_best_effort(&leftover);
+        }
+    }
+    let _ = fs::remove_file(install_data_dir.join(".migration-done"));
+    for lock_name in LEGACY_LOCK_FILES {
+        let p = install_data_dir.join(lock_name);
+        if let Ok(meta) = fs::metadata(&p)
+            && meta.is_file()
+        {
+            report.freed_bytes += meta.len();
+            let _ = fs::remove_file(p);
+        }
+    }
+    let _ = fs::remove_dir(install_data_dir);
 }
 
 fn remove_empty_dir(path: &Path) {
@@ -1145,77 +1478,92 @@ mod tests {
     }
 
     #[test]
-    fn dev_repo_and_env_home_guards_prevent_running_migration() {
-        let exe_dir = Path::new("D:/Apps/Whorl");
-        let data_dir = Path::new("D:/Apps/Whorl/data");
+    fn layout_migration_moves_install_data_to_local_app_data_and_kernels_to_install_kernel() {
+        for force_copy in [false, true] {
+            let tmp = TestDir::new("layout-split");
+            let install = tmp.path().join("install");
+            let install_data = install.join("data");
+            let target = tmp.path().join("LocalAppData").join("Whorl");
+            let kernel_dir = install.join("kernel");
 
-        assert!(should_run_windows_install_migration(
-            "windows", None, exe_dir, false, data_dir
-        ));
-        // Empty WHORL_HOME is treated as unset, matching `locate_data_dir`.
-        assert!(should_run_windows_install_migration(
-            "windows",
-            Some(Path::new("")),
-            exe_dir,
-            false,
-            data_dir
-        ));
-        // Non-empty WHORL_HOME disables migration.
-        assert!(!should_run_windows_install_migration(
-            "windows",
-            Some(Path::new("E:/custom-home")),
-            exe_dir,
-            false,
-            data_dir
-        ));
-        // DevRepo disables migration even when data_dir happens to be exe_dir/data.
-        assert!(!should_run_windows_install_migration(
-            "windows", None, exe_dir, true, data_dir
-        ));
-        // Non-Windows OS never runs Windows legacy migration.
-        assert!(!should_run_windows_install_migration(
-            "linux", None, exe_dir, false, data_dir
-        ));
-        assert!(!should_run_windows_install_migration(
-            "macos", None, exe_dir, false, data_dir
-        ));
-        // Fallback to `%LOCALAPPDATA%\Whorl` is not `<install>\data`.
-        assert!(!should_run_windows_install_migration(
-            "windows",
-            None,
-            Path::new("C:/Program Files/Whorl"),
-            false,
-            Path::new("C:/Users/u/AppData/Local/Whorl")
-        ));
-        // Case-insensitive path comparison.
-        assert!(should_run_windows_install_migration(
-            "WINDOWS",
-            None,
-            exe_dir,
-            false,
-            Path::new("d:/apps/WHORL/Data")
-        ));
-        #[cfg(windows)]
-        assert!(should_run_windows_install_migration(
-            "WINDOWS",
-            None,
-            exe_dir,
-            false,
-            Path::new("d:\\apps\\WHORL\\Data")
-        ));
-        // Sidecar `binaries` subdir resolves install root beside Whorl.exe.
-        let tmp = TestDir::new("guard-binaries");
-        let install = tmp.path().join("Whorl");
-        write_file(&install.join("Whorl.exe"), b"stub");
-        let bin_dir = install.join("binaries");
-        fs::create_dir_all(&bin_dir).unwrap();
-        assert!(should_run_windows_install_migration(
-            "windows",
-            None,
-            &bin_dir,
-            false,
-            &install.join("data")
-        ));
+            write_file(&install_data.join("main-store.json"), b"install-store");
+            write_file(&install_data.join("main-store.key.dpapi"), b"key-bytes");
+            write_file(&install_data.join("profiles/p1/Preferences"), b"{\"a\":1}");
+            write_file(
+                &install_data.join("kernel/chrome-159/chrome.exe"),
+                b"install-kernel",
+            );
+            write_file(
+                &install_data.join("kernel/chrome-158/chrome.exe"),
+                b"old-kernel",
+            );
+            write_file(&target.join("kernel/chrome-157/chrome.exe"), b"c-kernel");
+            // Conflicting leftover store in C: must be backed up, not silently lost.
+            write_file(&target.join("main-store.json"), b"stale-c-store");
+            write_file(&target.join("main-store.json.lock"), b"lock");
+            write_file(&install_data.join("main-store.json.lock"), b"lock");
+            write_file(&install_data.join(".migration-done"), b"");
+
+            let report =
+                migrate_layout_inner(&install_data, &target, &kernel_dir, None, None, force_copy);
+            assert!(report.migrated, "force_copy={force_copy}: {report:?}");
+            assert_eq!(
+                fs::read(target.join("main-store.json")).unwrap(),
+                b"install-store"
+            );
+            assert_eq!(
+                fs::read(target.join("profiles/p1/Preferences")).unwrap(),
+                b"{\"a\":1}"
+            );
+            assert!(target.join(FILE_LAYOUT_MIGRATION_DONE).is_file());
+            assert!(!target.join("kernel").exists());
+            assert_eq!(
+                fs::read(kernel_dir.join("chrome-159/chrome.exe")).unwrap(),
+                b"install-kernel"
+            );
+            assert_eq!(
+                fs::read(kernel_dir.join("chrome-158/chrome.exe")).unwrap(),
+                b"old-kernel"
+            );
+            assert_eq!(
+                fs::read(kernel_dir.join("chrome-157/chrome.exe")).unwrap(),
+                b"c-kernel"
+            );
+            assert!(
+                fs::read_dir(&target).unwrap().flatten().any(|e| e
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".pre-layout-backup-")),
+                "stale target store must be preserved in a backup dir"
+            );
+            assert!(!install_data.join("main-store.json").exists());
+            assert!(!install_data.join("main-store.json.lock").exists());
+            assert!(!install_data.join(".migration-done").exists());
+
+            let second =
+                migrate_layout_inner(&install_data, &target, &kernel_dir, None, None, force_copy);
+            assert!(!second.migrated);
+            assert!(second.warnings.is_empty(), "{:?}", second.warnings);
+        }
+    }
+
+    #[test]
+    fn layout_migration_cleans_duplicate_target_kernel_without_touching_data() {
+        let tmp = TestDir::new("layout-dup-kernel");
+        let install_data = tmp.path().join("install").join("data");
+        let target = tmp.path().join("LocalAppData").join("Whorl");
+        let kernel_dir = tmp.path().join("install").join("kernel");
+
+        write_file(&kernel_dir.join("chrome-159/chrome.exe"), b"good-kernel");
+        write_file(&target.join("kernel/chrome-159/chrome.exe"), b"dup-kernel");
+
+        let report = migrate_layout_inner(&install_data, &target, &kernel_dir, None, None, false);
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        assert!(!target.join("kernel").exists());
+        assert_eq!(
+            fs::read(kernel_dir.join("chrome-159/chrome.exe")).unwrap(),
+            b"good-kernel"
+        );
     }
 
     #[test]

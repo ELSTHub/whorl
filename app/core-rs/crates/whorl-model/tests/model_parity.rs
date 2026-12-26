@@ -149,7 +149,7 @@ fn validate_is_pure_and_validate_in_place_backfills() {
 
     assert!(w.validate_in_place().is_ok());
     assert_eq!(w.os_type, os_type::WINDOWS);
-    assert_eq!(w.screen_location, screen_location::TOP_LEFT);
+    assert_eq!(w.screen_location, screen_location::CENTER);
     assert_eq!(w.location_assable, location::ASK);
     assert_eq!(w.location, location::AUTO_IP);
     assert_eq!(w.web_rtc, webrtc::PROXY);
@@ -167,7 +167,7 @@ fn validate_in_place_keeps_backfills_when_another_field_fails() {
     assert_eq!(err, "osType 必须是 windows|macos|linux");
     assert_eq!(
         w.screen_location,
-        screen_location::TOP_LEFT,
+        screen_location::CENTER,
         "Go 在返回前已回填"
     );
     assert_eq!(w.web_rtc, webrtc::PROXY);
@@ -254,7 +254,7 @@ fn default_window_fingerprint_exact_three_os_matrix() {
         assert_eq!(w.core_type, core_type::CHROME);
         assert_eq!(w.core_version, "159.0.8154.34");
         assert_eq!(w.status, status::IDLE);
-        assert_eq!(w.screen_location, screen_location::TOP_LEFT);
+        assert_eq!(w.screen_location, screen_location::CENTER);
         assert_eq!(w.location_assable, location::ASK);
         assert_eq!(w.location, location::AUTO_IP);
         assert!(w.audio_switch && w.picture_switch && w.video_switch);

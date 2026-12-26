@@ -118,7 +118,7 @@ fn clamp0(v: i64) -> i64 {
     if v < 0 { 0 } else { v }
 }
 
-/// 按 `screen_location` 算出窗口左上角坐标；未知/空值回落 TOP_LEFT。
+/// 按 `screen_location` 算出窗口左上角坐标；未知/空值回落 TOP_LEFT（与历史契约一致），`CENTER` 为居中。
 #[must_use]
 pub fn window_position(w: &Window, fp: &Fingerprint) -> (i64, i64) {
     let sw = fp.screen_width;
@@ -146,13 +146,15 @@ pub fn window_position(w: &Window, fp: &Fingerprint) -> (i64, i64) {
     // 垂直居中按「整屏」算：(SH-WH)/2，不扣任务栏。
     let mid_y = ((sh - wh) / 2).max(0);
     let (x, y) = match w.screen_location.as_str() {
+        "TOP_LEFT" => (0, 0),
         "TOP_RIGHT" => (max_x, 0),
         "BOTTOM_LEFT" => (0, max_y),
         "BOTTOM_RIGHT" => (max_x, max_y),
         "LEFT" => (0, mid_y),
         "RIGHT" => (max_x, mid_y),
         "CUSTOM" => (clamp0(w.window_x), clamp0(w.window_y)),
-        // "TOP_LEFT" 以及未知/空值。
+        "CENTER" => ((sw - ww).max(0) / 2, mid_y),
+        // 未知/空值按历史契约回落 (0,0)；默认居中由 defaults/validate 写入 "CENTER"。
         _ => (0, 0),
     };
     (clamp0(x), clamp0(y))

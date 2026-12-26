@@ -417,7 +417,7 @@ async fn test_new_window_defaults_all_sync_on_via_api() {
     );
     assert_eq!(w["status"], "idle");
     assert_eq!(w["coreType"], "chrome");
-    assert_eq!(w["screenLocation"], "TOP_LEFT");
+    assert_eq!(w["screenLocation"], "CENTER");
     assert_eq!(w["locationAssable"], "ask");
     assert_eq!(w["webRtc"], "webRtcProxy");
     assert_eq!(w["linkEngine"], "linkEngineGoogle");

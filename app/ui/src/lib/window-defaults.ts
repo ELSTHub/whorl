@@ -8,7 +8,7 @@ export const NEW_WINDOW_DEFAULTS = {
   /* 批量创建默认语言跟随出口（languageManual=false + 空 languageView）。 */
   languageManual: false,
   platformId: '', pluginId: [] as string[], languageView: '', timezone: 'America/Los_Angeles',
-  screenLocation: 'TOP_LEFT', windowWidth: 1280, windowHeight: 800, windowX: 40, windowY: 40,
+  screenLocation: 'CENTER', windowWidth: 1280, windowHeight: 800, windowX: 40, windowY: 40,
   startupUrl: 'https://www.google.com', linkEngine: 'linkEngineGoogle', startupWorkbenchSwitch: true,
   bookSyncSwitch: true, historySyncSwitch: true, labelSyncSwitch: true, cookieSyncSwitch: true,
   passwordSyncSwitch: true, dbSyncSwitch: true, storageSyncSwitch: true, sessionSyncSwitch: true,

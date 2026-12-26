@@ -24,7 +24,7 @@ const HEADER_LEN: usize = 12;
 const BACKUP_SUFFIX: &str = ".whorl-bak";
 const MARKER_FILE: &str = ".whorl-brand-patch.json";
 /// 补丁规则变更时递增，使旧幂等标记自动失效并先还原再重打。
-const PATCH_RULE_VERSION: u32 = 5;
+const PATCH_RULE_VERSION: u32 = 6;
 
 /// 内置多尺寸透明任务栏图标（16/32/48/64/128/256），替换 `chrome.exe` 与 `chrome.dll` 的 PE 图标组。
 const TASKBAR_ICO: &[u8] = include_bytes!("../assets/brand/browser-window.ico");
@@ -481,6 +481,14 @@ pub fn apply_brand_patch(
     if cfg.replace_logo {
         pe_incomplete = !patch_pe_icons(dir, TASKBAR_ICO, &mut report.patched_files);
     }
+    if !patch_pe_version_strings(
+        dir,
+        &cfg.brand_name,
+        &cfg.from_name,
+        &mut report.patched_files,
+    ) {
+        pe_incomplete = true;
+    }
 
     if pe_incomplete {
         // 部分文件（如运行中被占用的 chrome.dll）未写入成功：不记录完成标记，
@@ -681,6 +689,228 @@ fn patch_pe_icons(dir: &Path, ico: &[u8], patched: &mut Vec<String>) -> bool {
         }
     }
     all_ok
+}
+
+#[cfg(not(windows))]
+fn patch_pe_version_strings(
+    _dir: &Path,
+    _brand_name: &str,
+    _from_name: &str,
+    _patched: &mut Vec<String>,
+) -> bool {
+    true
+}
+
+#[cfg(windows)]
+fn patch_pe_version_strings(
+    dir: &Path,
+    brand_name: &str,
+    from_name: &str,
+    patched: &mut Vec<String>,
+) -> bool {
+    let mut all_ok = true;
+    for name in ["chrome.exe", "chrome.dll"] {
+        let path = dir.join(name);
+        if !path.is_file() {
+            continue;
+        }
+        let bak = backup_path(&path);
+        if !bak.exists()
+            && let Err(e) = fs::copy(&path, &bak)
+        {
+            tracing::warn!(path = %path.display(), error = %e, "备份 PE 文件失败，跳过版本信息品牌替换");
+            all_ok = false;
+            continue;
+        }
+        match replace_pe_version_info(&path, brand_name, from_name) {
+            Ok(n) => {
+                if n > 0 {
+                    tracing::info!(path = %path.display(), replaced = n, "PE 版本信息品牌替换完成");
+                }
+                if let Some(rel) = relative_slash(dir, &path)
+                    && !patched.contains(&rel)
+                {
+                    patched.push(rel);
+                }
+            }
+            Err(e) => {
+                all_ok = false;
+                tracing::warn!(
+                    path = %path.display(),
+                    error = %e,
+                    "替换 PE 版本信息失败（关闭占用该内核的窗口后会自动补打）"
+                );
+            }
+        }
+    }
+    all_ok
+}
+
+/// 读取 PE `RT_VERSION` 资源中的所有语言版本块，替换品牌字符串后写回。
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn replace_pe_version_info(
+    path: &Path,
+    brand_name: &str,
+    from_name: &str,
+) -> Result<usize, KernelError> {
+    use std::os::windows::ffi::OsStrExt;
+
+    use windows::Win32::Foundation::{FreeLibrary, HMODULE};
+    use windows::Win32::System::LibraryLoader::{
+        BeginUpdateResourceW, EndUpdateResourceW, EnumResourceLanguagesW, FindResourceExW,
+        LOAD_LIBRARY_AS_DATAFILE, LoadLibraryExW, LoadResource, LockResource, SizeofResource,
+        UpdateResourceW,
+    };
+    use windows::core::PCWSTR;
+
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let hmod = unsafe { LoadLibraryExW(PCWSTR(wide.as_ptr()), None, LOAD_LIBRARY_AS_DATAFILE) }
+        .map_err(|e| KernelError::Other(format!("LoadLibraryExW(version) 失败: {e}")))?;
+
+    unsafe extern "system" fn lang_cb(
+        _h: HMODULE,
+        _t: PCWSTR,
+        _n: PCWSTR,
+        lang: u16,
+        lp: isize,
+    ) -> windows::core::BOOL {
+        // SAFETY: lp 指向调用栈上的 Vec<u16>，仅在枚举同步期间使用。
+        let out = unsafe { &mut *(lp as *mut Vec<u16>) };
+        out.push(lang);
+        windows::core::BOOL(1)
+    }
+    unsafe extern "system" fn enum_names_cb(
+        _h: HMODULE,
+        _t: PCWSTR,
+        name: PCWSTR,
+        lp: isize,
+    ) -> windows::core::BOOL {
+        // SAFETY: lp 指向调用栈上的 Vec<Vec<u16>>，仅在枚举同步期间使用。
+        let out = unsafe { &mut *(lp as *mut Vec<Vec<u16>>) };
+        if (name.0 as usize) < 0x10000 {
+            out.push(vec![0xFFFF, name.0 as usize as u16]);
+        } else {
+            let mut s = Vec::new();
+            let mut p = name.0 as *const u16;
+            unsafe {
+                while *p != 0 {
+                    s.push(*p);
+                    p = p.add(1);
+                }
+                s.push(0);
+            }
+            out.push(s);
+        }
+        windows::core::BOOL(1)
+    }
+    use windows::Win32::System::LibraryLoader::EnumResourceNamesW;
+    const RT_VERSION_PTR: PCWSTR = PCWSTR(16usize as *const u16);
+    let mut names: Vec<Vec<u16>> = Vec::new();
+    let _ = unsafe {
+        EnumResourceNamesW(
+            Some(hmod),
+            RT_VERSION_PTR,
+            Some(enum_names_cb),
+            &mut names as *mut _ as isize,
+        )
+    };
+
+    // 收集需要改写的资源：(name_id, lang, bytes)
+    let mut updates: Vec<(usize, u16, Vec<u8>)> = Vec::new();
+    let mut total_replaced = 0usize;
+    for n in &names {
+        let name_ptr = if n.len() == 2 && n[0] == 0xFFFF {
+            PCWSTR(usize::from(n[1]) as *const u16)
+        } else {
+            PCWSTR(n.as_ptr())
+        };
+        let mut item_langs: Vec<u16> = Vec::new();
+        let _ = unsafe {
+            EnumResourceLanguagesW(
+                Some(hmod),
+                RT_VERSION_PTR,
+                name_ptr,
+                Some(lang_cb),
+                &mut item_langs as *mut _ as isize,
+            )
+        };
+        for lang in item_langs {
+            let hres = unsafe { FindResourceExW(Some(hmod), RT_VERSION_PTR, name_ptr, lang) };
+            if hres.is_invalid() {
+                continue;
+            }
+            let size = unsafe { SizeofResource(Some(hmod), hres) } as usize;
+            if size == 0 {
+                continue;
+            }
+            let hg = match unsafe { LoadResource(Some(hmod), hres) } {
+                Ok(g) => g,
+                Err(_) => continue,
+            };
+            let ptr = unsafe { LockResource(hg) } as *const u8;
+            if ptr.is_null() {
+                continue;
+            }
+            let raw = unsafe { std::slice::from_raw_parts(ptr, size) };
+            let (new_bytes, n_rep) =
+                crate::version_info::rewrite_version_strings(raw, brand_name, from_name);
+            if n_rep > 0 {
+                total_replaced += n_rep;
+                let name_id = if n.len() == 2 && n[0] == 0xFFFF {
+                    usize::from(n[1])
+                } else {
+                    0
+                };
+                updates.push((name_id, lang, new_bytes));
+            }
+        }
+    }
+    unsafe {
+        let _ = FreeLibrary(hmod);
+    }
+
+    if total_replaced == 0 {
+        return Ok(0);
+    }
+    // 仅支持整数 name ID（PE 标准 VS_VERSION_INFO name 恒为 1）
+    if updates.iter().any(|(id, _, _)| *id == 0) {
+        return Err(KernelError::Other(
+            "RT_VERSION 资源名不是标准整数 ID，跳过写入".into(),
+        ));
+    }
+
+    let hupd = unsafe { BeginUpdateResourceW(PCWSTR(wide.as_ptr()), false) }.map_err(|e| {
+        KernelError::Other(format!(
+            "BeginUpdateResourceW(version) 失败（文件可能被占用）: {e}"
+        ))
+    })?;
+    for (name_id, lang, bytes) in &updates {
+        if let Err(e) = unsafe {
+            UpdateResourceW(
+                hupd,
+                PCWSTR(16usize as *const u16),
+                PCWSTR(*name_id as *const u16),
+                *lang,
+                Some(bytes.as_ptr() as *const core::ffi::c_void),
+                bytes.len() as u32,
+            )
+        } {
+            unsafe {
+                let _ = EndUpdateResourceW(hupd, true);
+            }
+            return Err(KernelError::Other(format!(
+                "UpdateResourceW(RT_VERSION) 失败: {e}"
+            )));
+        }
+    }
+    unsafe { EndUpdateResourceW(hupd, false) }
+        .map_err(|e| KernelError::Other(format!("EndUpdateResourceW(version) 失败: {e}")))?;
+    Ok(total_replaced)
 }
 
 #[cfg(windows)]

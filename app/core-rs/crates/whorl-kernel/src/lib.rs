@@ -11,6 +11,7 @@ pub mod explain;
 mod manifest;
 mod screenleak;
 mod version;
+mod version_info;
 
 pub use anchor::{
     default_window_height, default_window_width, screen_for_launch, window_position, window_size,

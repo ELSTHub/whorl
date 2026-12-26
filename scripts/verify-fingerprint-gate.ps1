@@ -20,6 +20,7 @@ param(
     [string]$Kernel = '',
     [string]$OutDir = '',
     [string]$Sites = '',
+    [switch]$NoTestProxy,
     [switch]$Help
 )
 
@@ -67,19 +68,28 @@ if ($Mode -in @('all', 'l1')) {
 }
 
 function Get-BareKernelFontCount([string]$KernelExe, [string]$ProbeExe) {
-    # 启动无指纹参数的原生内核到本地空页，再用 whorl-detectprobe sites --sites creepjs 测本机裸核字体加载数。
+    # 返回 int 或 $null；诊断信息走 [Console]::Error，绝不污染返回值。
     $tmpProfile = Join-Path ([IO.Path]::GetTempPath()) ('whorl-bare-fp-' + [guid]::NewGuid().ToString('N'))
-    $port = 19280 + (Get-Random -Minimum 0 -Maximum 2000)
-    $p = $null
+    $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+    $listener.Start()
+    $port = ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port
+    $listener.Stop()
+    $proc = $null
     try {
-        $p = Start-Process -FilePath $KernelExe -ArgumentList @(
+        $psi = [System.Diagnostics.ProcessStartInfo]::new()
+        $psi.FileName = $KernelExe
+        foreach ($a in @(
             "--remote-debugging-port=$port",
             '--remote-allow-origins=*',
             '--no-first-run',
             '--no-default-browser-check',
             "--user-data-dir=$tmpProfile",
             'about:blank'
-        ) -PassThru -WindowStyle Normal
+        )) { [void]$psi.ArgumentList.Add($a) }
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $proc = [System.Diagnostics.Process]::Start($psi)
+
         $deadline = [DateTime]::UtcNow.AddSeconds(20)
         $ready = $false
         while ([DateTime]::UtcNow -lt $deadline) {
@@ -89,24 +99,47 @@ function Get-BareKernelFontCount([string]$KernelExe, [string]$ProbeExe) {
             } catch {}
             Start-Sleep -Milliseconds 250
         }
-        if (-not $ready) { return $null }
-        $bareOut = & $ProbeExe sites --port $port --sites creepjs --json 2>$null
-        $bare = ($bareOut -join "`n") | ConvertFrom-Json
+        if (-not $ready) {
+            [Console]::Error.WriteLine('裸核基线: CDP 20s 未就绪')
+            return $null
+        }
+        $bareFile = Join-Path $tmpProfile 'bare-creepjs.json'
+        $bareErr = Join-Path $tmpProfile 'bare-creepjs.err'
+        $psiP = [System.Diagnostics.ProcessStartInfo]::new()
+        $psiP.FileName = $ProbeExe
+        foreach ($a in @('sites', '--port', "$port", '--sites', 'creepjs', '--json')) { [void]$psiP.ArgumentList.Add($a) }
+        $psiP.UseShellExecute = $false
+        $psiP.CreateNoWindow = $true
+        $psiP.RedirectStandardOutput = $true
+        $psiP.RedirectStandardError = $true
+        $pP = [System.Diagnostics.Process]::new()
+        $pP.StartInfo = $psiP
+        [void]$pP.Start()
+        $outTask = $pP.StandardOutput.ReadToEndAsync()
+        $errTask = $pP.StandardError.ReadToEndAsync()
+        [void]$pP.WaitForExit(60000)
+        [IO.File]::WriteAllText($bareFile, $outTask.GetAwaiter().GetResult(), [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText($bareErr, $errTask.GetAwaiter().GetResult(), [Text.UTF8Encoding]::new($false))
+        $bare = Get-Content -LiteralPath $bareFile -Raw -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop
         foreach ($s in @($bare.sites)) {
             foreach ($it in @($s.items)) {
-                if ($it.id -eq 'creepjs.fonts' -and $it.detail -match 'load (\d+)/51') {
-                    return [int]$Matches[1]
+                if ($it.id -eq 'creepjs.fonts') {
+                    $m = [regex]::Match([string]$it.detail, 'load (\d+)/51')
+                    if ($m.Success) { return [int]$m.Groups[1].Value }
                 }
             }
         }
+        [Console]::Error.WriteLine('裸核基线: 未匹配到 fonts 项')
         return $null
     } catch {
+        [Console]::Error.WriteLine("裸核基线异常: $($_.Exception.Message)")
         return $null
     } finally {
-        if ($null -ne $p) {
-            try { & taskkill.exe /PID $p.Id /F /T 2>$null | Out-Null } catch {}
+        if ($null -ne $proc) {
+            try { & taskkill.exe /PID $proc.Id /F /T 2>$null | Out-Null } catch {}
+            Start-Sleep -Milliseconds 600
         }
-        Remove-Item -LiteralPath $tmpProfile -Recurse -Force -ErrorAction SilentlyContinue
+        try { Remove-Item -LiteralPath $tmpProfile -Recurse -Force -ErrorAction SilentlyContinue } catch {}
     }
 }
 
@@ -118,6 +151,7 @@ if ($Mode -in @('all', 'l2')) {
     if ($Whorl) { $l2Args += @('-Whorl', $Whorl) }
     if ($Kernel) { $l2Args += @('-Kernel', $Kernel) }
     if ($Sites) { $l2Args += @('-Sites', $Sites) }
+    if ($NoTestProxy) { $l2Args += '-NoTestProxy' }
     & pwsh @l2Args
     # detectprobe-baseline exit 1 仅表示有红项；最终以硬门禁白名单复核落盘的原始 JSON 为准。
     if (-not (Test-Path -LiteralPath $outJson -PathType Leaf)) {
@@ -173,8 +207,8 @@ if ($Mode -in @('all', 'l2')) {
             }
         }
         if ($errors.Count -gt 0 -or $bad.Count -gt 0) {
-            foreach ($b in $bad) { Write-Error "L2 RED: $b" }
-            foreach ($e in $errors) { Write-Error "L2 ERROR: $e" }
+            foreach ($b in $bad) { Write-Error "L2 RED: $b" -ErrorAction Continue }
+            foreach ($e in $errors) { Write-Error "L2 ERROR: $e" -ErrorAction Continue }
             $failed++
         } else {
             Write-Output "L2 门禁通过：除出口 IP 信誉项与裸核一致的字体基线外无红项、无站点 errors；原始证据: $outJson"

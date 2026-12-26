@@ -61,6 +61,12 @@ pub const KERNEL_HELP: &str = r#"whorl kernel —— 内核定位与安装
   kernel install [版本]      下载 + 校验 sha256 + 解压到 <home>/kernel/<DirName>
                              --root DIR  改安装根目录（默认 <home>/kernel）
                              --force     已存在则覆盖（正在用的内核别这么做）
+  kernel brand-patch         修改内核 pak 里的品牌文案/图标（默认替换为 Whorl）
+                             --dir DIR   指定内核目录（默认自动定位）
+                             --name NAME 自定义品牌名
+                             --from TEXT 原始产品名（默认 AliasMode Chromium）
+                             --logo-24 FILE / --logo-64 FILE  替换设置页 PNG logo
+                             --restore   从 .whorl-bak 备份还原官方原版 pak
 "#;
 
 const KNOWN_FLAGS: &[&str] = &[
@@ -687,6 +693,30 @@ pub enum KernelCommand {
     List(KernelListArgs),
     #[command(name = "install")]
     Install(KernelInstallArgs),
+    #[command(name = "brand-patch")]
+    BrandPatch(KernelBrandPatchArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct KernelBrandPatchArgs {
+    /// 内核安装目录（含 locales/ 的目录）；留空自动定位当前内核目录
+    #[arg(long, default_value = "")]
+    pub dir: String,
+    /// 目标品牌名（默认 Whorl）
+    #[arg(long, default_value = "")]
+    pub name: String,
+    /// 原始完整产品名（默认 AliasMode Chromium）
+    #[arg(long = "from", default_value = "")]
+    pub from_name: String,
+    /// 替换 resources.pak 内 24x24 logo 的 PNG 路径
+    #[arg(long, default_value = "")]
+    pub logo_24: String,
+    /// 替换 resources.pak 内 64x64 logo 的 PNG 路径
+    #[arg(long, default_value = "")]
+    pub logo_64: String,
+    /// 从备份还原官方原始 pak
+    #[arg(long, action = ArgAction::SetTrue)]
+    pub restore: bool,
 }
 
 #[derive(Args, Debug)]
@@ -830,17 +860,19 @@ pub fn parse_cli(args: &[String]) -> Parsed {
     if top == "kernel" {
         match normalized.get(2).map(String::as_str) {
             Some("help" | "-h" | "--help") => return exit_stdout(KERNEL_HELP.to_string()),
-            Some("path" | "list" | "install") => {}
+            Some("path" | "list" | "install" | "brand-patch") => {}
             Some(other) => {
                 return exit_stderr(
                     1,
-                    format!("错误: 未知的 kernel 子命令: {other}（可用 path/list/install）\n"),
+                    format!(
+                        "错误: 未知的 kernel 子命令: {other}（可用 path/list/install/brand-patch）\n"
+                    ),
                 );
             }
             None => {
                 return exit_stderr(
                     1,
-                    "错误: 用法: whorl kernel <path|list|install> [...]\n".to_string(),
+                    "错误: 用法: whorl kernel <path|list|install|brand-patch> [...]\n".to_string(),
                 );
             }
         }

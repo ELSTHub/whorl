@@ -5,6 +5,7 @@
 
 mod anchor;
 pub mod args;
+pub mod brandpak;
 pub mod download;
 pub mod explain;
 mod manifest;
@@ -21,6 +22,10 @@ pub use args::{
     kernel_supports, kw, locale_to_accept_language, merge_blink_features, merge_blink_settings,
     override_env, platform_name, proxy_active, proxy_url, split_arg,
     touch_pointer_blink_settings_laptop, touch_pointer_blink_settings_tablet,
+};
+pub use brandpak::{
+    BrandPatchConfig, BrandPatchReport, DEFAULT_BRAND_NAME, DEFAULT_FROM_BRAND, PakArchive,
+    apply_brand_patch, needs_brand_patch, restore_brand_patch,
 };
 pub use download::{
     Cancel, FetchOptions, InstallOptions, InstallResult, Integrity, KernelError, KernelMeta,

@@ -2181,6 +2181,7 @@ dependencies = [
  "whorl-fpgen",
  "whorl-golden",
  "whorl-model",
+ "windows",
  "zip",
 ]
 

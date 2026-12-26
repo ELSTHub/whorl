@@ -13,8 +13,8 @@ use crate::app::{
     resolve_window, screen_of, short_sha, trunc_display,
 };
 use crate::cli::{
-    ApikeyArgs, CheckArgs, CreateArgs, ExplainArgs, FingerprintArgs, FpcanvasArgs, KernelCommand,
-    KernelInstallArgs, ListArgs, OpenArgs, VerifyArgs,
+    ApikeyArgs, CheckArgs, CreateArgs, ExplainArgs, FingerprintArgs, FpcanvasArgs,
+    KernelBrandPatchArgs, KernelCommand, KernelInstallArgs, ListArgs, OpenArgs, VerifyArgs,
 };
 use crate::verify;
 
@@ -943,7 +943,86 @@ pub async fn cmd_kernel(command: &KernelCommand) -> Result<()> {
             Ok(())
         }
         KernelCommand::Install(args) => cmd_kernel_install(args).await,
+        KernelCommand::BrandPatch(args) => cmd_kernel_brand_patch(args).await,
     }
+}
+
+fn resolve_kernel_dir(dir_arg: &str) -> Result<std::path::PathBuf> {
+    let raw = if dir_arg.trim().is_empty() {
+        whorl_launcher::kernelpath::resolve_kernel()
+    } else {
+        std::path::PathBuf::from(dir_arg.trim())
+    };
+    if !raw.exists() {
+        return Err(anyhow!("内核路径不存在: {}", raw.display()));
+    }
+    if raw.is_file() {
+        return raw
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .ok_or_else(|| anyhow!("无法解析内核父目录: {}", raw.display()));
+    }
+    // 目录下没有 locales 时检查是否为 <home>/kernel 根目录，取最新版本子目录。
+    if !raw.join("locales").is_dir() {
+        let mut candidates: Vec<std::path::PathBuf> = std::fs::read_dir(&raw)?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir() && p.join("locales").is_dir())
+            .collect();
+        candidates.sort();
+        if let Some(pick) = candidates.pop() {
+            return Ok(pick);
+        }
+    }
+    Ok(raw)
+}
+
+async fn cmd_kernel_brand_patch(args: &KernelBrandPatchArgs) -> Result<()> {
+    let dir = resolve_kernel_dir(&args.dir)?;
+    if args.restore {
+        let rep = tokio::task::spawn_blocking(move || whorl_kernel::restore_brand_patch(&dir))
+            .await
+            .map_err(|e| anyhow!("还原任务异常: {e}"))??;
+        println!(
+            "已还原 {} 个 pak 文件（从备份恢复官方原版）",
+            rep.patched_files.len()
+        );
+        return Ok(());
+    }
+
+    let mut cfg = whorl_kernel::BrandPatchConfig::from_env()
+        .unwrap_or_else(whorl_kernel::BrandPatchConfig::default);
+    if !args.name.trim().is_empty() {
+        cfg.brand_name = args.name.trim().to_string();
+    }
+    if !args.from_name.trim().is_empty() {
+        cfg.from_name = args.from_name.trim().to_string();
+    }
+    if !args.logo_24.trim().is_empty() {
+        let bytes = std::fs::read(args.logo_24.trim())?;
+        cfg.logo_24 = Some(bytes);
+    }
+    if !args.logo_64.trim().is_empty() {
+        let bytes = std::fs::read(args.logo_64.trim())?;
+        cfg.logo_64 = Some(bytes);
+    }
+    cfg.validate()?;
+    let brand = cfg.brand_name.clone();
+    let rep = tokio::task::spawn_blocking(move || whorl_kernel::apply_brand_patch(&dir, &cfg))
+        .await
+        .map_err(|e| anyhow!("补丁任务异常: {e}"))??;
+    if rep.skipped {
+        println!("品牌「{brand}」补丁已生效，无需重复修改");
+    } else {
+        println!(
+            "品牌补丁完成：{}（修改 {} 个 pak，替换 {} 处文本；原文件备份为 *.whorl-bak）",
+            brand,
+            rep.patched_files.len(),
+            rep.strings_replaced
+        );
+    }
+    println!("请重启浏览器窗口以加载新资源；还原执行: whorl kernel brand-patch --restore");
+    Ok(())
 }
 
 async fn cmd_kernel_install(args: &KernelInstallArgs) -> Result<()> {
@@ -1031,6 +1110,18 @@ async fn cmd_kernel_install(args: &KernelInstallArgs) -> Result<()> {
         crate::app::short_sha(&res.sha256),
         crate::app::go_duration_ms(start_time.elapsed())
     );
+    if let Some(cfg) = whorl_kernel::BrandPatchConfig::from_env() {
+        let dir = std::path::PathBuf::from(&res.dir);
+        match whorl_kernel::apply_brand_patch(&dir, &cfg) {
+            Ok(rep) if !rep.skipped => println!(
+                "  品牌补丁 {}（{} 个 pak）",
+                cfg.brand_name,
+                rep.patched_files.len()
+            ),
+            Ok(_) => {}
+            Err(e) => println!("  品牌补丁跳过（不影响启动）: {e}"),
+        }
+    }
     println!("\n下一个进程启动时会自动用上（<home>/kernel 是 ResolveKernel 的第 3 优先级）。");
     Ok(())
 }

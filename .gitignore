@@ -143,6 +143,7 @@ runtime.json*
 !/app/ui/public/favicon.ico
 !/app/ui/public/logo.png
 !/app/core-rs/crates/whorl-launcher/assets/browser-window.ico
+!/app/core-rs/crates/whorl-kernel/assets/brand/*.png
 /app/desktop-tauri/src-tauri/binaries/
 /app/desktop-tauri/src-tauri/gen/
 

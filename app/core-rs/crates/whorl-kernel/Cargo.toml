@@ -20,6 +20,12 @@ sha2 = { workspace = true }
 zip = { workspace = true }
 getrandom = { workspace = true }
 
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+] }
+
 [dev-dependencies]
 serde_json = { workspace = true }
 whorl-golden = { workspace = true }

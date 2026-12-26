@@ -970,6 +970,35 @@ impl Manager {
             }
             return Ok(s);
         }
+        // 品牌补丁兜底：已安装的旧内核或安装时因占用漏打的场景，在 spawn 新进程前补打一次。
+        // 复用/接管已有实例的分支上面已提前 return，不会改动运行中进程的 pak。
+        if let Some(cfg) = whorl_kernel::BrandPatchConfig::from_env() {
+            let root = whorl_kernel::kernel_root_dir_from_exec(kp);
+            if root.join("locales").is_dir() && whorl_kernel::needs_brand_patch(&root, &cfg) {
+                let root_for_task = root.clone();
+                let joined = tokio::task::spawn_blocking(move || {
+                    whorl_kernel::apply_brand_patch(&root_for_task, &cfg)
+                })
+                .await;
+                match joined {
+                    Ok(Ok(rep)) if !rep.skipped => {
+                        tracing::info!(
+                            dir = %root.display(),
+                            files = rep.patched_files.len(),
+                            "启动前品牌补丁补打完成"
+                        );
+                    }
+                    Ok(Err(e)) => {
+                        tracing::warn!(dir = %root.display(), error = %e, "启动前品牌补丁失败（忽略并继续启动）");
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "启动前品牌补丁任务异常（忽略并继续启动）");
+                    }
+                    Ok(Ok(_)) => {}
+                }
+            }
+        }
+
         // 上次 launcher 被强杀/崩溃时退出清理不会跑：此时已确认本窗口没有复用/接管现有
         // 实例且持有 profile_guard；若 runtime.json 也没有同 profile 的存活 pid，先清掉
         // 陈旧扩展痕迹（目录/锁/偏好条目），紧接着的正常流程会重新写入扩展。

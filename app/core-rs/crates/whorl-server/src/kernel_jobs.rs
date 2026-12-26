@@ -424,7 +424,7 @@ async fn install_kernel(
     };
     // 下载 / sha256 / 解压 / tar 子进程全是阻塞 IO：整条链路放进 blocking 线程，不占 tokio worker。
     // `whorl_kernel::install` 内部每个循环都查取消令牌，fetch 收尾还会补一次最终进度回调。
-    tokio::task::spawn_blocking(move || {
+    let res = tokio::task::spawn_blocking(move || {
         let root_abs = prepare_root(&opt.kernel_root)?;
         if sweep {
             sweep_stale_artifacts(&root_abs);
@@ -436,7 +436,34 @@ async fn install_kernel(
         install(&opt)
     })
     .await
-    .map_err(|e| KernelError::Other(format!("安装任务异常退出: {e}")))?
+    .map_err(|e| KernelError::Other(format!("安装任务异常退出: {e}")))??;
+
+    let res_dir = PathBuf::from(&res.dir);
+    apply_brand_patch_after_install(&res_dir);
+    Ok(res)
+}
+
+fn apply_brand_patch_after_install(dir: &Path) {
+    let Some(cfg) = whorl_kernel::BrandPatchConfig::from_env() else {
+        return;
+    };
+    match whorl_kernel::apply_brand_patch(dir, &cfg) {
+        Ok(rep) if rep.skipped => {
+            tracing::debug!(dir = %dir.display(), "内核品牌补丁已应用，跳过重复执行");
+        }
+        Ok(rep) => {
+            tracing::info!(
+                dir = %dir.display(),
+                brand = %cfg.brand_name,
+                files = rep.patched_files.len(),
+                strings = rep.strings_replaced,
+                "内核安装后品牌补丁完成"
+            );
+        }
+        Err(e) => {
+            tracing::warn!(dir = %dir.display(), error = %e, "内核品牌补丁失败，保留官方原始 pak");
+        }
+    }
 }
 
 /// 后台跑安装（Go `runKernelInstall`）。

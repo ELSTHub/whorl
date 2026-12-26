@@ -352,7 +352,7 @@ fn kernel_help_and_error_codes() {
             stdout: None,
             stderr: Some(s),
         } => {
-            assert!(s.contains("错误: 用法: whorl kernel <path|list|install>"))
+            assert!(s.contains("错误: 用法: whorl kernel <path|list|install|brand-patch>"))
         }
         other => panic!("{other:?}"),
     }
@@ -362,7 +362,9 @@ fn kernel_help_and_error_codes() {
             stdout: None,
             stderr: Some(s),
         } => {
-            assert!(s.contains("错误: 未知的 kernel 子命令: bogus（可用 path/list/install）"))
+            assert!(s.contains(
+                "错误: 未知的 kernel 子命令: bogus（可用 path/list/install/brand-patch）"
+            ))
         }
         other => panic!("{other:?}"),
     }

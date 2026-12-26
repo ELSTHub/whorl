@@ -106,13 +106,13 @@ fn kernel_help_errors_and_manifest_list() {
     assert_eq!(o.status.code(), Some(1));
     assert_eq!(
         stderr(&o),
-        "错误: 用法: whorl kernel <path|list|install> [...]\n"
+        "错误: 用法: whorl kernel <path|list|install|brand-patch> [...]\n"
     );
     let o = run_in(tmp.path(), &["kernel", "bogus"]);
     assert_eq!(o.status.code(), Some(1));
     assert_eq!(
         stderr(&o),
-        "错误: 未知的 kernel 子命令: bogus（可用 path/list/install）\n"
+        "错误: 未知的 kernel 子命令: bogus（可用 path/list/install/brand-patch）\n"
     );
     let o = run_in(tmp.path(), &["kernel", "list"]);
     assert_eq!(o.status.code(), Some(0));

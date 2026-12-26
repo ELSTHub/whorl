@@ -422,9 +422,10 @@ try {
         $autoHome = Join-Path ([IO.Path]::GetTempPath()) ('whorl-detectprobe-auto-' + [guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Force -Path $autoHome | Out-Null
         $autoEnv = @{
-            WHORL_HOME       = $autoHome
-            WHORL_KERNEL     = $autoKernelExe
-            WHORL_KERNEL_DIR = $null
+            WHORL_HOME            = $autoHome
+            WHORL_KERNEL          = $autoKernelExe
+            WHORL_KERNEL_DIR      = $null
+            WHORL_WINDOWS_HEADFUL = '0'
         }
         $testProxy = Resolve-TestProxy -Disabled:$NoTestProxy
         if ($null -ne $testProxy) {
@@ -486,15 +487,16 @@ try {
             $exitTz = [string](Get-Prop $chkProxy 'timezone')
 
             $wBody = @{
-                name    = 'detectprobe-auto'
-                osType  = 'windows'
-                proxyId = $pxId
+                name     = 'detectprobe-auto'
+                osType   = 'windows'
+                proxyId  = $pxId
+                headless = $true
             } | ConvertTo-Json -Depth 3
             $win = Invoke-RestMethod -Method Post -Uri "$autoApiBase/windows" -Headers $autoApiHeaders -ContentType 'application/json' -Body $wBody -TimeoutSec 15 -NoProxy -ErrorAction Stop
             $autoWinId = [string](Get-Prop $win 'id')
             if ([string]::IsNullOrWhiteSpace($autoWinId)) { throw '-Auto POST /windows 未返回窗口 id' }
             # 保留已对齐的时区/语言，同时清空窗口级 proxyId 避免与 relay 形成双跳自环
-            $null = Invoke-RestMethod -Method Put -Uri "$autoApiBase/windows/$autoWinId" -Headers $autoApiHeaders -ContentType 'application/json' -Body '{"proxyId":""}' -TimeoutSec 15 -NoProxy -ErrorAction Stop
+            $null = Invoke-RestMethod -Method Put -Uri "$autoApiBase/windows/$autoWinId" -Headers $autoApiHeaders -ContentType 'application/json' -Body '{"proxyId":"","headless":true}' -TimeoutSec 15 -NoProxy -ErrorAction Stop
 
             $opened = Invoke-RestMethod -Method Post -Uri "$autoApiBase/windows/$autoWinId/open" -Headers $autoApiHeaders -ContentType 'application/json' -Body '{}' -TimeoutSec 60 -NoProxy -ErrorAction Stop
             $openPort = Get-Prop $opened 'port'

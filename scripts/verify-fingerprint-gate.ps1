@@ -27,6 +27,8 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $PSNativeCommandUseErrorActionPreference = $false
+# 门禁全程无头运行，覆盖临时 serve / 窗口设置中的有头默认值
+$env:WHORL_WINDOWS_HEADFUL = '0'
 
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 if ([string]::IsNullOrWhiteSpace($OutDir)) {
@@ -80,6 +82,7 @@ function Get-BareKernelBaseline([string]$KernelExe, [string]$ProbeExe, [string[]
         $psi = [System.Diagnostics.ProcessStartInfo]::new()
         $psi.FileName = $KernelExe
         foreach ($a in (@(
+            '--headless=new',
             "--remote-debugging-port=$port",
             '--remote-allow-origins=*',
             '--no-first-run',

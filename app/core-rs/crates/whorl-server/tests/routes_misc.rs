@@ -1005,7 +1005,7 @@ async fn risk_check_skips_without_proxy_or_when_direct() {
     assert_eq!(r.code(), 200, "{}", r.raw);
     assert_eq!(r.json["checked"], false);
 
-    // 绑了代理但全局直连 → 不检测。
+    // 绑了代理但全局遗留 direct → 窗口代理优先，仍然检测窗口绑定的代理。
     let px = call(
         &s,
         "POST",
@@ -1024,7 +1024,10 @@ async fn risk_check_skips_without_proxy_or_when_direct() {
     let _ = call(&s, "PUT", "/network", Some(json!({"mode": "direct"}))).await;
     let r = call(&s, "POST", &format!("/windows/{wid}/risk-check"), None).await;
     assert_eq!(r.code(), 200, "{}", r.raw);
-    assert_eq!(r.json["checked"], false, "direct 模式没有出口归属地概念");
+    assert_eq!(
+        r.json["checked"], true,
+        "窗口绑了代理时不得被全局 direct 静默降级为直连核验"
+    );
 }
 
 #[tokio::test]
@@ -1120,12 +1123,15 @@ async fn risk_check_force_without_proxy_or_direct_and_empty_body() {
         "Asia/Singapore"
     );
 
-    // 全局 direct 模式下（即使绑了代理），手动 force/align 同样探测当前出口，且不污染代理库缓存。
+    // 全局 direct 模式下绑了真实可用代理 → 仍按该代理探测出口并回写代理时区缓存。
+    let body_us = r#"{"status":"success","country":"United States","query":"71.146.43.72","timezone":"America/Chicago","city":"Port Arthur","isp":"Proxy ISP"}"#;
+    let proxy_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let proxy_port = spawn_ip_api_mock_proxy(body_us, std::sync::Arc::clone(&proxy_hits)).await;
     let px = call(
         &s,
         "POST",
         "/proxies",
-        Some(json!({"host": "127.0.0.1", "port": 18080, "protocol": "http"})),
+        Some(json!({"host": "127.0.0.1", "port": proxy_port, "protocol": "http"})),
     )
     .await;
     let pid = px.json["id"].as_str().unwrap().to_string();
@@ -1133,7 +1139,7 @@ async fn risk_check_force_without_proxy_or_direct_and_empty_body() {
         .store
         .patch_window(&wid, |w| {
             w.proxy_id = pid.clone();
-            w.timezone = "Europe/London".to_string();
+            w.timezone = "Asia/Seoul".to_string();
             w.timezone_manual = true;
         })
         .unwrap();
@@ -1142,17 +1148,21 @@ async fn risk_check_force_without_proxy_or_direct_and_empty_body() {
         &s,
         "POST",
         &format!("/windows/{wid}/risk-check"),
-        Some(json!({"align": true, "overrideManual": true})),
+        Some(json!({"force": true, "align": true, "overrideManual": true})),
     )
     .await;
     assert_eq!(r.code(), 200, "{}", r.raw);
     assert_eq!(r.json["checked"], true);
-    assert_eq!(r.json["error"], "");
+    assert_eq!(r.json["error"], "", "{}", r.raw);
+    assert_eq!(r.json["exitIp"], "71.146.43.72");
+    assert_eq!(r.json["exitTimezone"], "America/Chicago");
+    assert_eq!(r.json["declaredTimezone"], "America/Chicago");
     assert_eq!(r.json["aligned"], true);
-    assert_eq!(r.json["declaredTimezone"], "Asia/Singapore");
-    assert!(
-        s.app.store.get_proxy(&pid).unwrap().timezone.is_empty(),
-        "direct 模式直连探测不得回写代理缓存"
+    assert_eq!(r.json["declaredLocale"], "en-US");
+    assert!(proxy_hits.load(std::sync::atomic::Ordering::SeqCst) > 0);
+    assert_eq!(
+        s.app.store.get_proxy(&pid).unwrap().timezone,
+        "America/Chicago"
     );
 }
 
@@ -1429,4 +1439,43 @@ async fn legacy_plaintext_window_export_and_import_routes_removed() {
     );
     // 整库 JSON /export 与 /import 保留。
     assert_eq!(call(&s, "GET", "/export", None).await.code(), 200);
+}
+
+#[tokio::test]
+async fn bound_proxy_overrides_legacy_direct_mode_for_launch_args() {
+    let s = new_test_server();
+    let px = call(
+        &s,
+        "POST",
+        "/proxies",
+        Some(json!({"host": "127.0.0.1", "port": 7897, "protocol": "socks5"})),
+    )
+    .await;
+    let pid = px.json["id"].as_str().unwrap().to_string();
+    let w = call(
+        &s,
+        "POST",
+        "/windows",
+        Some(json!({"name": "bound", "proxyId": pid})),
+    )
+    .await;
+    let wid = w.json["id"].as_str().unwrap().to_string();
+    let _ = call(&s, "PUT", "/network", Some(json!({"mode": "direct"}))).await;
+
+    let r = call(&s, "GET", &format!("/windows/{wid}/args"), None).await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    let core: Vec<String> = serde_json::from_value(r.json["core"].clone()).unwrap();
+    assert!(
+        core.iter()
+            .any(|a| a == "--proxy-server=socks5://127.0.0.1:7897"),
+        "已绑代理窗口在遗留 direct 模式下仍须走代理，实际参数: {core:?}"
+    );
+    assert!(!core.iter().any(|a| a == "--no-proxy-server"));
+
+    // 未绑代理的窗口仍受全局 direct 约束，显式输出 --no-proxy-server。
+    let w2 = call(&s, "POST", "/windows", Some(json!({"name": "unbound"}))).await;
+    let wid2 = w2.json["id"].as_str().unwrap().to_string();
+    let r2 = call(&s, "GET", &format!("/windows/{wid2}/args"), None).await;
+    let core2: Vec<String> = serde_json::from_value(r2.json["core"].clone()).unwrap();
+    assert!(core2.iter().any(|a| a == "--no-proxy-server"));
 }

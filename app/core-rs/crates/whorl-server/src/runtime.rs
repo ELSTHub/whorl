@@ -1130,7 +1130,7 @@ async fn auto_open_inner(app: &App, id: &str) {
         return;
     }
     let net_state = app.store.network_state();
-    let (res, net_err) = ensure_network(net_state.clone(), px.clone()).await;
+    let (res, net_err) = ensure_network_for(net_state.clone(), px.clone()).await;
     if let Some(err) = &net_err
         && (net_state.mode == whorl_model::network::RELAY || px.is_some())
     {
@@ -1139,10 +1139,7 @@ async fn auto_open_inner(app: &App, id: &str) {
         );
         return;
     }
-    if win.ip_location_pause_switch
-        && px.is_some()
-        && net_state.mode != whorl_model::network::DIRECT
-    {
+    if win.ip_location_pause_switch && px.is_some() {
         let risk_res = crate::risk::risk_detect_with_timeout(app, &win, px.as_ref()).await;
         if !risk_res.error.is_empty() || (!risk_res.baseline && risk_res.warning.is_some()) {
             tracing::warn!(
@@ -1159,7 +1156,7 @@ async fn auto_open_inner(app: &App, id: &str) {
         app,
         &win,
         px.as_ref(),
-        net_state.mode == whorl_model::network::DIRECT,
+        px.is_none() && net_state.mode == whorl_model::network::DIRECT,
     )
     .await;
     win = aligned_win;
@@ -1241,6 +1238,32 @@ fn net_worker() -> Option<&'static tokio::sync::mpsc::UnboundedSender<NetJob>> {
             Some(tx)
         })
         .as_ref()
+}
+
+/// 窗口绑了有效代理时优先走窗口代理：旧版遗留或误设的 `network.mode=direct` 不得把
+/// 已绑定代理的窗口强行走 `--no-proxy-server` 直连而泄露真实 IP。只有未绑定代理的
+/// 窗口才受全局 `direct` 直连模式约束。
+fn network_state_for_window(
+    state: whorl_model::NetworkState,
+    px: Option<&Proxy>,
+) -> whorl_model::NetworkState {
+    if state.mode == whorl_model::network::DIRECT
+        && px.is_some_and(|p| !p.host.trim().is_empty() && p.port > 0)
+    {
+        return whorl_model::NetworkState {
+            mode: whorl_model::network::SYSTEM.to_string(),
+            ..state
+        };
+    }
+    state
+}
+
+pub async fn ensure_network_for(
+    state: whorl_model::NetworkState,
+    px: Option<Proxy>,
+) -> (whorl_net::Resolution, Option<String>) {
+    let state = network_state_for_window(state, px.as_ref());
+    ensure_network(state, px).await
 }
 
 /// `netroute.Default().Ensure(store.Network(), px, os.Getenv)` 的 server 侧入口。

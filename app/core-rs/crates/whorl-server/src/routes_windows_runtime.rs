@@ -221,7 +221,7 @@ pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response
 
     // 网络链路：必须在 Open 之前 Ensure（relay 的本地 listener 要先就绪）。
     let net_state = app.store.network_state();
-    let (res, net_err) = runtime::ensure_network(net_state.clone(), px.clone()).await;
+    let (res, net_err) = runtime::ensure_network_for(net_state.clone(), px.clone()).await;
     if let Some(err) = &net_err
         && (net_state.mode == whorl_model::network::RELAY || px.is_some())
     {
@@ -236,11 +236,7 @@ pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response
     // IP 归属地保护：启动前前置阻断闸门（开关没开 / ignoreRisk / 没绑代理 / 直连 → 零成本跳过）。
     let mut risk_warning: Option<Value> = None;
     let mut reused_probe: Option<crate::risk::ExitProbe> = None;
-    if win.ip_location_pause_switch
-        && !input.ignore_risk
-        && px.is_some()
-        && net_state.mode != whorl_model::network::DIRECT
-    {
+    if win.ip_location_pause_switch && !input.ignore_risk && px.is_some() {
         let risk_res = crate::risk::risk_detect_with_timeout(&app, &win, px.as_ref()).await;
         if !risk_res.error.is_empty() {
             return open_failure(
@@ -281,7 +277,7 @@ pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response
         &app,
         &win,
         px.as_ref(),
-        net_state.mode == whorl_model::network::DIRECT,
+        px.is_none() && net_state.mode == whorl_model::network::DIRECT,
         reused_probe.as_ref(),
     )
     .await;
@@ -864,7 +860,7 @@ pub async fn args_window(State(app): State<SharedApp>, req: Request) -> Response
     let swiftshader =
         whorl_launcher::resolve_swiftshader(parse_query_bool(&query_get(&query, "swiftshader")));
 
-    let (res, net_err) = runtime::ensure_network(app.store.network_state(), px.clone()).await;
+    let (res, net_err) = runtime::ensure_network_for(app.store.network_state(), px.clone()).await;
 
     let route = res.kernel_route();
 
@@ -1044,7 +1040,7 @@ async fn verify_inner(
     }
     // verify 同样是"核对实际出口"：走和真 open 同一条网络链路。
     let net_state = app.store.network_state();
-    let (res, net_err) = runtime::ensure_network(net_state.clone(), px.clone()).await;
+    let (res, net_err) = runtime::ensure_network_for(net_state.clone(), px.clone()).await;
     if let Some(err) = &net_err
         && (net_state.mode == whorl_model::network::RELAY || px.is_some())
     {
@@ -1057,11 +1053,7 @@ async fn verify_inner(
     }
 
     // 允许新建临时内核时，起核前执行与 open_window 一致的归属地闸门（verify 无 ignoreRisk 参数）。
-    if live.is_none()
-        && win.ip_location_pause_switch
-        && px.is_some()
-        && net_state.mode != whorl_model::network::DIRECT
-    {
+    if live.is_none() && win.ip_location_pause_switch && px.is_some() {
         let risk_res = crate::risk::risk_detect_with_timeout(app, win, px.as_ref()).await;
         if !risk_res.error.is_empty() {
             return AppError::new(

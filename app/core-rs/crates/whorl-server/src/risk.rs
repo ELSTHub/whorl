@@ -757,12 +757,8 @@ pub async fn risk_detect_with_options(
     if !ignore_switch && !win.ip_location_pause_switch {
         return res;
     }
-    let is_direct_mode = app.store.network_state().mode == whorl_model::network::DIRECT;
-    let effective_px = if is_direct_mode {
-        None
-    } else {
-        px.filter(|p| !p.host.is_empty())
-    };
+    // 窗口绑定的代理优先于全局 direct 模式：只要绑了代理就探测该代理出口。
+    let effective_px = px.filter(|p| !p.host.trim().is_empty());
     if !ignore_switch && effective_px.is_none() {
         return res;
     }
@@ -878,9 +874,9 @@ pub async fn align_for_launch(
     app: &App,
     win: &Window,
     px: Option<&Proxy>,
-    via_direct: bool,
+    _via_direct: bool,
 ) -> Window {
-    align_for_launch_with_probe(app, win, px, via_direct, None).await
+    align_for_launch_with_probe(app, win, px, _via_direct, None).await
 }
 
 /// 与 [`align_for_launch`] 相同，但允许复用刚在 `risk_detect` 中拿到的出口探测结果，
@@ -889,7 +885,7 @@ pub async fn align_for_launch_with_probe(
     app: &App,
     win: &Window,
     px: Option<&Proxy>,
-    via_direct: bool,
+    _via_direct: bool,
     reused_probe: Option<&ExitProbe>,
 ) -> Window {
     if !app.preopen_locale_align {
@@ -906,7 +902,7 @@ pub async fn align_for_launch_with_probe(
         p.clone()
     } else {
         let endpoint = ip_check_endpoint_with(&app.preopen_align_endpoint);
-        if !via_direct && px.is_some_and(|p| !p.host.is_empty() && p.port > 0) {
+        if px.is_some_and(|p| !p.host.trim().is_empty() && p.port > 0) {
             probe_exit_with_cache(
                 px,
                 &endpoint,
@@ -945,8 +941,7 @@ pub async fn align_for_launch_with_probe(
     }
 
     // 顺手回填代理库时区（修复「绑了代理但 Proxy.timezone 为空导致保存时 align 永远跳过」）。
-    if !via_direct
-        && let Some(p) = px
+    if let Some(p) = px
         && (p.timezone.trim() != exit_tz
             || (!probe.exit_ip.is_empty() && p.exit_ip != probe.exit_ip))
     {

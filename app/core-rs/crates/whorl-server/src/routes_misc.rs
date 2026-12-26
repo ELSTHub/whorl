@@ -73,7 +73,7 @@ fn proxy_of_window(app: &App, w: &Window) -> Option<Proxy> {
 /// 保住 listener"的设计意图相反）。`ensure_network` 内部是无界 channel 投递，handler
 /// 天然不阻塞。
 async fn effective_of(st: NetworkState, target: Option<Proxy>) -> Map<String, Value> {
-    let (res, net_err) = crate::runtime::ensure_network(st, target).await;
+    let (res, net_err) = crate::runtime::ensure_network_for(st, target).await;
     let mut m = res.effective();
     if let Some(e) = net_err {
         m.insert("error".into(), json!(e));
@@ -1860,8 +1860,7 @@ pub async fn risk_check(State(app): State<SharedApp>, req: Request) -> Response 
     let ignore_switch = input.force || input.align;
     let res =
         crate::risk::risk_detect_with_options_timeout(&app, &win, px.as_ref(), ignore_switch).await;
-    let is_direct_mode = app.store.network_state().mode == whorl_model::network::DIRECT;
-    let probed_via_proxy = !is_direct_mode && px.as_ref().is_some_and(|p| !p.host.is_empty());
+    let probed_via_proxy = px.as_ref().is_some_and(|p| !p.host.is_empty());
     let probed_ok = res.checked && res.error.is_empty();
     if probed_ok
         && probed_via_proxy

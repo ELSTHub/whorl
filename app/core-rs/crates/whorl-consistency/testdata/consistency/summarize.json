@@ -147,22 +147,22 @@
   },
   {
     "name": "uncovered-tz",
-    "tz": "Africa/Accra",
+    "tz": "Etc/GMT+8",
     "locale": "en-US",
     "manual": false,
     "auto": null,
-    "proxyTz": "Africa/Accra",
+    "proxyTz": "Etc/GMT+8",
     "noProxy": false,
     "summary": {
       "exitIp": "104.251.122.125",
       "proxyCountry": "United States",
-      "proxyTimezone": "Africa/Accra",
-      "windowTimezone": "Africa/Accra",
+      "proxyTimezone": "Etc/GMT+8",
+      "windowTimezone": "Etc/GMT+8",
       "windowLocale": "en-US",
       "timezoneAligned": true,
       "localeAllowed": false,
       "issues": [
-        "时区 Africa/Accra 不在语言真值表覆盖范围内（known-gaps：表未收录），语言无法判定"
+        "时区 Etc/GMT+8 不在语言真值表覆盖范围内（known-gaps：表未收录），语言无法判定"
       ]
     }
   },

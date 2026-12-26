@@ -805,7 +805,7 @@ pub async fn risk_detect_with_options(
     res.country = probe.country.clone();
     res.city = probe.city;
     res.isp = probe.isp;
-    res.exit_timezone = probe.timezone;
+    res.exit_timezone = whorl_fpgen::canonical_timezone_name(&probe.timezone);
     let to = normalize_country(&probe.country);
     res.to = to.clone();
     let store = risk_store(app);
@@ -947,16 +947,16 @@ pub async fn align_for_launch_with_probe(
     };
 
     // 直连探测失败时回退到代理缓存的时区（若有）；代理探测失败且缓存非空同样回退。
-    let mut exit_tz = probe.timezone.trim().to_string();
+    let mut exit_tz = whorl_fpgen::canonical_timezone_name(&probe.timezone);
     if probe.error.is_some() || !whorl_consistency::is_valid_timezone(&exit_tz) {
         exit_tz.clear();
     }
     if exit_tz.is_empty()
         && let Some(p) = px
     {
-        let cached = p.timezone.trim();
-        if whorl_consistency::is_valid_timezone(cached) {
-            exit_tz = cached.to_string();
+        let cached = whorl_fpgen::canonical_timezone_name(&p.timezone);
+        if whorl_consistency::is_valid_timezone(&cached) {
+            exit_tz = cached;
         }
     }
     if exit_tz.is_empty() {

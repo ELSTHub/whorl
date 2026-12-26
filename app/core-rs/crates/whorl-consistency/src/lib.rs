@@ -79,21 +79,24 @@ pub fn align(w: &mut Window, p: Option<&Proxy>) -> AlignResult {
         res.note = "窗口没有绑定代理，时区保持窗口声明值".to_string();
         return res;
     };
-    let tz = p.timezone.trim();
-    res.proxy_timezone = tz.to_string();
-    if tz.is_empty() {
+    let raw_tz = p.timezone.trim();
+    res.proxy_timezone = raw_tz.to_string();
+    if raw_tz.is_empty() {
         res.note =
             "代理尚未检测（timezone 为空）；先 POST /proxies/{id}/check 或等下一次 open 的探测"
                 .to_string();
         return res;
     }
-    if !valid_location(tz) {
+    if !valid_location(raw_tz) {
         res.note = format!(
-            "代理返回的时区 {tz} 不是合法 IANA 名，拒绝写入窗口（保持 {}）",
+            "代理返回的时区 {raw_tz} 不是合法 IANA 名，拒绝写入窗口（保持 {}）",
             w.timezone
         );
         return res;
     }
+    let canon_tz = whorl_fpgen::canonical_timezone_name(raw_tz);
+    let tz = canon_tz.as_str();
+    res.proxy_timezone = canon_tz.clone();
     if !w.auto_timezone_on() {
         repair_locale(w, &w.timezone.clone(), &mut res);
         res.timezone_mismatch = w.timezone != tz;

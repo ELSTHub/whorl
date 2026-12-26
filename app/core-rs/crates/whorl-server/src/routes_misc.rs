@@ -1925,7 +1925,8 @@ pub async fn risk_check(State(app): State<SharedApp>, req: Request) -> Response 
             Err(e) => return store_err(e).into_response(),
         }
     }
-    let exit_tz = res.exit_timezone.trim();
+    let exit_tz_owned = whorl_fpgen::canonical_timezone_name(&res.exit_timezone);
+    let exit_tz = exit_tz_owned.as_str();
     let target_tz = if !exit_tz.is_empty() {
         exit_tz
     } else {

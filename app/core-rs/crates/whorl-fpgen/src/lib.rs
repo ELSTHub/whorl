@@ -199,12 +199,43 @@ pub fn screen_preset_dims(key: &str) -> Option<(i64, i64, f64)> {
         .map(|s| (s.width, s.height, s.device_pixel_ratio))
 }
 
-/// 返回某时区的候选 locale（副本）；未收录的时区返回空 Vec（= 未覆盖）。
+/// 把 IANA 别名（如 `Asia/Calcutta`）归一化为规范时区名；未知时区原样返回。
 #[must_use]
-pub fn expected_locales_for(tz: &str) -> Vec<String> {
+pub fn canonical_timezone_name(tz: &str) -> String {
+    let t = tz.trim();
+    for (alias, canon) in tables::TIMEZONE_ALIASES {
+        if *alias == t {
+            return (*canon).to_string();
+        }
+    }
+    t.to_string()
+}
+
+fn find_locales_exact(tz: &str) -> Option<Vec<String>> {
     for e in tables::TIMEZONE_EXPECTATIONS {
         if e.timezone == tz {
-            return e.locales.iter().map(|s| (*s).to_string()).collect();
+            return Some(e.locales.iter().map(|s| (*s).to_string()).collect());
+        }
+    }
+    for e in tables::EXTRA_TIMEZONE_EXPECTATIONS {
+        if e.timezone == tz {
+            return Some(e.locales.iter().map(|s| (*s).to_string()).collect());
+        }
+    }
+    None
+}
+
+/// 返回某时区的候选 locale（副本）；支持 IANA 别名，未收录的时区返回空 Vec（= 未覆盖）。
+#[must_use]
+pub fn expected_locales_for(tz: &str) -> Vec<String> {
+    let t = tz.trim();
+    if let Some(v) = find_locales_exact(t) {
+        return v;
+    }
+    let canon = canonical_timezone_name(t);
+    if canon != t {
+        if let Some(v) = find_locales_exact(&canon) {
+            return v;
         }
     }
     Vec::new()
@@ -220,14 +251,12 @@ pub fn locale_allowed_for_timezone(locale: &str, tz: &str) -> bool {
     ok.iter().any(|l| l == locale)
 }
 
-/// 返回覆盖的时区数与 locale 对总数。
+/// 返回查询真值表覆盖的时区数与 locale 对总数（含别名展开后的条目）。
 #[must_use]
 pub fn timezone_coverage() -> (i64, i64) {
-    let tz_count = tables::TIMEZONE_EXPECTATIONS.len() as i64;
-    let pair_count = tables::TIMEZONE_EXPECTATIONS
-        .iter()
-        .map(|e| e.locales.len() as i64)
-        .sum();
+    let all = tables::all_timezone_expectations();
+    let tz_count = all.len() as i64;
+    let pair_count = all.iter().map(|e| e.locales.len() as i64).sum();
     (tz_count, pair_count)
 }
 
@@ -472,4 +501,57 @@ pub fn expected_for(w: &whorl_model::Window) -> Expected {
     let fp = from_window(w);
     let off = tz_offset_minutes(&w.timezone, &fp.timezone);
     expected_of(w, &fp, off)
+}
+
+#[cfg(test)]
+mod locale_table_tests {
+    use super::*;
+
+    #[test]
+    fn sampling_pool_stays_at_57_entries() {
+        assert_eq!(tables::TIMEZONE_EXPECTATIONS.len(), 57);
+        for seed in 1..=500i64 {
+            let fp = generate("windows", seed);
+            assert!(
+                tables::TIMEZONE_EXPECTATIONS
+                    .iter()
+                    .any(|e| e.timezone == fp.timezone),
+                "随机采样时区超出原采样池: {}",
+                fp.timezone
+            );
+        }
+    }
+
+    #[test]
+    fn covers_all_non_offset_iana_names() {
+        for name in chrono_tz::TZ_VARIANTS {
+            let s = name.to_string();
+            if s.starts_with("Etc/") && s != "Etc/UTC" {
+                continue;
+            }
+            let cands = expected_locales_for(&s);
+            assert!(!cands.is_empty(), "时区 {s} 未被真值表覆盖");
+            for c in &cands {
+                assert!(locale_allowed_for_timezone(c, &s), "({c}, {s}) 应放行");
+            }
+        }
+        assert!(expected_locales_for("Etc/GMT+8").is_empty());
+        assert!(!locale_allowed_for_timezone("en-US", "Etc/GMT-5"));
+    }
+
+    #[test]
+    fn brisbane_and_alias_locales() {
+        assert_eq!(expected_locales_for("Australia/Brisbane")[0], "en-AU");
+        assert!(locale_allowed_for_timezone("en-AU", "Australia/Brisbane"));
+        assert!(!locale_allowed_for_timezone("en-US", "Australia/Brisbane"));
+        assert_eq!(canonical_timezone_name("Asia/Calcutta"), "Asia/Kolkata");
+        assert_eq!(canonical_timezone_name("Europe/Kiev"), "Europe/Kyiv");
+        assert_eq!(canonical_timezone_name("Asia/Saigon"), "Asia/Ho_Chi_Minh");
+        assert_eq!(canonical_timezone_name("US/Eastern"), "America/New_York");
+        assert_eq!(canonical_timezone_name("UTC"), "Etc/UTC");
+        assert!(locale_allowed_for_timezone("en-IN", "Asia/Calcutta"));
+        assert!(locale_allowed_for_timezone("tr-TR", "Asia/Istanbul"));
+        assert!(locale_allowed_for_timezone("is-IS", "Iceland"));
+        assert!(!locale_allowed_for_timezone("fr-FR", "Iceland"));
+    }
 }

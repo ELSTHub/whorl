@@ -275,18 +275,18 @@
     "manual": false,
     "languageManual": false,
     "auto": null,
-    "proxyTz": "Antarctica/Troll",
+    "proxyTz": "Etc/GMT+8",
     "noProxy": false,
     "align": {
       "applied": true,
-      "proxyTimezone": "Antarctica/Troll",
+      "proxyTimezone": "Etc/GMT+8",
       "oldTimezone": "Asia/Seoul",
-      "newTimezone": "Antarctica/Troll",
+      "newTimezone": "Etc/GMT+8",
       "timezoneMismatch": false,
       "localeRepaired": false,
-      "note": "时区 Antarctica/Troll 不在语言真值表覆盖范围内，语言保持不变"
+      "note": "时区 Etc/GMT+8 不在语言真值表覆盖范围内，语言保持不变"
     },
-    "outTz": "Antarctica/Troll",
+    "outTz": "Etc/GMT+8",
     "outLocale": "ko-KR",
     "summary": {
       "exitIp": "",
@@ -431,18 +431,18 @@
     "manual": false,
     "languageManual": false,
     "auto": null,
-    "proxyTz": "Africa/Accra",
+    "proxyTz": "Etc/GMT+8",
     "noProxy": false,
     "align": {
       "applied": true,
-      "proxyTimezone": "Africa/Accra",
+      "proxyTimezone": "Etc/GMT+8",
       "oldTimezone": "Asia/Tokyo",
-      "newTimezone": "Africa/Accra",
+      "newTimezone": "Etc/GMT+8",
       "timezoneMismatch": false,
       "localeRepaired": false,
-      "note": "时区 Africa/Accra 不在语言真值表覆盖范围内，语言保持不变"
+      "note": "时区 Etc/GMT+8 不在语言真值表覆盖范围内，语言保持不变"
     },
-    "outTz": "Africa/Accra",
+    "outTz": "Etc/GMT+8",
     "outLocale": "ja-JP",
     "summary": {
       "exitIp": "",
@@ -462,18 +462,18 @@
     "manual": false,
     "languageManual": false,
     "auto": null,
-    "proxyTz": "Africa/Accra",
+    "proxyTz": "Etc/GMT+8",
     "noProxy": false,
     "align": {
       "applied": true,
-      "proxyTimezone": "Africa/Accra",
+      "proxyTimezone": "Etc/GMT+8",
       "oldTimezone": "Asia/Tokyo",
-      "newTimezone": "Africa/Accra",
+      "newTimezone": "Etc/GMT+8",
       "timezoneMismatch": false,
       "localeRepaired": false,
-      "note": "时区 Africa/Accra 不在语言真值表覆盖范围内，语言保持不变"
+      "note": "时区 Etc/GMT+8 不在语言真值表覆盖范围内，语言保持不变"
     },
-    "outTz": "Africa/Accra",
+    "outTz": "Etc/GMT+8",
     "outLocale": "ja-JP",
     "summary": {
       "exitIp": "",

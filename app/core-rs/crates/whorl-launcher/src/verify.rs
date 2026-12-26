@@ -3573,11 +3573,11 @@ mod tests {
     #[test]
     fn locale_timezone_table_not_covered() {
         let mut w = a12_window();
-        w.timezone = "Antarctica/Troll".to_string(); // 不在 fpgen 真值表里
+        w.timezone = "Etc/GMT+8".to_string(); // 纯偏移时区不在 fpgen 真值表里
         let mut act = a12_actual(&w);
         act.values.insert(
             "timezone".to_string(),
-            Value::String("Antarctica/Troll".to_string()),
+            Value::String("Etc/GMT+8".to_string()),
         );
         let fp = must_fp(&w);
         let rows = compare(&w, &fp, &act);

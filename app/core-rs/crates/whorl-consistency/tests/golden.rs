@@ -174,14 +174,14 @@ fn local_timezone_is_rejected() {
 #[test]
 fn align_uncovered_timezone_keeps_locale() {
     let mut w = mk_window("Asia/Seoul", "ko-KR");
-    let res = align(&mut w, Some(&mk_proxy("Antarctica/Troll")));
+    let res = align(&mut w, Some(&mk_proxy("Etc/GMT+8")));
     assert!(res.applied);
-    assert_eq!(w.timezone, "Antarctica/Troll");
+    assert_eq!(w.timezone, "Etc/GMT+8");
     assert!(!res.locale_repaired);
     assert_eq!(w.language_view, "ko-KR");
     assert_eq!(
         res.note,
-        "时区 Antarctica/Troll 不在语言真值表覆盖范围内，语言保持不变"
+        "时区 Etc/GMT+8 不在语言真值表覆盖范围内，语言保持不变"
     );
 }
 
@@ -206,4 +206,21 @@ fn summarize_three_lines_and_no_proxy() {
     );
     assert!(s.exit_ip.is_empty());
     assert!(s.proxy_country.is_empty());
+}
+
+#[test]
+fn align_canonicalizes_alias_timezone_and_repairs_locale() {
+    let mut w = mk_window("en", "en-US");
+    w.timezone = "Asia/Kolkata".to_string();
+    let res = align(&mut w, Some(&mk_proxy("Asia/Calcutta")));
+    assert_eq!(w.timezone, "Asia/Kolkata");
+    assert_eq!(res.proxy_timezone, "Asia/Kolkata");
+    assert!(!w.timezone_manual);
+
+    let mut w2 = mk_window("Australia/Sydney", "en-AU");
+    let res2 = align(&mut w2, Some(&mk_proxy("Australia/Brisbane")));
+    assert!(res2.applied);
+    assert_eq!(w2.timezone, "Australia/Brisbane");
+    assert_eq!(w2.language_view, "en-AU");
+    assert!(summarize(&w2, Some(&mk_proxy("Australia/Brisbane"))).locale_allowed);
 }

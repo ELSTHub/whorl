@@ -31,6 +31,12 @@
       "icons/icon.icns"
     ],
     "category": "DeveloperTool",
+    "windows": {
+      "nsis": {
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico"
+      }
+    },
     "shortDescription": "Whorl desktop shell",
     "longDescription": "Whorl desktop shell: thin Tauri v2 host for the whorl service."
   },

@@ -542,19 +542,146 @@ export function SettingsView({
         </div>
       </motion.section>
 
-      {/* Card 2: GitHub Online Updates */}
+      {/* Card 2: General Preferences */}
       <motion.section
         initial={{ opacity: 0, y: 8 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.22, delay: 0.04, ease: EASE_OUT }}
         className="v01-card flex flex-col gap-4 p-5"
       >
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0">
-            <h2 className="text-[15px] font-semibold">在线更新（GitHub Releases）</h2>
-            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-              <span className="text-[12px]" style={{ color: 'var(--w-text-muted)' }}>当前版本</span>
-              <span className="t-mono text-[12.5px] font-semibold" style={{ color: 'var(--w-text)' }}>
+        <h2 className="text-[15px] font-semibold">常规偏好</h2>
+
+        <div className="flex flex-col gap-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-[13px] font-medium">界面主题</span>
+            <span className="text-[11.5px]" style={{ color: 'var(--w-text-faint)' }}>全套 AAA 对比度 · 点击实时切换</span>
+          </div>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+            {V01_THEMES.map((t) => {
+              const active = themeId === t.id;
+              return (
+                <motion.button
+                  key={t.id}
+                  type="button"
+                  whileTap={{ scale: 0.97 }}
+                  onClick={(e) => handleThemePick(t.id, e)}
+                  className="flex flex-col gap-2 rounded-[11px] p-2.5 text-left transition-colors"
+                  style={{
+                    background: active ? 'var(--w-brand-soft)' : 'var(--w-surface-subtle)',
+                    border: active ? '1.5px solid var(--w-brand)' : '1px solid var(--w-border)'
+                  }}
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-1">
+                      {t.swatches.map((hex, i) => (
+                        <span key={i} className="size-3.5 rounded-full border border-black/15" style={{ background: hex }} />
+                      ))}
+                    </div>
+                    {active ? (
+                      <Check className="size-3.5" style={{ color: 'var(--w-brand)' }} />
+                    ) : (
+                      <span className="t-mono text-[10px]" style={{ color: 'var(--w-text-faint)' }}>{t.mode === 'light' ? '浅' : '深'}</span>
+                    )}
+                  </div>
+                  <div>
+                    <p className="text-[12.5px] font-semibold leading-tight">{t.label}</p>
+                    <p className="t-mono mt-0.5 text-[10px]" style={{ color: 'var(--w-text-muted)' }}>{t.contrast}</p>
+                  </div>
+                </motion.button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Close Action */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <span className="text-[13px]">关闭主窗口时</span>
+          <div className="inline-flex items-center gap-0.5 rounded-[9px] p-0.5" style={{ background: 'var(--w-surface-subtle)' }}>
+            {(
+              [
+                { id: 'tray', label: '最小化到系统托盘', val: true },
+                { id: 'exit', label: '直接退出应用', val: false }
+              ] as const
+            ).map((opt) => {
+              const active = closeAction === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => void handleCloseActionChange(opt.val)}
+                  className="relative rounded-[7px] px-3 py-1 text-[12.5px] font-medium transition-colors"
+                  style={{ color: active ? 'var(--w-text)' : 'var(--w-text-muted)' }}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="v01-close-action-pill"
+                      transition={SPRING_GLIDE}
+                      className="absolute inset-0 rounded-[7px]"
+                      style={{ background: 'var(--w-surface)', boxShadow: '0 1px 2px rgba(0,0,0,0.06)' }}
+                    />
+                  )}
+                  <span className="relative z-10">{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Default Display Mode */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <span className="text-[13px]">默认显示模式</span>
+          <div className="inline-flex items-center gap-0.5 rounded-[9px] p-0.5" style={{ background: 'var(--w-surface-subtle)' }}>
+            {(
+              [
+                { id: 'headful', label: '有头窗口（推荐）', val: false },
+                { id: 'headless', label: '无头模式', val: true }
+              ] as const
+            ).map((opt) => {
+              const active = displayMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => void handleDisplayModeChange(opt.val)}
+                  className="relative rounded-[7px] px-3 py-1 text-[12.5px] font-medium transition-colors"
+                  style={{ color: active ? 'var(--w-text)' : 'var(--w-text-muted)' }}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="v01-display-mode-pill"
+                      transition={SPRING_GLIDE}
+                      className="absolute inset-0 rounded-[7px]"
+                      style={{ background: 'var(--w-surface)', boxShadow: '0 1px 2px rgba(0,0,0,0.06)' }}
+                    />
+                  )}
+                  <span className="relative z-10">{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </motion.section>
+
+      {/* Card 3: About Whorl (software intro + online updates) */}
+      <motion.section
+        initial={{ opacity: 0, y: 8 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.22, delay: 0.08, ease: EASE_OUT }}
+        className="v01-card flex flex-col gap-5 p-5"
+      >
+        <div className="flex items-start gap-3.5">
+          <img
+            src="/logo.png"
+            alt="Whorl"
+            width={52}
+            height={52}
+            draggable={false}
+            className="size-[52px] shrink-0 object-contain"
+          />
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-baseline gap-2">
+              <h2 className="text-[16px] font-semibold">关于 Whorl</h2>
+              <span className="t-mono text-[12.5px] font-semibold" style={{ color: 'var(--w-text-secondary)' }}>
                 {curVer.short || '…'}
               </span>
               {curVer.build && (
@@ -570,21 +697,44 @@ export function SettingsView({
                 </button>
               )}
             </div>
+            <p className="mt-1 text-[12.5px] leading-relaxed" style={{ color: 'var(--w-text-secondary)' }}>
+              本地优先的个人指纹浏览器工作台：为每个窗口提供独立的浏览器 Profile、代理网络与软硬件指纹隔离，支持代理出口 IP / 时区 / 语言自动对齐与数据本地加密存储，保护个人隐私与多账号环境互不串号。
+            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-3 text-[12px]">
+              <button
+                type="button"
+                onClick={() => void openExternalUrl(GITHUB_RELEASES_URL)}
+                className="inline-flex items-center gap-1 font-medium hover:underline underline-offset-2"
+                style={{ color: 'var(--w-brand)' }}
+              >
+                <span>GitHub Releases</span>
+                <ExternalLink className="size-3" />
+              </button>
+              <span style={{ color: 'var(--w-text-faint)' }}>AGPL-3.0 开源许可</span>
+            </div>
           </div>
-          <div className="flex shrink-0 items-center gap-1.5">
+        </div>
+
+        <div className="h-px w-full" style={{ background: 'var(--w-border)' }} />
+
+        <div className="flex flex-col gap-4">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h3 className="text-[13.5px] font-semibold">软件更新</h3>
+              <p className="mt-0.5 text-[12px]" style={{ color: 'var(--w-text-muted)' }}>通过 GitHub Releases 检查与安装新版本</p>
+            </div>
             <motion.button
               type="button"
               whileTap={{ scale: 0.97 }}
               disabled={checkingUpdate || updateInstalling}
               onClick={() => void handleCheckUpdate()}
-              className="inline-flex items-center gap-1.5 rounded-[9px] px-3.5 py-1.5 text-[12.5px] font-medium disabled:opacity-50"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-[9px] px-3.5 py-1.5 text-[12.5px] font-medium disabled:opacity-50"
               style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
             >
               <RefreshCw className={`size-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
               <span>{checkingUpdate ? '检查中…' : '检查更新'}</span>
             </motion.button>
           </div>
-        </div>
 
         {/* Auto-check toggle */}
         <div className="flex items-center justify-between gap-4">
@@ -742,125 +892,6 @@ export function SettingsView({
             </motion.div>
           )}
         </AnimatePresence>
-      </motion.section>
-
-      {/* Card 3: General Preferences */}
-      <motion.section
-        initial={{ opacity: 0, y: 8 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.22, delay: 0.08, ease: EASE_OUT }}
-        className="v01-card flex flex-col gap-4 p-5"
-      >
-        <h2 className="text-[15px] font-semibold">常规偏好</h2>
-
-        <div className="flex flex-col gap-2.5">
-          <div className="flex items-center justify-between">
-            <span className="text-[13px] font-medium">界面主题</span>
-            <span className="text-[11.5px]" style={{ color: 'var(--w-text-faint)' }}>全套 AAA 对比度 · 点击实时切换</span>
-          </div>
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
-            {V01_THEMES.map((t) => {
-              const active = themeId === t.id;
-              return (
-                <motion.button
-                  key={t.id}
-                  type="button"
-                  whileTap={{ scale: 0.97 }}
-                  onClick={(e) => handleThemePick(t.id, e)}
-                  className="flex flex-col gap-2 rounded-[11px] p-2.5 text-left transition-colors"
-                  style={{
-                    background: active ? 'var(--w-brand-soft)' : 'var(--w-surface-subtle)',
-                    border: active ? '1.5px solid var(--w-brand)' : '1px solid var(--w-border)'
-                  }}
-                >
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-1">
-                      {t.swatches.map((hex, i) => (
-                        <span key={i} className="size-3.5 rounded-full border border-black/15" style={{ background: hex }} />
-                      ))}
-                    </div>
-                    {active ? (
-                      <Check className="size-3.5" style={{ color: 'var(--w-brand)' }} />
-                    ) : (
-                      <span className="t-mono text-[10px]" style={{ color: 'var(--w-text-faint)' }}>{t.mode === 'light' ? '浅' : '深'}</span>
-                    )}
-                  </div>
-                  <div>
-                    <p className="text-[12.5px] font-semibold leading-tight">{t.label}</p>
-                    <p className="t-mono mt-0.5 text-[10px]" style={{ color: 'var(--w-text-muted)' }}>{t.contrast}</p>
-                  </div>
-                </motion.button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Close Action */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <span className="text-[13px]">关闭主窗口时</span>
-          <div className="inline-flex items-center gap-0.5 rounded-[9px] p-0.5" style={{ background: 'var(--w-surface-subtle)' }}>
-            {(
-              [
-                { id: 'tray', label: '最小化到系统托盘', val: true },
-                { id: 'exit', label: '直接退出应用', val: false }
-              ] as const
-            ).map((opt) => {
-              const active = closeAction === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => void handleCloseActionChange(opt.val)}
-                  className="relative rounded-[7px] px-3 py-1 text-[12.5px] font-medium transition-colors"
-                  style={{ color: active ? 'var(--w-text)' : 'var(--w-text-muted)' }}
-                >
-                  {active && (
-                    <motion.span
-                      layoutId="v01-close-action-pill"
-                      transition={SPRING_GLIDE}
-                      className="absolute inset-0 rounded-[7px]"
-                      style={{ background: 'var(--w-surface)', boxShadow: '0 1px 2px rgba(0,0,0,0.06)' }}
-                    />
-                  )}
-                  <span className="relative z-10">{opt.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Default Display Mode */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <span className="text-[13px]">默认显示模式</span>
-          <div className="inline-flex items-center gap-0.5 rounded-[9px] p-0.5" style={{ background: 'var(--w-surface-subtle)' }}>
-            {(
-              [
-                { id: 'headful', label: '有头窗口（推荐）', val: false },
-                { id: 'headless', label: '无头模式', val: true }
-              ] as const
-            ).map((opt) => {
-              const active = displayMode === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => void handleDisplayModeChange(opt.val)}
-                  className="relative rounded-[7px] px-3 py-1 text-[12.5px] font-medium transition-colors"
-                  style={{ color: active ? 'var(--w-text)' : 'var(--w-text-muted)' }}
-                >
-                  {active && (
-                    <motion.span
-                      layoutId="v01-display-mode-pill"
-                      transition={SPRING_GLIDE}
-                      className="absolute inset-0 rounded-[7px]"
-                      style={{ background: 'var(--w-surface)', boxShadow: '0 1px 2px rgba(0,0,0,0.06)' }}
-                    />
-                  )}
-                  <span className="relative z-10">{opt.label}</span>
-                </button>
-              );
-            })}
-          </div>
         </div>
       </motion.section>
 

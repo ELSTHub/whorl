@@ -12,11 +12,10 @@ export function AnimatedWhorlMark({ size = 34 }: { size?: number }) {
       whileHover={{ rotate: -4, scale: 1.06 }}
       whileTap={{ scale: 0.94 }}
       transition={SPRING_POP}
-      className="flex shrink-0 items-center justify-center overflow-hidden rounded-[9px]"
+      className="flex shrink-0 items-center justify-center"
       style={{
         width: size,
-        height: size,
-        boxShadow: '0 1px 3px rgba(15, 23, 42, 0.14)'
+        height: size
       }}
       aria-hidden="true"
     >
@@ -26,7 +25,7 @@ export function AnimatedWhorlMark({ size = 34 }: { size?: number }) {
         width={size}
         height={size}
         draggable={false}
-        className="size-full object-cover"
+        className="size-full object-contain"
       />
     </motion.div>
   );

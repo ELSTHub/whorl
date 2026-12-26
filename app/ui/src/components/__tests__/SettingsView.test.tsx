@@ -69,6 +69,10 @@ describe('SettingsView 真实接线', () => {
     await screen.findByText('v0.1.0');
     const cards = container.querySelectorAll('section.v01-card');
     expect(cards.length).toBe(3);
+    expect(screen.getByRole('heading', { name: '关于 Whorl' })).toBeInTheDocument();
+    expect(screen.getByText(/本地优先的个人指纹浏览器工作台/)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '软件更新' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: /在线更新/ })).toBeNull();
     expect(screen.queryByText('模拟失败')).toBeNull();
     expect(screen.queryByText(/Demo 边界场景/)).toBeNull();
     expect(screen.queryByText('模拟后端未响应横幅')).toBeNull();

@@ -18,7 +18,7 @@ use tauri::{AppHandle, Manager, RunEvent, Runtime, WebviewUrl, WebviewWindowBuil
 
 use crate::commands::build_ui_entry_path;
 use crate::config::config_path;
-use crate::sidecar::{Sidecar, dev_core_rs_dir, dir_is_writable, resolve_binary};
+use crate::sidecar::{Sidecar, dev_core_rs_dir, resolve_binary};
 use crate::state::AppState;
 
 const MAIN_WINDOW_LABEL: &str = "main";
@@ -55,42 +55,57 @@ pub fn locate_data_dir() -> PathBuf {
     let whorl_home = std::env::var_os("WHORL_HOME")
         .map(PathBuf::from)
         .filter(|p| !p.as_os_str().is_empty());
-    locate_data_dir_with_probe(&exe_dir, whorl_home.as_deref(), || {
-        dir_is_writable(&exe_dir)
-    })
-}
-
-/// Resolves the data directory, touching the disk writability probe only when Windows install-dir
-/// fallback is actually reachable (no `WHORL_HOME`, no `whorl.portable`, no dev `repo_root`).
-fn locate_data_dir_with_probe<F: FnOnce() -> bool>(
-    exe_dir: &Path,
-    whorl_home: Option<&Path>,
-    probe_writable: F,
-) -> PathBuf {
-    let repo_root = exe_dir.ancestors().find(|anc| {
-        anc.join("start.sh").is_file()
-            && anc.join("app").join("core-rs").join("Cargo.toml").is_file()
-    });
     let env = |key: &str| {
         std::env::var_os(key)
             .map(PathBuf::from)
             .filter(|p| !p.as_os_str().is_empty())
     };
-    let needs_probe = std::env::consts::OS == "windows"
-        && whorl_home.is_none()
-        && !exe_dir.join("whorl.portable").is_file()
-        && repo_root.is_none();
-    let exe_dir_writable = needs_probe && probe_writable();
-    sidecar::resolve_data_dir_with_writable(
-        whorl_home,
-        exe_dir,
+    let repo_root = exe_dir.ancestors().find(|anc| {
+        anc.join("start.sh").is_file()
+            && anc.join("app").join("core-rs").join("Cargo.toml").is_file()
+    });
+    sidecar::resolve_data_dir(
+        whorl_home.as_deref(),
+        &exe_dir,
         repo_root,
         env("LOCALAPPDATA").as_deref(),
         env("HOME").or_else(|| env("USERPROFILE")).as_deref(),
         env("XDG_DATA_HOME").as_deref(),
         std::env::consts::OS,
-        exe_dir_writable,
     )
+}
+
+/// Resolves the managed kernel root: `<install>/kernel` for standard Windows installs,
+/// `WHORL_KERNEL_DIR` when pinned, otherwise `<data_dir>/kernel` (portable / custom `WHORL_HOME` / dev).
+#[must_use]
+pub fn locate_kernel_dir(data_dir: &Path) -> PathBuf {
+    let env_override = std::env::var_os("WHORL_KERNEL_DIR")
+        .map(PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty());
+    if env_override.is_some() {
+        return sidecar::resolve_kernel_dir(Path::new("."), env_override.as_deref());
+    }
+    if cfg!(windows) {
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from("."));
+        let install_default = sidecar::resolve_data_dir(
+            None,
+            &exe_dir,
+            None,
+            std::env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .as_deref(),
+            None,
+            None,
+            "windows",
+        );
+        if data_dir == install_default {
+            return sidecar::resolve_kernel_dir(&exe_dir, None);
+        }
+    }
+    data_dir.join("kernel")
 }
 
 fn configure_webview_window<R: Runtime>(
@@ -128,9 +143,69 @@ pub(crate) fn apply_windows_rounded_corners<R: Runtime>(window: &tauri::WebviewW
 
 pub(crate) fn apply_platform_window_chrome<R: Runtime>(window: &tauri::WebviewWindow<R>) {
     #[cfg(windows)]
-    apply_windows_rounded_corners(window);
+    {
+        apply_windows_rounded_corners(window);
+        apply_windows_hd_icon(window);
+    }
     #[cfg(not(windows))]
     let _ = window;
+}
+
+/// Tauri/tao only sets `ICON_SMALL` (16px) and leaves `ICON_BIG` null, and setting
+/// `ICON_SMALL` on borderless windows also overwrites `ICON_BIG`. Load native 256px and
+/// 32px handles and write `ICON_SMALL` before `ICON_BIG` so taskbar/Aero Peek stay sharp.
+#[cfg(windows)]
+pub(crate) fn apply_windows_hd_icon<R: Runtime>(window: &tauri::WebviewWindow<R>) {
+    use std::sync::OnceLock;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_LOADFROMFILE, LoadImageW,
+        SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_SETICON,
+    };
+
+    struct PinnedHandles(isize, isize);
+    unsafe impl Send for PinnedHandles {}
+    unsafe impl Sync for PinnedHandles {}
+
+    static HANDLES: OnceLock<Option<PinnedHandles>> = OnceLock::new();
+    let handles = HANDLES.get_or_init(|| {
+        static ICO_BYTES: &[u8] = include_bytes!("../icons/icon.ico");
+        let path_buf = std::env::temp_dir().join("whorl-app-icon-hd.ico");
+        let fresh = std::fs::read(&path_buf)
+            .map(|cur| cur == ICO_BYTES)
+            .unwrap_or(false);
+        if !fresh && std::fs::write(&path_buf, ICO_BYTES).is_err() {
+            return None;
+        }
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = path_buf.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let big = unsafe { LoadImageW(std::ptr::null_mut(), wide.as_ptr(), IMAGE_ICON, 256, 256, LR_LOADFROMFILE) };
+        if big.is_null() {
+            tracing::warn!(path = %path_buf.display(), "failed to load 256px taskbar icon");
+            return None;
+        }
+        let small = unsafe { LoadImageW(std::ptr::null_mut(), wide.as_ptr(), IMAGE_ICON, 32, 32, LR_LOADFROMFILE) };
+        let small_ptr = if small.is_null() { big } else { small };
+        Some(PinnedHandles(big as isize, small_ptr as isize))
+    });
+    let Some(h) = handles.as_ref() else {
+        return;
+    };
+    if let Ok(hwnd) = window.hwnd() {
+        let mut out = 0usize;
+        for (slot, ptr) in [(ICON_SMALL as u32, h.1), (2u32, h.1), (ICON_BIG as u32, h.0)] {
+            unsafe {
+                SendMessageTimeoutW(
+                    hwnd.0 as _,
+                    WM_SETICON,
+                    slot as usize,
+                    ptr,
+                    SMTO_ABORTIFHUNG,
+                    500,
+                    &mut out,
+                );
+            }
+        }
+    }
 }
 
 /// Sets the WebView2 data directory under `<data_dir>/webview` on Windows.
@@ -215,16 +290,13 @@ fn start_backend_and_open_main<R: Runtime>(app: AppHandle<R>, sidecar: Arc<Sidec
     });
 }
 
-/// One-shot upgrade migration into `<install>\data` on Windows install-dir setups.
-///
-/// Runs before `config::load_from` and `Sidecar` construction so `shell-config.json`
-/// and `main-store.json` are read from their new locations. Skips `WHORL_HOME`,
-/// dev repos (`tauri dev`), and fallback `%LOCALAPPDATA%\Whorl` targets.
+/// Runs one-shot Windows layout migrations before config load and sidecar spawn:
+/// `%LOCALAPPDATA%\Whorl` for user data, `<install>\kernel` for the managed kernel.
 #[cfg(windows)]
 fn run_windows_legacy_migration<R: Runtime>(
     app: &tauri::App<R>,
     data_dir: &Path,
-    config_dir: &Path,
+    kernel_dir: &Path,
 ) {
     let exe_dir = std::env::current_exe()
         .ok()
@@ -237,16 +309,19 @@ fn run_windows_legacy_migration<R: Runtime>(
     let whorl_home = std::env::var_os("WHORL_HOME")
         .map(PathBuf::from)
         .filter(|p| !p.as_os_str().is_empty());
-    if !migration::should_run_windows_install_migration(
-        std::env::consts::OS,
-        whorl_home.as_deref(),
-        &exe_dir,
-        is_dev_repo,
-        data_dir,
-    ) {
+    if is_dev_repo
+        || whorl_home
+            .as_deref()
+            .is_some_and(|p| !p.as_os_str().is_empty())
+    {
+        return;
+    }
+    if exe_dir.join("whorl.portable").is_file() {
         return;
     }
 
+    let install_root = sidecar::install_root_for_exe_dir(&exe_dir);
+    let install_data_dir = install_root.join("data");
     let local_app_data = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .filter(|p| !p.as_os_str().is_empty());
@@ -254,34 +329,26 @@ fn run_windows_legacy_migration<R: Runtime>(
     let legacy_webview_dir = local_app_data
         .as_ref()
         .map(|p| p.join("io.whorl.desktop").join("EBWebView"));
-    let report = match local_app_data.as_ref().map(|p| p.join("Whorl")) {
-        Some(legacy_data_dir) => migration::migrate_legacy_data(
-            &legacy_data_dir,
-            legacy_config_dir.as_deref(),
-            legacy_webview_dir.as_deref(),
-            data_dir,
-            config_dir,
-        ),
-        None => {
-            let mut report = migration::MigrationReport::default();
-            report
-                .warnings
-                .push("LOCALAPPDATA is unset; skipped legacy data dir lookup".to_string());
-            report
-        }
-    };
 
+    let report = migration::migrate_to_user_data_and_install_kernel(
+        &install_data_dir,
+        data_dir,
+        kernel_dir,
+        legacy_config_dir.as_deref(),
+        legacy_webview_dir.as_deref(),
+    );
     if report.migrated || report.config_migrated {
         tracing::info!(
             entries = report.entries.len(),
             config_migrated = report.config_migrated,
             freed_bytes = report.freed_bytes,
             target = %data_dir.display(),
-            "windows legacy data migration completed"
+            kernel_root = %kernel_dir.display(),
+            "windows data/kernel layout migration completed"
         );
     }
     for warning in &report.warnings {
-        tracing::warn!(warning = %warning, "windows legacy migration warning");
+        tracing::warn!(warning = %warning, "windows layout migration warning");
     }
 }
 
@@ -322,6 +389,7 @@ pub fn run() -> tauri::Result<()> {
         .setup(|app| {
             let handle = app.handle().clone();
             let data_dir = locate_data_dir();
+            let kernel_dir = locate_kernel_dir(&data_dir);
             #[cfg(windows)]
             let config_dir = data_dir.join("shell-config");
             #[cfg(not(windows))]
@@ -330,7 +398,7 @@ pub fn run() -> tauri::Result<()> {
                 .app_config_dir()
                 .unwrap_or_else(|_| data_dir.join("shell-config"));
             #[cfg(windows)]
-            run_windows_legacy_migration(app, &data_dir, &config_dir);
+            run_windows_legacy_migration(app, &data_dir, &kernel_dir);
             let config_file = config_path(&config_dir);
             let prefs = config::load_from(&config_file);
             let port = prefs.effective_port();
@@ -340,7 +408,12 @@ pub fn run() -> tauri::Result<()> {
             } else {
                 tracing::warn!("sidecar binary not found; backend will stay down");
             }
-            let sidecar = Arc::new(Sidecar::new(port, binary, Some(data_dir.clone())));
+            let sidecar = Arc::new(Sidecar::new(
+                port,
+                binary,
+                Some(data_dir.clone()),
+                Some(kernel_dir),
+            ));
             let state = AppState::new(config_file, Arc::clone(&sidecar), data_dir);
             app.manage(state);
             if let Err(e) = tray::install(&handle) {
@@ -370,65 +443,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn locate_data_dir_probes_disk_only_for_windows_install_fallback() {
-        use std::cell::Cell;
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let base = std::env::temp_dir().join(format!(
-            "whorl-locate-probe-test-{}-{stamp}",
-            std::process::id()
-        ));
-        let isolated = base.join("isolated");
-        std::fs::create_dir_all(&isolated).expect("create isolated dir");
-
-        let calls = Cell::new(0);
-        let probe = || {
-            calls.set(calls.get() + 1);
-            true
-        };
-
-        // Dev repo layout suppresses probing and data creation.
-        let repo = base.join("repo");
-        let dev_exe = repo.join("target").join("debug");
-        std::fs::create_dir_all(repo.join("app").join("core-rs")).expect("create repo dirs");
-        std::fs::create_dir_all(&dev_exe).expect("create dev exe dir");
-        std::fs::write(repo.join("start.sh"), b"#!/bin/sh\n").expect("write start.sh");
-        std::fs::write(
-            repo.join("app").join("core-rs").join("Cargo.toml"),
-            b"[package]\n",
-        )
-        .expect("write Cargo.toml");
-        let env_home =
-            locate_data_dir_with_probe(&isolated, Some(Path::new("D:/whorl-home")), probe);
-        assert_eq!(env_home, PathBuf::from("D:/whorl-home"));
-        assert_eq!(calls.get(), 0, "WHORL_HOME must not run writability probe");
-
-        let dev = locate_data_dir_with_probe(&dev_exe, None, probe);
-        assert_eq!(dev, repo.join("data"));
-        assert_eq!(calls.get(), 0, "dev repo must not run writability probe");
-        assert!(!dev_exe.join("data").exists());
-
-        // Portable marker suppresses probing (uses exe_dir/data via portable branch).
-        std::fs::write(isolated.join("whorl.portable"), b"").expect("write portable marker");
-        let portable = locate_data_dir_with_probe(&isolated, None, probe);
-        assert_eq!(portable, isolated.join("data"));
+    fn locate_data_dir_honors_explicit_whorl_home() {
+        let isolated = std::env::temp_dir().join("whorl-locate-isolated");
         assert_eq!(
-            calls.get(),
-            0,
-            "portable install must not run writability probe"
+            sidecar::resolve_data_dir(
+                Some(Path::new("D:/whorl-home")),
+                &isolated,
+                None,
+                Some(Path::new("C:/Local")),
+                None,
+                None,
+                "windows",
+            ),
+            PathBuf::from("D:/whorl-home")
         );
-
-        // Plain install dir triggers the probe once on Windows only.
-        std::fs::remove_file(isolated.join("whorl.portable")).expect("remove portable marker");
-        let _ = locate_data_dir_with_probe(&isolated, None, probe);
         assert_eq!(
-            calls.get(),
-            usize::from(cfg!(windows)),
-            "install fallback probes exactly once on Windows"
+            sidecar::resolve_data_dir(
+                None,
+                &isolated,
+                None,
+                Some(Path::new("C:/Local")),
+                None,
+                None,
+                "windows",
+            ),
+            PathBuf::from("C:/Local/Whorl")
         );
-
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

@@ -3,12 +3,6 @@
 </p>
 <h1 align="center">Whorl</h1>
 <p align="center">开源、本地优先的个人指纹浏览器工作台</p>
-<p align="center">
-  <a href="https://github.com/ELSTHub/whorl/releases">下载安装</a> ·
-  <a href="SETUP.md">快速上手</a> ·
-  <a href="docs/MCP.md">MCP 文档</a> ·
-  <a href="LICENSE">AGPL-3.0-only</a>
-</p>
 
 Whorl 支持 Windows、macOS 和 Linux，无自有云端，零遥测。
 

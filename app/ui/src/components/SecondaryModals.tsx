@@ -25,6 +25,7 @@ import { AnimatedCheckDraw } from './AnimatedIcons';
 import { EASE_OUT, ERROR_SHAKE_X, SPRING_GLIDE } from './motion';
 import { isWindowRunning } from './WindowsWorkbench';
 import { ConfirmModal } from './ConfirmModal';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from './ui/Dialog';
 
 /* ==========================================================================
    Modal 1: KernelOnboardingModal (§3.4 #1)
@@ -676,6 +677,12 @@ export interface DeleteConfirmModalProps {
 
 export function DeleteConfirmModal({ target, onClose, onConfirm }: DeleteConfirmModalProps) {
   const queryClient = useQueryClient();
+  const [result, setResult] = useState<{
+    archived?: string;
+    archiveError?: string;
+    profileRemoved?: boolean;
+    profileError?: string;
+  } | null>(null);
 
   const handleConfirm = async () => {
     if (!target) return;
@@ -688,23 +695,49 @@ export function DeleteConfirmModal({ target, onClose, onConfirm }: DeleteConfirm
       if (isWindowRunning(target)) {
         await api.closeWindow(target.id).catch(() => {});
       }
-      await api.deleteWindow(target.id);
+      const deleted = await api.deleteWindow(target.id);
       await queryClient.invalidateQueries({ queryKey: queryKeys.windows.all });
-      message.success(`已删除「${target.name}」`);
-      onClose();
+      setResult(deleted);
     } catch (err) {
       message.error(`删除窗口失败：${formatApiError(err)}`);
     }
   };
+
+  if (result && target) {
+    return (
+      <Dialog open onOpenChange={(open) => {
+        if (!open) {
+          setResult(null);
+          onClose();
+        }
+      }}>
+        <DialogContent size="sm">
+          <DialogHeader>
+            <DialogTitle>已删除窗口记录「{target.name}」</DialogTitle>
+            <DialogDescription className="select-text break-all whitespace-pre-line">
+              {result.archiveError ? `归档失败：${result.archiveError}`
+                : result.archived ? `归档已保留在 ${result.archived}` : '未生成归档。'}
+              {'\n'}
+              {result.profileError ? `原 Profile 目录清理失败：${result.profileError}`
+                : result.profileRemoved ? '原 Profile 目录已清理。'
+                : result.profileRemoved === false && !result.archived && !result.archiveError
+                  ? '未找到原 Profile 目录。' : '未确认原 Profile 目录是否已清理。'}
+            </DialogDescription>
+          </DialogHeader>
+        </DialogContent>
+      </Dialog>
+    );
+  }
 
   return (
     <ConfirmModal
       open={target !== null}
       ariaLabel="确认删除窗口"
       title={target ? `删除窗口「${target.name}」？` : ''}
-      description={target && (isWindowRunning(target)
-        ? '该窗口当前正在运行。继续操作将先强制关闭该浏览器进程，并永久清除其本地 Profile 数据。'
-        : '此操作会永久删除该环境的本地 Profile 与缓存数据，无法撤销。')}
+      description={target && <>
+        {isWindowRunning(target) && '将先尝试关闭正在运行的浏览器。'}
+        删除前会尝试将本地 Profile 归档到数据目录下的 archives 文件夹。归档会保留浏览器数据。即使归档失败，仍会删除窗口记录并清理原 Profile 目录。
+      </>}
       tone="danger"
       onClose={onClose}
       onConfirm={handleConfirm}

@@ -1382,7 +1382,7 @@ async fn run_foreground(
     }
 }
 
-/// `close`：真实走 Manager::close，并同步 PatchWindow status=idle（与 Go 一样即便关闭出错也回落 idle）。
+/// `close`：确认关闭后才将窗口状态改为 idle。
 pub async fn cmd_close(all: bool, query: &str) -> Result<()> {
     let a = boot()?;
     let mgr = crate::app::manager(&a);
@@ -1412,13 +1412,10 @@ pub async fn cmd_close(all: bool, query: &str) -> Result<()> {
     }
     let w = resolve_window(&a.st, query)?;
     let start = std::time::Instant::now();
-    let result = mgr.close(&w.id).await;
+    mgr.close(&w.id).await.map_err(|e| anyhow!("{e}"))?;
     let _ = a.st.patch_window(&w.id, |x| {
         x.status = whorl_model::status::IDLE.to_string();
     });
-    if let Err(e) = result {
-        return Err(anyhow!("{e}"));
-    }
     println!(
         "已关闭 {}，耗时 {}",
         w.id,
@@ -1600,6 +1597,20 @@ pub async fn cmd_verify(args: &VerifyArgs) -> Result<i32> {
 }
 
 #[cfg(feature = "server-runtime")]
+fn serve_app(
+    mut cfg: whorl_server::Config,
+) -> (std::sync::Arc<whorl_server::App>, whorl_launcher::Manager) {
+    let runtime = whorl_server::runtime::LauncherRuntime::new(
+        cfg.store.home(),
+        &cfg.kernel_path,
+        cfg.store.clone(),
+    );
+    let mgr = runtime.manager().clone();
+    cfg.runtime = Some(std::sync::Arc::new(runtime));
+    (std::sync::Arc::new(whorl_server::App::new(cfg)), mgr)
+}
+
+#[cfg(feature = "server-runtime")]
 /// `serve`：基础 HTTP API 真启动 + 死实例清理 + 存活窗口后台接管 + Ctrl-C 关闭全部。
 pub async fn cmd_serve(args: &crate::cli::ServeArgs) -> Result<()> {
     let a = boot_with_home(Some(args.home.as_str()))?;
@@ -1616,13 +1627,6 @@ pub async fn cmd_serve(args: &crate::cli::ServeArgs) -> Result<()> {
         return Err(anyhow!("--ui 目录不可用: {}", args.ui));
     }
     let key = a.st.ensure_api_key()?;
-    // 启动前清掉上次残留的死实例记录（与 Go serve 一致：仅当 pid 不存活时 Close）。
-    let mgr = crate::app::manager(&a);
-    for r in whorl_launcher::runtime::list_runtime(&a.home) {
-        if !whorl_launcher::runtime::pid_alive(r.pid) {
-            let _ = mgr.close(&r.window_id).await;
-        }
-    }
     let env_origins = std::env::var("WHORL_ALLOW_ORIGINS").ok();
     let allowed_origins =
         crate::cli::resolve_allowed_origins(&args.allow_origin, env_origins.as_deref())
@@ -1635,44 +1639,23 @@ pub async fn cmd_serve(args: &crate::cli::ServeArgs) -> Result<()> {
     cfg.preopen_locale_align = true;
     cfg.allowed_origins = allowed_origins;
     let allowed_origins_display = cfg.allowed_origins.clone();
-    let app = std::sync::Arc::new(whorl_server::App::new(cfg));
+    let (app, mgr) = serve_app(cfg);
     println!("  鉴权      仅 Bearer api-key（单用户本机模式）");
     // 接管上一个 serve 遗留的存活窗口（后台执行，不阻塞监听）。
     let reattach_mgr = mgr.clone();
-    let reattach_home = a.home.clone();
     let reattach_app = app.clone();
-    tokio::spawn(async move {
+    let reattach = tokio::spawn(async move {
         let start = std::time::Instant::now();
-        let mut ok_list: Vec<String> = Vec::new();
-        let mut lost_list: Vec<(String, String)> = Vec::new();
-        let mut lost_items: Vec<whorl_server::runtime::InjectionLost> = Vec::new();
-        for rec in whorl_launcher::runtime::list_runtime(&reattach_home) {
-            if !whorl_launcher::runtime::pid_alive(rec.pid) {
-                continue;
-            }
-            let wid = rec.window_id.clone();
-            let backup = rec.clone();
-            match reattach_mgr.reattach(rec).await {
-                Ok(_) => ok_list.push(wid),
-                Err(e) => {
-                    let reason = e.to_string();
-                    lost_list.push((wid.clone(), reason.clone()));
-                    lost_items.push(whorl_server::runtime::InjectionLost {
-                        window_id: wid,
-                        pid: backup.pid,
-                        port: backup.port,
-                        reason,
-                    });
-                    // 落盘 injection_lost（Go `ReattachAll` 的 `putRuntime`）：内存清单
-                    // 随进程消失，runtime.json 的标记不会 —— 下一任 serve / CLI 仍能看见。
-                    let mut marked = backup;
-                    marked.injection_lost = true;
-                    if let Err(pe) = whorl_launcher::runtime::put_runtime(&reattach_home, &marked) {
-                        eprintln!("  写回 injectionLost 标记失败 {}: {pe}", marked.window_id);
-                    }
-                }
-            }
-        }
+        let (ok_list, lost_list) = reattach_mgr.reattach_all().await;
+        let lost_items: Vec<_> = lost_list
+            .iter()
+            .map(|item| whorl_server::runtime::InjectionLost {
+                window_id: item.window_id.clone(),
+                pid: item.pid,
+                port: item.port,
+                reason: item.reason.clone(),
+            })
+            .collect();
         // 内存清单：`GET /windows` 的 `injectionLost` 字段（Go `SetInjectionLost`）。
         // 少了这一步，存活的裸指纹窗口在 UI / Agent 侧是**静默降级**。
         if !lost_items.is_empty() {
@@ -1690,8 +1673,8 @@ pub async fn cmd_serve(args: &crate::cli::ServeArgs) -> Result<()> {
                 "\n⚠ {} 个存活窗口的注入链无法恢复（injectionLost）:",
                 lost_list.len()
             );
-            for (id, reason) in &lost_list {
-                eprintln!("  - {id}: {reason}");
+            for item in &lost_list {
+                eprintln!("  - {}: {}", item.window_id, item.reason);
             }
             eprintln!("  这些窗口仍在运行，但**后续导航会读到真实指纹**。建议关掉重开。\n");
         }
@@ -1753,13 +1736,16 @@ pub async fn cmd_serve(args: &crate::cli::ServeArgs) -> Result<()> {
         r = serving => r.map_err(|e| anyhow!("{e}")),
         _ = tokio::signal::ctrl_c() => {
             println!("\n收到信号，关闭所有实例…");
-            mgr.close_all().await;
             Ok(())
         }
     };
-    if serve_result.is_err() {
-        mgr.close_all().await;
+    reattach.abort();
+    if let Err(e) = reattach.await
+        && !e.is_cancelled()
+    {
+        eprintln!("接管任务异常退出: {e}");
     }
+    mgr.close_all().await;
     serve_result
 }
 
@@ -1777,6 +1763,17 @@ pub async fn cmd_serve(args: &crate::cli::ServeArgs) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "server-runtime")]
+    #[tokio::test]
+    async fn serve_uses_the_same_manager_for_api_reattach_and_shutdown() {
+        let d = tempfile::tempdir().unwrap();
+        let store = whorl_store::Store::open(d.path()).unwrap();
+        let (app, mgr) = serve_app(whorl_server::Config::new(store, "test"));
+        let path = d.path().join("new-chrome");
+        app.set_kernel_path(path.to_string_lossy());
+        assert_eq!(mgr.kernel_path(), path);
+    }
 
     #[test]
     fn cli_fail_closed_gates_reject_dangling_proxy_and_relay_failure() {

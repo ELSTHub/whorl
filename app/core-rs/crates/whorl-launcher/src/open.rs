@@ -826,7 +826,7 @@ impl Manager {
                 w.id,
                 rec.pid
             );
-            let _ = crate::runtime::remove_runtime(&self.inner.home, &w.id);
+            crate::runtime::remove_current(&self.inner.home, &w.id, rec.pid, Some(rec.started_at))?;
             return Ok(AdoptState::DeadRecord { pid: rec.pid });
         }
         if let Some(owner) = port_owner(rec.port)
@@ -1832,7 +1832,9 @@ impl Manager {
                 b.close().await;
             }
             if let Ok(mut map) = inner.sessions.lock()
-                && map.get(&id).is_some_and(|cur| cur.pid == pid)
+                && map
+                    .get(&id)
+                    .is_some_and(|cur| cur.pid == pid && cur.started_at == session.started_at)
             {
                 map.remove(&id);
             }
@@ -1842,13 +1844,9 @@ impl Manager {
             // 只删"仍属于本会话"的记录：本进程起的内核退出后 ≤500ms 内，另一进程可能
             // 已经对同一窗口 open 并写下新记录；无条件删会让那个新内核变成孤儿。
             let mgr = Manager { inner };
-            let _ = mgr.remove_runtime_if(
-                &id,
-                RecordOwnership {
-                    owned: session.owns_record,
-                    pid: session.pid,
-                },
-            );
+            if session.owns_record {
+                mgr.remove_session_record(&session);
+            }
             mgr.cleanup_extinject_after_exit(&session.user_data_dir, i64::from(session.pid));
             mgr.cleanup_ephemeral_after_exit(&id, &session.user_data_dir, i64::from(session.pid));
         });
@@ -1881,11 +1879,11 @@ impl Manager {
             if let Some(b) = &s.proxy_bridge {
                 b.close().await;
             }
-            if s.port > 0 {
+            if s.port > 0 && port_owner(i64::from(s.port)) == Some(s.pid) {
                 cdp_closed =
                     crate::graceful::graceful_cdp_close(i64::from(s.port), Duration::from_secs(2))
                         .await;
-            } else if !host_mode && !s.headless {
+            } else if s.port == 0 && !host_mode && !s.headless {
                 // 零 CDP 有头窗口无调试端口且非控制模式：向顶层窗口投递 WM_CLOSE 让 Chromium
                 // 走原生优雅退出（刷盘 Cookies / LocalStorage，通常 200ms 内完成）。
                 let pid_u32 = s.pid;
@@ -1964,36 +1962,30 @@ impl Manager {
         if let Some(c) = &s.claim {
             c.release();
         }
-        let _ = self.remove_runtime_if(
-            s.window_id.as_str(),
-            RecordOwnership {
-                owned: s.owns_record,
-                pid: s.pid,
-            },
-        );
+        if s.owns_record {
+            self.remove_session_record(s);
+        }
         s.done_tx.send_replace(true);
     }
 
     /// 只在"记录仍属于我"时删除（Go `removeRuntimeIf`）。
     #[must_use]
     pub fn remove_runtime_if(&self, id: &str, own: RecordOwnership) -> bool {
-        if !own.owned {
-            return false;
-        }
-        if let Some(rec) = crate::runtime::get_runtime(&self.inner.home, id)
+        own.owned
             && own.pid > 0
-            && i64::from(own.pid) != rec.pid
-        {
-            tracing::info!(
-                target: "runtime",
-                "[runtime] 不删 {} 的记录：pid 已从 {} 变成 {}（不是本会话写的）",
-                id,
-                own.pid,
-                rec.pid
-            );
-            return false;
+            && crate::runtime::remove_current(&self.inner.home, id, i64::from(own.pid), None)
+                .unwrap_or(false)
+    }
+
+    fn remove_session_record(&self, s: &Session) {
+        if let Err(e) = crate::runtime::remove_current(
+            &self.inner.home,
+            &s.window_id,
+            i64::from(s.pid),
+            Some(s.started_at),
+        ) {
+            tracing::warn!(target: "runtime", "清理窗口 {} 的记录失败: {e}", s.window_id);
         }
-        crate::runtime::remove_runtime(&self.inner.home, id).is_ok()
     }
 
     /// 关掉一个实例（Go `Manager.Close`）：先优雅关，再强杀，最后清运行态。
@@ -2007,72 +1999,107 @@ impl Manager {
             .lock()
             .ok()
             .and_then(|mut g| g.remove(window_id));
-        let ok = mem.is_some();
-        if let Some(s) = &mem {
+        self.close_instance(window_id, mem.as_ref()).await
+    }
+
+    async fn close_instance(
+        &self,
+        window_id: &str,
+        session: Option<&Session>,
+    ) -> Result<(), LauncherError> {
+        if let Some(s) = session
+            && s.child.is_some()
+        {
             self.kill_session(s).await;
+            // 关闭过程中同窗口可能已经重开，不能继续读盘并关闭新实例。
+            return Ok(());
         }
-        let found = crate::runtime::get_runtime(&self.inner.home, window_id);
-        // found 只记"磁盘上有没有记录"，不 move 掉 rec：Go `Close` 的 `if !ok && !found`
-        // 要靠它 —— 窗口确实被关掉了（另一进程起的）时不能报"未在运行"。
-        let had_record = found.is_some();
-        if let Some(rec) = found {
-            if rec.injection_mode == InjectionMode::Host.as_str() {
-                // MiniBlink 宿主不走 CDP：直接终止并清理记录。
-                let pid = rec.pid;
-                let _ = tokio::task::spawn_blocking(move || {
-                    kill_external(pid, Duration::from_millis(300))
-                })
-                .await;
-                let _ = crate::runtime::remove_runtime(&self.inner.home, window_id);
-                if !ok && !had_record {
-                    return Err(LauncherError::WindowNotRunning(window_id.to_string()));
-                }
-                return Ok(());
-            }
-            let port_u16 = u16::try_from(rec.port).ok().filter(|&p| p > 0);
-            let closed = match port_u16 {
-                Some(p) => {
-                    crate::graceful::graceful_cdp_close(i64::from(p), Duration::from_secs(2)).await
-                }
-                None if !rec.headless => {
-                    let pid_u32 = u32::try_from(rec.pid).unwrap_or(0);
-                    tokio::task::spawn_blocking(move || {
-                        whorl_proc::window::post_close_windows_for_pid(pid_u32) > 0
-                    })
-                    .await
-                    .unwrap_or(false)
-                }
-                None => false,
+        // 接管来的实例没有 ChildGuard，与跨进程 CLI close 一样需要重新核对身份。
+        let home = &self.inner.home;
+        let rec = crate::runtime::get_runtime(home, window_id)
+            .filter(|r| {
+                session.is_none_or(|s| i64::from(s.pid) == r.pid && s.started_at == r.started_at)
+            })
+            .ok_or_else(|| LauncherError::WindowNotRunning(window_id.to_string()))?;
+        let pid = rec.pid;
+        if crate::runtime::pid_alive(pid) {
+            let profile = if rec.user_data_dir.is_empty() {
+                self.profile_dir(window_id)
+            } else {
+                rec.user_data_dir.clone()
             };
-            if closed {
-                let pid = rec.pid;
-                let gone = tokio::task::spawn_blocking(move || {
-                    crate::graceful::wait_gone(pid, Duration::from_secs(2))
+            let host = rec.injection_mode == InjectionMode::Host.as_str();
+            let verify = move || {
+                let valid = if host {
+                    pid_is_miniblink_host(pid, &rec.args)
+                } else {
+                    pid_is_chrome_for(pid, &profile)
+                };
+                if valid {
+                    Ok(())
+                } else {
+                    Err(LauncherError::Other(format!(
+                        "无法确认 pid {pid} 属于该窗口，拒绝关闭"
+                    )))
+                }
+            };
+            verify()?;
+            let closed = if host {
+                false
+            } else if rec.port != 0 {
+                if port_owner(rec.port).map(i64::from) != Some(pid) {
+                    return Err(LauncherError::Other(format!(
+                        "无法确认端口 {} 属于 pid {pid}，拒绝关闭",
+                        rec.port
+                    )));
+                }
+                crate::graceful::graceful_cdp_close(rec.port, Duration::from_secs(2)).await
+            } else if !rec.headless {
+                let verify = verify.clone();
+                tokio::task::spawn_blocking(move || {
+                    verify()?;
+                    Ok::<_, LauncherError>(
+                        whorl_proc::window::post_close_windows_for_pid(
+                            u32::try_from(pid).unwrap_or(0),
+                        ) > 0,
+                    )
                 })
                 .await
-                .unwrap_or(false);
-                if !gone {
-                    let _ = tokio::task::spawn_blocking(move || {
-                        kill_external(pid, Duration::from_millis(200))
-                    })
-                    .await;
-                }
+                .map_err(|e| LauncherError::Other(e.to_string()))??
             } else {
-                let pid = rec.pid;
-                let grace = if cfg!(windows) {
-                    Duration::from_millis(200)
-                } else {
-                    Duration::from_secs(2)
-                };
-                let _ = tokio::task::spawn_blocking(move || kill_external(pid, grace)).await;
+                false
+            };
+            tokio::task::spawn_blocking(move || {
+                if closed && crate::graceful::wait_gone(pid, Duration::from_secs(2)) {
+                    return Ok(());
+                }
+                if crate::runtime::pid_alive(pid) {
+                    let grace = if cfg!(windows) {
+                        Duration::from_millis(200)
+                    } else {
+                        Duration::from_secs(2)
+                    };
+                    kill_external_checked(pid, grace, verify)?;
+                    if crate::runtime::pid_alive(pid) {
+                        return Err(LauncherError::Other(format!(
+                            "pid {pid} 未退出，保留运行记录"
+                        )));
+                    }
+                }
+                Ok::<_, LauncherError>(())
+            })
+            .await
+            .map_err(|e| LauncherError::Other(e.to_string()))??;
+        }
+        if let Some(s) = session {
+            if let Some(c) = &s.cdp {
+                c.close();
             }
-            let _ = crate::runtime::remove_runtime(&self.inner.home, window_id);
-            self.cleanup_extinject_after_exit(&rec.user_data_dir, rec.pid);
-            self.cleanup_ephemeral_after_exit(window_id, &rec.user_data_dir, rec.pid);
+            s.done_tx.send_replace(true);
         }
-        if !ok && !had_record {
-            return Err(LauncherError::WindowNotRunning(window_id.to_string()));
-        }
+        crate::runtime::remove_current(home, window_id, pid, Some(rec.started_at))?;
+        self.cleanup_extinject_after_exit(&rec.user_data_dir, pid);
+        self.cleanup_ephemeral_after_exit(window_id, &rec.user_data_dir, pid);
         Ok(())
     }
 
@@ -2091,7 +2118,7 @@ impl Manager {
                 Err(p) => p.into_inner(),
             };
             match map.get(window_id) {
-                Some(s) if s.pid == own.pid => map.remove(window_id),
+                Some(s) if own.owned && s.owns_record && s.pid == own.pid => map.remove(window_id),
                 _ => None,
             }
         };
@@ -2127,11 +2154,11 @@ impl Manager {
 
     /// 等实例退出并清理运行态（Go `Manager.Wait`）。
     pub async fn wait(&self, s: &Session) {
-        let _ = tokio::time::timeout(Duration::from_secs(24 * 3600), s.wait_exit()).await;
+        s.wait_exit().await;
         if let Some(c) = &s.claim {
             c.release();
         }
-        let _ = crate::runtime::remove_runtime(&self.inner.home, &s.window_id);
+        self.remove_session_record(s);
     }
 
     /// 关掉本进程内所有实例（serve 退出时调）。
@@ -2143,7 +2170,9 @@ impl Manager {
             .map(|mut g| g.drain().map(|(_, s)| s).collect())
             .unwrap_or_default();
         for s in list {
-            self.kill_session(&s).await;
+            if let Err(e) = self.close_instance(&s.window_id, Some(&s)).await {
+                tracing::warn!(target: "launcher", "关闭窗口 {} 失败: {e}", s.window_id);
+            }
         }
     }
 
@@ -2194,7 +2223,7 @@ impl Manager {
         let fail = |reason: String| -> LauncherError {
             let mut r2 = rec.clone();
             r2.injection_lost = true;
-            let _ = crate::runtime::put_runtime(&self.inner.home, &r2);
+            let _ = crate::runtime::update_current(&self.inner.home, &r2);
             tracing::warn!(target: "launcher", "[reattach] 窗口 {} 接管失败: {}（injectionLost=true，后续导航会泄漏真实指纹）", rec.window_id, reason);
             LauncherError::InjectionLost {
                 window_id: rec.window_id.clone(),
@@ -2252,7 +2281,7 @@ impl Manager {
                 let mut r2 = rec.clone();
                 r2.injection_lost = !ready_ok;
                 r2.injection_mode = InjectionMode::Host.as_str().to_string();
-                let _ = crate::runtime::put_runtime(&self.inner.home, &r2);
+                let _ = crate::runtime::update_current(&self.inner.home, &r2);
                 tracing::info!(
                     target: "launcher",
                     "[reattach] 窗口 {}（pid {}, MiniBlink 宿主）已认领",
@@ -2309,7 +2338,7 @@ impl Manager {
             let mut r2 = rec.clone();
             r2.injection_lost = false;
             r2.injection_mode = mode.as_str().to_string();
-            let _ = crate::runtime::put_runtime(&self.inner.home, &r2);
+            let _ = crate::runtime::update_current(&self.inner.home, &r2);
             tracing::info!(target: "launcher", "[reattach] 窗口 {}（pid {}, 零 CDP）已认领，保持扩展/原生注入", rec.window_id, rec.pid);
             return Ok(s);
         }
@@ -2368,7 +2397,7 @@ impl Manager {
         let mut r2 = rec.clone();
         r2.injection_lost = false;
         r2.injection_mode = mode.as_str().to_string();
-        let _ = crate::runtime::put_runtime(&self.inner.home, &r2);
+        let _ = crate::runtime::update_current(&self.inner.home, &r2);
         tracing::info!(target: "launcher", "[reattach] 窗口 {}（pid {}, port {}）已接管，注入链恢复", rec.window_id, rec.pid, rec.port);
         Ok(s)
     }
@@ -2422,7 +2451,14 @@ impl Manager {
                     rec.window_id,
                     rec.pid
                 );
-                let _ = crate::runtime::remove_runtime(&self.inner.home, &rec.window_id);
+                if let Err(e) = crate::runtime::remove_current(
+                    &self.inner.home,
+                    &rec.window_id,
+                    rec.pid,
+                    Some(rec.started_at),
+                ) {
+                    tracing::warn!(target: "runtime", "清理窗口 {} 的记录失败: {e}", rec.window_id);
+                }
                 continue;
             }
             // 并发名额先拿到再判预算：排队的记录超预算就直接标 lost，不再等它连 CDP。
@@ -2441,6 +2477,11 @@ impl Manager {
             set.spawn(async move {
                 let _permit = permit;
                 let home = mgr.home().to_string();
+                // serve 已开始监听，可能与同一 profile 的 API open 同时接管。
+                let _guard = mgr.lock_profile(&want_profile).await;
+                if mgr.live_session(&rec.window_id).is_some() {
+                    return Ok(rec.window_id);
+                }
                 match mgr.reattach(rec.clone()).await {
                     Ok(_) => Ok(rec.window_id.clone()),
                     // reattach 的 fail() 已经把 injectionLost 落盘了，不再重复写。
@@ -2492,11 +2533,13 @@ impl Manager {
                 if !crate::runtime::pid_alive(pid) {
                     done.send_replace(true);
                     if let Ok(mut map) = inner.sessions.lock()
-                        && map.get(&id).is_some_and(|cur| cur.pid == session.pid)
+                        && map.get(&id).is_some_and(|cur| {
+                            cur.pid == session.pid && cur.started_at == session.started_at
+                        })
                     {
                         map.remove(&id);
                     }
-                    let _ = crate::runtime::remove_runtime(&inner.home, &id);
+                    mgr.remove_session_record(&session);
                     mgr.cleanup_extinject_after_exit(
                         &session.user_data_dir,
                         i64::from(session.pid),
@@ -2588,7 +2631,7 @@ pub fn pid_is_chrome_for(pid: i64, want_profile: &str) -> bool {
     }
 
     let Some(args) = deps::proc_::cmdline(pid_u) else {
-        return true; // 读不到命令行：保守放行
+        return false; // 无法核对 profile，不能据此向进程发送关闭信号。
     };
     // 镜像名拿不到（权限 / 进程刚起）时退回 argv[0] 判据：不比改动前更弱。
     if !image_is_chrome {
@@ -2638,8 +2681,7 @@ pub fn pid_is_miniblink_host(pid: i64, recorded_args: &[String]) -> bool {
         return false;
     }
     let Some(args) = deps::proc_::cmdline(pid_u) else {
-        // 拿不到命令行：镜像名已经是 whorl 时保守放行（本机权限受限的常见情况）。
-        return !image.is_empty();
+        return false;
     };
     if !args.iter().any(|a| a == "__miniblink-host") {
         return false;
@@ -2649,7 +2691,7 @@ pub fn pid_is_miniblink_host(pid: i64, recorded_args: &[String]) -> bool {
         .position(|a| a == "--config")
         .and_then(|i| recorded_args.get(i + 1));
     let Some(want) = want_cfg else {
-        return true;
+        return false;
     };
     let want_norm = paths::clean(want);
     args.iter().any(|a| {
@@ -2671,7 +2713,7 @@ fn mark_injection_lost(
 ) -> InjectionLost {
     let mut r2 = rec.clone();
     r2.injection_lost = true;
-    let _ = crate::runtime::put_runtime(home, &r2);
+    let _ = crate::runtime::update_current(home, &r2);
     InjectionLost {
         window_id: rec.window_id.clone(),
         pid: rec.pid,
@@ -2801,9 +2843,19 @@ pub fn tail_file(path: &str, n: usize) -> String {
 }
 
 fn kill_external(pid: i64, grace: Duration) {
+    // 仅用于本进程仍持有 ChildGuard 的子进程。
+    let _ = kill_external_checked(pid, grace, || Ok(()));
+}
+
+fn kill_external_checked(
+    pid: i64,
+    grace: Duration,
+    verify: impl Fn() -> Result<(), LauncherError>,
+) -> Result<(), LauncherError> {
     if pid <= 2 {
-        return;
+        return Ok(());
     }
+    verify()?;
     #[cfg(windows)]
     {
         let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
@@ -2812,6 +2864,7 @@ fn kill_external(pid: i64, grace: Duration) {
             .args(["/PID", &pid.to_string(), "/T"])
             .output();
         if !crate::graceful::wait_gone(pid, grace) {
+            verify()?;
             let _ = std::process::Command::new(&tk)
                 .args(["/PID", &pid.to_string(), "/T", "/F"])
                 .output();
@@ -2826,12 +2879,14 @@ fn kill_external(pid: i64, grace: Duration) {
             .args(["-TERM", &pid.to_string()])
             .output();
         if !crate::graceful::wait_gone(pid, grace) {
+            verify()?;
             let _ = std::process::Command::new("kill")
                 .args(["-KILL", &pid.to_string()])
                 .output();
             let _ = crate::graceful::wait_gone(pid, grace);
         }
     }
+    Ok(())
 }
 
 /// 读磁盘上某窗口的运行端口（Go `PortFromRecord`）。
@@ -3402,7 +3457,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn close_disk_only_record_kills_process_and_reports_ok() {
+    async fn close_disk_only_record_rejects_unrelated_process() {
         let d = tempfile::tempdir().unwrap();
         let h = d.path().to_str().unwrap();
         let m = Manager::new(h, "no-such-kernel");
@@ -3415,31 +3470,18 @@ mod tests {
         } else {
             ("sleep", vec!["60".to_string()])
         };
-        let mut guard = ChildGuard::spawn(ChildSpec::new(program, args), Duration::from_secs(1))
+        let guard = ChildGuard::spawn(ChildSpec::new(program, args), Duration::from_secs(1))
             .await
             .expect("spawn helper");
         let pid = guard.pid().expect("pid");
         assert!(deps::proc_::is_alive(pid));
-        // 端口上没有任何 CDP：graceful 必然失败，走 kill_external。
-        let dead_port = {
-            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            l.local_addr().unwrap().port()
-        };
         let mut r = rec("w_disk", i64::from(pid));
-        r.port = i64::from(dead_port);
+        r.port = 0;
+        r.headless = true;
         crate::runtime::put_runtime(h, &r).unwrap();
-        assert!(m.session("w_disk").is_none(), "只在磁盘上有记录");
-
-        m.close("w_disk")
-            .await
-            .expect("窗口确实被关掉了，不该报未在运行");
-        assert!(crate::runtime::get_runtime(h, "w_disk").is_none());
-        // Linux 上子进程被外部 kill 后会短暂停留在 zombie 状态，需由父进程（本测试）reap 后 kill(pid, 0) 才返回 ESRCH。
-        assert!(
-            guard.wait_timeout(Duration::from_secs(2)).await,
-            "子进程应已被 close 杀掉并退出"
-        );
-        assert!(!deps::proc_::is_alive(pid), "进程树应已被杀");
+        assert!(m.close("w_disk").await.is_err());
+        assert!(deps::proc_::is_alive(pid), "不得终止无关的进程");
+        assert_eq!(crate::runtime::get_runtime(h, "w_disk"), Some(r));
     }
 
     #[tokio::test]
@@ -3757,6 +3799,47 @@ mod tests {
         assert!(m.session("win_zero_adopt").is_some());
     }
 
+    #[tokio::test]
+    async fn shutdown_closes_reattached_browser_and_removes_only_its_record() {
+        let d = tempfile::tempdir().unwrap();
+        let h = d.path().to_str().unwrap();
+        let mgr = Manager::new(h, "no-such-kernel");
+        let profile = mgr.profile_dir("attached");
+        std::fs::create_dir_all(&profile).unwrap();
+        let mut fake = FakeChrome::start(&profile).await;
+        let mut r = rec("attached", fake.pid);
+        r.port = 0;
+        r.headless = true;
+        r.user_data_dir = profile;
+        r.injection_mode = "native".into();
+        crate::runtime::put_runtime(h, &r).unwrap();
+        let (attached, lost) = mgr.reattach_all().await;
+        assert_eq!(attached, ["attached"]);
+        assert!(lost.is_empty());
+        // Unix 下并发回收子进程，避免僵尸状态影响探活。
+        let (_, exited) = tokio::join!(
+            mgr.close_all(),
+            fake.guard.wait_timeout(Duration::from_secs(6))
+        );
+        assert!(exited);
+        assert!(mgr.session("attached").is_none());
+        assert!(crate::runtime::get_runtime(h, "attached").is_none());
+    }
+
+    #[tokio::test]
+    async fn late_wait_preserves_reopened_session() {
+        let d = tempfile::tempdir().unwrap();
+        let h = d.path().to_str().unwrap();
+        let m = Manager::new(h, "no-such-kernel");
+        let s = session_stub("reopened", 42);
+        let mut newer = rec("reopened", 42);
+        newer.started_at = s.started_at + 1;
+        crate::runtime::put_runtime(h, &newer).unwrap();
+        s.done_tx.send_replace(true);
+        m.wait(&s).await;
+        assert_eq!(crate::runtime::get_runtime(h, "reopened"), Some(newer));
+    }
+
     /// Go TestReattachRejectsPortMismatch：记录端口被别人（本测试进程）占着时必须拒绝接管。
     ///
     /// 误接管防护的主用例：旧实现会连上那个端口、把注入打到别人窗口上，日志还写"注入链恢复"。
@@ -3796,6 +3879,14 @@ mod tests {
             "校验类拒绝不该改写记录"
         );
         assert!(m.session("win_mismatch").is_none());
+        assert!(m.close("win_mismatch").await.is_err());
+        assert!(crate::runtime::pid_alive(fake.pid));
+        ln.set_nonblocking(true).unwrap();
+        assert_eq!(
+            ln.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert_eq!(crate::runtime::get_runtime(h, "win_mismatch"), Some(r));
     }
 
     /// Go TestReattachAllConcurrent：10 条不可达记录不能串行拖死（串行 = 10 × 3s = 30s）。

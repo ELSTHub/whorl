@@ -193,6 +193,51 @@ pub fn remove_runtime(home: &str, window_id: &str) -> Result<(), LauncherError> 
     })
 }
 
+/// 在同一把跨进程锁里校验实例、更新或删除；迟到的退出通知不能覆盖重开的实例。
+fn change_current(
+    home: &str,
+    id: &str,
+    pid: i64,
+    started_at: Option<i64>,
+    replacement: Option<&RuntimeRecord>,
+) -> Result<bool, LauncherError> {
+    with_runtime_lock(home, || {
+        let mut rf = read_runtime(home);
+        let Some(current) = rf.sessions.get_mut(id) else {
+            return Ok(false);
+        };
+        if current.pid != pid || started_at.is_some_and(|t| current.started_at != t) {
+            return Ok(false);
+        }
+        if let Some(rec) = replacement {
+            current.clone_from(rec);
+        } else {
+            rf.sessions.remove(id);
+        }
+        write_runtime_guarded(home, &rf)?;
+        Ok(true)
+    })
+}
+
+pub(crate) fn remove_current(
+    home: &str,
+    id: &str,
+    pid: i64,
+    started_at: Option<i64>,
+) -> Result<bool, LauncherError> {
+    change_current(home, id, pid, started_at, None)
+}
+
+pub(crate) fn update_current(home: &str, rec: &RuntimeRecord) -> Result<bool, LauncherError> {
+    change_current(
+        home,
+        &rec.window_id,
+        rec.pid,
+        Some(rec.started_at),
+        Some(rec),
+    )
+}
+
 /// Go `getRuntime` / `RecordOf`：取单条记录。
 #[must_use]
 pub fn get_runtime(home: &str, window_id: &str) -> Option<RuntimeRecord> {
@@ -336,6 +381,22 @@ mod tests {
         assert_eq!(list_runtime(h).len(), 1);
         // 删除不存在的窗口不报错
         remove_runtime(h, "win_nope").unwrap();
+    }
+
+    #[test]
+    fn late_cleanup_and_reattach_cannot_change_a_reopened_window() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().to_str().unwrap();
+        let old = rec("w", 42);
+        let mut new = old.clone();
+        new.started_at += 1;
+        put_runtime(home, &new).unwrap();
+        assert!(!remove_current(home, "w", old.pid, Some(old.started_at)).unwrap());
+        assert!(!update_current(home, &old).unwrap());
+        assert_eq!(get_runtime(home, "w").as_ref(), Some(&new));
+        assert!(remove_current(home, "w", new.pid, Some(new.started_at)).unwrap());
+        assert!(!update_current(home, &old).unwrap());
+        assert!(get_runtime(home, "w").is_none());
     }
 
     #[test]

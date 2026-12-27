@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { WindowFormModal } from '../WindowFormModal';
@@ -78,6 +78,8 @@ describe('WindowFormModal 极简表单', () => {
     const onClose = vi.fn();
     wrap(<WindowFormModal open onClose={onClose} nextAutoNumber={7} />);
 
+    expect(screen.getByRole('radio', { name: '跟随全局网络设置' })).toHaveAttribute('aria-checked', 'true');
+    expect(screen.queryByRole('radio', { name: /直连|系统代理/ })).not.toBeInTheDocument();
     expect(screen.queryByLabelText(/seed/i)).toBeNull();
     expect(document.body.textContent?.toLowerCase()).not.toContain('seed');
 
@@ -248,6 +250,40 @@ describe('WindowFormModal 极简表单', () => {
     expect(mockedApi.deleteProxy).not.toHaveBeenCalled();
   });
 
+  it.each(['协议', '密码'])('只改%s也要测试草稿，不能检测已保存的代理', async (field) => {
+    const editing: WindowModel = {
+      id: 'w1', name: '已有窗口', status: 'stopped', proxyId: 'px-9',
+      proxy: { id: 'px-9', protocol: 'socks5', host: '203.0.113.88', port: 1080, username: 'bob' }
+    };
+    wrap(<WindowFormModal open editing={editing} onClose={() => {}} />);
+    const testButton = screen.getByRole('button', { name: '测试连通' });
+    await waitFor(() => expect(testButton).not.toBeDisabled());
+    if (field === '协议') fireEvent.click(screen.getByRole('radio', { name: 'HTTP' }));
+    else fireEvent.change(screen.getByLabelText('代理密码'), { target: { value: 'changed' } });
+    fireEvent.click(testButton);
+    await waitFor(() => expect(mockedApi.deleteProxy).toHaveBeenCalledWith('p-new'));
+    expect(mockedApi.createProxy).toHaveBeenCalledWith(expect.objectContaining(
+      field === '协议' ? { protocol: 'http' } : { protocol: 'socks5', password: 'changed' }
+    ));
+    expect(mockedApi.checkProxy).toHaveBeenCalledWith('p-new');
+    expect(mockedApi.checkProxy).not.toHaveBeenCalledWith('px-9');
+  });
+
+  it('测试期间修改草稿，旧结果不能覆盖当前状态，仍须清理临时代理', async () => {
+    let finish!: (result: unknown) => void;
+    mockedApi.checkProxy.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    wrap(<WindowFormModal open onClose={() => {}} />);
+    fireEvent.click(screen.getByRole('radio', { name: 'SOCKS5' }));
+    fireEvent.change(screen.getByLabelText('代理主机'), { target: { value: '203.0.113.50:1080' } });
+    fireEvent.click(screen.getByRole('button', { name: '测试连通' }));
+    await waitFor(() => expect(mockedApi.checkProxy).toHaveBeenCalled());
+    fireEvent.change(screen.getByLabelText('代理端口'), { target: { value: '1081' } });
+    await act(async () => { finish({ status: 'ok', city: 'Tokyo' }); });
+    expect(mockedApi.deleteProxy).toHaveBeenCalledWith('p-new');
+    expect(screen.queryByText(/Tokyo/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '测试连通' })).not.toBeDisabled();
+  });
+
   it('编辑保存完整保留原 seed 与未展示字段，密码留空时不覆盖密码', async () => {
     const editing = {
       id: 'w-edit', name: '原窗口', remark: '旧备注', status: 'stopped', seed: 654321,
@@ -256,7 +292,7 @@ describe('WindowFormModal 极简表单', () => {
       proxy: { id: 'px-1', protocol: 'socks5', host: '203.0.113.88', port: 1080, username: 'bob' }
     } as unknown as WindowModel;
     wrap(<WindowFormModal open editing={editing} onClose={() => {}} />);
-    await waitFor(() => expect(screen.getByRole('radio', { name: '直连' })).not.toBeDisabled());
+    await waitFor(() => expect(screen.getByRole('radio', { name: '跟随全局网络设置' })).not.toBeDisabled());
 
     fireEvent.change(screen.getByLabelText('窗口名称'), { target: { value: '改名后' } });
     fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
@@ -273,14 +309,14 @@ describe('WindowFormModal 极简表单', () => {
     expect(mockedApi.updateProxy).not.toHaveBeenCalled();
   });
 
-  it('编辑从代理改为直连时置 proxyId 为空', async () => {
+  it('编辑从代理改为跟随全局网络设置时置 proxyId 为空', async () => {
     const editing = {
       id: 'w-edit', name: '代理窗口', status: 'stopped', seed: 123456, proxyId: 'px-1',
       proxy: { id: 'px-1', protocol: 'http', host: '203.0.113.88', port: 8080 }
     } as unknown as WindowModel;
     wrap(<WindowFormModal open editing={editing} onClose={() => {}} />);
-    await waitFor(() => expect(screen.getByRole('radio', { name: '直连' })).not.toBeDisabled());
-    fireEvent.click(screen.getByRole('radio', { name: '直连' }));
+    await waitFor(() => expect(screen.getByRole('radio', { name: '跟随全局网络设置' })).not.toBeDisabled());
+    fireEvent.click(screen.getByRole('radio', { name: '跟随全局网络设置' }));
     fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
     await waitFor(() => expect(mockedApi.updateWindow).toHaveBeenCalled());
     expect(mockedApi.updateWindow.mock.calls[0][1]).toMatchObject({ proxyId: '', seed: 123456 });
@@ -335,14 +371,14 @@ describe('WindowFormModal 禁止切换代理与指纹', () => {
 
   it('编辑已有窗口时代理模式、主机、端口、凭据与 WebRTC 均禁用', async () => {
     wrap(<WindowFormModal open editing={editingWin} onClose={() => {}} />);
-    await waitFor(() => expect(screen.getByRole('radio', { name: '直连' })).toBeDisabled());
+    await waitFor(() => expect(screen.getByRole('radio', { name: '跟随全局网络设置' })).toBeDisabled());
     expect(screen.getByRole('radio', { name: 'SOCKS5' })).toBeDisabled();
     expect(screen.getByLabelText('代理主机')).toBeDisabled();
     expect(screen.getByLabelText('代理端口')).toBeDisabled();
     expect(screen.getByLabelText('代理用户名')).toBeDisabled();
     expect(screen.getByLabelText('代理密码')).toBeDisabled();
 
-    fireEvent.click(screen.getByRole('radio', { name: '直连' }));
+    fireEvent.click(screen.getByRole('radio', { name: '跟随全局网络设置' }));
     expect(screen.getByRole('radio', { name: 'SOCKS5' }).getAttribute('aria-checked')).toBe('true');
 
     openKernelOptions();
@@ -391,9 +427,48 @@ describe('WindowFormModal 单窗口代理临时解锁', () => {
     proxy: null
   } as unknown as WindowModel;
 
+  it.each([true, false])('全局锁为 %s 时单独修改密码只为本窗口新建绑定', async (locked) => {
+    mockedApi.getSettings.mockResolvedValue({ lockProxyFingerprint: locked });
+    const editing: WindowModel = {
+      ...editingWin, proxyId: 'shared',
+      proxy: { id: 'shared', protocol: 'http', host: '198.51.100.7', port: 8080, username: 'bob', hasPassword: true }
+    };
+    wrap(<WindowFormModal open editing={editing} onClose={() => {}} />);
+    if (locked) {
+      fireEvent.click(screen.getByRole('button', { name: '解锁本窗口代理' }));
+      fireEvent.click(await screen.findByRole('button', { name: '确定' }));
+    }
+    const password = screen.getByLabelText('代理密码');
+    await waitFor(() => expect(password).not.toBeDisabled());
+    expect(password).toHaveAttribute('placeholder', '留空保留原密码');
+    fireEvent.change(password, { target: { value: 'changed' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
+    await waitFor(() => expect(mockedApi.updateWindow).toHaveBeenCalledWith('w-lock', expect.objectContaining({ proxyId: 'p-new' })));
+    expect(mockedApi.createProxy).toHaveBeenCalledWith(expect.objectContaining({ username: 'bob', password: 'changed' }));
+    expect(mockedApi.updateProxy).not.toHaveBeenCalled();
+    if (locked) expect(mockedApi.updateWindow.mock.calls[0][1].allowProxyChange).toBe(true);
+  });
+
+  it('更换端口提示不继承密码，留空时不会发送原凭据', async () => {
+    mockedApi.getSettings.mockResolvedValue({ lockProxyFingerprint: false });
+    const editing: WindowModel = {
+      ...editingWin, proxyId: 'shared',
+      proxy: { id: 'shared', protocol: 'http', host: '198.51.100.7', port: 8080, username: 'bob', hasPassword: true }
+    };
+    wrap(<WindowFormModal open editing={editing} onClose={() => {}} />);
+    const port = screen.getByLabelText('代理端口');
+    await waitFor(() => expect(port).not.toBeDisabled());
+    fireEvent.change(port, { target: { value: '8081' } });
+    expect(screen.queryByPlaceholderText('留空保留原密码')).not.toBeInTheDocument();
+    expect(screen.getByText(/原密码不会沿用/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
+    await waitFor(() => expect(mockedApi.updateWindow).toHaveBeenCalled());
+    expect(mockedApi.createProxy.mock.calls[0][0]).not.toHaveProperty('password');
+  });
+
   it('解锁本窗口代理不改全局锁定、不解锁 WebRTC，保存只放行本窗口 proxyId', async () => {
     wrap(<WindowFormModal open editing={editingWin} onClose={() => {}} />);
-    await waitFor(() => expect(screen.getByRole('radio', { name: '直连' })).toBeDisabled());
+    await waitFor(() => expect(screen.getByRole('radio', { name: '跟随全局网络设置' })).toBeDisabled());
 
     fireEvent.click(screen.getByRole('button', { name: '解锁本窗口代理' }));
     const dialog = await screen.findByRole('dialog', { name: '解锁当前窗口代理确认' });

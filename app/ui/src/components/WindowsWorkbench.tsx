@@ -55,7 +55,7 @@ export function isWindowRunning(w: WindowModel): boolean {
 }
 
 function formatProxyLine(p: ProxyModel | null | undefined): string {
-  if (!p || !p.host) return '直连';
+  if (!p || !p.host) return '跟随全局网络设置';
   const proto = String(p.protocol || 'http').toUpperCase();
   return `${proto} · ${p.host}:${p.port}`;
 }
@@ -892,7 +892,7 @@ export function WindowsWorkbench({
                           <span className="t-mono truncate text-[11.5px]" style={{ color: 'var(--w-text-faint)' }}>
                             {proxy
                               ? [city, tz].filter(Boolean).join(' · ') || '出口待探测'
-                              : `直连${tz ? ` · ${tz}` : ''}`}
+                              : tz || '出口待探测'}
                           </span>
                           <button
                             type="button"

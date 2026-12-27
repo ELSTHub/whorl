@@ -50,6 +50,7 @@ const STAGING_DIR_NAME: &str = ".migrate-staging";
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MigrationReport {
     pub migrated: bool,
+    pub block_startup: bool,
     pub entries: Vec<String>,
     pub config_migrated: bool,
     pub freed_bytes: u64,
@@ -510,16 +511,22 @@ fn migrate_layout_inner(
         return report;
     }
 
-    let install_user_items: Vec<&'static str> =
-        if paths_equal(install_data_dir, target_data_dir) || !install_data_dir.is_dir() {
-            Vec::new()
-        } else {
-            USER_DATA_ITEMS
-                .iter()
-                .copied()
-                .filter(|name| fs::symlink_metadata(install_data_dir.join(name)).is_ok())
-                .collect()
-        };
+    let mut install_user_items = Vec::new();
+    if !paths_equal(install_data_dir, target_data_dir) {
+        for &name in USER_DATA_ITEMS {
+            match fs::symlink_metadata(install_data_dir.join(name)) {
+                Ok(_) => install_user_items.push(name),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    report.block_startup = true;
+                    report
+                        .warnings
+                        .push(format!("cannot inspect legacy {name}: {e}"));
+                    return report;
+                }
+            }
+        }
+    }
 
     let install_kernel_has_entries = dir_has_entries(&install_data_dir.join("kernel"));
     let target_kernel_dir = target_data_dir.join("kernel");
@@ -536,6 +543,7 @@ fn migrate_layout_inner(
     }
 
     if let Err(e) = fs::create_dir_all(target_data_dir) {
+        report.block_startup = true;
         report.warnings.push(format!(
             "create target data dir {} failed: {e}",
             target_data_dir.display()
@@ -556,97 +564,27 @@ fn migrate_layout_inner(
         move_kernel_subdirs(&target_kernel_dir, kernel_dir, force_copy, &mut report);
     }
 
-    // 2. Move user data items from install_data_dir into target_data_dir.
-    let mut moved_data = false;
     if !install_user_items.is_empty() {
-        let backup_dir = target_data_dir.join(format!(".pre-layout-backup-{}", std::process::id()));
-        remove_path_best_effort(&backup_dir);
-        let mut backups_made = false;
-        let mut failures = Vec::new();
-
-        for name in &install_user_items {
-            let src = install_data_dir.join(name);
-            let dst = target_data_dir.join(name);
-            if fs::symlink_metadata(&src).is_ok_and(|m| is_reparse_or_symlink(&m)) {
-                failures.push(format!("refusing symlink/reparse point {}", src.display()));
-                continue;
-            }
-            if let Err(e) = fs::create_dir_all(dst.parent().unwrap_or(target_data_dir)) {
-                failures.push(format!("create parent for {} failed: {e}", dst.display()));
-                continue;
-            }
-            let needs_backup = fs::symlink_metadata(&dst).is_ok();
-            if needs_backup {
-                let bpath = backup_dir.join(name);
-                if let Some(bp) = bpath.parent() {
-                    let _ = fs::create_dir_all(bp);
-                }
-                if let Err(e) = move_entry(&dst, &bpath, false) {
-                    failures.push(format!("backup existing {} failed: {e}", dst.display()));
-                    continue;
-                }
-                // move_entry moved dst into backup; restore cleanup below on failure.
-                backups_made = true;
-            }
-
-            match move_entry(&src, &dst, force_copy) {
-                Ok(()) => {
-                    report.entries.push((*name).to_string());
-                    moved_data = true;
-                }
-                Err(e) => {
-                    failures.push(format!(
-                        "move {} -> {} failed: {e}",
-                        src.display(),
-                        dst.display()
-                    ));
-                    if needs_backup {
-                        let bpath = backup_dir.join(name);
-                        let _ = move_entry(&bpath, &dst, false);
-                    }
-                }
-            }
+        if let Err(e) = install_user_data(
+            install_data_dir,
+            target_data_dir,
+            &install_user_items,
+            &mut report,
+        ) {
+            report.block_startup = true;
+            report
+                .warnings
+                .push(format!("user data migration failed: {e}"));
+            return report;
         }
-
-        if failures.is_empty() {
-            if backups_made {
-                report.warnings.push(format!(
-                    "pre-existing data in {} backed up to {}",
-                    target_data_dir.display(),
-                    backup_dir.display()
-                ));
-            }
-            // Rewrite absolute paths embedded in store/extensions from old root.
-            if !paths_equal(install_data_dir, target_data_dir) {
-                let marker = target_data_dir.join(FILE_MIGRATED_FROM);
-                let _ = fs::write(&marker, format!("{}\n", install_data_dir.to_string_lossy()));
-            }
-            cleanup_empty_legacy_data(install_data_dir, &mut report);
-            let leftover_kernel = dir_has_entries(&install_data_dir.join("kernel"))
-                || (!paths_equal(&target_kernel_dir, kernel_dir)
-                    && dir_has_entries(&target_kernel_dir));
-            if !leftover_kernel {
-                let _ = fs::write(&done_marker, b"");
-            }
-        } else {
-            report.warnings.extend(failures);
-            if backups_made {
-                report.warnings.push(format!(
-                    "partial layout migration left backup at {}",
-                    backup_dir.display()
-                ));
-            }
-        }
-    } else {
-        let leftover_kernel =
-            !paths_equal(&target_kernel_dir, kernel_dir) && dir_has_entries(&target_kernel_dir);
-        if !leftover_kernel {
-            let _ = fs::write(&done_marker, b"");
-        }
-    }
-
-    if moved_data {
-        report.migrated = true;
+        cleanup_empty_legacy_data(install_data_dir, &mut report);
+    } else if !dir_has_entries(&install_data_dir.join("kernel"))
+        && !dir_has_entries(&target_kernel_dir)
+        && let Err(e) = fs::write(&done_marker, b"")
+    {
+        report
+            .warnings
+            .push(format!("write layout marker failed: {e}"));
     }
 
     migrate_shell_config(
@@ -670,6 +608,139 @@ fn migrate_layout_inner(
     }
 
     report
+}
+
+// Keep the originals until every item and both markers have been installed.
+// A fresh directory per attempt also preserves backups after an interrupted upgrade.
+fn install_user_data(
+    src: &Path,
+    dst: &Path,
+    names: &[&str],
+    report: &mut MigrationReport,
+) -> io::Result<()> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(io::Error::other)?
+        .as_nanos();
+    let backup = dst.join(format!(".pre-layout-backup-{}-{stamp}", std::process::id()));
+    fs::create_dir(&backup)?;
+    let staging = backup.join(".staging");
+    let mut replaced = Vec::new();
+    let mut installed = Vec::new();
+    let attempt = (|| -> io::Result<()> {
+        fs::create_dir(&staging)?;
+        for name in names {
+            let source = src.join(name);
+            let staged = staging.join(name);
+            copy_tree(&source, &staged)?;
+            if !same_tree(&source, &staged)? {
+                return Err(io::Error::other(format!("verification failed for {name}")));
+            }
+        }
+        fs::write(
+            staging.join(FILE_MIGRATED_FROM),
+            format!("{}\n", src.display()),
+        )?;
+        fs::write(staging.join(FILE_LAYOUT_MIGRATION_DONE), b"")?;
+        for name in names
+            .iter()
+            .copied()
+            .chain([FILE_MIGRATED_FROM, FILE_LAYOUT_MIGRATION_DONE])
+        {
+            let target = dst.join(name);
+            if target.try_exists()? {
+                if name == FILE_LAYOUT_MIGRATION_DONE
+                    || is_reparse_or_symlink(&fs::symlink_metadata(&target)?)
+                {
+                    return Err(io::Error::other(format!(
+                        "unexpected target {}",
+                        target.display()
+                    )));
+                }
+                fs::rename(&target, backup.join(name))?;
+                replaced.push(name);
+            }
+            fs::rename(staging.join(name), &target)?;
+            installed.push(name);
+        }
+        Ok(())
+    })();
+    if let Err(e) = attempt {
+        for name in installed.into_iter().rev() {
+            if let Err(err) = fs::rename(dst.join(name), staging.join(name)) {
+                report
+                    .warnings
+                    .push(format!("rollback {name} failed: {err}"));
+            }
+        }
+        for name in replaced.into_iter().rev() {
+            if let Err(err) = fs::rename(backup.join(name), dst.join(name)) {
+                report.warnings.push(format!(
+                    "restore {name} from {} failed: {err}",
+                    backup.display()
+                ));
+            }
+        }
+        remove_path_best_effort(&staging);
+        remove_empty_dir(&backup);
+        return Err(e);
+    }
+    remove_empty_dir(&staging);
+    if replaced.is_empty() {
+        remove_empty_dir(&backup);
+    } else {
+        report.warnings.push(format!(
+            "pre-existing data backed up to {}",
+            backup.display()
+        ));
+    }
+    report.migrated = true;
+    for name in names {
+        report.entries.push((*name).to_owned());
+        if let Err(e) = remove_entry_path(&src.join(name)) {
+            report
+                .warnings
+                .push(format!("old copy of {name} retained: {e}"));
+        }
+    }
+    Ok(())
+}
+
+fn same_tree(left: &Path, right: &Path) -> io::Result<bool> {
+    use std::io::Read;
+    let a = fs::symlink_metadata(left)?;
+    let b = fs::symlink_metadata(right)?;
+    if is_reparse_or_symlink(&a) || is_reparse_or_symlink(&b) || a.file_type() != b.file_type() {
+        return Ok(false);
+    }
+    if a.is_dir() {
+        let mut count = 0;
+        for entry in fs::read_dir(left)? {
+            let entry = entry?;
+            if !same_tree(&entry.path(), &right.join(entry.file_name()))? {
+                return Ok(false);
+            }
+            count += 1;
+        }
+        return Ok(count == fs::read_dir(right)?.count());
+    }
+    if !a.is_file() || a.len() != b.len() {
+        return Ok(false);
+    }
+    let mut first = fs::File::open(left)?;
+    let mut second = fs::File::open(right)?;
+    let mut x = vec![0; 64 * 1024];
+    let mut y = vec![0; x.len()];
+    loop {
+        let n = first.read(&mut x)?;
+        if n == 0 {
+            return Ok(second.read(&mut y)? == 0);
+        }
+        second.read_exact(&mut y[..n])?;
+        if x[..n] != y[..n] {
+            return Ok(false);
+        }
+    }
 }
 
 const USER_DATA_ITEMS: &[&str] = &[
@@ -701,10 +772,8 @@ fn move_entry(src: &Path, dst: &Path, force_copy: bool) -> std::io::Result<()> {
         return Ok(());
     }
     copy_tree(src, dst)?;
-    let (src_files, src_bytes) = measure_tree(src)?;
-    let (dst_files, dst_bytes) = measure_tree(dst)?;
-    if (src_files, src_bytes) != (dst_files, dst_bytes) {
-        return Err(std::io::Error::other("copied tree size mismatch"));
+    if !same_tree(src, dst)? {
+        return Err(io::Error::other("copied tree content mismatch"));
     }
     if src.is_dir() {
         fs::remove_dir_all(src)
@@ -738,6 +807,13 @@ fn move_kernel_subdirs(
             continue;
         }
         if fs::symlink_metadata(&dst).is_ok() {
+            if !matches!(same_tree(&src, &dst), Ok(true)) {
+                report.warnings.push(format!(
+                    "kernel contents differ or cannot be verified, kept {}",
+                    src.display()
+                ));
+                continue;
+            }
             match remove_entry_path(&src) {
                 Ok(bytes) => report.freed_bytes += bytes,
                 Err(e) => report.warnings.push(format!(
@@ -781,15 +857,6 @@ fn remove_entry_path(p: &Path) -> std::io::Result<u64> {
 }
 
 fn cleanup_empty_legacy_data(install_data_dir: &Path, report: &mut MigrationReport) {
-    for name in DATA_WHITELIST {
-        if name == &"kernel" {
-            continue;
-        }
-        let leftover = install_data_dir.join(name);
-        if leftover.exists() {
-            remove_path_best_effort(&leftover);
-        }
-    }
     let _ = fs::remove_file(install_data_dir.join(".migration-done"));
     for lock_name in LEGACY_LOCK_FILES {
         let p = install_data_dir.join(lock_name);
@@ -1548,6 +1615,66 @@ mod tests {
     }
 
     #[test]
+    fn layout_commit_failure_restores_originals_and_blocks_startup_until_retry() {
+        let tmp = TestDir::new("layout-rollback");
+        let src = tmp.path().join("install/data");
+        let target = tmp.path().join("target");
+        let kernel = tmp.path().join("install/kernel");
+        write_file(&src.join("main-store.json"), b"new");
+        write_file(&src.join("main-store.key.dpapi"), b"key");
+        write_file(&src.join("profiles/a/Preferences"), b"prefs");
+        write_file(&target.join("main-store.json"), b"old");
+        write_file(&target.join(FILE_MIGRATED_FROM), b"previous");
+        // Force the last rename to fail after both store and profile have been placed.
+        let marker = target.join(FILE_LAYOUT_MIGRATION_DONE);
+        fs::create_dir(&marker).unwrap();
+        let failed = migrate_layout_inner(&src, &target, &kernel, None, None, false);
+        assert!(failed.block_startup);
+        assert!(!failed.migrated);
+        assert_eq!(fs::read(target.join("main-store.json")).unwrap(), b"old");
+        assert_eq!(
+            fs::read(target.join(FILE_MIGRATED_FROM)).unwrap(),
+            b"previous"
+        );
+        assert!(!target.join("profiles").exists());
+        assert!(!target.join("main-store.key.dpapi").exists());
+        assert_eq!(fs::read(src.join("main-store.json")).unwrap(), b"new");
+        assert_eq!(fs::read(src.join("main-store.key.dpapi")).unwrap(), b"key");
+        assert_eq!(
+            fs::read(src.join("profiles/a/Preferences")).unwrap(),
+            b"prefs"
+        );
+        fs::remove_dir(&marker).unwrap();
+        let retried = migrate_layout_inner(&src, &target, &kernel, None, None, false);
+        assert!(retried.migrated && !retried.block_startup);
+        assert_eq!(fs::read(target.join("main-store.json")).unwrap(), b"new");
+        assert!(marker.is_file());
+    }
+
+    #[test]
+    fn layout_preserves_source_kernel_if_target_is_partial_or_differs() {
+        for incomplete in [true, false] {
+            let tmp = TestDir::new("layout-kernel-conflict");
+            let src = tmp.path().join("install/data");
+            let target = tmp.path().join("target");
+            let kernel = tmp.path().join("install/kernel");
+            write_file(&src.join("kernel/v/chrome.exe"), b"good");
+            write_file(&src.join("kernel/v/data.pak"), b"data");
+            if incomplete {
+                write_file(&kernel.join("v/chrome.exe"), b"good");
+            } else {
+                write_file(&kernel.join("v/chrome.exe"), b"oops");
+                write_file(&kernel.join("v/data.pak"), b"data");
+            }
+            let report = migrate_layout_inner(&src, &target, &kernel, None, None, false);
+            assert!(!report.warnings.is_empty());
+            assert_eq!(fs::read(src.join("kernel/v/chrome.exe")).unwrap(), b"good");
+            assert!(src.join("kernel/v/data.pak").exists());
+            assert!(!target.join(FILE_LAYOUT_MIGRATION_DONE).exists());
+        }
+    }
+
+    #[test]
     fn layout_migration_cleans_duplicate_target_kernel_without_touching_data() {
         let tmp = TestDir::new("layout-dup-kernel");
         let install_data = tmp.path().join("install").join("data");
@@ -1555,7 +1682,7 @@ mod tests {
         let kernel_dir = tmp.path().join("install").join("kernel");
 
         write_file(&kernel_dir.join("chrome-159/chrome.exe"), b"good-kernel");
-        write_file(&target.join("kernel/chrome-159/chrome.exe"), b"dup-kernel");
+        write_file(&target.join("kernel/chrome-159/chrome.exe"), b"good-kernel");
 
         let report = migrate_layout_inner(&install_data, &target, &kernel_dir, None, None, false);
         assert!(report.warnings.is_empty(), "{:?}", report.warnings);

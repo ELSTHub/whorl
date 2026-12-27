@@ -13,9 +13,10 @@ use whorl_extctl::CookieItem;
 use whorl_model::Window;
 use whorl_model::defaults::default_window_fingerprint;
 use whorl_server::bundle_archive::{
-    BUNDLE_FORMAT, BUNDLE_MANIFEST_VERSION, BUNDLE_TYPES, BundleManifest, MAX_ENTRIES,
-    OfflineEntry, bundle_type, collect_offline_entries, extract_bundle_tar_gz,
-    read_bundle_manifest, select_bundle_types, write_bundle_tar_gz,
+    BUNDLE_FORMAT, BUNDLE_MANIFEST_VERSION, BUNDLE_TYPES, BundleManifest, MAX_COOKIES_BYTES,
+    MAX_ENTRIES, MAX_MANIFEST_BYTES, MAX_SINGLE_FILE, MAX_TOTAL_EXTRACT, OfflineEntry, bundle_type,
+    collect_offline_entries, extract_bundle_tar_gz, read_bundle_manifest, select_bundle_types,
+    write_bundle_tar_gz,
 };
 use whorl_server::bundle_crypto::{
     AEAD_AES_256_GCM, BUNDLE_MAGIC, BUNDLE_VERSION, BundleError, KDF_ARGON2ID, MAX_M_KIB,
@@ -513,7 +514,7 @@ fn archive_collect_skips_passwords_virtual_and_non_portable() {
     let profile = build_profile_fixture(tmp.path());
 
     // 传入全部 BUNDLE_TYPES（含 passwords 与 cookies），collect 必须自行过滤。
-    let (entries, _links) = collect_offline_entries(&profile, &all_types());
+    let (entries, _links) = collect_offline_entries(&profile, &all_types()).unwrap();
     assert!(!entries.is_empty());
     for e in &entries {
         assert_ne!(e.type_name, "passwords");
@@ -546,7 +547,7 @@ fn archive_collect_skips_passwords_virtual_and_non_portable() {
             profile.join("Default/Local Storage/leak_link"),
         )
         .unwrap();
-        let (linked_entries, links) = collect_offline_entries(&profile, &all_types());
+        let (linked_entries, links) = collect_offline_entries(&profile, &all_types()).unwrap();
         assert_eq!(links, 1, "符号链接必须被跳过并计数");
         assert!(linked_entries.iter().all(|e| !e.rel.ends_with("leak_link")));
     }
@@ -563,7 +564,7 @@ fn archive_roundtrip_manifest_cookies_offline_and_no_metadata_on_disk() {
 
     let manifest = sample_manifest(&win);
     let cookies = sample_cookies();
-    let (entries, _) = collect_offline_entries(&profile, &all_types());
+    let (entries, _) = collect_offline_entries(&profile, &all_types()).unwrap();
     let tar_gz = write_bundle_tar_gz(&manifest, Some(&cookies), &entries, 1_700_000_000).unwrap();
 
     // 加密信封再套一层归档往返（贴近真实链路）
@@ -907,31 +908,67 @@ fn archive_gzip_bomb_rejected_with_413_too_large() {
 }
 
 #[test]
-fn archive_offline_entries_manual_path_skip_gone_or_oversize() {
+fn archive_export_rejects_changed_or_missing_files() {
     let tmp = tempfile::tempdir().unwrap();
     let m = sample_manifest(&default_window_fingerprint("windows"));
-    let fake_big = OfflineEntry {
-        type_name: "bookmarks",
-        rel: "Default/Bookmarks.bak".to_string(),
-        abs: tmp.path().join("missing_abs_file"),
-        size: 10,
-        is_dir: false,
-        is_file: true,
-    };
-    let gone = OfflineEntry {
-        type_name: "bookmarks",
-        rel: "Default/Bookmarks".to_string(),
-        abs: tmp.path().join("does_not_exist"),
-        size: 10,
-        is_dir: false,
-        is_file: true,
-    };
-    let bytes = write_bundle_tar_gz(&m, None, &[fake_big, gone], 0).unwrap();
-    // 两个文件都不存在 -> 干净跳过，只剩 manifest.json 且解包成功。
-    let tmp_out = tempfile::tempdir().unwrap();
-    let dst = tmp_out.path().join("dst");
-    let ext = extract_bundle_tar_gz(&bytes, &dst).unwrap();
-    assert_eq!(ext.files, 0);
+    let path = tmp.path().join("Default/Bookmarks");
+    write_file(&path, b"original");
+    let (entries, _) = collect_offline_entries(tmp.path(), &all_types()).unwrap();
+    fs::write(&path, b"short").unwrap();
+    assert_eq!(
+        write_bundle_tar_gz(&m, None, &entries, 0).unwrap_err().code,
+        codes::FS_ERROR
+    );
+    fs::remove_file(path).unwrap();
+    assert_eq!(
+        write_bundle_tar_gz(&m, None, &entries, 0).unwrap_err().code,
+        codes::FS_ERROR
+    );
+}
+
+#[test]
+fn archive_export_enforces_import_limits_before_opening_files() {
+    let mut m = sample_manifest(&default_window_fingerprint("windows"));
+    let mut entries: Vec<_> = (0..MAX_ENTRIES - 1)
+        .map(|i| OfflineEntry {
+            type_name: "indexeddb",
+            rel: format!("Default/IndexedDB/{i}"),
+            abs: PathBuf::new(),
+            size: 0,
+            is_dir: false,
+            is_file: true,
+        })
+        .collect();
+    // manifest + cookies + offline 一共超过一个条目。
+    assert_eq!(
+        write_bundle_tar_gz(&m, Some(&[]), &entries, 0)
+            .unwrap_err()
+            .code,
+        codes::TOO_MANY_ENTRIES
+    );
+    entries.truncate((MAX_TOTAL_EXTRACT / MAX_SINGLE_FILE) as usize + 1);
+    for e in &mut entries {
+        e.size = MAX_SINGLE_FILE;
+    }
+    entries.last_mut().unwrap().size = 1;
+    assert_eq!(
+        write_bundle_tar_gz(&m, None, &entries, 0).unwrap_err().code,
+        codes::TOO_LARGE
+    );
+
+    let mut cookies = sample_cookies();
+    cookies[0].value = "x".repeat(MAX_COOKIES_BYTES as usize);
+    assert_eq!(
+        write_bundle_tar_gz(&m, Some(&cookies), &[], 0)
+            .unwrap_err()
+            .code,
+        codes::TOO_LARGE
+    );
+    m.note = "x".repeat(MAX_MANIFEST_BYTES as usize);
+    assert_eq!(
+        write_bundle_tar_gz(&m, None, &[], 0).unwrap_err().code,
+        codes::TOO_LARGE
+    );
 }
 
 #[test]
@@ -948,7 +985,8 @@ fn archive_long_paths_and_deep_dirs_roundtrip() {
     );
 
     let m = sample_manifest(&default_window_fingerprint("windows"));
-    let (entries, _) = collect_offline_entries(&profile, &[bundle_type("storage").unwrap()]);
+    let (entries, _) =
+        collect_offline_entries(&profile, &[bundle_type("storage").unwrap()]).unwrap();
     let tar_gz = write_bundle_tar_gz(&m, None, &entries, 42).unwrap();
 
     let (m2, c2) = read_bundle_manifest(&tar_gz).unwrap();
@@ -969,7 +1007,7 @@ fn archive_dir_entries_end_with_slash_in_tar() {
     let tmp = tempfile::tempdir().unwrap();
     let profile = build_profile_fixture(tmp.path());
     let m = sample_manifest(&default_window_fingerprint("windows"));
-    let (entries, _) = collect_offline_entries(&profile, &[bundle_type("tabs").unwrap()]);
+    let (entries, _) = collect_offline_entries(&profile, &[bundle_type("tabs").unwrap()]).unwrap();
     assert!(entries.iter().any(|e| e.is_dir));
     let tar_gz = write_bundle_tar_gz(&m, None, &entries, 0).unwrap();
     let mut ar = tar::Archive::new(flate2::read::GzDecoder::new(tar_gz.as_slice()));

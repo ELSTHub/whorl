@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, ChevronDown, Eye, EyeOff, Loader2, X, XCircle } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { message } from './ui/message';
@@ -63,11 +63,10 @@ export interface WindowFormModalProps {
 }
 
 const PROXY_MODES: Array<{ id: ProxyMode; label: string }> = [
-  { id: 'direct', label: '直连' },
+  { id: 'direct', label: '跟随全局网络设置' },
   { id: 'socks5', label: 'SOCKS5' },
   { id: 'http', label: 'HTTP' },
-  { id: 'https', label: 'HTTPS' },
-  { id: 'system', label: '系统代理' }
+  { id: 'https', label: 'HTTPS' }
 ];
 
 function detectPreset(w: number, h: number): WindowSizePresetId {
@@ -80,7 +79,7 @@ function proxyModeFromModel(p: ProxyModel | null | undefined): ProxyMode {
   const proto = String(p.protocol || '').toLowerCase();
   if (proto === 'socks5' || proto === 'socks5h') return 'socks5';
   if (proto === 'https') return 'https';
-  if (proto === 'system') return 'system';
+  if (proto === 'system') return 'direct';
   return 'http';
 }
 
@@ -192,6 +191,13 @@ export function WindowFormModal({
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const testVersion = useRef(0);
+
+  useEffect(() => {
+    testVersion.current++;
+    setTesting(false);
+    setTestResult(null);
+  }, [open, editing, proxyMode, proxyHost, proxyPort, proxyUser, proxyPass]);
 
   const [errorField, setErrorField] = useState<'proxy' | 'size' | null>(null);
   const [sizeErrorText, setSizeErrorText] = useState('');
@@ -226,9 +232,7 @@ export function WindowFormModal({
     setKernelOptionsOpen(false);
     setPendingKernelOption(null);
     setShowPass(false);
-    setTesting(false);
     setSaving(false);
-    setTestResult(null);
     setErrorField(null);
     setSizeErrorText('');
   }, [open, editing]);
@@ -257,15 +261,16 @@ export function WindowFormModal({
   const needsProxyFields = proxyMode === 'socks5' || proxyMode === 'http' || proxyMode === 'https';
   const editingProxy: ProxyModel | null = editing?.proxy || null;
 
-  const proxyUnchanged = Boolean(
+  const sameEndpoint = Boolean(
     editing &&
     editingProxy &&
+    proxyMode === proxyModeFromModel(editingProxy) &&
     proxyUnchangedFields(editingProxy, proxyHost, proxyPort, proxyUser)
   );
 
+  const proxyUnchanged = sameEndpoint && !proxyPass;
   const handleHostChange = (val: string) => {
     if (proxyFieldsLocked) return;
-    setTestResult(null);
     setErrorField(null);
     const parsed = parseProxyPaste(val);
     if (parsed && (val.includes('://') || val.includes(':'))) {
@@ -279,12 +284,13 @@ export function WindowFormModal({
     setProxyHost(val);
   };
 
-  const buildProxyPayload = () => ({
-    name: `${(name.trim() || '窗口').slice(0, 40)} · 代理`,
+  const buildProxyPayload = (windowName: string) => ({
+    name: `${windowName.slice(0, 40)} · 代理`,
     protocol: proxyMode,
     host: proxyHost.trim(),
     port: Number(proxyPort),
-    username: proxyUser.trim()
+    username: proxyUser.trim(),
+    ...(proxyPass ? { password: proxyPass } : {})
   });
 
   const handleTestProxy = async () => {
@@ -300,6 +306,7 @@ export function WindowFormModal({
       setTestResult({ ok: false, text: '请先选择 SOCKS5 / HTTP / HTTPS 代理模式' });
       return;
     }
+    const version = ++testVersion.current;
     setTesting(true);
     setTestResult(null);
     try {
@@ -307,9 +314,7 @@ export function WindowFormModal({
       if (proxyUnchanged && editing?.proxyId) {
         result = (await api.checkProxy(editing.proxyId)) as ProxyModel;
       } else {
-        const payload: Record<string, unknown> = buildProxyPayload();
-        if (proxyPass) payload.password = proxyPass;
-        const tmp = (await api.createProxy(payload)) as ProxyModel | null;
+        const tmp = (await api.createProxy(buildProxyPayload(name.trim() || '窗口'))) as ProxyModel | null;
         try {
           if (!tmp?.id) throw new Error('后端未返回临时代理 ID');
           result = (await api.checkProxy(tmp.id)) as ProxyModel;
@@ -319,6 +324,7 @@ export function WindowFormModal({
           }
         }
       }
+      if (version !== testVersion.current) return;
       const failed = result?.status === 'error' || result?.lastCheckOk === false || Boolean(result?.lastError);
       if (failed) {
         setTestResult({ ok: false, text: String(result?.lastError || '连接失败，请核对代理地址或鉴权') });
@@ -331,10 +337,19 @@ export function WindowFormModal({
         });
       }
     } catch (err) {
-      setTestResult({ ok: false, text: formatApiError(err, '代理探测失败') });
+      if (version === testVersion.current) setTestResult({ ok: false, text: formatApiError(err, '代理探测失败') });
     } finally {
-      setTesting(false);
+      if (version === testVersion.current) setTesting(false);
     }
+  };
+
+  // 代理可能被多个窗口引用。只为当前窗口创建新绑定，避免覆盖其他窗口的凭据。
+  const resolveProxyId = async (windowName: string) => {
+    if (!needsProxyFields) return '';
+    if (proxyUnchanged && editingProxy?.id) return editingProxy.id;
+    const created = (await api.createProxy(buildProxyPayload(windowName))) as ProxyModel | null;
+    if (!created?.id) throw new Error('后端未返回代理 ID');
+    return created.id;
   };
 
   const persistWindow = async (draft: WindowFormDraft, editingId?: string) => {
@@ -370,62 +385,20 @@ export function WindowFormModal({
         return;
       }
 
-      const isDirect = draft.proxyMode === 'direct' || draft.proxyMode === 'system';
-      const curProxy = editing.proxy || null;
-      const curMode = proxyModeFromModel(curProxy);
-      const paramsUnchanged = !isDirect && curMode === draft.proxyMode && proxyUnchangedFields(curProxy, draft.proxyHost, draft.proxyPort, draft.proxyUser);
-      const proxyDraftPayload: Record<string, unknown> = {
-        name: `${draft.name.slice(0, 40)} · 代理`,
-        protocol: draft.proxyMode,
-        host: draft.proxyHost,
-        port: Number(draft.proxyPort),
-        username: draft.proxyUser
-      };
-      if (draft.proxyPass) proxyDraftPayload.password = draft.proxyPass;
-
-      let proxyId = editing.proxyId || '';
-      if (isDirect) {
-        proxyId = '';
-      } else if (paramsUnchanged && curProxy?.id) {
-        proxyId = curProxy.id;
-        if (draft.proxyPass) {
-          const upd: Record<string, unknown> = {
-            protocol: draft.proxyMode,
-            host: draft.proxyHost,
-            port: Number(draft.proxyPort),
-            username: draft.proxyUser,
-            password: draft.proxyPass
-          };
-          await api.updateProxy(curProxy.id, upd);
-        }
-      } else {
-        proxyId = String(((await api.createProxy(proxyDraftPayload)) as ProxyModel | null)?.id || '');
-      }
-      keepProxyBody.proxyId = proxyId;
+      keepProxyBody.proxyId = await resolveProxyId(draft.name);
       keepProxyBody.allowProxyChange = true;
       await api.updateWindow(editing.id, keepProxyBody);
       message.success(`已保存「${draft.name}」的新代理`);
       return;
     }
-    const isDirect = draft.proxyMode === 'direct' || draft.proxyMode === 'system';
-    const proxyDraftPayload: Record<string, unknown> = {
-      name: `${draft.name.slice(0, 40)} · 代理`,
-      protocol: draft.proxyMode,
-      host: draft.proxyHost,
-      port: Number(draft.proxyPort),
-      username: draft.proxyUser
-    };
-    if (draft.proxyPass) proxyDraftPayload.password = draft.proxyPass;
 
     if (onSubmit) {
       await onSubmit(draft, editingId);
       return;
     }
 
+    const proxyId = await resolveProxyId(draft.name);
     if (!editingId || !editing) {
-      const proxyId = isDirect
-        ? ''
-        : String(((await api.createProxy(proxyDraftPayload)) as ProxyModel | null)?.id || '');
       const hostOs = detectHostOsType();
       const body: Record<string, unknown> = {
         name: draft.name,
@@ -455,29 +428,6 @@ export function WindowFormModal({
       await api.createWindow(body);
       message.success(`已创建「${draft.name}」`);
     } else {
-      const curProxy = editing.proxy || null;
-      const curMode = proxyModeFromModel(curProxy);
-      const paramsUnchanged = !isDirect && curMode === draft.proxyMode && proxyUnchangedFields(curProxy, draft.proxyHost, draft.proxyPort, draft.proxyUser);
-
-      let proxyId = editing.proxyId || '';
-      if (isDirect) {
-        proxyId = '';
-      } else if (paramsUnchanged && curProxy?.id) {
-        proxyId = curProxy.id;
-        if (draft.proxyPass || draft.proxyUser !== proxyUserOf(curProxy)) {
-          const upd: Record<string, unknown> = {
-            protocol: draft.proxyMode,
-            host: draft.proxyHost,
-            port: Number(draft.proxyPort),
-            username: draft.proxyUser
-          };
-          if (draft.proxyPass) upd.password = draft.proxyPass;
-          await api.updateProxy(curProxy.id, upd);
-        }
-      } else {
-        proxyId = String(((await api.createProxy(proxyDraftPayload)) as ProxyModel | null)?.id || '');
-      }
-
       const body: Record<string, unknown> = { ...editing };
       [
         'status', 'running', 'port', 'cdpWindowId', 'risk', 'proxy', 'group', 'expectedScreen',
@@ -668,7 +618,7 @@ export function WindowFormModal({
                 <div
                   role="radiogroup"
                   aria-label="代理模式"
-                  className="grid grid-cols-5 gap-0.5 rounded-[10px] p-1"
+                  className="grid grid-cols-[2fr_1fr_1fr_1fr] gap-0.5 rounded-[10px] p-1"
                   style={{ background: 'var(--w-surface-subtle)', opacity: proxyFieldsLocked ? 0.55 : 1 }}
                 >
                   {PROXY_MODES.map((m) => {
@@ -683,7 +633,6 @@ export function WindowFormModal({
                         onClick={() => {
                           if (proxyFieldsLocked) return;
                           setProxyMode(m.id);
-                          setTestResult(null);
                           setErrorField(null);
                         }}
                         className="relative rounded-[7px] py-1.5 text-[12px] font-medium transition-colors disabled:cursor-not-allowed"
@@ -740,7 +689,7 @@ export function WindowFormModal({
                             spellCheck={false}
                             disabled={proxyFieldsLocked}
                             value={proxyPort}
-                            onChange={(e) => { if (proxyFieldsLocked) return; setProxyPort(e.target.value); setErrorField(null); setTestResult(null); }}
+                            onChange={(e) => { if (proxyFieldsLocked) return; setProxyPort(e.target.value); setErrorField(null); }}
                             placeholder="端口"
                             aria-label="代理端口"
                             className="t-mono col-span-4 rounded-[8px] px-2.5 py-1.5 text-[12.5px] outline-none disabled:cursor-not-allowed"
@@ -754,7 +703,7 @@ export function WindowFormModal({
                             spellCheck={false}
                             disabled={proxyFieldsLocked}
                             value={proxyUser}
-                            onChange={(e) => { if (proxyFieldsLocked) return; setProxyUser(e.target.value); setTestResult(null); }}
+                            onChange={(e) => { if (proxyFieldsLocked) return; setProxyUser(e.target.value); }}
                             placeholder="用户名（可选）"
                             aria-label="代理用户名"
                             className="rounded-[8px] px-2.5 py-1.5 text-[12.5px] outline-none disabled:cursor-not-allowed"
@@ -767,8 +716,8 @@ export function WindowFormModal({
                               spellCheck={false}
                               disabled={proxyFieldsLocked}
                               value={proxyPass}
-                              onChange={(e) => { if (proxyFieldsLocked) return; setProxyPass(e.target.value); setTestResult(null); }}
-                              placeholder={editingProxy ? '留空保留原密码' : '密码（可选）'}
+                              onChange={(e) => { if (proxyFieldsLocked) return; setProxyPass(e.target.value); }}
+                              placeholder={sameEndpoint && editingProxy?.hasPassword ? '留空保留原密码' : '密码（可选）'}
                               aria-label="代理密码"
                               className="w-full rounded-[8px] py-1.5 pl-2.5 pr-8 text-[12.5px] outline-none disabled:cursor-not-allowed"
                               style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
@@ -785,6 +734,11 @@ export function WindowFormModal({
                           </div>
                         </div>
 
+                        {editingProxy?.hasPassword && !sameEndpoint && !proxyPass && (
+                          <p className="text-[12px]" style={{ color: 'var(--w-text-secondary)' }}>
+                            已更换代理或用户名，原密码不会沿用。如需认证，请重新输入密码。
+                          </p>
+                        )}
                         <div className="flex items-center justify-between gap-2 pt-0.5">
                           <div className="min-w-0 flex-1 text-[12px]">
                             <AnimatePresence mode="wait">

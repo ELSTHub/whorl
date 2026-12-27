@@ -278,7 +278,7 @@ async fn export_cookies(
     open_silent_and_wait(app, win).await?;
     let res = read_cookies_with_timeout(app, &win.id).await;
     // 先关闭临时会话（优雅退出落盘 SQLite/leveldb WAL）再收集离线文件。
-    let _ = close_silent_session(app, &win.id).await;
+    close_silent_session(app, &win.id).await?;
     res.map(Some)
 }
 async fn export_inner(app: &SharedApp, req: Request) -> Result<Response, AppError> {
@@ -314,7 +314,7 @@ async fn export_inner(app: &SharedApp, req: Request) -> Result<Response, AppErro
         crate::bundle_archive::collect_offline_entries(&profile_dir, &types_offline)
     })
     .await
-    .map_err(|e| server_err(codes::FS_ERROR, format!("收集离线文件任务失败: {e}")))?;
+    .map_err(|e| server_err(codes::FS_ERROR, format!("收集离线文件任务失败: {e}")))??;
 
     let mut manifest_window = win.clone();
     let manifest_proxy = if include_proxy {
@@ -832,7 +832,7 @@ async fn restore_existing_target(
     manifest_proxy: Option<&Proxy>,
     cookies: &[CookieItem],
     tar_gz: Vec<u8>,
-) -> Result<(Window, ExtractedBundle, CookieRestoreStats), AppError> {
+) -> Result<(Window, Option<String>, ExtractedBundle, CookieRestoreStats), AppError> {
     let tid = data.target_window_id.as_str();
     let _guard = window_lock(app.home(), tid).lock_owned().await;
     if live_session(app, tid).await.is_some() || app.runtime().pending_ownership(tid).is_some() {
@@ -879,13 +879,13 @@ async fn restore_existing_target(
             Err(e) => Err(AppError::store(e.to_string())),
         };
         if saved.is_err()
-            && let Some(id) = created_proxy
+            && let Some(id) = created_proxy.as_deref()
             && !app.store.list_windows().iter().any(|w| w.proxy_id == id)
-            && let Err(e) = app.store.delete_proxy(&id)
+            && let Err(e) = app.store.delete_proxy(id)
         {
             tracing::warn!("[bundle] 清理导入新建的代理 {id} 失败: {e}");
         }
-        Ok::<_, AppError>((saved?, extracted, stats))
+        Ok::<_, AppError>((saved?, created_proxy, extracted, stats))
     }
     .await;
 
@@ -999,12 +999,12 @@ async fn import_inner(app: &SharedApp, req: Request) -> Result<Response, AppErro
             // Continue through commit or rollback if the HTTP client disconnects after sending the bundle.
             let app = Arc::clone(app);
             let proxy = manifest_proxy.cloned();
-            let (win, extracted, stats) = tokio::spawn(async move {
+            let (win, created_proxy_id, extracted, stats) = tokio::spawn(async move {
                 restore_existing_target(&app, &data, &m_win, proxy.as_ref(), &cookies, tar_gz).await
             })
             .await
             .map_err(|e| server_err(codes::FS_ERROR, format!("导入任务异常退出: {e}")))??;
-            (win, false, None, extracted, stats)
+            (win, false, created_proxy_id, extracted, stats)
         } else {
             let (win, created_proxy_id) =
                 prepare_create_target(app, &data, &m_win, manifest_proxy).await?;

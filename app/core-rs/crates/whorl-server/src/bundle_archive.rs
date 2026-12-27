@@ -232,52 +232,53 @@ pub fn select_bundle_types(
 }
 
 /// 收集白名单离线条目，返回 `(entries, symlinks_skipped)`。
-/// 跳过 `virtual_entry` / 非 `portable` 类型、symlink（计数）与超过 `MAX_SINGLE_FILE` 的文件，子项按名称排序。
+/// 未生成的白名单根路径允许缺失。已发现的子项若无法读取则中止导出。
 pub fn collect_offline_entries(
     profile_dir: &Path,
     types: &[&'static BundleType],
-) -> (Vec<OfflineEntry>, usize) {
+) -> Result<(Vec<OfflineEntry>, usize), AppError> {
     let (mut out, mut links, mut seen) = (Vec::new(), 0usize, HashSet::new());
     for t in types.iter().filter(|t| t.portable && !t.virtual_entry) {
         for root in t.paths {
             let rel = root.replace('\\', "/");
             let abs = profile_dir.join(root);
-            collect_path(
-                profile_dir,
-                &abs,
-                &rel,
-                t.name,
-                &mut seen,
-                &mut out,
-                &mut links,
-            );
+            if !abs.starts_with(profile_dir) {
+                return Err(fs_err(&format!("超出 Profile 目录: {rel}")));
+            }
+            if seen.insert(abs.clone()) {
+                collect_path(&abs, &rel, t.name, true, &mut out, &mut links)?;
+            }
         }
     }
-    (out, links)
+    Ok((out, links))
 }
 
 fn collect_path(
-    base: &Path,
     abs: &Path,
     rel: &str,
     type_name: &'static str,
-    seen: &mut HashSet<PathBuf>,
+    optional_root: bool,
     out: &mut Vec<OfflineEntry>,
     links: &mut usize,
-) {
-    let Ok(md) = fs::symlink_metadata(abs) else {
-        return;
+) -> Result<(), AppError> {
+    let md = match fs::symlink_metadata(abs) {
+        Ok(md) => md,
+        Err(e) if optional_root && e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(fs_err(&format!("检查 {rel} 失败: {e}"))),
     };
     let ft = md.file_type();
     if ft.is_symlink() {
         *links += 1;
-        return;
+        return Ok(());
     }
-    if !abs.starts_with(base) || !seen.insert(abs.to_path_buf()) {
-        return;
+    if !ft.is_dir() && !ft.is_file() {
+        return Err(fs_err(&format!("不支持的文件类型: {rel}")));
     }
     if ft.is_file() && md.len() > MAX_SINGLE_FILE {
-        return;
+        return Err(too_large_err(&format!("{rel} 超过 {MAX_SINGLE_FILE} 字节")));
+    }
+    if out.len() >= MAX_ENTRIES - 1 {
+        return Err(too_many_err());
     }
     out.push(OfflineEntry {
         type_name,
@@ -288,59 +289,112 @@ fn collect_path(
         is_file: ft.is_file(),
     });
     if ft.is_dir() {
-        let mut children: Vec<(String, PathBuf)> = fs::read_dir(abs)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|ent| (ent.file_name().to_string_lossy().into_owned(), ent.path()))
-            .collect();
-        children.sort_by(|a, b| a.0.cmp(&b.0));
-        for (name, child) in children {
+        let mut children = fs::read_dir(abs)
+            .and_then(|dir| dir.collect::<io::Result<Vec<_>>>())
+            .map_err(|e| fs_err(&format!("遍历 {rel} 失败: {e}")))?;
+        children.sort_by_key(|ent| ent.file_name());
+        for child in children {
+            let name = child
+                .file_name()
+                .into_string()
+                .map_err(|_| fs_err(&format!("{rel} 下有非 UTF-8 文件名")))?;
             collect_path(
-                base,
-                &child,
+                &child.path(),
                 &format!("{rel}/{name}"),
                 type_name,
-                seen,
+                false,
                 out,
                 links,
-            );
+            )?;
         }
+    }
+    Ok(())
+}
+
+// 计量实际 tar 流，包含长路径扩展头、块填充与结尾，和导入的解压上限一致。
+struct TarSink {
+    gz: GzEncoder<Vec<u8>>,
+    bytes: u64,
+}
+
+impl Write for TarSink {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.gz.write(buf)?;
+        self.bytes += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.gz.flush()
     }
 }
 
 /// 写入 tar.gz（`manifest.json` 打头 + 尾部换行、可选 `cookies.json`、白名单离线条目）。
-/// 消失、symlink 或超过 `MAX_SINGLE_FILE` 的文件干净跳过。
+/// 发现超限或文件变化时中止，避免返回不完整或无法导入的备份。
 pub fn write_bundle_tar_gz(
     manifest: &BundleManifest,
     cookies: Option<&[whorl_extctl::CookieItem]>,
     entries: &[OfflineEntry],
     mtime: u64,
 ) -> Result<Vec<u8>, AppError> {
+    if entries.len() > MAX_ENTRIES - 1 - usize::from(cookies.is_some()) {
+        return Err(too_many_err());
+    }
+    let mut total = 0u64;
+    for e in entries.iter().filter(|e| e.is_file) {
+        if e.size > MAX_SINGLE_FILE {
+            return Err(too_large_err(&format!(
+                "{} 超过 {MAX_SINGLE_FILE} 字节",
+                e.rel
+            )));
+        }
+        total += e.size;
+        if total > MAX_TOTAL_EXTRACT {
+            return Err(too_large_err(&format!(
+                "文件总量超过 {MAX_TOTAL_EXTRACT} 字节"
+            )));
+        }
+    }
     let mut manifest_bytes = serde_json::to_vec_pretty(manifest)
         .map_err(|e| fs_err(&format!("序列化 manifest 失败: {e}")))?;
     manifest_bytes.push(b'\n');
-    let gz = GzEncoder::new(Vec::new(), Compression::default());
-    let mut tw = Builder::new(gz);
+    if manifest_bytes.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err(too_large_err(&format!(
+            "manifest.json 超过 {MAX_MANIFEST_BYTES} 字节"
+        )));
+    }
+    let mut tw = Builder::new(TarSink {
+        gz: GzEncoder::new(Vec::new(), Compression::default()),
+        bytes: 0,
+    });
     append_bytes(&mut tw, "manifest.json", &manifest_bytes, mtime)?;
     if let Some(list) = cookies {
         let b =
             serde_json::to_vec(list).map_err(|e| fs_err(&format!("序列化 cookies 失败: {e}")))?;
-        if b.len() as u64 <= MAX_COOKIES_BYTES {
-            append_bytes(&mut tw, "cookies.json", &b, mtime)?;
+        if b.len() as u64 > MAX_COOKIES_BYTES {
+            return Err(too_large_err(&format!(
+                "cookies.json 超过 {MAX_COOKIES_BYTES} 字节"
+            )));
         }
+        append_bytes(&mut tw, "cookies.json", &b, mtime)?;
     }
 
     for e in entries {
-        let offline_ok = bundle_type(e.type_name).is_some_and(|t| t.portable && !t.virtual_entry);
-        if !offline_ok || (!e.is_dir && !e.is_file) || e.size > MAX_SINGLE_FILE {
-            continue;
+        let mut name = format!("{}/{}", e.type_name, e.rel);
+        if e.is_dir == e.is_file
+            || clean_safe_tar_name(&name).is_none()
+            || !bundle_type(e.type_name).is_some_and(|t| {
+                t.portable && !t.virtual_entry && path_allowed_for_type(t, &e.rel, e.is_dir)
+            })
+        {
+            return Err(fs_err(&format!("无法恢复的归档路径: {name}")));
         }
-        let mut name = if e.rel.is_empty() {
-            e.type_name.to_string()
-        } else {
-            format!("{}/{}", e.type_name, e.rel)
-        };
+        let md = fs::symlink_metadata(&e.abs)
+            .map_err(|err| fs_err(&format!("检查 {} 失败: {err}", e.rel)))?;
+        if md.is_dir() != e.is_dir || md.is_file() != e.is_file || (e.is_file && md.len() != e.size)
+        {
+            return Err(fs_err(&format!("导出时文件发生变化: {}", e.rel)));
+        }
         if e.is_dir && !name.ends_with('/') {
             name.push('/');
         }
@@ -355,27 +409,34 @@ pub fn write_bundle_tar_gz(
             }
             continue;
         }
-        let Ok(md) = fs::symlink_metadata(&e.abs) else {
-            continue;
-        };
-        if md.file_type().is_symlink() || !md.is_file() || md.len() > MAX_SINGLE_FILE {
-            continue;
-        }
-        let Ok(file) = File::open(&e.abs) else {
-            continue;
-        };
-        let size = e.size.min(md.len());
+        let file =
+            File::open(&e.abs).map_err(|err| fs_err(&format!("打开 {} 失败: {err}", e.rel)))?;
+        let mut reader = file.take(e.size);
         h.set_entry_type(EntryType::Regular);
-        h.set_size(size);
+        h.set_size(e.size);
         h.set_mode(0o600);
-        if let Err(err) = tw.append_data(&mut h, &name, file.take(size)) {
+        if let Err(err) = tw.append_data(&mut h, &name, &mut reader) {
             return Err(fs_err(&format!("写文件条目失败: {err}")));
         }
+        let end_size = reader
+            .get_ref()
+            .metadata()
+            .map_err(|err| fs_err(&format!("检查 {} 失败: {err}", e.rel)))?
+            .len();
+        if reader.limit() != 0 || end_size != e.size {
+            return Err(fs_err(&format!("导出时文件大小发生变化: {}", e.rel)));
+        }
     }
-    let gz = tw
+    let sink = tw
         .into_inner()
         .map_err(|e| fs_err(&format!("结束 tar 失败: {e}")))?;
-    gz.finish()
+    if sink.bytes > MAX_DECOMPRESSED_BYTES {
+        return Err(too_large_err(&format!(
+            "tar 总量超过 {MAX_DECOMPRESSED_BYTES} 字节"
+        )));
+    }
+    sink.gz
+        .finish()
         .map_err(|e| fs_err(&format!("结束 gzip 失败: {e}")))
 }
 

@@ -470,6 +470,38 @@ fn canonicalize_data(v: &mut Value) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn late_probe_preserves_renames_and_rejects_changed_or_deleted_proxies() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::new(crate::Config::new(
+            whorl_store::Store::open(dir.path()).unwrap(),
+            "k",
+        ));
+        let snapshot = app
+            .store
+            .add_proxy(Proxy {
+                host: "localhost".into(),
+                port: 8080,
+                password: "old".into(),
+                ..Proxy::default()
+            })
+            .unwrap();
+        let mut edited = snapshot.clone();
+        edited.name = "renamed".into();
+        app.store.put_proxy(edited).unwrap();
+        let (mut saved, _) = save_probe(&app, &snapshot, |p| p.latency_ms = 12, true).unwrap();
+        assert_eq!(saved.name, "renamed");
+        assert_eq!(saved.latency_ms, 12);
+        saved.password = "new".into();
+        app.store.put_proxy(saved).unwrap();
+        let stale = save_probe(&app, &snapshot, |_| panic!("stale credentials"), true).unwrap_err();
+        assert_eq!(stale.status, StatusCode::CONFLICT);
+        assert_eq!(app.store.get_proxy(&snapshot.id).unwrap().password, "new");
+        assert!(app.store.delete_proxy(&snapshot.id).unwrap());
+        assert!(save_probe(&app, &snapshot, |_| panic!("deleted"), false).is_err());
+        assert!(app.store.get_proxy(&snapshot.id).is_none());
+    }
+
     /// `POST /import` 的 Go 口径：每一层键名都不区分大小写。
     /// 修之前：`Windows` 被 serde 当未知键丢掉（`has("windows")` 精确匹配失败 → 400），
     /// 元素里的 `Name` / `OsType` 被丢掉 → 静默落盘一条空名窗口。
@@ -1179,10 +1211,44 @@ pub async fn import_proxies(State(app): State<SharedApp>, req: Request) -> Respo
     }))
 }
 
+// 探测期间可能有其他客户端修改或删除节点。只在写锁内更新同一个节点的检测字段。
+fn save_probe(
+    app: &App,
+    snapshot: &Proxy,
+    update: impl FnOnce(&mut Proxy),
+    align: bool,
+) -> Result<(Proxy, Vec<Value>), AppError> {
+    app.store
+        .update(|data| {
+            let p = data.proxies.iter_mut().find(|p| p.id == snapshot.id)?;
+            if p.created_at != snapshot.created_at
+                || crate::lock_guard::proxy_endpoint_changed(p, snapshot)
+            {
+                return None;
+            }
+            update(p);
+            p.updated_at = now_ms();
+            let windows = if align {
+                realign_windows_of_proxy(&mut data.windows, p)
+            } else {
+                Vec::new()
+            };
+            Some((p.clone(), windows))
+        })
+        .map_err(store_err)?
+        .ok_or_else(|| {
+            AppError::new(
+                StatusCode::CONFLICT,
+                "proxy_changed",
+                "检测期间代理已变更或删除，请刷新后重试",
+            )
+        })
+}
+
 /// `POST /proxies/{id}/check`：连通性/出口检测 → 写回代理 → 按出口时区对齐绑定窗口。
 pub async fn check_proxy(State(app): State<SharedApp>, req: Request) -> Response {
     let id = path_segment(req.uri().path(), 1);
-    let Some(mut p) = app.store.get_proxy(&id) else {
+    let Some(p) = app.store.get_proxy(&id) else {
         return AppError::not_found(format!("代理不存在: {id}")).into_response();
     };
     let res: CheckResult = match tokio::time::timeout(Duration::from_secs(40), check(&p)).await {
@@ -1192,32 +1258,29 @@ pub async fn check_proxy(State(app): State<SharedApp>, req: Request) -> Response
             ..CheckResult::default()
         },
     };
-    apply_result(&mut p, &res);
-    let _ = app.store.put_proxy(p.clone());
+    let (p, realigned) = match save_probe(&app, &p, |current| apply_result(current, &res), res.ok) {
+        Ok(saved) => saved,
+        Err(e) => return e.into_response(),
+    };
     if !res.ok {
         return ok(&json!({
             "ok": false, "error": res.error, "latencyMs": res.latency_ms,
             "proxy": new_proxy_view(&p),
         }));
     }
-    let realigned = realign_windows_of_proxy(&app, &p);
     ok(&json!({
         "ok": true, "result": res, "proxy": new_proxy_view(&p), "realigned": realigned,
     }))
 }
 
-fn realign_windows_of_proxy(app: &App, p: &Proxy) -> Vec<Value> {
+fn realign_windows_of_proxy(windows: &mut [Window], p: &Proxy) -> Vec<Value> {
     let mut out = Vec::new();
-    for w in app.store.list_windows() {
-        if w.proxy_id != p.id {
+    for after in windows {
+        if after.proxy_id != p.id {
             continue;
         }
-        let mut align: crate::model_ext::AlignResult = crate::model_ext::AlignResult::default();
-        let Ok((Some(after), true)) = app.store.patch_window(&w.id, |x| {
-            align = crate::model_ext::align(x, Some(p));
-        }) else {
-            continue;
-        };
+        let align = crate::model_ext::align(after, Some(p));
+        after.updated_at = now_ms();
         if !align.applied && !align.locale_repaired {
             if align.timezone_mismatch {
                 out.push(json!({
@@ -1869,21 +1932,28 @@ pub async fn risk_check(State(app): State<SharedApp>, req: Request) -> Response 
     let probed_ok = res.checked && res.error.is_empty();
     if probed_ok
         && probed_via_proxy
-        && let Some(mut p) = px.clone()
+        && let Some(snapshot) = px.as_ref()
+        && let Err(e) = save_probe(
+            &app,
+            snapshot,
+            |p| {
+                if res.exit_ip.parse::<std::net::IpAddr>().is_ok() {
+                    non_empty_into(&mut p.exit_ip, &res.exit_ip);
+                }
+                non_empty_into(&mut p.country, &res.country);
+                non_empty_into(&mut p.city, &res.city);
+                if whorl_model::valid_iana_timezone(res.exit_timezone.trim()) {
+                    non_empty_into(&mut p.timezone, res.exit_timezone.trim());
+                }
+                non_empty_into(&mut p.isp, &res.isp);
+                p.last_check_ok = true;
+                p.last_check_at = now_ms();
+                p.last_error.clear();
+            },
+            false,
+        )
     {
-        if res.exit_ip.parse::<std::net::IpAddr>().is_ok() {
-            non_empty_into(&mut p.exit_ip, &res.exit_ip);
-        }
-        non_empty_into(&mut p.country, &res.country);
-        non_empty_into(&mut p.city, &res.city);
-        if whorl_model::valid_iana_timezone(res.exit_timezone.trim()) {
-            non_empty_into(&mut p.timezone, res.exit_timezone.trim());
-        }
-        non_empty_into(&mut p.isp, &res.isp);
-        p.last_check_ok = true;
-        p.last_check_at = now_ms();
-        p.last_error.clear();
-        let _ = app.store.put_proxy(p);
+        return e.into_response();
     }
     let is_running = crate::runtime::live_session(&app, &id).await.is_some();
     let mut current_win = win;
@@ -1907,6 +1977,9 @@ pub async fn risk_check(State(app): State<SharedApp>, req: Request) -> Response 
         let override_manual = input.override_manual;
         let exit_tz = res.exit_timezone.trim().to_string();
         match app.store.patch_window(&id, |w| {
+            if w.proxy_id != current_win.proxy_id {
+                return;
+            }
             if override_manual
                 && !exit_tz.is_empty()
                 && whorl_consistency::is_valid_timezone(&exit_tz)

@@ -331,7 +331,7 @@ export function degraded(err: unknown): { mock: true; degraded: string } {
 const isHttpAnswered = (err: unknown): err is ApiError =>
   Boolean(err && typeof (err as ApiError).status === 'number');
 
-/** 防假成功核心：HTTP 4xx/5xx 明确拒绝时绝不回落 mock；仅网络不可达/超时在 auto 模式降级。 */
+/** 只有读取请求允许在网络不可达时自动降级。 */
 export async function call<T = any>(
   path: string,
   opts: RequestOpts,
@@ -354,7 +354,7 @@ export async function call<T = any>(
   } catch (err) {
     state.lastError = err;
     emitApiState();
-    if (isHttpAnswered(err)) throw err;
+    if (isHttpAnswered(err) || (opts.method ?? 'GET').toUpperCase() !== 'GET') throw err;
     if (state.mockMode === 'off') throw err;
     state.degraded = true;
     emitApiState();
@@ -373,7 +373,7 @@ export async function realOr<T = any>(path: string, opts: RequestOpts, mockFn: (
   } catch (err) {
     state.lastError = err;
     const isWrite = Boolean(opts && opts.method && String(opts.method).toUpperCase() !== 'GET');
-    if (isWrite && isHttpAnswered(err)) throw err;
+    if (isWrite || isHttpAnswered(err)) throw err;
     if (state.mockMode === 'off') throw err;
     state.degraded = true;
     emitApiState();
@@ -391,10 +391,7 @@ export async function mutateJson<T = any>(path: string, opts: RequestInit, mockF
     return d;
   } catch (err) {
     state.lastError = err;
-    if (isHttpAnswered(err)) throw err;
-    if (state.mockMode === 'off') throw err;
-    state.degraded = true;
     emitApiState();
-    return Object.assign({}, (await mockFn()) as object, degraded(err)) as T;
+    throw err;
   }
 }

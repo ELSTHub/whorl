@@ -150,6 +150,35 @@ describe('api.ts 防假成功守卫、超时与 AbortSignal', () => {
     expect(mod.state.degraded).toBe(false);
   });
 
+  it('auto 模式断网时所有写入路径均拒绝，模拟数据保持不变', async () => {
+    const mod = await loadApi('');
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('offline'); }));
+    await expect(mod.api.createWindow({ name: 'offline' })).rejects.toThrow('offline');
+    await expect(mod.api.updateWindow('w1', { name: 'offline' })).rejects.toThrow('offline');
+    await expect(mod.api.deleteWindow('w2')).rejects.toThrow('offline');
+    await expect(mod.api.updatesCheck()).rejects.toThrow('offline');
+    await expect(mod.api.stopAllWindows()).rejects.toThrow('offline');
+    await expect(mod.extOps.remove('ext1')).rejects.toThrow('offline');
+    mod.setMockMode('on');
+    const rows = await mod.api.listWindows();
+    expect(rows).toHaveLength(12);
+    expect(rows).not.toContainEqual(expect.objectContaining({ name: 'offline' }));
+  });
+
+  it('auto 模式写请求超时后不返回演示结果，也不重复提交', async () => {
+    const mod = await loadApi('');
+    vi.useFakeTimers();
+    const fetchMock = vi.fn((_url: string, init: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+      }));
+    vi.stubGlobal('fetch', fetchMock);
+    const result = expect(mod.api.createWindow({ name: 'timeout' })).rejects.toThrow(/超时/);
+    await vi.advanceTimersByTimeAsync(8100);
+    await result;
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('后端网络不可达（无 status）在 auto 模式降级 mock，在 off 模式直接抛错', async () => {
     const mod = await loadApi('');
     const fetchMock = vi.fn(async () => { throw new TypeError('Failed to fetch'); });

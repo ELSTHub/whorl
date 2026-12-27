@@ -95,7 +95,8 @@ describe('WindowsWorkbench 真实数据接线', () => {
     expect(screen.getByText('Windows · 2K 125%')).toBeInTheDocument();
     expect(screen.getByText('macOS · 4K 200%')).toBeInTheDocument();
     expect(screen.getByText('窗 1440×900')).toBeInTheDocument();
-    expect(screen.getAllByText('直连').length).toBeGreaterThan(0);
+    expect(screen.getByText('跟随全局网络设置')).toBeInTheDocument();
+    expect(screen.queryByText(/^直连/)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '出口变化' })).toBeInTheDocument();
     expect(container.textContent).not.toContain('998877');
     expect(container.textContent?.toLowerCase()).not.toContain('seed');
@@ -257,18 +258,43 @@ describe('WindowsWorkbench 真实数据接线', () => {
   });
 
   it('更多菜单删除运行中窗口时经确认弹窗先关闭再删除', async () => {
+    const archived = '/home/user/whorl/archives/w1-2026.tar.gz';
+    mockedApi.deleteWindow.mockResolvedValueOnce({ deleted: 'w1', archived, profileRemoved: true });
     wrap(<WindowsWorkbench />);
     await screen.findByText('东京主号');
 
     fireEvent.click(screen.getByLabelText('更多操作 东京主号'));
     fireEvent.click(screen.getByRole('menuitem', { name: '删除窗口' }));
 
-    expect(await screen.findByRole('dialog', { name: '确认删除窗口' })).toBeInTheDocument();
+    const dialog = await screen.findByRole('dialog', { name: '确认删除窗口' });
+    expect(dialog).toHaveTextContent('archives');
+    expect(dialog).toHaveTextContent('即使归档失败');
     fireEvent.click(screen.getByRole('button', { name: '确定' }));
 
     await waitFor(() => expect(mockedApi.deleteWindow).toHaveBeenCalledWith('w1'));
     expect(mockedApi.closeWindow).toHaveBeenCalledWith('w1');
     expect(mockedApi.closeWindow.mock.invocationCallOrder[0]).toBeLessThan(mockedApi.deleteWindow.mock.invocationCallOrder[0]);
+    const result = await screen.findByRole('dialog', { name: /已删除窗口记录/ });
+    expect(result).toHaveTextContent(archived);
+    expect(result).toHaveTextContent('原 Profile 目录已清理');
+    fireEvent.click(screen.getByRole('button', { name: '关闭对话框' }));
+    expect(screen.queryByRole('dialog', { name: /已删除窗口记录/ })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [{ archiveError: '磁盘已满', profileRemoved: true }, '归档失败：磁盘已满', '原 Profile 目录已清理'],
+    [{ archived: '/archives/w2.tar.gz', profileRemoved: false, profileError: '目录被占用' }, '/archives/w2.tar.gz', '清理失败：目录被占用'],
+    [{ archived: '', profileRemoved: false }, '未生成归档', '未找到原 Profile 目录']
+  ] as const)('根据后端返回分别显示归档和原目录清理结果 %o', async (result, archiveText, profileText) => {
+    mockedApi.deleteWindow.mockResolvedValueOnce({ deleted: 'w2', ...result });
+    wrap(<WindowsWorkbench />);
+    fireEvent.click(await screen.findByLabelText('更多操作 美西店铺'));
+    fireEvent.click(screen.getByRole('menuitem', { name: '删除窗口' }));
+    fireEvent.click(screen.getByRole('button', { name: '确定' }));
+    const dialog = await screen.findByRole('dialog', { name: /已删除窗口记录/ });
+    expect(dialog).toHaveTextContent(archiveText);
+    expect(dialog).toHaveTextContent(profileText);
+    expect(mockedApi.closeWindow).not.toHaveBeenCalled();
   });
 
   it('无内核打开窗口时弹出简洁提示与「去下载」跳转动作，不暴露 CLI 长文', async () => {

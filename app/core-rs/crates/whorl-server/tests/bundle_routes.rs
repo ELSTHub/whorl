@@ -408,7 +408,8 @@ fn build_envelope(
         .iter()
         .filter(|t| matches!(t.name, "bookmarks" | "cookies"))
         .collect::<Vec<_>>();
-    let (offline, _) = whorl_server::bundle_archive::collect_offline_entries(pdir.path(), &types);
+    let (offline, _) =
+        whorl_server::bundle_archive::collect_offline_entries(pdir.path(), &types).unwrap();
     let tar_gz = whorl_server::bundle_archive::write_bundle_tar_gz(
         &manifest,
         Some(cookies),
@@ -584,6 +585,31 @@ async fn export_rejects_unknown_type_and_running_without_control() {
     let st = h.runtime.state();
     assert!(st.opens.is_empty(), "运行中窗口不应再启动临时会话");
     assert!(st.closes.is_empty(), "运行中窗口绝不能被关闭");
+}
+
+#[tokio::test]
+async fn export_rejects_oversized_offline_file_instead_of_silent_partial_backup() {
+    let h = harness();
+    let w = h
+        .app
+        .store
+        .add_window(sample_window("", "large-file"))
+        .unwrap();
+    let dir = whorl_server::runtime::profile_dir(&h.app, &w.id).join("Default/IndexedDB");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("small"), b"small").unwrap();
+    std::fs::File::create(dir.join("large"))
+        .unwrap()
+        .set_len(whorl_server::bundle_archive::MAX_SINGLE_FILE + 1)
+        .unwrap();
+    let r = export(
+        &h,
+        &w.id,
+        json!({"passphrase": PASS, "types": ["indexeddb"]}),
+    )
+    .await;
+    assert_eq!(r.code(), 413, "{}", r.json);
+    assert_eq!(r.err_code(), "too_large");
 }
 
 #[tokio::test]
@@ -865,6 +891,35 @@ async fn import_multipart_json_roundtrip_proxy_cookies_and_expiry() {
     assert_eq!(r.json["proxyCreated"], false);
     assert_eq!(r.json["window"]["name"], "已有窗口");
     assert_eq!(h.app.store.list_proxies().len(), 1);
+}
+
+#[tokio::test]
+async fn import_existing_window_reports_new_then_reused_proxy() {
+    let h = harness();
+    let target = h
+        .app
+        .store
+        .add_window(sample_window("", "existing"))
+        .unwrap();
+    let env = build_envelope(&target, Some(sample_proxy()), &[], &[], PASS);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("new-proxy.whorl");
+    std::fs::write(&path, env).unwrap();
+    for expected in [true, false] {
+        let r = post_json(
+            &h,
+            "/windows/bundle/import",
+            json!({
+                "path": path, "passphrase": PASS, "targetWindowId": target.id, "includeProxy": true
+            }),
+        )
+        .await;
+        assert_eq!(r.code(), 200, "{}", r.json);
+        assert_eq!(r.json["created"], false);
+        assert_eq!(r.json["proxyCreated"], expected);
+        assert_eq!(r.json["proxyBound"], true);
+        assert_eq!(h.app.store.list_proxies().len(), 1);
+    }
 }
 
 #[tokio::test]

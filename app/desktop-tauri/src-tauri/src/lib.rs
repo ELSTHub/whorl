@@ -320,7 +320,7 @@ fn run_windows_legacy_migration<R: Runtime>(
     app: &tauri::App<R>,
     data_dir: &Path,
     kernel_dir: &Path,
-) {
+) -> std::io::Result<()> {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(PathBuf::from))
@@ -337,10 +337,10 @@ fn run_windows_legacy_migration<R: Runtime>(
             .as_deref()
             .is_some_and(|p| !p.as_os_str().is_empty())
     {
-        return;
+        return Ok(());
     }
     if exe_dir.join("whorl.portable").is_file() {
-        return;
+        return Ok(());
     }
 
     let install_root = sidecar::install_root_for_exe_dir(&exe_dir);
@@ -373,6 +373,13 @@ fn run_windows_legacy_migration<R: Runtime>(
     for warning in &report.warnings {
         tracing::warn!(warning = %warning, "windows layout migration warning");
     }
+    if report.block_startup {
+        return Err(std::io::Error::other(format!(
+            "用户数据迁移失败，已停止启动：{}",
+            report.warnings.join("；")
+        )));
+    }
+    Ok(())
 }
 
 /// Builds and runs the Tauri application.
@@ -428,7 +435,7 @@ pub fn run() -> tauri::Result<()> {
                 .app_config_dir()
                 .unwrap_or_else(|_| data_dir.join("shell-config"));
             #[cfg(windows)]
-            run_windows_legacy_migration(app, &data_dir, &kernel_dir);
+            run_windows_legacy_migration(app, &data_dir, &kernel_dir)?;
             let config_file = config_path(&config_dir);
             let binary = locate_sidecar_binary();
             if let Some(bin) = binary.as_deref() {

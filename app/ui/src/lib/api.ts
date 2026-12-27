@@ -293,14 +293,8 @@ export const extOps = {
     return d.extension || d;
   },
   async remove(id: string) {
-    if (state.mockMode === 'on') return mock.deleteExtension(id);
-    try {
-      return await realJson('/extensions/' + encodeURIComponent(id), { method: 'DELETE', headers: authHeaders() });
-    } catch (err) {
-      state.lastError = err;
-      if (state.mockMode === 'off') throw err;
-      return mock.deleteExtension(id);
-    }
+    return mutateJson('/extensions/' + encodeURIComponent(id), { method: 'DELETE', headers: authHeaders() },
+      () => mock.deleteExtension(id));
   }
 };
 

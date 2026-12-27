@@ -97,7 +97,7 @@ switch ($Mode) {
         }
         Say "Rust 服务 + 静态前端"
         # Rust 服务自己托管静态前端（--ui），不需要额外的静态服务器
-        $url = "http://127.0.0.1:$apiPort/index.html?base=http%3A%2F%2F127.0.0.1%3A$apiPort&key=$key"
+        $url = "http://127.0.0.1:$apiPort/index.html?base=http%3A%2F%2F127.0.0.1%3A$apiPort&key=$key&mock=0"
         Start-Process -FilePath $CoreBin -ArgumentList @(
             "serve", "--port", "$apiPort", "--home", $DataDir, "--ui", $UiDir
         ) -WorkingDirectory $Core -RedirectStandardOutput (Join-Path $LogDir "serve.log") `

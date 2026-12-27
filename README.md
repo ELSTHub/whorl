@@ -11,7 +11,7 @@
 
 Whorl 支持 Windows、macOS 和 Linux，无自有云端，零遥测。
 
-Whorl 基于 [`aliasmode-chromium`](https://github.com/aliasmode/aliasmode-chromium) 原生 C++ 指纹内核运行，使用 Rust 单二进制后端、React 19 控制台和 Tauri v2 桌面壳。环境配置与代理凭据保存在本机加密库中，各窗口拥有独立的浏览器 Profile 和代理出口。
+Whorl 基于 [`aliasmode-chromium`](https://github.com/aliasmode/aliasmode-chromium) 原生 C++ 指纹内核运行，使用 Rust 单二进制后端、React 19 控制台和 Tauri v2 桌面壳。发布版把桌面壳、内嵌前端与后端/CLI 合并为**同一个可执行文件 `Whorl`（Windows 为 `Whorl.exe`）**：默认启动桌面模式，携带 `CLI` 参数（如 `Whorl CLI list`）进入命令行模式。环境配置与代理凭据保存在本机加密库中，各窗口拥有独立的浏览器 Profile 和代理出口。
 
 ## 功能特性
 
@@ -21,42 +21,49 @@ Whorl 基于 [`aliasmode-chromium`](https://github.com/aliasmode/aliasmode-chrom
 - **零 CDP 运行**：默认通过扩展原生握手控制浏览器，不开启调试端口；需要时可显式开启 `--debug-cdp` 用于验证。
 - **WebRTC 与权限策略**：三种 WebRTC 策略、定位权限跟随代理坐标、隐藏媒体设备与字体允许列表。
 - **备份与同步**：导出 Argon2id + AES-256-GCM 加密的 `.whorl` 归档，支持跨机器导入与自托管密文同步。
-- **桌面与自动化**：Tauri 桌面壳（托盘、自动更新、`.whorl` 导入导出）、完整 CLI 与 HTTP API，以及内置 32 个工具的 MCP Server（stdio / Streamable HTTP）。
+- **桌面与自动化**：单可执行文件整合 Tauri 桌面壳（托盘、自动更新、`.whorl` 导入导出）、完整 CLI 与 HTTP API，以及内置 32 个工具的 MCP Server（stdio / Streamable HTTP）。
 
 ## 安装
 
 从 [GitHub Releases](https://github.com/ELSTHub/whorl/releases) 下载对应平台的安装包：
 
-发布资产统一命名为 `Whorl_<版本>_<构建时间>_<类型>_<平台>.<扩展名>`：`<版本>` 是完整版本号（不含 `v`），`<构建时间>` 是被构建提交的 UTC 时间（分钟精度，如 `202612271354`），`<类型>` 为 `cli`（命令行版）/ `desktop`（桌面便携版）/ `setup`（安装程序），`<平台>` 为 `windows-x64` / `linux-x64` / `macos-arm64` / `macos-x64`。
+发布资产统一命名为 `Whorl_<版本>_<构建时间>_<类型>_<平台>.<扩展名>`：`<版本>` 是完整版本号（不含 `v`），`<构建时间>` 是被构建提交的 UTC 时间（分钟精度，如 `202612271354`），`<类型>` 为 `cli`（命令行版）/ `desktop`（桌面便携版）/ `setup`（安装程序），`<平台>` 为 `windows-x64` / `linux-x64`。发布流水线只构建 Windows 与 Linux 软件包，不再产出 macOS `.dmg` / `.app.tar.gz` 安装包。
 
 - **Windows**：`Whorl_<ver>_<build>_setup_windows-x64.exe`（安装程序；未签名安装包需在 SmartScreen 点击「仍要运行」）、`Whorl_<ver>_<build>_desktop_windows-x64.zip`（便携版）、`Whorl_<ver>_<build>_cli_windows-x64.zip`（命令行版）。
-- **macOS**：`Whorl_<ver>_<build>_desktop_macos-arm64.dmg` 或 `..._macos-x64.dmg`（未签名包首次打开前执行 `xattr -cr /Applications/Whorl.app`）。
-- **Linux**：`Whorl_<ver>_<build>_desktop_linux-x64.AppImage` 或 `.deb`。
+- **Linux**：`Whorl_<ver>_<build>_desktop_linux-x64.AppImage` 或 `.deb`、`Whorl_<ver>_<build>_cli_linux-x64.tar.gz`。
 
 ## 快速开始
 
 安装桌面版后打开应用，在首次启动引导中安装内置清单校验的 `aliasmode-chromium 159.0.8154.34` 内核，然后新建窗口即可启动。
 
-命令行与独立 Web 模式：
+默认桌面模式与 CLI 模式（同一个 `Whorl.exe`；Linux / macOS 为 `Whorl`）：
 
 ```bash
-whorl kernel install 159.0.8154.34
-whorl check
-whorl create --name demo --os windows
-whorl open 1 --detach
-whorl verify 1
-whorl close 1
+Whorl                                   # 默认：桌面模式（无参数）
+Whorl CLI --help                        # CLI 模式：列出全部命令
+Whorl CLI kernel install 159.0.8154.34
+Whorl CLI check
+Whorl CLI create --name demo --os windows
+Whorl CLI open 1 --detach
+Whorl CLI verify 1
+Whorl CLI close 1
+Whorl CLI serve --port 52800            # 独立本机 HTTP 服务（无桌面窗口）
 ```
 
 从源码运行（Rust 1.88+、Node.js 24+）：
 
 ```powershell
-cargo build --manifest-path app/core-rs/Cargo.toml --locked --release --bin whorl
-.\app\core-rs\target\release\whorl.exe kernel install 159.0.8154.34
-.\start.ps1 -Mode web
+# 1) 前端产物（内嵌进 Whorl.exe）
+npm --prefix app/ui ci && npm --prefix app/ui run build
+# 2) 统一可执行文件：桌面壳 + 内嵌前端 + 后端/CLI
+cargo build --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --release --locked --features tauri/custom-protocol
+# 3) 默认桌面模式 / CLI 模式
+.\app\desktop-tauri\src-tauri\target\release\Whorl.exe
+.\app\desktop-tauri\src-tauri\target\release\Whorl.exe CLI kernel install 159.0.8154.34
+.\start.ps1 -Mode desktop
 ```
 
-Linux / macOS 使用 `./app/core-rs/target/release/whorl` 和 `./start.sh --web`。桌面端 HMR 联调、环境变量与代理配置见 [SETUP.md](SETUP.md)。
+Linux / macOS 使用 `./app/desktop-tauri/src-tauri/target/release/Whorl`（桌面默认 / `Whorl CLI ...` 命令行）。仅需无头后端时也可单独构建 `cargo build --manifest-path app/core-rs/Cargo.toml --locked --release --bin whorl`（其 `whorl CLI ...` 同样有效）。桌面端 HMR 联调、环境变量与代理配置见 [SETUP.md](SETUP.md)。
 
 ## 安全与隐私
 

@@ -3,6 +3,7 @@
   "productName": "Whorl",
   "version": "0.1.0",
   "identifier": "io.whorl.desktop",
+  "mainBinaryName": "Whorl",
   "build": {
     "beforeDevCommand": {
       "script": "npm run dev",

@@ -9,7 +9,7 @@
 
 | 维度 | 契约说明 |
 |---|---|
-| **单二进制产物** | `whorl-cli` 编译产出唯一二进制 `whorl`（Windows 为 `whorl.exe`），集成本机 HTTP API、静态 UI 托管、CLI 管理、指纹验证与内建测试辅助子命令。发布产物不跟踪进 Git，走 GitHub Releases 或本地构建。 |
+| **单二进制产物** | `whorl-cli` 编译产出独立后端二进制 `whorl`（Windows 为 `whorl.exe`），集成本机 HTTP API、静态 UI 托管、CLI 管理、指纹验证与内建测试辅助子命令，并接受首参数 `CLI`（`whorl CLI ...`，大小写不敏感）作为统一入口的兼容形式。**发布版**由 `app/desktop-tauri` 将 Tauri v2 桌面壳、内嵌前端与 `whorl-cli` 一起编译为单一可执行文件 `Whorl`（Windows 为 `Whorl.exe`）：无参数/非 `CLI` 首参数为**默认桌面模式**，首参数 `CLI` 为**命令行模式**；桌面壳以自身镜像的 CLI 模式（`Whorl CLI serve --ipc <endpoint>`）启动内嵌后端。发布产物不跟踪进 Git，走 GitHub Releases 或本地构建。 |
 | **加密存储格式** | `<home>/main-store.json` + `<home>/main-store.key`：AES-256-GCM 信封 `{iv, authTag, data}`（base64，12 B nonce，16 B tag）；Windows 使用 DPAPI 保护主密钥、Unix 使用 `0600` 权限；加载顺序 `main-store.json` → `.previous` → 空库；跨进程读写由 `<home>/main-store.json.lock` 排它锁串行化。 |
 | **HTTP API 契约** | **62 条路由**，其中 `/health` 免鉴权，数据路由校验 `Authorization: Bearer <api-key>`。桌面壳走 Windows 命名管道或 Unix Socket，独立 `whorl serve` 默认监听 `127.0.0.1:52800`。`GET /openapi.json` 覆盖 **47 条路径**，真源在 `whorl-server/src/router.rs`。 |
 | **CLI 与磁盘布局** | 提供 `serve` / `apikey` / `list` / `create` / `open` / `close` / `verify` / `check` / `explain` / `fingerprint` / `kernel` / `detectprobe` / `fpcanvas` / `version` 等子命令；运行时数据位于 `<home>/{runtime.json,sessions/,profiles/<id>/,extensions/}`。 |

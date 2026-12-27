@@ -1,7 +1,7 @@
 # Whorl · 快速上手入口
 
 > **Whorl** 是一个开源（`AGPL-3.0-only`）、零云端依赖的本地优先个人指纹浏览器工作台：
-> **Rust 单二进制后端（`app/core-rs`，20 个 crate） + React 19 / Vite 前端控制台（`app/ui`） + Tauri v2 极薄原生桌面壳（`app/desktop-tauri`）**。
+> **Rust 单二进制后端（`app/core-rs`，20 个 crate） + React 19 / Vite 前端控制台（`app/ui`） + Tauri v2 极薄原生桌面壳（`app/desktop-tauri`）；发布时三者整合为单一可执行文件 `Whorl`（Windows 为 `Whorl.exe`）**：默认桌面模式，携带 `CLI` 参数（如 `Whorl CLI list`）进入命令行模式。
 >
 > - **统一内核与定位**：主力内核为 **`aliasmode-chromium 159.0.8154.34`**（原生 C++ 指纹，默认零 CDP + `native` 握手），同一内核覆盖个人隐私日常（支持窗口内手动安装 Chrome Web Store 扩展）与多账号防关联隔离；后续演进方向为 Agent / Crawler 自动化（零 CDP `extctl` 控制面 + MCP Server）。
 > - **默认有头与逐窗口覆盖口径**：Windows / macOS 桌面端 UI 打开窗口默认有头（`Settings.headless = false`），可在窗口「显示模式」或 `Window.headless` 单独指定有头/无头（`null` 跟随全局）；CLI `whorl open`（需 `--headful`）、`autoOpen` 与 Linux 无 `DISPLAY` 环境默认无头。
@@ -19,24 +19,29 @@
 资产命名规则：`Whorl_<版本>_<构建时间>_<类型>_<平台>.<扩展名>`（`<构建时间>` 为提交 UTC 时间，分钟精度；`<类型>` = `cli` / `desktop` / `setup`）。
 
 - Windows：`Whorl_<ver>_<build>_setup_windows-x64.exe`（安装程序）/ `Whorl_<ver>_<build>_desktop_windows-x64.zip`（便携版）/ `Whorl_<ver>_<build>_cli_windows-x64.zip`（命令行版）
-- macOS：`Whorl_<ver>_<build>_desktop_macos-arm64.dmg` / `..._macos-x64.dmg`（未签名首次执行 `xattr -cr /Applications/Whorl.app`）
-- Linux：`Whorl_<ver>_<build>_desktop_linux-x64.AppImage` / `.deb`
+- Linux：`Whorl_<ver>_<build>_desktop_linux-x64.AppImage` / `.deb`、`Whorl_<ver>_<build>_cli_linux-x64.tar.gz`
+
+> 发布流水线只构建 Windows 与 Linux 软件包；macOS 软件包（`.dmg` / `.app.tar.gz`）不再构建。
 
 ### 方式二：源码启动
 
 ```powershell
 # Windows (PowerShell 7)
-cargo build --manifest-path app\core-rs\Cargo.toml --locked --release --bin whorl
-.\app\core-rs\target\release\whorl.exe kernel install 159.0.8154.34
-.\start.ps1 -Mode web
+npm --prefix app\ui ci; npm --prefix app\ui run build
+cargo build --manifest-path app\desktop-tauri\src-tauri\Cargo.toml --locked --release --features tauri/custom-protocol
+.\app\desktop-tauri\src-tauri\target\release\Whorl.exe                          # 默认：桌面模式
+.\app\desktop-tauri\src-tauri\target\release\Whorl.exe CLI kernel install 159.0.8154.34
+.\start.ps1 -Mode desktop
 .\stop.ps1
 ```
 
 ```bash
 # Linux / macOS
-cargo build --manifest-path app/core-rs/Cargo.toml --locked --release --bin whorl
-./app/core-rs/target/release/whorl kernel install 159.0.8154.34
-./start.sh --web
+npm --prefix app/ui ci && npm --prefix app/ui run build
+cargo build --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --locked --release --features tauri/custom-protocol
+./app/desktop-tauri/src-tauri/target/release/Whorl                               # 默认：桌面模式
+./app/desktop-tauri/src-tauri/target/release/Whorl CLI kernel install 159.0.8154.34
+./start.sh --desktop
 ./stop.sh
 ```
 
@@ -60,17 +65,17 @@ cargo build --manifest-path app/core-rs/Cargo.toml --locked --release --bin whor
 ## 架构一览
 
 ```text
-Tauri v2 桌面壳 (app/desktop-tauri)  /  浏览器直接访问
-          │
-          ▼
-React 19 + Vite 前端 (app/ui，3 个页面：窗口管理 / 窗口配置 / 系统设置)
-          │ 桌面版：命名管道 / Unix Socket；独立模式：回环 HTTP + Bearer API Key
-          ▼
-Rust 后端 (app/core-rs, 20 crates, 62 路由, AES-256-GCM + DPAPI + 跨进程文件锁)
-          │ KernelFlavor 参数翻译 (whorl-kernel)
-          ▼
-aliasmode-chromium 159.0.8154.34 (原生 C++ 指纹内核, 零 CDP native 握手)
+Whorl(.exe) 单可执行文件（桌面壳 + 内嵌前端 + 后端/CLI）
+  ├─ 无参数（默认桌面模式）─ Tauri v2 桌面壳 (app/desktop-tauri)
+  │       │ 自举子进程：Whorl CLI serve --ipc <命名管道 / Unix Socket>
+  │       ▼
+  ├─ Whorl CLI <命令>（命令行模式）─ Rust 后端 (app/core-rs, 20 crates, 62 路由)
+  │       │ 桌面版：命名管道 / Unix Socket；独立 CLI serve：回环 HTTP + Bearer API Key
+  │       ▼
+  └─ aliasmode-chromium 159.0.8154.34 (原生 C++ 指纹内核, 零 CDP native 握手)
 ```
+
+桌面 WebView 加载 React 19 + Vite 构建产物（`app/ui/dist`，编译期内嵌进可执行文件；3 个页面：窗口管理 / 窗口配置 / 系统设置）。独立的 headless `whorl` 二进制仍可由 `app/core-rs` 工作区构建，供 CI / 自动化与 `whorl ...` 历史调用使用。
 
 ---
 
@@ -90,7 +95,7 @@ node scripts/check-repo-hygiene.mjs
 
 ```powershell
 # 内部自洽读回（基于 --fingerprint-explain 的 NativePersona，自动起临时 debug-CDP 并关闭）
-.\app\core-rs\target\release\whorl.exe verify 1
+.\app\desktop-tauri\src-tauri\target\release\Whorl.exe CLI verify 1
 
 # 第三方检测站五站实跑（需显式 debug-CDP，结果写入被 Git 忽略的 app/evidence/detectprobe/）
 cargo build --manifest-path app\core-rs\Cargo.toml -p whorl-detectprobe

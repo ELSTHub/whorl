@@ -1,11 +1,15 @@
 [package]
 name = "whorl-desktop-tauri"
 version = "0.1.0"
-description = "Whorl desktop shell (Tauri v2 thin host)"
+description = "Whorl unified executable (Tauri v2 desktop host + embedded backend/CLI)"
 edition = "2024"
 rust-version = "1.88"
 license = "AGPL-3.0-only"
 publish = false
+
+[[bin]]
+name = "Whorl"
+path = "src/main.rs"
 
 [lib]
 name = "whorl_desktop_lib"
@@ -29,6 +33,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "proce
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 whorl-proc = { path = "../../core-rs/crates/whorl-proc" }
+# The backend + CLI commands are compiled into this executable (no sidecar binary).
+whorl-cli = { path = "../../core-rs/crates/whorl-cli" }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging", "Win32_System_Console", "Win32_System_IO"] }

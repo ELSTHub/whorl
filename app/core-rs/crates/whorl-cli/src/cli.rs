@@ -21,6 +21,7 @@ pub fn usage() -> String {
         r#"whorl {version} —— 指纹浏览器环境管理器
 
 用法: whorl <命令> [参数]
+      统一可执行文件 Whorl 默认进入桌面模式；命令行模式: Whorl CLI <命令> [参数]
 
   serve                起本机 HTTP API（--port / --home / --ui / --allow-origin）
   apikey               打印当前 api-key（没有就生成）

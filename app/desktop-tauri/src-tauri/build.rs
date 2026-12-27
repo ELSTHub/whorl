@@ -1,7 +1,4 @@
 fn main() {
-    let target = std::env::var("TARGET").unwrap_or_default();
-    println!("cargo:rustc-env=WHORL_TARGET_TRIPLE={target}");
-    println!("cargo:rerun-if-env-changed=TARGET");
     println!("cargo:rerun-if-changed=icons");
     println!("cargo:rerun-if-changed=icons/icon.ico");
     println!("cargo:rerun-if-changed=icons/icon.png");

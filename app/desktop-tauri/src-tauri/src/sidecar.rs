@@ -1,9 +1,11 @@
-//! Sidecar lifecycle guard for the `whorl` service binary.
+//! Lifecycle guard for the embedded backend process.
 //!
-//! The shell spawns `whorl serve --ipc <endpoint>` as an independent process and
-//! only tracks its own child PID. It never attaches the child to a kill-on-close
-//! Job Object or kills a process tree, so browser windows launched by the
-//! backend survive a shell exit.
+//! The unified `Whorl` executable contains both the Tauri desktop shell and the
+//! backend/CLI. The shell re-launches *itself* in CLI mode
+//! (`Whorl CLI serve --ipc <endpoint>`) as an independent process and only
+//! tracks its own child PID. No separate sidecar binary is resolved or shipped.
+//! The child is never attached to a kill-on-close Job Object and no process tree
+//! is killed, so browser windows launched by the backend survive a shell exit.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -17,18 +19,20 @@ use tokio::sync::{Mutex, watch};
 
 use crate::backend_proxy;
 
+/// First argument that switches the unified executable into CLI mode.
+pub const CLI_MODE_ARG: &str = whorl_cli::CLI_MODE_ARG;
 /// Origins the backend must accept for Tauri webviews on all three platforms.
 pub const ALLOWED_ORIGINS: &str =
     "tauri://localhost,http://tauri.localhost,https://tauri.localhost";
-/// Environment variable injected into `whorl serve` for CORS.
+/// Environment variable injected into the backend for CORS.
 pub const ENV_ALLOW_ORIGINS: &str = "WHORL_ALLOW_ORIGINS";
-/// Environment variable overriding the sidecar binary path.
+/// Legacy override for an external backend binary; ignored by the unified executable.
 pub const ENV_WHORL_BIN: &str = "WHORL_BIN";
 /// Environment variable pinning the backend data directory.
 pub const ENV_WHORL_HOME: &str = "WHORL_HOME";
-/// Managed kernel root override passed to the sidecar.
+/// Managed kernel root override passed to the backend.
 pub const ENV_WHORL_KERNEL_DIR: &str = "WHORL_KERNEL_DIR";
-/// Optional loopback HTTP listener for external clients of the desktop sidecar.
+/// Optional loopback HTTP listener for external clients of the embedded backend.
 pub const ENV_DESKTOP_HTTP_ADDR: &str = "WHORL_DESKTOP_HTTP_ADDR";
 
 const HEALTH_POLL_INTERVAL: Duration = Duration::from_millis(250);
@@ -41,132 +45,24 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(windows)]
 const WINDOWS_SIDECAR_FLAGS: u32 = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
 
-/// Current executable suffix for the given OS family.
-#[must_use]
-pub fn exe_suffix_for(target_os: &str) -> &'static str {
-    if target_os.eq_ignore_ascii_case("windows") {
-        ".exe"
-    } else {
-        ""
-    }
-}
-
-/// Platform executable name: `whorl` or `whorl.exe`.
-#[must_use]
-pub fn binary_name(target_os: &str) -> String {
-    format!("whorl{}", exe_suffix_for(target_os))
-}
-
-/// Tripled binary name used by Tauri `externalBin`: `whorl-<triple>(.exe)`.
-#[must_use]
-pub fn triple_binary_name(triple: &str, target_os: &str) -> String {
-    format!("whorl-{triple}{}", exe_suffix_for(target_os))
-}
-
-/// Ordered candidate paths for the `whorl` binary.
+/// Path of the running executable, which is both the desktop host and the backend.
 ///
-/// Order: `WHORL_BIN` → next to the shell executable (`whorl`, `whorl-<triple>`,
-/// `binaries/whorl-<triple>`) → dev repo `app/core-rs/target/{release,debug}`.
+/// # Errors
+/// Returns a short message when the OS cannot report the current image path.
+pub fn current_executable() -> Result<PathBuf, String> {
+    std::env::current_exe().map_err(|e| format!("resolve current executable: {e}"))
+}
+
+/// Arguments that start the embedded backend over the private desktop transport.
 ///
-/// A candidate can name the shell executable itself on case-insensitive file systems
-/// (`<exe_dir>/whorl.exe` is `<exe_dir>/Whorl.exe` on Windows), so callers must pair
-/// this list with [`usable_binary_predicate`] instead of a plain `is_file` check.
-#[must_use]
-pub fn binary_candidates(
-    env_override: Option<&Path>,
-    exe_dir: &Path,
-    triple: &str,
-    target_os: &str,
-    repo_dev_dir: Option<&Path>,
-) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    if let Some(p) = env_override.filter(|p| !p.as_os_str().is_empty()) {
-        out.push(p.to_path_buf());
-    }
-    out.push(exe_dir.join(binary_name(target_os)));
-    out.push(exe_dir.join(triple_binary_name(triple, target_os)));
-    out.push(
-        exe_dir
-            .join("binaries")
-            .join(triple_binary_name(triple, target_os)),
-    );
-    if let Some(dev) = repo_dev_dir {
-        out.push(
-            dev.join("target")
-                .join("release")
-                .join(binary_name(target_os)),
-        );
-        out.push(
-            dev.join("target")
-                .join("debug")
-                .join(binary_name(target_os)),
-        );
-    }
-    out
-}
-
-/// Resolves the first candidate for which `exists` reports a file.
-#[must_use]
-pub fn resolve_binary<F: Fn(&Path) -> bool>(
-    env_override: Option<&Path>,
-    exe_dir: &Path,
-    triple: &str,
-    target_os: &str,
-    repo_dev_dir: Option<&Path>,
-    exists: F,
-) -> Option<PathBuf> {
-    binary_candidates(env_override, exe_dir, triple, target_os, repo_dev_dir)
-        .into_iter()
-        .find(|p| exists(p))
-}
-
-/// `exists` predicate for [`resolve_binary`]: a regular file that is not the shell itself.
-///
-/// The shell executable must never be spawned as its own backend. A shell named
-/// `Whorl.exe` answers to the first candidate `<exe_dir>/whorl.exe` on Windows (and on
-/// any other case-insensitive volume); the resulting second shell instance is ended by
-/// the single-instance lock with exit code 0 before any backend is listening.
-#[must_use = "the predicate must be passed to resolve_binary"]
-pub fn usable_binary_predicate(self_exe: Option<PathBuf>) -> impl Fn(&Path) -> bool {
-    move |candidate| {
-        candidate.is_file()
-            && !self_exe
-                .as_deref()
-                .is_some_and(|shell| is_same_file(candidate, shell))
-    }
-}
-
-/// True when both paths name the same existing file.
-///
-/// Both sides are canonicalized first, so Windows casing, 8.3 short names and symlinks
-/// fold into one comparable path. A path that cannot be canonicalized (missing file,
-/// denied access) never matches.
-#[must_use]
-pub fn is_same_file(a: &Path, b: &Path) -> bool {
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
-    }
-}
-
-/// Locates the dev workspace `app/core-rs` relative to the shell executable.
-#[must_use]
-pub fn dev_core_rs_dir(exe_dir: &Path) -> Option<PathBuf> {
-    for anc in exe_dir.ancestors() {
-        let candidate = anc.join("app").join("core-rs");
-        if candidate.join("Cargo.toml").is_file() {
-            return Some(candidate);
-        }
-    }
-    None
-}
-
-/// `whorl serve` arguments. Kept minimal on purpose: no `--debug-cdp`, no business flags.
+/// Always enters CLI mode first (`CLI serve --ipc ...`); the backend never
+/// receives business flags or `--debug-cdp` from the desktop shell.
 #[must_use]
 pub fn build_serve_args(endpoint: &Path, http_addr: Option<&str>) -> Vec<OsString> {
     let mut args = vec![
-        "serve".into(),
-        "--ipc".into(),
+        OsString::from(CLI_MODE_ARG),
+        OsString::from("serve"),
+        OsString::from("--ipc"),
         endpoint.as_os_str().to_owned(),
     ];
     if let Some(addr) = http_addr.map(str::trim).filter(|addr| !addr.is_empty()) {
@@ -175,7 +71,17 @@ pub fn build_serve_args(endpoint: &Path, http_addr: Option<&str>) -> Vec<OsStrin
     args
 }
 
-/// Environment variables injected into the sidecar and the `apikey` CLI call.
+/// Arguments for the one-shot `apikey --json` call, executed by the same image in CLI mode.
+#[must_use]
+pub fn build_apikey_args() -> Vec<OsString> {
+    vec![
+        OsString::from(CLI_MODE_ARG),
+        OsString::from("apikey"),
+        OsString::from("--json"),
+    ]
+}
+
+/// Environment variables injected into the backend and the `apikey` CLI call.
 ///
 /// Only CORS origins are added here. `spawn_child` and `fetch_api_key` pass `WHORL_HOME`
 /// from `self.data_dir` when the parent process environment has not pinned it.
@@ -324,7 +230,7 @@ pub fn resolve_kernel_dir(exe_dir: &Path, env_override: Option<&Path>) -> PathBu
     install_root_for_exe_dir(exe_dir).join("kernel")
 }
 
-/// Install root backing `exe_dir` (unwraps a Tauri `binaries/` subdirectory).
+/// Install root backing `exe_dir` (unwraps a legacy `binaries/` subdirectory).
 #[must_use]
 pub fn install_root_for_exe_dir(exe_dir: &Path) -> PathBuf {
     if exe_dir
@@ -350,13 +256,13 @@ pub fn current_os_slug() -> &'static str {
     }
 }
 
-/// How a real shell quit treats the running sidecar.
+/// How a real shell quit treats the running backend child.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ShutdownPolicy {
-    /// Stop the tracked `whorl serve` process before exiting.
+    /// Stop the tracked backend PID before exiting.
     Stop,
-    /// Leave `whorl serve` and its browser windows running in the background.
+    /// Leave the backend and its browser windows running in the background.
     KeepRunning,
 }
 
@@ -379,10 +285,9 @@ struct Inner {
     error: Option<String>,
 }
 
-/// Runtime supervisor for one `whorl serve` child process.
+/// Runtime supervisor for the embedded backend (`Whorl CLI serve --ipc ...`) child.
 pub struct Sidecar {
     endpoint: PathBuf,
-    binary: Option<PathBuf>,
     data_dir: Option<PathBuf>,
     kernel_dir: Option<PathBuf>,
     inner: Mutex<Inner>,
@@ -391,14 +296,9 @@ pub struct Sidecar {
 impl Sidecar {
     /// Builds a supervisor; no process is started until [`Sidecar::start`].
     #[must_use]
-    pub fn new(
-        binary: Option<PathBuf>,
-        data_dir: Option<PathBuf>,
-        kernel_dir: Option<PathBuf>,
-    ) -> Self {
+    pub fn new(data_dir: Option<PathBuf>, kernel_dir: Option<PathBuf>) -> Self {
         Self {
             endpoint: backend_proxy::endpoint(data_dir.as_deref()),
-            binary,
             data_dir,
             kernel_dir,
             inner: Mutex::new(Inner {
@@ -421,12 +321,6 @@ impl Sidecar {
         &self.endpoint
     }
 
-    /// Resolved sidecar binary, if any.
-    #[must_use]
-    pub fn binary(&self) -> Option<&Path> {
-        self.binary.as_deref()
-    }
-
     /// Backend data directory used for `WHORL_HOME`.
     #[must_use]
     pub fn data_dir(&self) -> Option<&Path> {
@@ -440,10 +334,11 @@ impl Sidecar {
         self.snapshot(&inner)
     }
 
-    /// Starts the sidecar unless a health endpoint is already answering.
+    /// Starts the backend child unless a health endpoint is already answering.
     ///
     /// # Errors
-    /// Returns a short reason when no binary exists, spawn fails, or health check times out.
+    /// Returns a short reason when the executable cannot be resolved, spawn fails,
+    /// or the health check times out.
     pub async fn start(&self) -> Result<BackendInfo, String> {
         let mut inner = self.inner.lock().await;
         if self.health_ok().await {
@@ -468,11 +363,13 @@ impl Sidecar {
                 return Err(error.clone());
             }
         }
-        let Some(bin) = self.binary.clone() else {
-            let msg = "whorl binary not found".to_string();
-            inner.error = Some(msg.clone());
-            inner.running = false;
-            return Err(msg);
+        let bin = match current_executable() {
+            Ok(bin) => bin,
+            Err(msg) => {
+                inner.error = Some(msg.clone());
+                inner.running = false;
+                return Err(msg);
+            }
         };
         let (stderr_tx, stderr_rx) = watch::channel(String::new());
         inner.stderr = Some(stderr_rx);
@@ -516,7 +413,7 @@ impl Sidecar {
         self.start().await
     }
 
-    /// Applies the exit policy: stop only the tracked `whorl serve` PID, or leave it running.
+    /// Applies the exit policy: stop only the tracked backend PID, or leave it running.
     pub async fn shutdown(&self, policy: ShutdownPolicy) {
         if policy == ShutdownPolicy::KeepRunning {
             return;
@@ -524,7 +421,7 @@ impl Sidecar {
         let mut inner = self.inner.lock().await;
         if let Some(child) = inner.child.as_mut() {
             if let Some(pid) = child.id() {
-                tracing::info!(pid, "sidecar: stopping whorl serve");
+                tracing::info!(pid, "sidecar: stopping embedded whorl serve");
             }
             // Kill only this PID. No process tree, so env browser windows survive.
             let _ = child.start_kill();
@@ -630,11 +527,9 @@ impl Sidecar {
     }
 
     async fn fetch_api_key(&self) -> Result<String, String> {
-        let Some(bin) = self.binary.clone() else {
-            return Err("whorl binary not found".into());
-        };
+        let bin = current_executable()?;
         let mut cmd = Command::new(&bin);
-        cmd.args(["apikey", "--json"]);
+        cmd.args(build_apikey_args());
         for (k, v) in build_serve_env() {
             cmd.env(k, v);
         }
@@ -703,10 +598,6 @@ where
 mod tests {
     use super::*;
 
-    fn exists_only(allowed: &[PathBuf]) -> impl Fn(&Path) -> bool + '_ {
-        move |p: &Path| allowed.iter().any(|a| a == p)
-    }
-
     fn make_temp_dir(prefix: &str) -> PathBuf {
         let base = std::env::temp_dir().join(format!(
             "{prefix}-{}-{}",
@@ -720,189 +611,12 @@ mod tests {
     }
 
     #[test]
-    fn binary_name_and_triple_follow_os_suffix() {
-        assert_eq!(binary_name("windows"), "whorl.exe");
-        assert_eq!(binary_name("linux"), "whorl");
-        assert_eq!(
-            triple_binary_name("x86_64-pc-windows-msvc", "windows"),
-            "whorl-x86_64-pc-windows-msvc.exe"
-        );
-        assert_eq!(
-            triple_binary_name("aarch64-apple-darwin", "macos"),
-            "whorl-aarch64-apple-darwin"
-        );
-    }
-
-    #[test]
-    fn candidate_order_matches_priority_chain() {
-        let exe = Path::new("/opt/whorl");
-        let dev = Path::new("/src/app/core-rs");
-        let env_bin = Path::new("/custom/whorl");
-        let list = binary_candidates(
-            Some(env_bin),
-            exe,
-            "x86_64-unknown-linux-gnu",
-            "linux",
-            Some(dev),
-        );
-        let expected = vec![
-            PathBuf::from("/custom/whorl"),
-            PathBuf::from("/opt/whorl/whorl"),
-            PathBuf::from("/opt/whorl/whorl-x86_64-unknown-linux-gnu"),
-            PathBuf::from("/opt/whorl/binaries/whorl-x86_64-unknown-linux-gnu"),
-            PathBuf::from("/src/app/core-rs/target/release/whorl"),
-            PathBuf::from("/src/app/core-rs/target/debug/whorl"),
-        ];
-        assert_eq!(list, expected);
-    }
-
-    #[test]
-    fn env_override_wins_when_present() {
-        let env_bin = PathBuf::from("/custom/whorl");
-        let exe_dir = PathBuf::from("/opt/whorl");
-        let exe_bin = exe_dir.join("whorl");
-        let got = resolve_binary(
-            Some(&env_bin),
-            &exe_dir,
-            "triple",
-            "linux",
-            None,
-            exists_only(&[env_bin.clone(), exe_bin]),
-        );
-        assert_eq!(got, Some(env_bin));
-    }
-
-    #[test]
-    fn skips_absent_env_and_uses_exe_neighbor() {
-        let env_bin = PathBuf::from("/custom/missing");
-        let exe_dir = PathBuf::from("/opt/whorl");
-        let triple_bin = exe_dir.join("whorl-triple");
-        let got = resolve_binary(
-            Some(&env_bin),
-            &exe_dir,
-            "triple",
-            "linux",
-            None,
-            exists_only(std::slice::from_ref(&triple_bin)),
-        );
-        assert_eq!(got, Some(triple_bin));
-    }
-
-    #[test]
-    fn bundled_binaries_dir_comes_before_dev_targets() {
-        let exe_dir = PathBuf::from("/opt/whorl");
-        let dev = PathBuf::from("/repo/app/core-rs");
-        let bundled = exe_dir.join("binaries").join("whorl-triple.exe");
-        let release = dev.join("target").join("release").join("whorl.exe");
-        let got = resolve_binary(
-            None,
-            &exe_dir,
-            "triple",
-            "windows",
-            Some(&dev),
-            exists_only(&[bundled.clone(), release]),
-        );
-        assert_eq!(got, Some(bundled));
-    }
-
-    #[test]
-    fn dev_release_precedes_dev_debug() {
-        let exe_dir = PathBuf::from("/opt/whorl");
-        let dev = PathBuf::from("/repo/app/core-rs");
-        let release = dev.join("target").join("release").join("whorl");
-        let debug = dev.join("target").join("debug").join("whorl");
-        let got = resolve_binary(
-            None,
-            &exe_dir,
-            "triple",
-            "linux",
-            Some(&dev),
-            exists_only(&[debug, release.clone()]),
-        );
-        assert_eq!(got, Some(release));
-    }
-
-    #[test]
-    fn missing_everywhere_returns_none() {
-        let got = resolve_binary(
-            None,
-            Path::new("/opt/whorl"),
-            "triple",
-            "linux",
-            None,
-            |_| false,
-        );
-        assert_eq!(got, None);
-    }
-
-    #[test]
-    fn same_file_matches_only_identical_existing_files() {
-        let base = make_temp_dir("whorl-same-file");
-        let shell = base.join("Whorl.exe");
-        let backend = base.join("whorl-x86_64-pc-windows-msvc.exe");
-        std::fs::write(&shell, b"shell").expect("write shell stub");
-        std::fs::write(&backend, b"backend").expect("write backend stub");
-
-        assert!(is_same_file(&shell, &shell));
-        assert!(!is_same_file(&shell, &backend));
-        assert!(!is_same_file(&base.join("missing.exe"), &shell));
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn same_file_ignores_windows_path_casing() {
-        let base = make_temp_dir("whorl-same-file-case");
-        let shell = base.join("Whorl.exe");
-        let backend = base.join("whorl-x86_64-pc-windows-msvc.exe");
-        std::fs::write(&shell, b"shell").expect("write shell stub");
-        std::fs::write(&backend, b"backend").expect("write backend stub");
-
-        assert!(is_same_file(&base.join("whorl.exe"), &shell));
-        assert!(is_same_file(&base.join("WHORL.EXE"), &shell));
-        assert!(!is_same_file(&base.join("whorl.exe"), &backend));
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn usable_binary_predicate_skips_the_shell_executable() {
-        let base = make_temp_dir("whorl-sidecar-self");
-        let shell = base.join("Whorl.exe");
-        let backend = base.join(triple_binary_name("x86_64-pc-windows-msvc", "windows"));
-        std::fs::write(&shell, b"shell").expect("write shell stub");
-        std::fs::write(&backend, b"backend").expect("write backend stub");
-
-        let predicate = usable_binary_predicate(Some(shell.clone()));
-        assert!(!predicate(&shell));
-        assert!(!predicate(&base.join("missing.exe")));
-        assert!(predicate(&backend));
-        #[cfg(windows)]
-        assert!(!predicate(&base.join("whorl.exe")));
-        assert!(usable_binary_predicate(None)(&shell));
-
-        // The plain `whorl.exe` candidate is the shell itself on Windows; resolution
-        // must land on the triple-named backend instead of spawning the shell.
-        let resolved = resolve_binary(
-            None,
-            &base,
-            "x86_64-pc-windows-msvc",
-            "windows",
-            None,
-            usable_binary_predicate(Some(shell)),
-        );
-        assert_eq!(resolved, Some(backend));
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn serve_args_are_minimal_and_ipc_scoped() {
+    fn backend_is_the_same_image_reentered_in_cli_mode() {
         let endpoint = whorl_proc::local_ipc::endpoint("test");
         assert_eq!(
             build_serve_args(&endpoint, None),
             vec![
+                OsString::from("CLI"),
                 OsString::from("serve"),
                 OsString::from("--ipc"),
                 endpoint.clone().into_os_string()
@@ -913,7 +627,38 @@ mod tests {
             build_serve_args(&endpoint, None)
         );
         let with_http = build_serve_args(&endpoint, Some(" 127.0.0.1:52800 "));
-        assert_eq!(&with_http[3..], ["--ipc-http-addr", "127.0.0.1:52800"]);
+        assert_eq!(&with_http[4..], ["--ipc-http-addr", "127.0.0.1:52800"]);
+        assert_eq!(
+            build_apikey_args(),
+            vec![
+                OsString::from("CLI"),
+                OsString::from("apikey"),
+                OsString::from("--json")
+            ]
+        );
+        // The exact argv handed to the child must route back into CLI mode.
+        let mut argv: Vec<String> = vec!["Whorl.exe".into()];
+        argv.extend(
+            build_serve_args(&endpoint, None)
+                .into_iter()
+                .map(|a| a.to_string_lossy().into_owned()),
+        );
+        assert!(whorl_cli::is_cli_mode(&argv));
+        assert_eq!(
+            whorl_cli::normalize_mode_args(&argv),
+            vec![
+                "Whorl.exe".to_string(),
+                "serve".to_string(),
+                "--ipc".to_string(),
+                endpoint.to_string_lossy().into_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn current_executable_resolves_to_this_test_process() {
+        let exe = current_executable().expect("current executable");
+        assert!(exe.is_file(), "{} should exist", exe.display());
     }
 
     #[cfg(windows)]
@@ -1017,13 +762,7 @@ mod tests {
 
     #[test]
     fn windows_kernel_dir_lives_under_install_root() {
-        let base = std::env::temp_dir().join(format!(
-            "whorl-kdir-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos())
-        ));
+        let base = make_temp_dir("whorl-kdir-test");
         std::fs::create_dir_all(base.join("binaries")).expect("create binaries dir");
         std::fs::write(base.join("Whorl.exe"), b"stub").expect("write Whorl.exe");
 

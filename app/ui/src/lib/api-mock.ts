@@ -85,7 +85,11 @@ const mockCore = {
   async listWindows() {
     await wait(120);
     recomputeGroups();
-    return db.windows.filter((w) => (w.workspaceId || 'default') === activeWorkspace).map(decorate);
+    return db.windows
+      .filter((w) => (w.workspaceId || 'default') === activeWorkspace)
+      .slice()
+      .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || (a.seq || 0) - (b.seq || 0))
+      .map(decorate);
   },
   async getWindow(id: string) {
     await wait(60);
@@ -110,6 +114,20 @@ const mockCore = {
   },
   async updateWindow(id: string, payload: Record<string, unknown>) {
     await wait(140);
+    if (Array.isArray(payload.orderedIds)) {
+      const ids = payload.orderedIds as string[];
+      let next = 0;
+      ids.forEach((oid) => {
+        const w = db.windows.find((x) => x.id === oid);
+        if (w) { next += 1; w.seq = next; }
+      });
+      db.windows
+        .filter((x) => !ids.includes(x.id))
+        .sort((a, b) => (a.seq || 0) - (b.seq || 0))
+        .forEach((w) => { next += 1; w.seq = next; });
+      const first = db.windows.find((x) => x.id === ids[0]) || db.windows[0];
+      return first ? decorate(first) : null;
+    }
     const i = db.windows.findIndex((x) => x.id === id);
     if (i < 0) throw new Error('environment not found: ' + id);
     db.windows[i] = Object.assign({}, db.windows[i], payload) as (typeof db.windows)[number];

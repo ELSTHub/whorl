@@ -76,7 +76,6 @@ export function ConfirmModal({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.16 }}
-            onClick={() => { if (!busy) onClose(); }}
             className="fixed inset-0 bg-black/35 backdrop-blur-[2px]"
           />
           <motion.div

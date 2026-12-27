@@ -203,6 +203,7 @@ fn ua_inputs_in(in_map: &Map<String, Value>) -> (Vec<&'static str>, bool) {
 
 /// Go `applyPatch`：把 JSON 补丁逐字段写进 Window（白名单；id/seq/createdAt 不可改）。
 pub fn apply_patch(w: &mut Window, in_map: &Map<String, Value>) {
+    set_bool(in_map, "pinned", &mut w.pinned);
     set_str(in_map, "name", &mut w.name);
     set_str(in_map, "groupId", &mut w.group_id);
     set_str(in_map, "remark", &mut w.remark);
@@ -714,9 +715,7 @@ pub async fn get_window(State(app): State<SharedApp>, req: Request) -> Response 
 /// Go `handleUpdateWindow`：白名单局部更新；校验在改动前的副本上做，通过才落盘。
 pub async fn update_window(State(app): State<SharedApp>, req: Request) -> Response {
     let id = path_segment(req.uri().path(), 1);
-    if app.store.get_window(&id).is_none() {
-        return AppError::not_found(format!("窗口不存在: {id}")).into_response();
-    }
+    let query = req.uri().query().unwrap_or("").to_string();
     let body = match read_body(req).await {
         Ok(b) => b,
         Err(e) => return AppError::bad_request(format!("JSON 解析失败: {e}")).into_response(),
@@ -725,6 +724,60 @@ pub async fn update_window(State(app): State<SharedApp>, req: Request) -> Respon
         Ok(m) => m,
         Err(e) => return AppError::bad_request(format!("JSON 解析失败: {e}")).into_response(),
     };
+    if let Some(Value::Array(arr)) = in_map.get("orderedIds") {
+        let mut ordered_ids = Vec::with_capacity(arr.len());
+        for v in arr {
+            let Some(s) = v.as_str() else {
+                return AppError::bad_request("orderedIds 元素必须是窗口 id 字符串")
+                    .into_response();
+            };
+            if !ordered_ids.iter().any(|x: &String| x == s) {
+                ordered_ids.push(s.to_string());
+            }
+        }
+        let res = app.store.update(|d| {
+            let now = whorl_model::now_millis();
+            let mut next = 0i64;
+            for oid in &ordered_ids {
+                if let Some(w) = d.windows.iter_mut().find(|w| &w.id == oid) {
+                    next += 1;
+                    w.seq = next;
+                    w.updated_at = now;
+                }
+            }
+            let mut rest: Vec<usize> = d
+                .windows
+                .iter()
+                .enumerate()
+                .filter(|(_, w)| !ordered_ids.contains(&w.id))
+                .map(|(i, _)| i)
+                .collect();
+            rest.sort_by_key(|&i| d.windows[i].seq);
+            for i in rest {
+                next += 1;
+                d.windows[i].seq = next;
+            }
+            d.seq = d.seq.max(next);
+        });
+        if let Err(e) = res {
+            return AppError::new(StatusCode::BAD_REQUEST, codes::PATCH_FAILED, e.to_string())
+                .into_response();
+        }
+        let uri = if query.is_empty() {
+            "/windows".to_string()
+        } else {
+            format!("/windows?{query}")
+        };
+        let req = axum::http::Request::builder()
+            .method("GET")
+            .uri(uri)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        return list_windows(State(app), req).await;
+    }
+    if app.store.get_window(&id).is_none() {
+        return AppError::not_found(format!("窗口不存在: {id}")).into_response();
+    }
     let _profile_guard = crate::bundle_routes::window_lock(app.home(), &id)
         .lock_owned()
         .await;
@@ -899,6 +952,12 @@ pub fn settings_view(app: &SharedApp) -> Value {
         "autoStart": st.auto_start,
         "language": st.language,
         "shortcut": st.shortcut,
+        "defaultProxyEnabled": st.default_proxy_enabled,
+        "defaultProxyProtocol": if st.default_proxy_protocol.is_empty() { "http" } else { st.default_proxy_protocol.as_str() },
+        "defaultProxyHost": st.default_proxy_host,
+        "defaultProxyPort": st.default_proxy_port,
+        "defaultProxyUsername": st.default_proxy_username,
+        "defaultProxyHasPassword": !st.default_proxy_password.is_empty(),
     })
 }
 
@@ -944,6 +1003,18 @@ pub struct SettingsPatch {
     pub auto_start: Option<bool>,
     pub language: Option<String>,
     pub shortcut: Option<String>,
+    #[serde(rename = "defaultProxyEnabled")]
+    pub default_proxy_enabled: Option<bool>,
+    #[serde(rename = "defaultProxyProtocol")]
+    pub default_proxy_protocol: Option<String>,
+    #[serde(rename = "defaultProxyHost")]
+    pub default_proxy_host: Option<String>,
+    #[serde(rename = "defaultProxyPort")]
+    pub default_proxy_port: Option<i64>,
+    #[serde(rename = "defaultProxyUsername")]
+    pub default_proxy_username: Option<String>,
+    #[serde(rename = "defaultProxyPassword")]
+    pub default_proxy_password: Option<String>,
 }
 
 impl SettingsPatch {
@@ -968,6 +1039,12 @@ impl SettingsPatch {
         "autoStart",
         "language",
         "shortcut",
+        "defaultProxyEnabled",
+        "defaultProxyProtocol",
+        "defaultProxyHost",
+        "defaultProxyPort",
+        "defaultProxyUsername",
+        "defaultProxyPassword",
     ];
 }
 
@@ -1001,6 +1078,58 @@ pub async fn put_settings(State(app): State<SharedApp>, req: Request) -> Respons
         && !(1..=65535).contains(&sp)
     {
         return AppError::invalid("startPort 必须在 1..65535").into_response();
+    }
+    let touches_default_proxy = input.default_proxy_protocol.is_some()
+        || input.default_proxy_host.is_some()
+        || input.default_proxy_port.is_some()
+        || input.default_proxy_username.is_some()
+        || input.default_proxy_password.is_some();
+    if input.default_proxy_enabled == Some(true) || touches_default_proxy {
+        let cur = app.store.settings();
+        let enabled = input
+            .default_proxy_enabled
+            .unwrap_or(cur.default_proxy_enabled);
+        let proto_raw = input
+            .default_proxy_protocol
+            .as_deref()
+            .unwrap_or(&cur.default_proxy_protocol)
+            .trim()
+            .to_ascii_lowercase();
+        if matches!(proto_raw.as_str(), "socks4" | "socks4a") {
+            return AppError::invalid("默认代理协议仅支持 http / https / socks5 / system")
+                .into_response();
+        }
+        if enabled && proto_raw != "system" {
+            let mut p = whorl_model::Proxy {
+                protocol: input
+                    .default_proxy_protocol
+                    .clone()
+                    .unwrap_or_else(|| cur.default_proxy_protocol.clone()),
+                host: input
+                    .default_proxy_host
+                    .clone()
+                    .unwrap_or_else(|| cur.default_proxy_host.clone()),
+                port: input.default_proxy_port.unwrap_or(cur.default_proxy_port),
+                username: input
+                    .default_proxy_username
+                    .clone()
+                    .unwrap_or_else(|| cur.default_proxy_username.clone()),
+                password: input
+                    .default_proxy_password
+                    .clone()
+                    .unwrap_or_else(|| cur.default_proxy_password.clone()),
+                ..Default::default()
+            };
+            if let Err(msg) = crate::proxyvalidate::validate_proxy(&mut p) {
+                return AppError::invalid(msg).into_response();
+            }
+            if !p.username.is_empty() && p.protocol == "socks4" {
+                return AppError::invalid(
+                    "SOCKS4 代理不支持账号密码认证，请改用 SOCKS5 / HTTP / HTTPS",
+                )
+                .into_response();
+            }
+        }
     }
     let result = app.store.patch_settings(|st| {
         if let Some(v) = input.lock_proxy_fingerprint {
@@ -1059,6 +1188,34 @@ pub async fn put_settings(State(app): State<SharedApp>, req: Request) -> Respons
         }
         if let Some(v) = &input.shortcut {
             st.shortcut = v.clone();
+        }
+        if let Some(v) = input.default_proxy_enabled {
+            st.default_proxy_enabled = v;
+        }
+        if let Some(v) = &input.default_proxy_protocol {
+            let p = v.trim().to_ascii_lowercase();
+            st.default_proxy_protocol = if p.is_empty() {
+                "http".to_string()
+            } else if p == "socks5h" {
+                "socks5".to_string()
+            } else {
+                p
+            };
+        }
+        if let Some(v) = &input.default_proxy_host {
+            st.default_proxy_host = v.trim().to_string();
+        }
+        if let Some(v) = input.default_proxy_port {
+            st.default_proxy_port = v;
+        }
+        if let Some(v) = &input.default_proxy_username {
+            st.default_proxy_username = v.clone();
+        }
+        if let Some(v) = &input.default_proxy_password {
+            st.default_proxy_password = v.clone();
+        }
+        if st.default_proxy_username.is_empty() {
+            st.default_proxy_password.clear();
         }
     });
     if let Err(e) = result {

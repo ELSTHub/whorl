@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import NumberFlow from '@number-flow/react';
 import {
   AlertCircle,
@@ -400,6 +400,149 @@ export function SettingsView({
   const [lockConfirmOpen, setLockConfirmOpen] = useState(false);
   const [lockSaving, setLockSaving] = useState(false);
 
+  // Default proxy for the standalone webstore browser (independent from window proxies)
+  const [defaultProxyEnabled, setDefaultProxyEnabled] = useState(false);
+  const [defaultProxyProtocol, setDefaultProxyProtocol] = useState<'http' | 'https' | 'socks5' | 'system'>('http');
+  const [defaultProxyHost, setDefaultProxyHost] = useState('');
+  const [defaultProxyPort, setDefaultProxyPort] = useState('');
+  const [defaultProxyUser, setDefaultProxyUser] = useState('');
+  const [defaultProxyPass, setDefaultProxyPass] = useState('');
+  const [defaultProxyHasPassword, setDefaultProxyHasPassword] = useState(false);
+  const [defaultProxySaving, setDefaultProxySaving] = useState(false);
+  const [defaultProxyError, setDefaultProxyError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const st = settingsQuery.data;
+    if (!st) return;
+    setDefaultProxyEnabled(st.defaultProxyEnabled === true);
+    const proto = String(st.defaultProxyProtocol || 'http').toLowerCase();
+    setDefaultProxyProtocol(
+      proto === 'socks5' || proto === 'https' || proto === 'system' ? proto : 'http'
+    );
+    setDefaultProxyHost(st.defaultProxyHost || '');
+    setDefaultProxyPort(st.defaultProxyPort ? String(st.defaultProxyPort) : '');
+    setDefaultProxyUser(st.defaultProxyUsername || '');
+    setDefaultProxyPass('');
+    setDefaultProxyHasPassword(st.defaultProxyHasPassword === true);
+  }, [
+    settingsQuery.data?.defaultProxyEnabled,
+    settingsQuery.data?.defaultProxyProtocol,
+    settingsQuery.data?.defaultProxyHost,
+    settingsQuery.data?.defaultProxyPort,
+    settingsQuery.data?.defaultProxyUsername,
+    settingsQuery.data?.defaultProxyHasPassword
+  ]);
+
+  const needsDefaultProxyFields = defaultProxyProtocol !== 'system';
+
+  const defaultProxyQueueRef = useRef<Promise<void>>(Promise.resolve());
+
+  const persistDefaultProxy = (patch: Record<string, unknown>): Promise<boolean> => {
+    const run = defaultProxyQueueRef.current.then(async () => {
+      setDefaultProxySaving(true);
+      setDefaultProxyError(null);
+      try {
+        const res = await api.saveSettings(patch);
+        const returned = (res as { settings?: Record<string, unknown> } | null)?.settings || (res as Record<string, unknown> | null) || {};
+        queryClient.setQueryData(queryKeys.settings.detail, (prev: Record<string, unknown> | undefined) => ({
+          ...(prev || {}),
+          ...returned,
+          ...patch
+        }));
+        await queryClient.invalidateQueries({ queryKey: queryKeys.settings.all });
+        return true;
+      } catch (err) {
+        setDefaultProxyError(formatApiError(err, '保存默认代理失败'));
+        message.error('默认代理保存失败');
+        return false;
+      } finally {
+        setDefaultProxySaving(false);
+      }
+    });
+    defaultProxyQueueRef.current = run.then(() => undefined);
+    return run;
+  };
+
+  const handleDefaultProxyToggle = async () => {
+    const next = !defaultProxyEnabled;
+    if (!next) {
+      const okSaved = await persistDefaultProxy({ defaultProxyEnabled: false });
+      if (okSaved) {
+        setDefaultProxyEnabled(false);
+        message.success('已关闭默认代理');
+      }
+      return;
+    }
+    setDefaultProxyEnabled(true);
+    setDefaultProxyError(null);
+    if (!needsDefaultProxyFields) {
+      await persistDefaultProxy({ defaultProxyEnabled: true, defaultProxyProtocol: defaultProxyProtocol });
+      return;
+    }
+    const port = Number(defaultProxyPort);
+    if (defaultProxyHost.trim() && port >= 1 && port <= 65535) {
+      const payload: Record<string, unknown> = {
+        defaultProxyEnabled: true,
+        defaultProxyProtocol,
+        defaultProxyHost: defaultProxyHost.trim(),
+        defaultProxyPort: port
+      };
+      if (defaultProxyUser.trim()) payload.defaultProxyUsername = defaultProxyUser.trim();
+      if (defaultProxyPass) payload.defaultProxyPassword = defaultProxyPass;
+      await persistDefaultProxy(payload);
+    }
+  };
+
+  const handleDefaultProxyProtocolChange = async (proto: 'http' | 'https' | 'socks5' | 'system') => {
+    const prev = defaultProxyProtocol;
+    setDefaultProxyProtocol(proto);
+    setDefaultProxyError(null);
+    if (!defaultProxyEnabled) return;
+    if (proto === 'system') {
+      const okSaved = await persistDefaultProxy({ defaultProxyEnabled: true, defaultProxyProtocol: 'system' });
+      if (!okSaved) setDefaultProxyProtocol(prev);
+      return;
+    }
+    const host = defaultProxyHost.trim();
+    const port = Number(defaultProxyPort);
+    if (!host || !(port >= 1 && port <= 65535)) return;
+    const payload: Record<string, unknown> = {
+      defaultProxyEnabled: true,
+      defaultProxyProtocol: proto,
+      defaultProxyHost: host,
+      defaultProxyPort: port
+    };
+    if (defaultProxyUser.trim()) payload.defaultProxyUsername = defaultProxyUser.trim();
+    if (defaultProxyPass) payload.defaultProxyPassword = defaultProxyPass;
+    const okSaved = await persistDefaultProxy(payload);
+    if (!okSaved) setDefaultProxyProtocol(prev);
+  };
+
+  const handleSaveDefaultProxy = async () => {
+    if (needsDefaultProxyFields) {
+      const port = Number(defaultProxyPort);
+      if (!defaultProxyHost.trim() || !(port >= 1 && port <= 65535)) {
+        setDefaultProxyError('请填写有效的代理地址（host）与端口（1-65535）');
+        return;
+      }
+    }
+    const payload: Record<string, unknown> = {
+      defaultProxyEnabled,
+      defaultProxyProtocol
+    };
+    if (needsDefaultProxyFields) {
+      payload.defaultProxyHost = defaultProxyHost.trim();
+      payload.defaultProxyPort = Number(defaultProxyPort);
+      payload.defaultProxyUsername = defaultProxyUser.trim();
+      if (defaultProxyPass) payload.defaultProxyPassword = defaultProxyPass;
+    }
+    const okSaved = await persistDefaultProxy(payload);
+    if (okSaved) {
+      setDefaultProxyPass('');
+      message.success('默认代理已保存');
+    }
+  };
+
   const persistLockProxyFingerprint = async (next: boolean) => {
     if (lockSaving) return;
     setLockSaving(true);
@@ -659,6 +802,136 @@ export function SettingsView({
               style={{ marginLeft: lockProxyFingerprint ? 'auto' : 0 }}
             />
           </button>
+        </div>
+
+        {/* Default Proxy (independent from window proxy; used by store browser) */}
+        <div className="flex flex-col gap-3 rounded-[12px] p-3.5" style={{ background: 'var(--w-surface-subtle)', border: '1px solid var(--w-border)' }}>
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <p className="text-[13px] font-medium">默认代理</p>
+              <p className="text-[12px]" style={{ color: 'var(--w-text-muted)' }}>
+                用于扩展管理页打开应用商店的独立浏览器，不影响窗口代理；默认不开启
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-label="默认代理"
+              aria-checked={defaultProxyEnabled}
+              disabled={defaultProxySaving}
+              onClick={() => void handleDefaultProxyToggle()}
+              className="relative h-5 w-9 shrink-0 rounded-full p-0.5 transition-colors disabled:opacity-60"
+              style={{ background: defaultProxyEnabled ? 'var(--w-running)' : 'var(--w-border-strong)' }}
+            >
+              <motion.span
+                layout
+                transition={SPRING_GLIDE}
+                className="block size-4 rounded-full bg-white shadow-sm"
+                style={{ marginLeft: defaultProxyEnabled ? 'auto' : 0 }}
+              />
+            </button>
+          </div>
+
+          {defaultProxyEnabled && (
+            <div className="flex flex-col gap-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>代理方式</span>
+                <div className="inline-flex items-center gap-0.5 rounded-[9px] p-0.5" style={{ background: 'var(--w-surface)', border: '1px solid var(--w-border)' }}>
+                  {(
+                    [
+                      { id: 'http', label: 'HTTP' },
+                      { id: 'https', label: 'HTTPS' },
+                      { id: 'socks5', label: 'SOCKS5' },
+                      { id: 'system', label: '系统代理' }
+                    ] as const
+                  ).map((opt) => {
+                    const active = defaultProxyProtocol === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => void handleDefaultProxyProtocolChange(opt.id)}
+                        className="rounded-[7px] px-2.5 py-1 text-[12px] font-medium transition-colors"
+                        style={{
+                          background: active ? 'var(--w-brand-soft)' : 'transparent',
+                          color: active ? 'var(--w-brand)' : 'var(--w-text-muted)'
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {needsDefaultProxyFields && (
+                <>
+                  <div className="flex items-center gap-2">
+                    <input
+                      aria-label="默认代理地址"
+                      autoComplete="off"
+                      spellCheck={false}
+                      value={defaultProxyHost}
+                      onChange={(e) => { setDefaultProxyHost(e.target.value); setDefaultProxyError(null); }}
+                      placeholder="代理地址，如 127.0.0.1"
+                      className="t-mono min-w-0 flex-1 rounded-[9px] px-3 py-1.5 text-[12.5px] outline-none focus:border-[var(--w-brand)]"
+                      style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
+                    />
+                    <input
+                      aria-label="默认代理端口"
+                      type="number"
+                      min={1}
+                      max={65535}
+                      value={defaultProxyPort}
+                      onChange={(e) => { setDefaultProxyPort(e.target.value); setDefaultProxyError(null); }}
+                      placeholder="端口"
+                      className="t-mono w-24 rounded-[9px] px-3 py-1.5 text-[12.5px] outline-none focus:border-[var(--w-brand)]"
+                      style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
+                    />
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      aria-label="默认代理用户名"
+                      autoComplete="off"
+                      spellCheck={false}
+                      value={defaultProxyUser}
+                      onChange={(e) => setDefaultProxyUser(e.target.value)}
+                      placeholder="用户名（可选）"
+                      className="min-w-0 flex-1 rounded-[9px] px-3 py-1.5 text-[12.5px] outline-none focus:border-[var(--w-brand)]"
+                      style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
+                    />
+                    <input
+                      aria-label="默认代理密码"
+                      type="password"
+                      autoComplete="new-password"
+                      value={defaultProxyPass}
+                      onChange={(e) => setDefaultProxyPass(e.target.value)}
+                      placeholder={defaultProxyHasPassword ? '密码（留空保持不变）' : '密码（可选）'}
+                      className="min-w-0 flex-1 rounded-[9px] px-3 py-1.5 text-[12.5px] outline-none focus:border-[var(--w-brand)]"
+                      style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
+                    />
+                  </div>
+                </>
+              )}
+
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  aria-label="保存默认代理"
+                  disabled={defaultProxySaving}
+                  onClick={() => void handleSaveDefaultProxy()}
+                  className="rounded-[8px] px-3 py-1 text-[12px] font-medium disabled:opacity-50"
+                  style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
+                >
+                  {defaultProxySaving ? '保存中…' : '保存'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {defaultProxyError && (
+            <p role="alert" className="text-[11.5px]" style={{ color: 'var(--w-danger)' }}>{defaultProxyError}</p>
+          )}
         </div>
       </motion.section>
 

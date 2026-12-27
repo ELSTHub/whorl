@@ -238,7 +238,6 @@ export function WindowFormModal({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.16 }}
-            onClick={onClose}
             className="fixed inset-0 bg-black/35 backdrop-blur-[2px]"
           />
 

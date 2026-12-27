@@ -24,7 +24,7 @@ export const MODERN_NAV_ITEMS: NavItemDef[] = [
   { id: 'extensions', label: '扩展', Icon: Puzzle }
 ];
 
-const LEAVE_CLOSE_DELAY_MS = 380;
+const ZONE_PADDING_PX = 6;
 
 function MagnifyDockItem({
   mouseX,
@@ -118,38 +118,80 @@ export interface AutoHideMagnifyDockProps {
   onNewWindow: () => void;
 }
 
-export function AutoHideMagnifyDock({ route, onSelect, onNewWindow }: AutoHideMagnifyDockProps) {
+export function AutoHideMagnifyDock({
+  route,
+  onSelect,
+  onNewWindow
+}: AutoHideMagnifyDockProps) {
   const [awake, setAwake] = useState(false);
-  const closeTimer = useRef<number | null>(null);
+  const zoneRef = useRef<HTMLDivElement>(null);
+  const lastPointer = useRef<{ x: number; y: number } | null>(null);
   const mouseX = useMotionValue(Infinity);
 
-  useEffect(() => () => {
-    if (closeTimer.current) window.clearTimeout(closeTimer.current);
-  }, []);
+  const isModalOpen = () => Boolean(document.querySelector('[role="dialog"]'));
 
-  const handleEnterZone = () => {
-    if (closeTimer.current) {
-      window.clearTimeout(closeTimer.current);
-      closeTimer.current = null;
-    }
-    setAwake(true);
+  const isInsideZone = (x: number, y: number) => {
+    const rect = zoneRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+    return (
+      x >= rect.left - ZONE_PADDING_PX &&
+      x <= rect.right + ZONE_PADDING_PX &&
+      y >= rect.top - ZONE_PADDING_PX &&
+      y <= rect.bottom + ZONE_PADDING_PX
+    );
   };
 
-  const handleLeaveZone = () => {
-    mouseX.set(Infinity);
-    if (closeTimer.current) window.clearTimeout(closeTimer.current);
-    closeTimer.current = window.setTimeout(() => {
-      closeTimer.current = null;
+  const syncFromPointer = () => {
+    if (isModalOpen() || !lastPointer.current) {
+      mouseX.set(Infinity);
       setAwake(false);
-    }, LEAVE_CLOSE_DELAY_MS);
+      return;
+    }
+    const { x, y } = lastPointer.current;
+    setAwake(isInsideZone(x, y));
+  };
+
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      lastPointer.current = { x: e.clientX, y: e.clientY };
+      syncFromPointer();
+    };
+    const onLeaveWindow = () => {
+      lastPointer.current = null;
+      mouseX.set(Infinity);
+      setAwake(false);
+    };
+
+    const observer = new MutationObserver(syncFromPointer);
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['data-state']
+    });
+    window.addEventListener('mousemove', onMove, true);
+    document.documentElement.addEventListener('mouseleave', onLeaveWindow);
+    window.addEventListener('blur', onLeaveWindow);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('mousemove', onMove, true);
+      document.documentElement.removeEventListener('mouseleave', onLeaveWindow);
+      window.removeEventListener('blur', onLeaveWindow);
+    };
+  }, []);
+
+  const handleEnter = () => {
+    if (!isModalOpen()) setAwake(true);
   };
 
   return (
     <div className="pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center pb-7">
       <div
-        onMouseEnter={handleEnterZone}
-        onMouseLeave={handleLeaveZone}
-        className="pointer-events-auto flex min-h-[68px] min-w-[220px] items-end justify-center pt-3"
+        ref={zoneRef}
+        onMouseEnter={() => {
+          if (!isModalOpen()) setAwake(true);
+        }}
+        className="pointer-events-auto flex min-h-[60px] min-w-[220px] items-end justify-center"
       >
         <AnimatePresence mode="wait" initial={false}>
           {awake ? (
@@ -158,7 +200,7 @@ export function AutoHideMagnifyDock({ route, onSelect, onNewWindow }: AutoHideMa
               aria-label="底部磁吸放大导航栏"
               initial={{ opacity: 0, y: 10, scale: 0.94 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 8, scale: 0.95 }}
+              exit={{ opacity: 0, y: 6, scale: 0.96, transition: { duration: 0.08, ease: 'easeOut' } }}
               transition={{ type: 'spring', visualDuration: 0.14, bounce: 0.05 }}
               onMouseMove={(e) => mouseX.set(e.pageX)}
               onMouseLeave={() => mouseX.set(Infinity)}
@@ -202,7 +244,7 @@ export function AutoHideMagnifyDock({ route, onSelect, onNewWindow }: AutoHideMa
               exit={{ opacity: 0, scaleX: 1.15 }}
               whileHover={{ opacity: 1, scaleX: 1.08 }}
               transition={{ duration: 0.12, ease: EASE_OUT }}
-              onClick={handleEnterZone}
+              onClick={handleEnter}
               className="mb-1.5 flex items-center justify-center rounded-full px-4 py-2"
             >
               <span

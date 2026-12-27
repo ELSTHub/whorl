@@ -23,6 +23,7 @@ use axum::response::{IntoResponse, Response};
 
 const STORE_WINDOW_W: i32 = 960;
 const STORE_WINDOW_H: i32 = 700;
+const STORE_WINDOW_MAX_RATIO: f32 = 0.78;
 
 /// 单个会话状态：前端可轮询进度，拿到安装完成的扩展后自动关闭窗口。
 #[derive(Clone)]
@@ -38,6 +39,7 @@ pub struct WebstoreBrowserSession {
     child: std::sync::Mutex<Option<Arc<AsyncMutex<ChildGuard>>>>,
     profile_dir: PathBuf,
     cancel_tx: std::sync::Mutex<Option<oneshot::Sender<()>>>,
+    proxy_bridge: std::sync::Mutex<Option<Arc<whorl_proxybridge::Bridge>>>,
 }
 
 static SESSIONS: std::sync::OnceLock<
@@ -175,6 +177,10 @@ impl Drop for WebstoreBrowserSession {
                 guard.kill();
             }
         }
+        if let Some(b) = self.proxy_bridge.get_mut().ok().and_then(|g| g.take()) {
+            let _ = tokio::runtime::Handle::try_current()
+                .map(|h| h.spawn(async move { b.close().await }));
+        }
         let _ = std::fs::remove_dir_all(&self.profile_dir);
     }
 }
@@ -255,12 +261,9 @@ fn accept_languages_for(locale: &str) -> String {
 fn write_initial_prefs(profile_dir: &Path, locale: &str, rect: WindowRect) -> std::io::Result<()> {
     let default_dir = profile_dir.join("Default");
     std::fs::create_dir_all(&default_dir)?;
-    let sw = whorl_proc::primary_display_geometry()
-        .map(|g| g.0)
-        .unwrap_or(1920);
-    let sh = whorl_proc::primary_display_geometry()
-        .map(|g| g.1)
-        .unwrap_or(1080);
+    let area = whorl_proc::window::cursor_monitor_work_area().unwrap_or(rect);
+    let sw = (area.left + area.width).max(rect.left + rect.width);
+    let sh = (area.top + area.height).max(rect.top + rect.height);
     let prefs = serde_json::json!({
         "intl": {
             "accept_languages": accept_languages_for(locale),
@@ -273,8 +276,8 @@ fn write_initial_prefs(profile_dir: &Path, locale: &str, rect: WindowRect) -> st
                 "right": rect.left + rect.width,
                 "bottom": rect.top + rect.height,
                 "maximized": false,
-                "work_area_left": 0,
-                "work_area_top": 0,
+                "work_area_left": area.left,
+                "work_area_top": area.top,
                 "work_area_right": sw as i32,
                 "work_area_bottom": sh as i32
             }
@@ -287,30 +290,61 @@ fn write_initial_prefs(profile_dir: &Path, locale: &str, rect: WindowRect) -> st
     std::fs::write(path, serde_json::to_vec_pretty(&prefs).unwrap_or_default())
 }
 
-fn centered_window_rect() -> WindowRect {
-    let (sw, sh) = whorl_proc::primary_display_geometry().unwrap_or((1920, 1080));
-    let (sw, sh) = (sw.max(640) as i32, sh.max(480) as i32);
-    let w = STORE_WINDOW_W.min(sw - 40).max(640);
-    let h = STORE_WINDOW_H.min(sw.min(sh) - 40).max(480).min(sh - 40);
+fn store_window_rect_for_area(area: WindowRect) -> WindowRect {
+    if area.width <= 0 || area.height <= 0 {
+        return WindowRect {
+            left: 0,
+            top: 0,
+            width: STORE_WINDOW_W,
+            height: STORE_WINDOW_H,
+        };
+    }
+    // 按当前显示器工作区尺寸比例计算目标窗口（小屏自动缩小、大屏适度放大），并夹紧在屏幕内。
+    let max_w = ((area.width as f32) * STORE_WINDOW_MAX_RATIO) as i32;
+    let max_h = ((area.height as f32) * STORE_WINDOW_MAX_RATIO) as i32;
+    let w = STORE_WINDOW_W.min(max_w).min(area.width - 24).max(360);
+    let h = STORE_WINDOW_H.min(max_h).min(area.height - 24).max(360);
     WindowRect {
-        left: ((sw - w) / 2).max(0),
-        top: ((sh - h) / 2).max(0),
+        left: area.left + ((area.width - w) / 2).max(0),
+        top: area.top + ((area.height - h) / 2).max(0),
         width: w,
         height: h,
     }
 }
 
-fn center_browser_windows(pid: u32, rect: WindowRect) {
+fn centered_window_rect() -> WindowRect {
+    let area = whorl_proc::window::cursor_monitor_work_area().unwrap_or_else(|| {
+        let (sw, sh) = whorl_proc::primary_display_geometry().unwrap_or((1920, 1080));
+        WindowRect {
+            left: 0,
+            top: 0,
+            width: sw as i32,
+            height: sh as i32,
+        }
+    });
+    store_window_rect_for_area(area)
+}
+
+fn center_browser_windows(pid: u32, rect: WindowRect) -> bool {
+    let mut matched_all = true;
+    let mut any = false;
     if let Ok(wins) = whorl_proc::window::find_top_level_windows_for_pid(pid) {
         for w in wins {
             if w.rect.width < 400 || w.rect.height < 300 {
                 continue;
             }
-            if let Err(e) = whorl_proc::window::set_window_bounds(w.handle, rect) {
-                tracing::debug!("[store-browser] set_window_bounds 失败: {e}");
+            any = true;
+            let diff = (w.rect.left - rect.left).abs()
+                + (w.rect.top - rect.top).abs()
+                + (w.rect.width - rect.width).abs()
+                + (w.rect.height - rect.height).abs();
+            if diff > 4 {
+                matched_all = false;
+                let _ = whorl_proc::window::set_window_bounds(w.handle, rect);
             }
         }
     }
+    any && matched_all
 }
 
 /// 清理 `<home>/webstore-browser/` 下上次异常退出遗留的临时 profile 目录。
@@ -370,6 +404,52 @@ pub async fn open_store_in_running_window(app: &SharedApp, window_id: &str, url:
     true
 }
 
+/// 计算商店临时浏览器要传给 Chromium 的 `--proxy-server` 参数，并返回随会话保活的认证桥。
+async fn resolve_store_proxy_arg(
+    st: &whorl_model::Settings,
+) -> Result<(Option<String>, Option<Arc<whorl_proxybridge::Bridge>>), AppError> {
+    if !st.default_proxy_enabled {
+        return Ok((None, None));
+    }
+    let proto = st.default_proxy_protocol.trim().to_ascii_lowercase();
+    if proto == "system" {
+        return Ok((None, None));
+    }
+    let mut p = whorl_model::Proxy {
+        protocol: proto.clone(),
+        host: st.default_proxy_host.trim().to_string(),
+        port: st.default_proxy_port,
+        username: st.default_proxy_username.clone(),
+        password: st.default_proxy_password.clone(),
+        ..Default::default()
+    };
+    crate::proxyvalidate::validate_proxy(&mut p)
+        .map_err(|msg| AppError::bad_request(format!("默认代理配置无效: {msg}")))?;
+    if p.has_auth() {
+        let bridge = whorl_proxybridge::Bridge::start_with_scheme(
+            &p.protocol,
+            &p.host,
+            u16::try_from(p.port).unwrap_or(0),
+            &p.username,
+            &p.password,
+        )
+        .await
+        .map_err(|e| {
+            AppError::new(
+                axum::http::StatusCode::BAD_REQUEST,
+                "proxy_bridge_failed",
+                format!("默认代理认证桥启动失败: {e}"),
+            )
+        })?;
+        let url = bridge.url();
+        return Ok((
+            Some(format!("--proxy-server={url}")),
+            Some(Arc::new(bridge)),
+        ));
+    }
+    Ok((Some(format!("--proxy-server={}", p.url())), None))
+}
+
 /// 打开真实商店浏览器并后台监听安装。返回会话 id。
 pub async fn start_session(
     app: &SharedApp,
@@ -407,11 +487,13 @@ pub async fn start_session(
             format!("创建商店临时目录失败: {e}"),
         )
     })?;
-    let locale = browser_ui_locale(&app.store.settings().language);
+    let st = app.store.settings();
+    let (proxy_arg, proxy_bridge) = resolve_store_proxy_arg(&st).await?;
+    let locale = browser_ui_locale(&st.language);
     let rect = centered_window_rect();
     let _ = write_initial_prefs(&profile_dir, &locale, rect);
     let log_path = profile_dir.join("kernel.log");
-    let args = vec![
+    let mut args = vec![
         format!("--user-data-dir={}", profile_dir.to_string_lossy()),
         "--no-first-run".to_string(),
         "--no-default-browser-check".to_string(),
@@ -420,8 +502,11 @@ pub async fn start_session(
         format!("--window-size={},{}", rect.width, rect.height),
         format!("--window-position={},{}", rect.left, rect.top),
         "--new-window".to_string(),
-        resolve_start_url(url),
     ];
+    if let Some(arg) = proxy_arg {
+        args.push(arg);
+    }
+    args.push(resolve_start_url(url));
     let spec = ChildSpec::new(&bin, args.clone())
         .stdout(&log_path)
         .stderr(&log_path);
@@ -430,6 +515,9 @@ pub async fn start_session(
     let spawned = match spawned {
         Ok(s) => s,
         Err(e) => {
+            if let Some(b) = proxy_bridge {
+                b.close().await;
+            }
             let _ = std::fs::remove_dir_all(&profile_dir);
             return Err(AppError::new(
                 axum::http::StatusCode::INTERNAL_SERVER_ERROR,
@@ -453,6 +541,7 @@ pub async fn start_session(
         child: std::sync::Mutex::new(Some(guard_arc.clone())),
         profile_dir: profile_dir.clone(),
         cancel_tx: std::sync::Mutex::new(None),
+        proxy_bridge: std::sync::Mutex::new(proxy_bridge),
     });
     if let Ok(mut map) = registry().lock() {
         map.insert(id.clone(), session.clone());
@@ -481,11 +570,20 @@ pub async fn start_session(
     tokio::spawn(async move {
         let center_pid = child_pid;
         tokio::spawn(async move {
-            for _ in 0..40 {
+            // 只在启动初期（最多 8s）校正初始窗口位置，连续稳定后提前停止，避免抢用户拖动。
+            let mut stable_hits = 0u8;
+            for _ in 0..16 {
                 if !whorl_proc::is_alive(center_pid) {
                     break;
                 }
-                center_browser_windows(center_pid, rect);
+                if center_browser_windows(center_pid, rect) {
+                    stable_hits += 1;
+                    if stable_hits >= 4 {
+                        break;
+                    }
+                } else {
+                    stable_hits = 0;
+                }
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }
         });
@@ -550,6 +648,14 @@ pub async fn start_session(
         }
 
         pc.close();
+        let bridge_to_close = session_bg
+            .proxy_bridge
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take());
+        if let Some(b) = bridge_to_close {
+            b.close().await;
+        }
         let child_arc = session_bg.child.lock().ok().and_then(|mut g| g.take());
         let p = profile_dir.clone();
         let _ = tokio::task::spawn_blocking(move || {
@@ -747,6 +853,84 @@ mod tests {
             "https://chromewebstore.google.com/search/ad"
         );
         assert_eq!(resolve_start_url(""), "https://chromewebstore.google.com/");
+    }
+
+    #[test]
+    fn store_window_rect_adapts_to_any_monitor_size_and_position() {
+        let r1 = store_window_rect_for_area(WindowRect {
+            left: 0,
+            top: 0,
+            width: 2048,
+            height: 1104,
+        });
+        assert_eq!(
+            r1,
+            WindowRect {
+                left: 544,
+                top: 202,
+                width: 960,
+                height: 700
+            }
+        );
+        // Secondary monitor offset to the right and lower: center relative to that monitor
+        let r2 = store_window_rect_for_area(WindowRect {
+            left: 2048,
+            top: 360,
+            width: 1920,
+            height: 1032,
+        });
+        assert_eq!(r2.left + r2.width / 2, 2048 + 960);
+        assert_eq!(r2.top + r2.height / 2, 360 + 516);
+        // Tiny laptop screen 1280x680 work area -> shrinks to fit inside
+        let r3 = store_window_rect_for_area(WindowRect {
+            left: 0,
+            top: 0,
+            width: 1280,
+            height: 680,
+        });
+        assert!(r3.width <= (1280 as f32 * STORE_WINDOW_MAX_RATIO) as i32);
+        assert!(r3.height <= (680 as f32 * STORE_WINDOW_MAX_RATIO) as i32);
+        assert!(r3.left >= 0 && r3.top >= 0);
+        assert!(r3.left + r3.width <= 1280);
+        assert!(r3.top + r3.height <= 680);
+    }
+
+    #[test]
+    fn default_proxy_arg_is_independent_and_optional() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut st = whorl_model::Settings::default();
+        rt.block_on(async {
+            let (arg, bridge) = resolve_store_proxy_arg(&st).await.unwrap();
+            assert!(arg.is_none() && bridge.is_none());
+
+            st.default_proxy_enabled = true;
+            st.default_proxy_protocol = "socks5".into();
+            st.default_proxy_host = "127.0.0.1".into();
+            st.default_proxy_port = 1080;
+            let (arg, bridge) = resolve_store_proxy_arg(&st).await.unwrap();
+            assert_eq!(
+                arg.as_deref(),
+                Some("--proxy-server=socks5://127.0.0.1:1080")
+            );
+            assert!(bridge.is_none());
+
+            st.default_proxy_protocol = "http".into();
+            st.default_proxy_username = "u".into();
+            st.default_proxy_password = "p".into();
+            let (arg, bridge) = resolve_store_proxy_arg(&st).await.unwrap();
+            let arg = arg.unwrap();
+            assert!(arg.starts_with("--proxy-server=http://127.0.0.1:"));
+            assert!(!arg.contains("127.0.0.1:7890"));
+            bridge.unwrap().close().await;
+
+            st.default_proxy_protocol = "system".into();
+            let (arg, bridge) = resolve_store_proxy_arg(&st).await.unwrap();
+            assert!(arg.is_none() && bridge.is_none());
+
+            st.default_proxy_protocol = "http".into();
+            st.default_proxy_host = String::new();
+            assert!(resolve_store_proxy_arg(&st).await.is_err());
+        });
     }
 
     #[test]

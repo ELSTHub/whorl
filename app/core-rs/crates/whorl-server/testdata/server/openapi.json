@@ -289,6 +289,31 @@
             ],
             "type": "string"
           },
+          "defaultProxyEnabled": {
+            "description": "商店临时浏览器独立代理开关",
+            "type": "boolean"
+          },
+          "defaultProxyHost": {
+            "type": "string"
+          },
+          "defaultProxyPassword": {
+            "description": "留空则保留已保存密码",
+            "type": "string"
+          },
+          "defaultProxyPort": {
+            "type": "integer"
+          },
+          "defaultProxyProtocol": {
+            "enum": [
+              "http",
+              "https",
+              "socks5"
+            ],
+            "type": "string"
+          },
+          "defaultProxyUsername": {
+            "type": "string"
+          },
           "openMode": {
             "type": "string"
           },

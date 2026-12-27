@@ -247,7 +247,7 @@ export function RiskCheckModal({ target, onClose, onAlign }: RiskCheckModalProps
     <AnimatePresence>
       {target && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose} className="fixed inset-0 bg-black/35 backdrop-blur-[2px]" />
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 bg-black/35 backdrop-blur-[2px]" />
           <motion.div
             role="dialog"
             aria-modal="true"
@@ -511,7 +511,7 @@ export function BundleModal({ mode, targetWindow = null, targetName, onClose, on
     <AnimatePresence>
       {mode && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => { if (!busy) onClose(); }} className="fixed inset-0 bg-black/35 backdrop-blur-[2px]" />
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 bg-black/35 backdrop-blur-[2px]" />
           <motion.div
             role="dialog"
             aria-modal="true"

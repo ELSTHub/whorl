@@ -432,3 +432,39 @@ pub(super) fn post_close_windows_for_pid(root_pid: u32) -> usize {
     }
     sent
 }
+
+pub(super) fn cursor_monitor_work_area() -> Option<WindowRect> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+    let mut pt = POINT::default();
+    // SAFETY: pt 为可写 POINT。
+    if unsafe { GetCursorPos(&mut pt) }.is_err() {
+        return None;
+    }
+    // SAFETY: 指针有效。
+    let hm = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) };
+    let mut mi = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: mi 已初始化 cbSize。
+    if !unsafe { GetMonitorInfoW(hm, &raw mut mi) }.as_bool() {
+        return None;
+    }
+    let w = &mi.rcWork;
+    let width = w.right - w.left;
+    let height = w.bottom - w.top;
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    Some(WindowRect {
+        left: w.left,
+        top: w.top,
+        width,
+        height,
+    })
+}

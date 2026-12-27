@@ -202,6 +202,13 @@ pub struct Window {
     pub seq: i64,
     #[serde(
         default,
+        rename = "pinned",
+        skip_serializing_if = "crate::is_false",
+        deserialize_with = "crate::null_as_default"
+    )]
+    pub pinned: bool,
+    #[serde(
+        default,
         rename = "createdAt",
         deserialize_with = "crate::null_as_default"
     )]
@@ -708,6 +715,7 @@ impl Window {
     pub const JSON_KEYS: &'static [&'static str] = &[
         "id",
         "seq",
+        "pinned",
         "createdAt",
         "updatedAt",
         "lastOpenAt",
@@ -1151,6 +1159,48 @@ pub struct Settings {
         deserialize_with = "crate::null_as_default"
     )]
     pub shortcut: String,
+    #[serde(
+        default,
+        rename = "defaultProxyEnabled",
+        skip_serializing_if = "crate::is_false",
+        deserialize_with = "crate::null_as_default"
+    )]
+    pub default_proxy_enabled: bool,
+    #[serde(
+        default,
+        rename = "defaultProxyProtocol",
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "crate::null_as_default"
+    )]
+    pub default_proxy_protocol: String,
+    #[serde(
+        default,
+        rename = "defaultProxyHost",
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "crate::null_as_default"
+    )]
+    pub default_proxy_host: String,
+    #[serde(
+        default,
+        rename = "defaultProxyPort",
+        skip_serializing_if = "crate::is_zero_i64",
+        deserialize_with = "crate::null_as_default"
+    )]
+    pub default_proxy_port: i64,
+    #[serde(
+        default,
+        rename = "defaultProxyUsername",
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "crate::null_as_default"
+    )]
+    pub default_proxy_username: String,
+    #[serde(
+        default,
+        rename = "defaultProxyPassword",
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "crate::null_as_default"
+    )]
+    pub default_proxy_password: String,
 }
 
 impl Settings {
@@ -1184,6 +1234,12 @@ impl Settings {
         "autoStart",
         "language",
         "shortcut",
+        "defaultProxyEnabled",
+        "defaultProxyProtocol",
+        "defaultProxyHost",
+        "defaultProxyPort",
+        "defaultProxyUsername",
+        "defaultProxyPassword",
     ];
 }
 

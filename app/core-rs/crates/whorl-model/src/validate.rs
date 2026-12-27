@@ -221,7 +221,7 @@ impl Workspace {
     }
 }
 
-/// Go `SortWindows`：按 `seq` 升序稳定排序。
+/// 置顶优先，再按 `seq` 升序稳定排序。
 pub fn sort_windows(ws: &mut [Window]) {
-    ws.sort_by_key(|w| w.seq);
+    ws.sort_by_key(|w| (!w.pinned, w.seq));
 }

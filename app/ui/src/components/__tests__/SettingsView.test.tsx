@@ -390,3 +390,91 @@ describe('SettingsView 禁止切换代理与指纹', () => {
     await waitFor(() => expect(mockedApi.saveSettings).toHaveBeenCalledWith({ lockProxyFingerprint: true }));
   });
 });
+
+describe('SettingsView 默认代理（独立于窗口代理，供商店临时浏览器使用）', () => {
+  beforeEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    mockedApi.listWindows.mockResolvedValue([]);
+    mockedApi.kernelVersions.mockResolvedValue([]);
+    let stored: Record<string, unknown> = { headless: false, defaultProxyEnabled: false };
+    mockedApi.getSettings.mockImplementation(async () => ({ ...stored }));
+    mockedApi.saveSettings.mockImplementation(async (p: Record<string, unknown>) => {
+      stored = { ...stored, ...p };
+      return { settings: { ...stored } };
+    });
+    (mockedApi as unknown as { __setStored: (v: Record<string, unknown>) => void }).__setStored = (v) => {
+      stored = { ...stored, ...v };
+      mockedApi.getSettings.mockImplementation(async () => ({ ...stored }));
+    };
+    mockedApi.stopAllWindows.mockResolvedValue({ ok: true });
+    mockedHost.getHostVersions.mockResolvedValue({ app: 'v0.1.0', dev: false, shell: 'tauri' });
+    mockedHost.getUiConfig.mockResolvedValue({ minimizeToTray: true, autoUpdate: true, updaterProxy: null });
+    mockedHost.setUiConfig.mockResolvedValue({ ok: true });
+  });
+
+  it('默认关闭不渲染配置项；开启后可切换代理方式并保存', async () => {
+    (mockedApi as unknown as { __setStored: (v: Record<string, unknown>) => void }).__setStored({
+      headless: false,
+      defaultProxyEnabled: false,
+      defaultProxyProtocol: 'http',
+      defaultProxyHost: '127.0.0.1',
+      defaultProxyPort: 7890
+    });
+    wrap(<SettingsView />);
+
+    await waitFor(() => expect(mockedApi.getSettings).toHaveReturnedTimes(1));
+    const toggle = await screen.findByRole('switch', { name: '默认代理' });
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    expect(screen.queryByLabelText('默认代理地址')).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByLabelText('默认代理地址')).toHaveValue('127.0.0.1');
+    expect(screen.getByLabelText('默认代理端口')).toHaveValue(7890);
+    await waitFor(() => expect(mockedApi.saveSettings).toHaveBeenCalledWith(expect.objectContaining({
+      defaultProxyEnabled: true,
+      defaultProxyProtocol: 'http',
+      defaultProxyHost: '127.0.0.1',
+      defaultProxyPort: 7890
+    })));
+
+    fireEvent.click(screen.getByRole('button', { name: 'SOCKS5' }));
+    await waitFor(() => expect(mockedApi.saveSettings).toHaveBeenCalledWith(expect.objectContaining({
+      defaultProxyProtocol: 'socks5',
+      defaultProxyHost: '127.0.0.1'
+    })));
+
+    fireEvent.change(screen.getByLabelText('默认代理端口'), { target: { value: '1080' } });
+    fireEvent.change(screen.getByLabelText('默认代理用户名'), { target: { value: 'alice' } });
+    fireEvent.change(screen.getByLabelText('默认代理密码'), { target: { value: 'pw123' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存默认代理' }));
+    await waitFor(() => expect(mockedApi.saveSettings).toHaveBeenCalledWith(expect.objectContaining({
+      defaultProxyEnabled: true,
+      defaultProxyProtocol: 'socks5',
+      defaultProxyHost: '127.0.0.1',
+      defaultProxyPort: 1080,
+      defaultProxyUsername: 'alice',
+      defaultProxyPassword: 'pw123'
+    })));
+
+    fireEvent.click(screen.getByRole('button', { name: '系统代理' }));
+    expect(screen.queryByLabelText('默认代理地址')).toBeNull();
+    await waitFor(() => expect(mockedApi.saveSettings).toHaveBeenCalledWith(expect.objectContaining({
+      defaultProxyProtocol: 'system'
+    })));
+  });
+
+  it('开关开启但配置为空时仍可展开表单，保存时提示补全地址端口', async () => {
+    wrap(<SettingsView />);
+    await waitFor(() => expect(mockedApi.getSettings).toHaveReturnedTimes(1));
+    const toggle = await screen.findByRole('switch', { name: '默认代理' });
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'true'));
+    expect(screen.getByLabelText('默认代理地址')).toHaveValue('');
+    expect(mockedApi.saveSettings).not.toHaveBeenCalledWith(expect.objectContaining({ defaultProxyEnabled: true }));
+
+    fireEvent.click(screen.getByRole('button', { name: '保存默认代理' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('请填写有效的代理地址');
+  });
+});

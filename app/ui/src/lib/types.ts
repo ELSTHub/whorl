@@ -93,6 +93,7 @@ export interface WindowModel {
   name: string;
   status: WindowStatus;
   seq?: number;
+  pinned?: boolean;
   groupId?: string;
   remark?: string;
   teamId?: string;
@@ -325,6 +326,12 @@ export interface SettingsModel {
   apiKeyCreatedAt?: number;
   apiKeyLastUsedAt?: number;
   minimizeToTray?: boolean;
+  defaultProxyEnabled?: boolean;
+  defaultProxyProtocol?: string;
+  defaultProxyHost?: string;
+  defaultProxyPort?: number;
+  defaultProxyUsername?: string;
+  defaultProxyHasPassword?: boolean;
   [key: string]: unknown;
 }
 

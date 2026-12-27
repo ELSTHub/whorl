@@ -1070,3 +1070,29 @@ fn miniblink_core_type_is_recognized_and_roundtrips() {
     let msg = bad.validate().expect_err("未知类型应被拒").to_string();
     assert!(msg.contains("chrome|forward|miniblink"), "{msg}");
 }
+
+#[test]
+fn sort_windows_puts_pinned_first() {
+    let mut ws = vec![
+        Window {
+            id: "a".into(),
+            seq: 1,
+            ..Default::default()
+        },
+        Window {
+            id: "b".into(),
+            seq: 2,
+            pinned: true,
+            ..Default::default()
+        },
+        Window {
+            id: "c".into(),
+            seq: 3,
+            pinned: true,
+            ..Default::default()
+        },
+    ];
+    sort_windows(&mut ws);
+    let ids: Vec<&str> = ws.iter().map(|w| w.id.as_str()).collect();
+    assert_eq!(ids, vec!["b", "c", "a"]);
+}

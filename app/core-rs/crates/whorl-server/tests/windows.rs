@@ -1611,3 +1611,77 @@ async fn put_auto_timezone_unlocks_manual_flags_and_aligns_with_new_proxy() {
     assert_eq!(r2.json["timezone"], "America/Chicago");
     assert!(r2.json.get("timezoneManual").is_none());
 }
+
+#[tokio::test]
+async fn test_window_pin_and_reorder() {
+    let s = new_test_server();
+    let mut ids = Vec::new();
+    for name in ["w-a", "w-b", "w-c"] {
+        let r = do_req(&s, "POST", "/windows", &s.key, Some(json!({"name": name}))).await;
+        assert_eq!(r.code(), 201, "{}", r.raw);
+        ids.push(r.json["id"].as_str().unwrap().to_string());
+    }
+
+    let list = call(&s, "GET", "/windows", None).await;
+    let got: Vec<&str> = items(&list.json)
+        .iter()
+        .map(|v| v["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(got, ids);
+
+    let r = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{}", ids[2]),
+        &s.key,
+        Some(json!({"pinned": true})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["pinned"], true);
+    let list = call(&s, "GET", "/windows", None).await;
+    let got: Vec<&str> = items(&list.json)
+        .iter()
+        .map(|v| v["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(got, vec![ids[2].as_str(), ids[0].as_str(), ids[1].as_str()]);
+
+    let r = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{}", ids[0]),
+        &s.key,
+        Some(json!({"orderedIds": [ids[0], ids[2]]})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    let got: Vec<&str> = items(&r.json)
+        .iter()
+        .map(|v| v["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        got,
+        vec![ids[2].as_str(), ids[0].as_str(), ids[1].as_str()],
+        "pinned 仍优先，其余按 seq"
+    );
+
+    let r = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{}", ids[2]),
+        &s.key,
+        Some(json!({"pinned": false})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json.get("pinned"), None, "false 不序列化");
+    let list = call(&s, "GET", "/windows", None).await;
+    let got: Vec<&str> = items(&list.json)
+        .iter()
+        .map(|v| v["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(got, vec![ids[0].as_str(), ids[2].as_str(), ids[1].as_str()]);
+
+    let stored = s.app.store.get_window(&ids[0]).unwrap();
+    assert_eq!(stored.seq, 1);
+}

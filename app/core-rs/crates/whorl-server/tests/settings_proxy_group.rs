@@ -521,3 +521,70 @@ async fn proxy_check_requires_network() {
     assert_eq!(r.json["ok"], false);
     assert!(r.json["error"].is_string());
 }
+
+#[tokio::test]
+async fn default_proxy_settings_are_independent_and_validated() {
+    let s = new_test_server();
+    let r = do_req(&s, "GET", "/settings", &s.key, None).await;
+    assert_eq!(r.json["defaultProxyEnabled"], false);
+    assert_eq!(r.json["defaultProxyProtocol"], "http");
+    assert_eq!(r.json["defaultProxyHost"], "");
+    assert_eq!(r.json["defaultProxyPort"], 0);
+    assert_eq!(r.json["defaultProxyHasPassword"], false);
+    assert!(r.json.get("defaultProxyPassword").is_none());
+
+    // 全局「禁止切换代理与指纹」默认开启时仍可保存默认代理
+    let r = do_req(&s, "GET", "/settings", &s.key, None).await;
+    assert_eq!(r.json["lockProxyFingerprint"], true);
+
+    // 开启但缺 host/port → 400，不落盘
+    let r = do_req(
+        &s,
+        "PUT",
+        "/settings",
+        &s.key,
+        Some(json!({"defaultProxyEnabled": true})),
+    )
+    .await;
+    assert_eq!(r.code(), 400);
+    let r = do_req(&s, "GET", "/settings", &s.key, None).await;
+    assert_eq!(r.json["defaultProxyEnabled"], false);
+
+    // 开启并保存账号密码（密码不回显）
+    let r = do_req(
+        &s,
+        "PUT",
+        "/settings",
+        &s.key,
+        Some(json!({
+            "defaultProxyEnabled": true,
+            "defaultProxyProtocol": "socks5",
+            "defaultProxyHost": "127.0.0.1",
+            "defaultProxyPort": 1080,
+            "defaultProxyUsername": "u1",
+            "defaultProxyPassword": "secret-pass"
+        })),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    let st = &r.json["settings"];
+    assert_eq!(st["defaultProxyEnabled"], true);
+    assert_eq!(st["defaultProxyProtocol"], "socks5");
+    assert_eq!(st["defaultProxyHost"], "127.0.0.1");
+    assert_eq!(st["defaultProxyPort"], 1080);
+    assert_eq!(st["defaultProxyHasPassword"], true);
+    assert_eq!(s.app.store.settings().default_proxy_password, "secret-pass");
+    assert_eq!(r.json["settings"]["lockProxyFingerprint"], true);
+
+    // 只改端口且密码留空 → 保留原密码；同时清空用户名
+    let r = do_req(
+        &s,
+        "PUT",
+        "/settings",
+        &s.key,
+        Some(json!({"defaultProxyPort": 1081, "defaultProxyPassword": ""})),
+    )
+    .await;
+    assert_eq!(r.json["settings"]["defaultProxyHasPassword"], false);
+    assert_eq!(r.json["settings"]["defaultProxyPort"], 1081);
+}

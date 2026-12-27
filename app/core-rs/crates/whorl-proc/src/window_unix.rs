@@ -225,3 +225,12 @@ pub(super) fn set_all_top_level_windows_icon_for_pid(
 pub(super) fn post_close_windows_for_pid(_root_pid: u32) -> usize {
     0
 }
+
+pub(super) fn cursor_monitor_work_area() -> Option<WindowRect> {
+    crate::primary_display_geometry().map(|(w, h)| WindowRect {
+        left: 0,
+        top: 0,
+        width: w as i32,
+        height: h as i32,
+    })
+}

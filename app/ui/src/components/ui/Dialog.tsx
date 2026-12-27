@@ -51,6 +51,12 @@ export const DialogContent = forwardRef<HTMLDivElement, DialogContentProps>(func
         onOpenAutoFocus={(e) => {
           onOpenAutoFocus?.(e);
         }}
+        onPointerDownOutside={(e) => {
+          e.preventDefault();
+        }}
+        onInteractOutside={(e) => {
+          e.preventDefault();
+        }}
         className={cn(
           'fixed left-1/2 top-1/2 z-[95] flex max-h-[85vh] w-[calc(100vw-32px)] -translate-x-1/2 -translate-y-1/2 flex-col',
           'rounded-lg border border-outline-variant bg-surface-lowest text-on-surface shadow-pop',

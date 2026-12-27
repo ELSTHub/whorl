@@ -2438,6 +2438,7 @@ dependencies = [
  "whorl-model",
  "whorl-net",
  "whorl-proc",
+ "whorl-proxybridge",
  "whorl-store",
  "zeroize",
  "zip",

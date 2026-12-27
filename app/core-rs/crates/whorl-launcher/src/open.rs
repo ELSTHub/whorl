@@ -1277,7 +1277,8 @@ impl Manager {
         .stderr(PathBuf::from(&log_path_s))
         .detach(cfg.detach);
         let mut pipe_cdp: Option<PipeCdp> = None;
-        let guard = if cfg.debug_cdp {
+        // detach 时 CLI 立即退出并关闭管道，Chromium 会因 --remote-debugging-pipe 断开而退出。
+        let guard = if cfg.debug_cdp || cfg.detach {
             match ChildGuard::spawn(spec, Duration::from_secs(5)).await {
                 Ok(g) => g,
                 Err(e) => {
@@ -1306,7 +1307,7 @@ impl Manager {
                 }
             }
         };
-        let s_args: Vec<String> = if cfg.debug_cdp {
+        let s_args: Vec<String> = if cfg.debug_cdp || pipe_cdp.is_none() {
             args.clone()
         } else {
             let mut a = args.clone();

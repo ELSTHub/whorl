@@ -119,6 +119,67 @@ describe('WindowsWorkbench 真实数据接线', () => {
     });
   });
 
+  it('置顶按钮调用 updateWindow 并把置顶窗口排到最前', async () => {
+    currentWindows = currentWindows.map((w, i) => ({ ...w, seq: i + 1 }));
+    mockedApi.updateWindow.mockImplementation((id: string, patch: Record<string, unknown>) => {
+      currentWindows = currentWindows.map((w) => (w.id === id ? { ...w, ...patch } : w));
+      return Promise.resolve(currentWindows.find((w) => w.id === id));
+    });
+    wrap(<WindowsWorkbench />);
+    await screen.findByText('东京主号');
+
+    fireEvent.click(screen.getByRole('button', { name: '置顶 美西店铺' }));
+    await waitFor(() => expect(mockedApi.updateWindow).toHaveBeenCalledWith('w2', { pinned: true }));
+    await waitFor(() => {
+      const rows = screen.getAllByRole('button', { name: /拖拽排序/ });
+      expect(rows.map((b) => b.getAttribute('aria-label'))).toEqual(['拖拽排序 美西店铺', '拖拽排序 东京主号']);
+    });
+  });
+
+  it('拖拽手柄通过 Pointer 事件实时换位并提交 orderedIds', async () => {
+    if (!window.PointerEvent) {
+      (window as unknown as { PointerEvent: typeof MouseEvent }).PointerEvent = window.MouseEvent;
+    }
+    currentWindows = [
+      { ...fixtureWindows()[1], id: 'w1', name: '窗口A', seq: 1 },
+      { ...fixtureWindows()[1], id: 'w2', name: '窗口B', seq: 2 },
+      { ...fixtureWindows()[1], id: 'w3', name: '窗口C', seq: 3 }
+    ];
+    mockedApi.updateWindow.mockImplementation((_id: string, patch: Record<string, unknown>) => {
+      const ids = patch.orderedIds as string[];
+      currentWindows = ids.map((id, i) => {
+        const found = currentWindows.find((w) => w.id === id)!;
+        return { ...found, seq: i + 1 };
+      });
+      return Promise.resolve(currentWindows[0]);
+    });
+    wrap(<WindowsWorkbench />);
+    await screen.findByText('窗口A');
+
+    ['w1', 'w2', 'w3'].forEach((id, i) => {
+      document.querySelector(`[data-window-row="${id}"]`)!.getBoundingClientRect = () =>
+        ({ top: i * 60, bottom: i * 60 + 58, height: 58, left: 0, right: 800, width: 800, x: 0, y: i * 60, toJSON: () => ({}) }) as DOMRect;
+    });
+    const rowA = document.querySelector('[data-window-row="w1"]')!;
+    const rowC = document.querySelector('[data-window-row="w3"]')!;
+    const handleA = screen.getByRole('button', { name: '拖拽排序 窗口A' });
+    expect(handleA).not.toHaveAttribute('draggable');
+
+    fireEvent.pointerDown(handleA, { button: 0, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(window, { clientX: 10, clientY: 120 });
+    await waitFor(() => {
+      const ids = Array.from(document.querySelectorAll('[data-window-row]')).map((el) => el.getAttribute('data-window-row'));
+      expect(ids).toEqual(['w2', 'w3', 'w1']);
+    });
+    fireEvent.pointerUp(window, { clientX: 10, clientY: 120 });
+
+    await waitFor(() =>
+      expect(mockedApi.updateWindow).toHaveBeenCalledWith('w1', { orderedIds: ['w2', 'w3', 'w1'] })
+    );
+    expect(rowA).toBeTruthy();
+    expect(rowC).toBeTruthy();
+  });
+
   it('空列表时展示创建引导空态', async () => {
     currentWindows = [];
     wrap(<WindowsWorkbench />);

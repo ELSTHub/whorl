@@ -7,10 +7,13 @@ import {
   AppWindow,
   Archive,
   Globe,
+  GripVertical,
   Loader2,
   Monitor,
   MoreHorizontal,
   Pencil,
+  Pin,
+  PinOff,
   Plus,
   Puzzle,
   RefreshCw,
@@ -78,6 +81,14 @@ export function WindowsWorkbench({
   const openMenuAnchorRef = useRef<HTMLElement | null>(null);
   const [pendingIds, setPendingIds] = useState<Set<string>>(() => new Set());
   const [pulseId, setPulseId] = useState<string | null>(null);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dragPreviewIds, setDragPreviewIds] = useState<string[] | null>(null);
+  const dragSessionRef = useRef<{
+    sourceId: string;
+    startY: number;
+    active: boolean;
+    ids: string[];
+  } | null>(null);
   const [aligningId, setAligningId] = useState<string | null>(null);
   const [restartingBackend, setRestartingBackend] = useState(false);
   const [remarkEdit, setRemarkEdit] = useState<{
@@ -188,8 +199,131 @@ export function WindowsWorkbench({
           .toLowerCase()
           .includes(q);
       })
-      .sort((a, b) => Number(isWindowRunning(b)) - Number(isWindowRunning(a)));
+      .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || (a.seq ?? 0) - (b.seq ?? 0));
   }, [windows, filter, query, proxiesById]);
+
+  const displayRows = useMemo(() => {
+    if (!dragPreviewIds) return visibleRows;
+    const byId = new Map(visibleRows.map((w) => [w.id, w]));
+    const out: WindowModel[] = [];
+    dragPreviewIds.forEach((id) => {
+      const w = byId.get(id);
+      if (w) out.push(w);
+    });
+    visibleRows.forEach((w) => {
+      if (!dragPreviewIds.includes(w.id)) out.push(w);
+    });
+    return out;
+  }, [visibleRows, dragPreviewIds]);
+
+  const handleTogglePin = async (win: WindowModel) => {
+    const nextPinned = !win.pinned;
+    setOpenMenuId(null);
+    try {
+      await api.updateWindow(win.id, { pinned: nextPinned });
+      queryClient.setQueriesData<WindowModel[]>({ queryKey: queryKeys.windows.all }, (old) =>
+        Array.isArray(old)
+          ? old
+              .map((w) => (w.id === win.id ? { ...w, pinned: nextPinned } : w))
+              .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || (a.seq ?? 0) - (b.seq ?? 0))
+          : old
+      );
+      await queryClient.invalidateQueries({ queryKey: queryKeys.windows.all });
+      message.success(nextPinned ? '已置顶' : '已取消置顶');
+    } catch (err) {
+      message.error(formatApiError(err) || '置顶失败');
+      await queryClient.invalidateQueries({ queryKey: queryKeys.windows.all });
+    }
+  };
+
+  const persistOrder = async (sourceId: string, ids: string[], nextPinned?: boolean) => {
+    queryClient.setQueriesData<WindowModel[]>({ queryKey: queryKeys.windows.all }, (old) => {
+      if (!Array.isArray(old)) return old;
+      const seqOf = new Map(ids.map((id, i) => [id, i + 1]));
+      return old.map((w) => {
+        if (!seqOf.has(w.id)) return w;
+        const next = { ...w, seq: seqOf.get(w.id)! };
+        if (w.id === sourceId && nextPinned !== undefined) next.pinned = nextPinned;
+        return next;
+      });
+    });
+    try {
+      if (nextPinned !== undefined) {
+        await api.updateWindow(sourceId, { pinned: nextPinned });
+      }
+      await api.updateWindow(sourceId, { orderedIds: ids });
+    } catch (err) {
+      message.error(formatApiError(err) || '排序失败');
+    } finally {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.windows.all });
+    }
+  };
+
+  const beginHandleDrag = (e: React.PointerEvent, w: WindowModel) => {
+    if (e.button != null && e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const orderedBase = [...windows].sort(
+      (a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || (a.seq ?? 0) - (b.seq ?? 0)
+    );
+    const baseIds = orderedBase.map((item) => item.id);
+    const session = { sourceId: w.id, startY: e.clientY, active: false, ids: baseIds };
+    dragSessionRef.current = session;
+
+    const onMove = (ev: PointerEvent) => { console.log("DBG_MOVE", ev.type, ev.clientY);
+      if (Math.abs(ev.clientY - session.startY) < 4 && !session.active) return;
+      session.active = true;
+      setDraggingId(session.sourceId);
+
+      const hitEl =
+        document.elementFromPoint?.(ev.clientX, ev.clientY)?.closest?.('[data-window-row]') ?? null;
+      let targetId = hitEl?.getAttribute('data-window-row') || null;
+      if (!targetId) {
+        const rowEls = Array.from(document.querySelectorAll('[data-window-row]'));
+        let best: string | null = null;
+        let bestDist = Infinity;
+        for (const el of rowEls) {
+          const r = el.getBoundingClientRect();
+          const mid = r.top + r.height / 2;
+          const dist = Math.abs(ev.clientY - mid);
+          if (dist < bestDist) {
+            bestDist = dist;
+            best = el.getAttribute('data-window-row');
+          }
+        }
+        targetId = best;
+      }
+      if (!targetId || targetId === session.sourceId) return;
+      const currentTargetIdx = session.ids.indexOf(targetId);
+      const movingDown = session.ids.indexOf(session.sourceId) < currentTargetIdx;
+      const nextIds = session.ids.filter((id) => id !== session.sourceId);
+      const insertAt = nextIds.indexOf(targetId) + (movingDown ? 1 : 0);
+      nextIds.splice(insertAt, 0, session.sourceId);
+      session.ids = nextIds;
+      setDragPreviewIds(nextIds);
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      dragSessionRef.current = null;
+      setDraggingId(null);
+      setDragPreviewIds(null);
+      if (!session.active) return;
+      const byId = new Map(orderedBase.map((item) => [item.id, item]));
+      const selfIdx = session.ids.indexOf(w.id);
+      const prevItem = selfIdx > 0 ? byId.get(session.ids[selfIdx - 1]) : undefined;
+      const nextItem = selfIdx + 1 < session.ids.length ? byId.get(session.ids[selfIdx + 1]) : undefined;
+      const neighbor = prevItem || nextItem;
+      const nextPinned = neighbor && Boolean(neighbor.pinned) !== Boolean(w.pinned) ? Boolean(neighbor.pinned) : undefined;
+      void persistOrder(w.id, session.ids, nextPinned);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
 
   const refreshWindows = () =>
     Promise.all([
@@ -604,7 +738,7 @@ export function WindowsWorkbench({
 
           <ScrollArea className="divide-y" style={{ borderColor: 'var(--w-border)' }}>
             <AnimatePresence initial={false} mode="popLayout">
-              {visibleRows.length === 0 ? (
+              {displayRows.length === 0 ? (
                 <motion.div
                   key="no-match"
                   initial={{ opacity: 0 }}
@@ -616,7 +750,7 @@ export function WindowsWorkbench({
                   {windowsQuery.isLoading ? '正在加载窗口…' : '没有符合筛选条件的窗口'}
                 </motion.div>
               ) : (
-                visibleRows.map((w, idx) => {
+                displayRows.map((w, idx) => {
                   const isRunning = isWindowRunning(w);
                   const isPending = pendingIds.has(w.id);
                   const isPulsing = pulseId === w.id;
@@ -657,10 +791,26 @@ export function WindowsWorkbench({
                         delay: staggerDelay(idx),
                         ease: EASE_OUT
                       }}
+                      data-window-row={w.id}
                       className="grid min-h-[58px] grid-cols-1 items-center gap-3 px-4 py-2.5 transition-colors hover:bg-[var(--w-surface-hover)] md:grid-cols-12"
-                      style={{ borderColor: 'var(--w-border)' }}
+                      style={{
+                        borderColor: 'var(--w-border)',
+                        opacity: draggingId === w.id ? 0.55 : 1,
+                        position: 'relative',
+                        zIndex: draggingId === w.id ? 2 : undefined
+                      }}
                     >
-                      <div className="col-span-4 flex min-w-0 items-center gap-3">
+                      <div className="col-span-4 flex min-w-0 items-center gap-2.5">
+                        <button
+                          type="button"
+                          aria-label={`拖拽排序 ${w.name}`}
+                          title="按住拖拽调整顺序"
+                          onPointerDown={(e) => beginHandleDrag(e, w)}
+                          className="inline-flex size-6 shrink-0 touch-none select-none cursor-grab items-center justify-center rounded-[6px] active:cursor-grabbing hover:bg-[var(--w-surface-subtle)]"
+                          style={{ color: 'var(--w-text-faint)' }}
+                        >
+                          <GripVertical className="size-3.5" />
+                        </button>
                         <span
                           aria-label={isRunning ? '运行中' : '已停止'}
                           className={`size-2 shrink-0 rounded-full ${isRunning ? 'dot-running' : ''} ${isPulsing ? 'animate-pulse-confirm' : ''}`}
@@ -677,10 +827,11 @@ export function WindowsWorkbench({
                           }}
                         >
                           <p
-                            className="truncate text-[13.5px] font-medium leading-snug"
+                            className="flex items-center gap-1 truncate text-[13.5px] font-medium leading-snug"
                             style={{ color: 'var(--w-text)' }}
                           >
-                            {w.name}
+                            {w.pinned && <Pin className="size-3 shrink-0" style={{ color: 'var(--w-brand)' }} aria-label="已置顶" />}
+                            <span className="truncate">{w.name}</span>
                           </p>
                           {remarkEdit?.id === w.id ? (
                             <input
@@ -798,6 +949,18 @@ export function WindowsWorkbench({
                       <div className="col-span-2 flex items-center justify-end gap-1.5">
                         <motion.button
                           type="button"
+                          whileTap={{ scale: 0.92 }}
+                          aria-label={`${w.pinned ? '取消置顶' : '置顶'} ${w.name}`}
+                          aria-pressed={Boolean(w.pinned)}
+                          title={w.pinned ? '取消置顶' : '置顶'}
+                          onClick={() => void handleTogglePin(w)}
+                          className="inline-flex size-8 items-center justify-center rounded-[8px] transition-colors hover:bg-[var(--w-surface-subtle)]"
+                          style={{ color: w.pinned ? 'var(--w-brand)' : 'var(--w-text-muted)' }}
+                        >
+                          {w.pinned ? <PinOff className="size-4" /> : <Pin className="size-4" />}
+                        </motion.button>
+                        <motion.button
+                          type="button"
                           disabled={isPending || backendDown}
                           whileTap={{ scale: 0.95 }}
                           transition={SPRING_POP}
@@ -904,6 +1067,19 @@ export function WindowsWorkbench({
                   >
                     <Pencil className="size-3.5" style={{ color: 'var(--w-text-muted)' }} />
                     <span>编辑窗口</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void handleTogglePin(openMenuWin)}
+                    className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--w-surface-subtle)]"
+                  >
+                    {openMenuWin.pinned ? (
+                      <PinOff className="size-3.5" style={{ color: 'var(--w-text-muted)' }} />
+                    ) : (
+                      <Pin className="size-3.5" style={{ color: 'var(--w-text-muted)' }} />
+                    )}
+                    <span>{openMenuWin.pinned ? '取消置顶' : '置顶'}</span>
                   </button>
                   <button
                     type="button"

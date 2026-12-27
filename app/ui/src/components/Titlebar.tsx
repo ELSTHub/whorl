@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
-import { ArrowUpRight, Check, Maximize2, Minus, Palette, X } from 'lucide-react';
+import { ArrowUpRight, Check, Maximize2, Minimize2, Minus, Palette, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { AnimatedGearIcon, AnimatedThemeIcon, AnimatedWhorlMark } from './AnimatedIcons';
 import { splitVersionTag, V01_THEMES, type ThemeId } from '../lib/v01';
@@ -101,9 +101,13 @@ export function V01Titlebar({
     const refresh = () => { void windowIsMaximized().then((m) => { if (alive) setMaximized(m); }).catch(() => {}); };
     refresh();
     window.addEventListener('focus', refresh);
+    window.addEventListener('resize', refresh);
+    const timer = window.setInterval(refresh, 500);
     return () => {
       alive = false;
+      window.clearInterval(timer);
       window.removeEventListener('focus', refresh);
+      window.removeEventListener('resize', refresh);
     };
   }, [desktop]);
 
@@ -441,12 +445,16 @@ export function V01Titlebar({
                   aria-label={maximized ? '还原窗口' : '最大化窗口'}
                   title={maximized ? '还原' : '最大化'}
                   onClick={() => {
-                    void toggleMaximizeWindow().then(() => windowIsMaximized()).then(setMaximized).catch(() => {});
+                    void toggleMaximizeWindow()
+                      .then(() => new Promise((r) => setTimeout(r, 60)))
+                      .then(() => windowIsMaximized())
+                      .then(setMaximized)
+                      .catch(() => {});
                   }}
                   className="inline-flex size-8 items-center justify-center rounded-[8px] transition-colors hover:bg-[var(--w-surface-subtle)]"
                   style={{ color: 'var(--w-text-muted)' }}
                 >
-                  <Maximize2 className="size-3.5" />
+                  {maximized ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
                 </button>
                 <button
                   type="button"

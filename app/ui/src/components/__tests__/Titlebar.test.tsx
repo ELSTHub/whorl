@@ -125,6 +125,22 @@ describe('V01Titlebar 平台窗口控制按钮', () => {
     expect(hostMocks.closeWindow).toHaveBeenCalledTimes(1);
   });
 
+  it('最大化切换后按钮切换为还原图标与标签', async () => {
+    setPlatform('Win32');
+    hostMocks.windowIsMaximized.mockResolvedValue(false);
+    renderTitlebar();
+    const maxBtn = await screen.findByLabelText('最大化窗口');
+
+    hostMocks.toggleMaximizeWindow.mockImplementationOnce(async () => {
+      hostMocks.windowIsMaximized.mockResolvedValue(true);
+      return true;
+    });
+    fireEvent.click(maxBtn);
+
+    await waitFor(() => expect(screen.getByLabelText('还原窗口')).toBeInTheDocument());
+    expect(screen.getByTitle('还原')).toBeInTheDocument();
+  });
+
   it('Web 浏览器模式不渲染窗口控制三键，也没有 mac 左内边距', async () => {
     setPlatform('MacIntel');
     hostMocks.isDesktopShell.mockReturnValue(false);

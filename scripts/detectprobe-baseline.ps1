@@ -477,6 +477,9 @@ try {
             }
             if (-not $srvReady) { throw "-Auto 临时 whorl serve 未在 15s 内就绪: $autoApiBase" }
 
+            # 隔离临时环境需切换 relay 网络与窗口代理，显式关闭默认开启的代理/指纹锁定
+            $null = Invoke-RestMethod -Method Put -Uri "$autoApiBase/settings" -Headers $autoApiHeaders -ContentType 'application/json' -Body '{"lockProxyFingerprint":false}' -TimeoutSec 15 -NoProxy -ErrorAction Stop
+
             $netBody = @{
                 mode  = 'relay'
                 relay = @{
@@ -828,7 +831,14 @@ try {
     Write-Output "raw evidence: $outFull"
     exit $finalExit
 } catch {
-    [Console]::Error.WriteLine("detectprobe-baseline: 错误: $($_.Exception.Message)")
+    $respBody = ''
+    try {
+        if ($null -ne $_.Exception.Response) {
+            $respBody = $_.Exception.Response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+        }
+    } catch {}
+    $where = if ($_.InvocationInfo) { " (line $($_.InvocationInfo.ScriptLineNumber): $($_.InvocationInfo.Line.Trim()))" } else { '' }
+    [Console]::Error.WriteLine("detectprobe-baseline: 错误: $($_.Exception.Message)$where $respBody")
     exit 1
 } finally {
     if ($Auto -and -not [string]::IsNullOrWhiteSpace($autoHome)) {

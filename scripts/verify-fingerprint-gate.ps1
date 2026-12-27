@@ -185,7 +185,10 @@ if ($Mode -in @('all', 'l2')) {
             }
             $probeBin = $Detectprobe
             if ([string]::IsNullOrWhiteSpace($probeBin)) {
-                $probeBin = Join-Path $repo 'app\core-rs\target\release\whorl-detectprobe.exe'
+                $probeBin = @(
+                    (Join-Path $repo 'app\core-rs\target\release\whorl-detectprobe.exe'),
+                    (Join-Path $repo 'app\core-rs\target\debug\whorl-detectprobe.exe')
+                ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
             }
             if ($kernelForBare -and (Test-Path -LiteralPath $probeBin -PathType Leaf)) {
                 $bareArgs = @()

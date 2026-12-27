@@ -108,6 +108,7 @@ whorl fingerprint <id>      # 列出宿主实际 argv（__miniblink-host --confi
 - **语言 / 时区跟随网络出口**：窗口表单「语言设置」默认「自动跟随网络出口」、时区默认自动跟随出口。`POST /windows/{id}/open` 启动前若未手工锁定（`languageManual=false` / `timezoneManual=false`），后端会先探测出口 IP 时区（≤3.5s 超时，绑代理走代理、直连走直连），按真值表写入 `timezone` 与 `languageView`（如日本出口 → `Asia/Tokyo` + `ja-JP`），探测失败保留原值不阻断启动。手工锁定后不被覆盖。注意：窗口若绑了 Clash 等本地代理，出口国家以**该代理实际落地节点**为准，而非本机直连出口。
 - **WebRTC 策略**：`webRtcProxy` 交给内核原生 `automatic`（省略 `--fingerprint-webrtc-udp` 与 UDP 阻断守卫，直连有候选、SOCKS5 走代理候选、HTTP 代理不能中继 UDP 时 0 候选）；`webRtcDisabled` 恒下发 `block` + UDP 守卫（0 候选）；`webRtcReal` 仅直连不加限制，走代理时回落阻断防泄漏。
 - **屏幕分辨率档位**：窗口表单可选 `1920x1080`（DPR 1）、`1536x864`（1080p 物理屏 125% 缩放，DPR 1.25）、`2560x1440`（DPR 1）、`3840x2160`（DPR 1），以 `screenPreset` 落盘并显式下发 `--fingerprint-screen-width/height` 与 `--force-device-scale-factor`；未设置 `screenPreset` 的存量窗口仍由内核按 `seed` 抽取。
+- **内核能力开关与默认锁定**：非 MiniBlink 窗口的「高级选项 → 内核能力」提供「隐藏媒体设备」（`hideMediaDevices`）与「使用宿主 GPU」（`hostGpu`），每次开启需二次确认；`hideMediaDevices` 与 `fingerprintNoise`（开启）和 `screenPreset` 互斥，开启时会联动关闭噪声并清空屏幕预设，仅支持 Chromium 内核。系统设置「常规偏好」的「禁止切换代理与指纹」（`lockProxyFingerprint`）默认开启，锁定已有窗口代理与指纹切换，但放行上述两项内核能力开关、网络出口时区/语言对齐，并支持对单窗口临时解锁代理（详见 `README.md` 与 `app/core-rs/ARCHITECTURE.md`）。
 - **扩展安装**：启动通过 `--load-extension` 加载原生握手扩展与用户绑定扩展，不再用扩展白名单参数禁用 Profile 内其它扩展；可在已打开的窗口内从 Chrome Web Store 手动安装扩展并持久保存在该 Profile 中。
 
 ---

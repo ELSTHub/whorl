@@ -97,6 +97,7 @@ Whorl 定位为**本地优先的个人指纹浏览器工作台**，通过**同�
 
 ### 阶段 3：可选自编译 Native Chromium 补丁（已冻结 / 移出主线）
 - 原 `native/` 补丁源包、自编译计划文档与构建脚本均已从 `main` 移除，完整保存在 `origin/archive/full-v1` 供离线考古。
+- 当前继续采用官方预编译 AliasMode Chromium。部分媒体设备限制、动态自定义电池事件和 WebGPU 逐项限制记录在[内核实测边界](VERIFICATION.md#aliasmode-159-预编译内核的三项边界)。后续以官方预编译版本的实测结果决定是否接入。
 - 仅当 `aliasmode-chromium` 停更或出现公开预编译无法绕开的定制需求时，才在独立 fork 中重新评估自编译；设计原则参考 [`docs/fury-design-notes.md`](fury-design-notes.md)（一补丁一向量、匿名 fd + 只读共享内存传参、`os_crypt` 密钥独立隔离、只缩不扩等），不作为当前仓库路线图承诺。
 
 ### 阶段 4：分发成熟化与代码健康（持续）

@@ -61,11 +61,23 @@ whorl create --name '本机配置' --persona persona.json
 
 Windows 上已用核对过发布哈希的构建测试。宿主 GPU 模式的 WebGL 型号、WebGPU 特性和纹理限额与同机 Chrome 匹配，`requestDevice()` 成功。有头定位从 `prompt` 开始，拒绝时读不到坐标，授权时返回配置值。
 
-`whorl create --allow-font "Times New Roman" --allow-font Consolas --hide-media-devices` 可选择本地字体允许列表及隐藏网页媒体设备。两项可独立使用，对应 Local API 字段为 `allowedLocalFonts` 和 `hideMediaDevices`。启用其中任一项会用宿主设备作为基线，并保留 Whorl 的语言、时区和网络配置。浏览器不会安装缺失的字体。新建时这两个选项与 Persona、种子、CPU、内存、屏幕预设和噪声参数互斥。
+桌面端在新建或编辑窗口的「高级选项 → 内核能力」下提供「隐藏媒体设备」和「使用宿主 GPU」（仅非 MiniBlink 窗口显示）。外层「高级选项」与该分组默认折叠，新窗口的两项开关默认关闭，每次开启需单独确认。两项开关在全局「禁止切换代理与指纹」开启时也可修改，保存后重新打开浏览器窗口生效。开启「隐藏媒体设备」会在保存时联动关闭 `fingerprintNoise` 并清空 `screenPreset`。
+
+`whorl create --allow-font "Times New Roman" --allow-font Consolas --hide-media-devices` 可选择本地字体允许列表及隐藏网页媒体设备。两项可独立使用，对应 Local API 字段为 `allowedLocalFonts` 和 `hideMediaDevices`。启用其中任一项会用宿主设备作为基线，并保留 Whorl 的语言、时区和网络配置。浏览器不会安装缺失的字体。两项均要求 Chromium 内核（MiniBlink 不支持），且不能与 `fingerprintNoise`（噪声开启）或 `screenPreset`（屏幕预设）同时使用；`whorl create` 在启用其中任一项时会自动关闭 `fingerprint_noise`；若同时显式传入屏幕预设，仍需避免让 `screenPreset` 落库，否则会被互斥校验拒绝。
 
 Windows 真机对照中，未列入允许列表的 Arial 在 DOM、Canvas 和 Worker 中回退，CSS `local()` 无法加载它；允许的 Times New Roman 保持可用。全隐藏模式下设备枚举为零，获准的本机麦克风打开也返回 `NotFoundError`。对照组能打开麦克风。本机没有可供对照的物理摄像头，浏览器测试设备可绕过数量配置。媒体访问权限仍由浏览器管理。组合配置通过 13 项硬指标。
 
-电池自定义值保持静态，当前发布版的补丁不订阅系统电池变化。WebGPU 逐项限制也未在该构建的有头及无头实测中生效。配置移除 `timestamp-query` 并把 `maxTextureDimension2D` 降至 8192 后，页面仍可分别请求该特性和 16384 的限额。
+### AliasMode 159 预编译内核的三项边界
+
+以下结果基于校验过官方发布哈希的 Windows x64 构建 `v159.0.8154.34-aliasmode.1`。这些结论适用于该构建及已验证的测试路径。
+
+| 项目 | 实测与上游状态 | Whorl 当前方案 |
+|---|---|---|
+| 部分媒体设备限制 | 上游设备目录允许把配置项映射到宿主设备，部分场景会使用合成设备。测试设备仍能打开，无法据此认定真实设备路径有缺陷。常规设备全隐藏已验证，部分设备配额及真实摄像头未验收。[上游媒体补丁](https://github.com/aliasmode/aliasmode-chromium/blob/v159.0.8154.34-aliasmode.1/patches/0177-media-the-persona-device-list-replaces-the-host-list.patch) | 需要音视频时沿用 Chromium 站点权限。无需网页媒体设备时用 `--hide-media-devices`。不提供逐设备筛选。 |
+| 动态电池事件 | 配置自定义电池后，上游只交付一次静态快照，并跳过系统电池监听。静态状态已实测，该行为符合补丁设计。[上游电池补丁](https://github.com/aliasmode/aliasmode-chromium/blob/v159.0.8154.34-aliasmode.1/patches/0089-battery-status-from-profile.patch) | 需要真实状态变化时沿用内核的宿主电池路径，不下发自定义电池配置。 |
+| WebGPU 逐项限制 | 文档描述了特性和限额约束。实测配置移除 `timestamp-query` 并将 `maxTextureDimension2D` 降至 8192 后，有头及无头仍能在不同 adapter 上分别请求该特性和 16384 的限额。记录为该构建上的疑似缺陷，尚未找到上游确认。[上游 Profile 格式](https://github.com/aliasmode/aliasmode-chromium/blob/v159.0.8154.34-aliasmode.1/docs/reference/profile-schema.mdx#webgpu) | 需要宿主真实 GPU 能力时用已验证的 `--host-gpu`。在新预编译版本通过验收前不开放逐项限制。 |
+
+未来升级内核时，分别检查三组正反对照。用真实麦克风和摄像头比较枚举、允许设备打开和被限制设备拒绝。电池测试同时检查状态变化和事件派发。WebGPU 在有头和无头分别检查 adapter 特性、公开限额和 `requestDevice()` 的接受与拒绝。
 
 ### L2：第三方 5 站基线 Diff（`detectprobe-baseline.ps1`）
 

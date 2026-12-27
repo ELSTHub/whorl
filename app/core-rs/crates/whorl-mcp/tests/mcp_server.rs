@@ -87,6 +87,51 @@ async fn rpc_call(svc: &McpService, req: Value) -> Value {
     serde_json::from_str(&raw).expect("valid json response")
 }
 
+#[tokio::test]
+async fn fingerprint_lock_applies_to_mcp_edits_and_launch_overrides() {
+    let fixture = new_fixture(None);
+    let mut window = default_window_fingerprint("windows");
+    window.name = "locked window".to_string();
+    let window = fixture.store.add_window(window).unwrap();
+    for (tool, arguments, message) in [
+        (
+            "update_window",
+            json!({"windowId": window.id, "patch": {"seed": window.seed + 1}}),
+            whorl_server::lock_guard::FINGERPRINT_LOCK_MESSAGE,
+        ),
+        (
+            "browser_open",
+            json!({"windowId": window.id, "proxyId": "other-proxy"}),
+            whorl_server::lock_guard::PROXY_LOCK_MESSAGE,
+        ),
+        (
+            "proxy_rotate",
+            json!({"leaseId": "ignored"}),
+            whorl_server::lock_guard::PROXY_LOCK_MESSAGE,
+        ),
+    ] {
+        let result = rpc_call(
+            &fixture.service,
+            json!({
+                "jsonrpc":"2.0", "id":1, "method":"tools/call",
+                "params":{"name":tool,"arguments":arguments}
+            }),
+        )
+        .await;
+        assert_eq!(result["result"]["isError"], true, "{result}");
+        assert!(result.to_string().contains(message), "{result}");
+    }
+    let result = rpc_call(&fixture.service, json!({
+        "jsonrpc":"2.0", "id":2, "method":"tools/call",
+        "params":{"name":"update_window","arguments":{"windowId":window.id,"patch":{"name":"renamed"}}}
+    })).await;
+    assert_eq!(result["result"]["isError"], false, "{result}");
+    assert_eq!(
+        fixture.store.get_window(&window.id).unwrap().name,
+        "renamed"
+    );
+}
+
 struct RawHttpResponse {
     status: u16,
     headers: HashMap<String, String>,

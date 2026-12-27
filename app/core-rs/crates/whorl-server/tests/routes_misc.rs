@@ -4,7 +4,10 @@
 mod common;
 
 use axum::http::Method;
-use common::{TestServer, call, do_h, new_live_server, new_test_server, send, send_raw};
+use common::{
+    TestServer, call, do_h, new_live_server, new_test_server, send, send_raw,
+    unlock_proxy_fingerprint,
+};
 use serde_json::json;
 
 // ---- network ----
@@ -12,6 +15,7 @@ use serde_json::json;
 #[tokio::test]
 async fn network_get_defaults_and_put_relay_forms() {
     let s = new_test_server();
+    unlock_proxy_fingerprint(&s);
     let r = call(&s, "GET", "/network", None).await;
     assert_eq!(r.code(), 200, "{}", r.raw);
     assert_eq!(r.json["mode"], "system");
@@ -992,6 +996,7 @@ async fn risk_events_not_found_and_empty_history() {
 #[tokio::test]
 async fn risk_check_skips_without_proxy_or_when_direct() {
     let s = new_test_server();
+    unlock_proxy_fingerprint(&s);
     // 开关打开但没绑代理 → 不检测。
     let w = call(
         &s,
@@ -1363,6 +1368,7 @@ async fn risk_check_end_to_end_align_and_override_manual_via_mock_proxy() {
 #[tokio::test]
 async fn regenerate_replaces_fingerprint_and_respects_role() {
     let s = new_test_server();
+    unlock_proxy_fingerprint(&s);
     let w = call(
         &s,
         "POST",

@@ -121,6 +121,7 @@ const SETTINGS_DEFAULTS: Dict = {
 
 function normSettings(d: unknown): Dict {
   const out: Dict = Object.assign({}, (d as Dict) || {});
+  if (out.lockProxyFingerprint !== false) out.lockProxyFingerprint = true;
   Object.entries(SETTINGS_DEFAULTS).forEach(([k, v]) => {
     if (out[k] === undefined || out[k] === null || out[k] === '') {
       if (k === 'autoStart' || k === 'headless') {

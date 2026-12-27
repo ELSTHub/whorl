@@ -160,6 +160,21 @@ describe('WindowsWorkbench 真实数据接线', () => {
     ));
   });
 
+  it('开启禁止切换代理与指纹时按出口对齐仍然可用', async () => {
+    mockedApi.getSettings.mockResolvedValue({ headless: false, lockProxyFingerprint: true });
+    mockedApi.riskCheck.mockResolvedValueOnce({
+      checked: true, error: '', aligned: true, localeRepaired: false, restartRequired: false,
+      declaredTimezone: 'Asia/Tokyo', declaredLocale: 'ja-JP', exitTimezone: 'Asia/Tokyo'
+    } as never);
+    wrap(<WindowsWorkbench />);
+    const btn = await screen.findByRole('button', { name: '按出口对齐时区与语言 美西店铺' });
+    expect(btn).not.toBeDisabled();
+    fireEvent.click(btn);
+    await waitFor(() => expect(mockedApi.riskCheck).toHaveBeenCalledWith('w2', {
+      force: true, align: true, overrideManual: true
+    }));
+  });
+
   it('openWindow 超时但窗口实际已运行时按已打开收尾，不再报错', async () => {
     const { toast } = await import('sonner');
     mockedApi.openWindow.mockImplementationOnce((id: string) => {
@@ -188,7 +203,7 @@ describe('WindowsWorkbench 真实数据接线', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: '删除窗口' }));
 
     expect(await screen.findByRole('dialog', { name: '确认删除窗口' })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '停止并删除' }));
+    fireEvent.click(screen.getByRole('button', { name: '确定' }));
 
     await waitFor(() => expect(mockedApi.deleteWindow).toHaveBeenCalledWith('w1'));
     expect(mockedApi.closeWindow).toHaveBeenCalledWith('w1');

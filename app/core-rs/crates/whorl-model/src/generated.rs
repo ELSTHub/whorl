@@ -985,6 +985,12 @@ impl Group {
 pub struct Settings {
     #[serde(
         default,
+        rename = "lockProxyFingerprint",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub lock_proxy_fingerprint: Option<bool>,
+    #[serde(
+        default,
         rename = "apiKey",
         deserialize_with = "crate::null_as_default"
     )]
@@ -1117,8 +1123,15 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// 禁止切换代理与指纹：缺省（None）视为开启。
+    #[must_use]
+    pub fn lock_proxy_fingerprint(&self) -> bool {
+        self.lock_proxy_fingerprint.unwrap_or(true)
+    }
+
     /// 本结构体所有 json 键（供入参层做 Go 风格的大小写不敏感归一）。
     pub const JSON_KEYS: &'static [&'static str] = &[
+        "lockProxyFingerprint",
         "apiKey",
         "apiAddr",
         "kernelPath",

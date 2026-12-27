@@ -246,6 +246,7 @@ export const extensions = [
 ];
 
 export const settings: SettingsModel = {
+  lockProxyFingerprint: true,
   theme: 'dark', ipCheckService: 'https://ip-api.com/json', cacheDir: '/opt/whorl/browser-cache',
   cleanCycle: 7, diskLimit: 40, memoryLimit: 3072, autoStart: true, language: 'zh-CN', shortcut: 'Ctrl+Shift+O'
 };

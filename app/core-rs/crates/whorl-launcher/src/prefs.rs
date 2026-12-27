@@ -73,21 +73,23 @@ pub fn sync_profile_prefs(profile_dir: &str, w: &Window) {
         }
     }
 
-    // Chromium 全局默认定位权限读 default_content_setting_values.geolocation（1=allow, 2=block, 3=ask）；
-    // 同时清空按站点 geolocation 例外，避免旧站点设置盖过当前模式。
+    // 询问模式下由 Chromium 保留用户已作出的站点选择。
+    // 显式全局允许或禁止时，旧站点例外不能盖过用户选定的窗口规则。
     if !root.get("profile").is_some_and(Value::is_object) {
         root.insert("profile".to_string(), Value::Object(serde_json::Map::new()));
     }
     if let Some(profile) = root.get_mut("profile").and_then(Value::as_object_mut) {
-        if !profile
-            .get("content_settings")
-            .is_some_and(Value::is_object)
+        if geo_mode != location::ASK
+            && !profile
+                .get("content_settings")
+                .is_some_and(Value::is_object)
         {
             profile.insert("content_settings".to_string(), json!({}));
         }
-        if let Some(cs) = profile
-            .get_mut("content_settings")
-            .and_then(Value::as_object_mut)
+        if geo_mode != location::ASK
+            && let Some(cs) = profile
+                .get_mut("content_settings")
+                .and_then(Value::as_object_mut)
         {
             if !cs.get("exceptions").is_some_and(Value::is_object) {
                 cs.insert("exceptions".to_string(), json!({}));
@@ -251,7 +253,11 @@ mod tests {
             );
             assert_eq!(
                 v["profile"]["content_settings"]["exceptions"]["geolocation"],
-                json!({})
+                if mode == "ask" {
+                    json!({"https://old.example,*":{"setting":1}})
+                } else {
+                    json!({})
+                }
             );
         }
 

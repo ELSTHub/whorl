@@ -18,7 +18,21 @@ import {
   type WindowSizePresetId
 } from '../lib/v01';
 import { queryKeys } from '../queries/keys';
+import { useSettings } from '../queries/hooks';
+import { LockProxyFingerprintConfirmModal } from './SecondaryModals';
 import { EASE_OUT, ERROR_SHAKE_X, SPRING_GLIDE } from './motion';
+import { ConfirmModal } from './ConfirmModal';
+
+const KERNEL_OPTION_CONFIRM = {
+  hideMediaDevices: {
+    title: '确认开启「隐藏媒体设备」？',
+    description: '网页将无法枚举常规摄像头、麦克风和音频输出设备，可能影响网页通话和录音。窗口会改用本机硬件（包括显卡），同时关闭指纹噪声并清除屏幕预设。'
+  },
+  hostGpu: {
+    title: '确认开启「使用宿主 GPU」？',
+    description: '网页可通过 WebGL 和 WebGPU 读取本机显卡信息。多个窗口使用此选项时，可能报告同一张显卡。'
+  }
+};
 
 export interface WindowFormDraft {
   name: string;
@@ -34,6 +48,8 @@ export interface WindowFormDraft {
   declaredTimezone: string;
   declaredLocale: string;
   webrtc: WebRtcPolicy;
+  hostGpu: boolean;
+  hideMediaDevices: boolean;
   startUrl: string;
 }
 
@@ -93,6 +109,8 @@ function initialFormFromWin(win: WindowModel | null | undefined): Omit<WindowFor
       declaredTimezone: win.timezone || 'Asia/Shanghai',
       declaredLocale: win.languageView || 'zh-CN',
       webrtc: (win.webRtc as WebRtcPolicy) || 'webRtcProxy',
+      hostGpu: win.hostGpu === true,
+      hideMediaDevices: win.hideMediaDevices === true,
       startUrl: win.startupUrl || ''
     };
   }
@@ -110,6 +128,8 @@ function initialFormFromWin(win: WindowModel | null | undefined): Omit<WindowFor
     declaredTimezone: 'Asia/Shanghai',
     declaredLocale: 'zh-CN',
     webrtc: 'webRtcProxy',
+    hostGpu: false,
+    hideMediaDevices: false,
     startUrl: ''
   };
 }
@@ -122,6 +142,27 @@ export function WindowFormModal({
   onSubmit
 }: WindowFormModalProps) {
   const queryClient = useQueryClient();
+  const settingsQuery = useSettings();
+  // 全局「禁止切换代理与指纹」默认开启：窗口弹窗内只能临时解锁「当前窗口的代理」，不改全局开关，指纹仍锁定。
+  const globalLock = settingsQuery.data === undefined || settingsQuery.data.lockProxyFingerprint !== false;
+  const [proxyUnlocked, setProxyUnlocked] = useState(false);
+  const [unlockConfirmOpen, setUnlockConfirmOpen] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setProxyUnlocked(false);
+      setUnlockConfirmOpen(false);
+    }
+  }, [open, editing]);
+
+  const lockProxyFingerprint = Boolean(editing) && globalLock;
+  const proxyFieldsLocked = lockProxyFingerprint && !proxyUnlocked;
+
+  const handleUnlockConfirm = () => {
+    setProxyUnlocked(true);
+    setUnlockConfirmOpen(false);
+    toast.success('已临时解锁当前窗口代理');
+  };
   const [name, setName] = useState('');
   const [remark, setRemark] = useState('');
   const [proxyMode, setProxyMode] = useState<ProxyMode>('direct');
@@ -136,10 +177,15 @@ export function WindowFormModal({
   const [customH, setCustomH] = useState('800');
 
   const [advOpen, setAdvOpen] = useState(false);
+  const [kernelOptionsOpen, setKernelOptionsOpen] = useState(false);
+  const [pendingKernelOption, setPendingKernelOption] = useState<keyof typeof KERNEL_OPTION_CONFIRM | null>(null);
+  const kernelConfirmation = pendingKernelOption ? KERNEL_OPTION_CONFIRM[pendingKernelOption] : null;
   const [autoFollowExit, setAutoFollowExit] = useState(true);
   const [declaredTimezone, setDeclaredTimezone] = useState('Asia/Shanghai');
   const [declaredLocale, setDeclaredLocale] = useState('zh-CN');
   const [webrtc, setWebrtc] = useState<WebRtcPolicy>('webRtcProxy');
+  const [hostGpu, setHostGpu] = useState(false);
+  const [hideMediaDevices, setHideMediaDevices] = useState(false);
   const [startUrl, setStartUrl] = useState('');
 
   const [testing, setTesting] = useState(false);
@@ -151,7 +197,12 @@ export function WindowFormModal({
   const [, setShakeTick] = useState(0);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setAdvOpen(false);
+      setKernelOptionsOpen(false);
+      setPendingKernelOption(null);
+      return;
+    }
     const init = initialFormFromWin(editing);
     setName(init.name);
     setRemark(init.remark);
@@ -167,8 +218,12 @@ export function WindowFormModal({
     setDeclaredTimezone(init.declaredTimezone || 'Asia/Shanghai');
     setDeclaredLocale(init.declaredLocale || 'zh-CN');
     setWebrtc(init.webrtc);
+    setHostGpu(init.hostGpu);
+    setHideMediaDevices(init.hideMediaDevices);
     setStartUrl(init.startUrl);
     setAdvOpen(false);
+    setKernelOptionsOpen(false);
+    setPendingKernelOption(null);
     setShowPass(false);
     setTesting(false);
     setSaving(false);
@@ -177,14 +232,26 @@ export function WindowFormModal({
     setSizeErrorText('');
   }, [open, editing]);
 
+  const handleClose = () => {
+    setAdvOpen(false);
+    setKernelOptionsOpen(false);
+    onClose();
+  };
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !saving) onClose();
+      if (e.key === 'Escape' && !saving && !pendingKernelOption) handleClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, saving, onClose]);
+  });
+
+  const confirmKernelOption = () => {
+    if (pendingKernelOption === 'hostGpu') setHostGpu(true);
+    if (pendingKernelOption === 'hideMediaDevices') setHideMediaDevices(true);
+    setPendingKernelOption(null);
+  };
 
   const needsProxyFields = proxyMode === 'socks5' || proxyMode === 'http' || proxyMode === 'https';
   const editingProxy: ProxyModel | null = editing?.proxy || null;
@@ -196,6 +263,7 @@ export function WindowFormModal({
   );
 
   const handleHostChange = (val: string) => {
+    if (proxyFieldsLocked) return;
     setTestResult(null);
     setErrorField(null);
     const parsed = parseProxyPaste(val);
@@ -219,6 +287,7 @@ export function WindowFormModal({
   });
 
   const handleTestProxy = async () => {
+    if (proxyFieldsLocked) return;
     const portNum = Number(proxyPort);
     if (!proxyHost.trim() || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
       setErrorField('proxy');
@@ -268,6 +337,75 @@ export function WindowFormModal({
   };
 
   const persistWindow = async (draft: WindowFormDraft, editingId?: string) => {
+    if (lockProxyFingerprint && editing) {
+      const keepProxyBody: Record<string, unknown> = {
+        name: draft.name,
+        remark: draft.remark,
+        windowWidth: draft.windowWidth,
+        windowHeight: draft.windowHeight,
+        startupUrl: draft.startUrl,
+        hostGpu: draft.hostGpu,
+        hideMediaDevices: draft.hideMediaDevices,
+        ...(draft.hideMediaDevices && !editing.hideMediaDevices ? { fingerprintNoise: false, screenPreset: null } : {})
+      };
+      // 时区/语言与指纹不受单次代理解锁影响：保持原值或跟随出口对齐
+      if (draft.autoFollowExit) {
+        keepProxyBody.autoTimezoneFromProxy = true;
+        keepProxyBody.timezoneManual = false;
+        keepProxyBody.languageManual = false;
+        keepProxyBody.timezone = '';
+        keepProxyBody.languageView = '';
+      } else {
+        keepProxyBody.autoTimezoneFromProxy = editing.autoTimezoneFromProxy ?? false;
+        keepProxyBody.timezoneManual = Boolean(editing.timezoneManual);
+        keepProxyBody.languageManual = Boolean(editing.languageManual);
+        keepProxyBody.timezone = editing.timezone || draft.declaredTimezone;
+        keepProxyBody.languageView = editing.languageView || draft.declaredLocale;
+      }
+
+      if (!proxyUnlocked) {
+        await api.updateWindow(editing.id, keepProxyBody);
+        toast.success(`已保存「${draft.name}」`);
+        return;
+      }
+
+      const isDirect = draft.proxyMode === 'direct' || draft.proxyMode === 'system';
+      const curProxy = editing.proxy || null;
+      const curMode = proxyModeFromModel(curProxy);
+      const paramsUnchanged = !isDirect && curMode === draft.proxyMode && proxyUnchangedFields(curProxy, draft.proxyHost, draft.proxyPort, draft.proxyUser);
+      const proxyDraftPayload: Record<string, unknown> = {
+        name: `${draft.name.slice(0, 40)} · 代理`,
+        protocol: draft.proxyMode,
+        host: draft.proxyHost,
+        port: Number(draft.proxyPort),
+        username: draft.proxyUser
+      };
+      if (draft.proxyPass) proxyDraftPayload.password = draft.proxyPass;
+
+      let proxyId = editing.proxyId || '';
+      if (isDirect) {
+        proxyId = '';
+      } else if (paramsUnchanged && curProxy?.id) {
+        proxyId = curProxy.id;
+        if (draft.proxyPass) {
+          const upd: Record<string, unknown> = {
+            protocol: draft.proxyMode,
+            host: draft.proxyHost,
+            port: Number(draft.proxyPort),
+            username: draft.proxyUser,
+            password: draft.proxyPass
+          };
+          await api.updateProxy(curProxy.id, upd);
+        }
+      } else {
+        proxyId = String(((await api.createProxy(proxyDraftPayload)) as ProxyModel | null)?.id || '');
+      }
+      keepProxyBody.proxyId = proxyId;
+      keepProxyBody.allowProxyChange = true;
+      await api.updateWindow(editing.id, keepProxyBody);
+      toast.success(`已保存「${draft.name}」的新代理（全局锁定仍开启）`);
+      return;
+    }
     const isDirect = draft.proxyMode === 'direct' || draft.proxyMode === 'system';
     const proxyDraftPayload: Record<string, unknown> = {
       name: `${draft.name.slice(0, 40)} · 代理`,
@@ -298,6 +436,8 @@ export function WindowFormModal({
         coreVersion: '159.0.8154.34',
         profileMode: 'stealth',
         fingerprintNoise: false,
+        hostGpu: draft.hostGpu,
+        hideMediaDevices: draft.hideMediaDevices,
         screenPreset: null,
         windowWidth: draft.windowWidth,
         windowHeight: draft.windowHeight,
@@ -355,6 +495,9 @@ export function WindowFormModal({
         languageManual: !draft.autoFollowExit,
         languageView: draft.autoFollowExit ? '' : draft.declaredLocale,
         webRtc: draft.webrtc,
+        hostGpu: draft.hostGpu,
+        hideMediaDevices: draft.hideMediaDevices,
+        ...(draft.hideMediaDevices && !editing.hideMediaDevices ? { fingerprintNoise: false, screenPreset: null } : {}),
         startupUrl: draft.startUrl
       });
       await api.updateWindow(editing.id, body);
@@ -364,7 +507,7 @@ export function WindowFormModal({
 
   const handleSave = async () => {
     if (saving) return;
-    if (needsProxyFields) {
+    if (!proxyFieldsLocked && needsProxyFields) {
       const portNum = Number(proxyPort);
       if (!proxyHost.trim() || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
         setErrorField('proxy');
@@ -406,6 +549,8 @@ export function WindowFormModal({
       declaredTimezone,
       declaredLocale: declaredLocale.trim() || 'zh-CN',
       webrtc,
+      hostGpu,
+      hideMediaDevices,
       startUrl: startUrl.trim()
     };
 
@@ -424,6 +569,7 @@ export function WindowFormModal({
   };
 
   return (
+    <>
     <AnimatePresence>
       {open && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
@@ -432,7 +578,7 @@ export function WindowFormModal({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.16 }}
-            onClick={() => { if (!saving) onClose(); }}
+            onClick={() => { if (!saving) handleClose(); }}
             className="fixed inset-0 bg-black/35 backdrop-blur-[2px]"
           />
 
@@ -450,13 +596,13 @@ export function WindowFormModal({
               <div>
                 <h2 className="text-[15.5px] font-semibold leading-tight">{editing ? '编辑窗口' : '新建窗口'}</h2>
                 <p className="mt-0.5 text-[12px]" style={{ color: 'var(--w-text-muted)' }}>
-                  {editing ? '指纹标识已锁定保护，仅调整名称、网络与窗口尺寸' : '后台自动生成独立防关联指纹，无需手动调参'}
+                  {lockProxyFingerprint ? (proxyUnlocked ? '本窗口代理已临时解锁（保存后恢复锁定，全局锁定与指纹仍受保护）' : '代理与指纹已锁定（可单独解锁本窗口代理），支持按出口对齐时区与语言') : editing ? '指纹标识已锁定保护，仅调整名称、网络与窗口尺寸' : '后台自动生成独立防关联指纹，无需手动调参'}
                 </p>
               </div>
               <button
                 type="button"
                 aria-label="关闭弹窗"
-                onClick={onClose}
+                onClick={handleClose}
                 className="inline-flex size-7 items-center justify-center rounded-[8px] transition-colors hover:bg-[var(--w-surface-subtle)]"
                 style={{ color: 'var(--w-text-muted)' }}
               >
@@ -500,13 +646,30 @@ export function WindowFormModal({
               </div>
 
               <div className="flex flex-col gap-2.5">
-                <span className="text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>网络代理</span>
+                <div className="flex items-center justify-between">
+                  <span className="text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>网络代理</span>
+                  {proxyFieldsLocked && (
+                    <span className="inline-flex items-center gap-2 text-[11.5px]" style={{ color: 'var(--w-text-faint)' }}>
+                      <span>{proxyUnlocked ? '已临时解锁本窗口代理' : '已锁定 · 不可切换'}</span>
+                      {!proxyUnlocked && (
+                        <button
+                          type="button"
+                          onClick={() => setUnlockConfirmOpen(true)}
+                          className="rounded-[6px] px-2 py-0.5 text-[11.5px] font-medium hover:bg-[var(--w-surface-subtle)]"
+                          style={{ color: 'var(--w-brand)', border: '1px solid var(--w-border)' }}
+                        >
+                          解锁本窗口代理
+                        </button>
+                      )}
+                    </span>
+                  )}
+                </div>
 
                 <div
                   role="radiogroup"
                   aria-label="代理模式"
                   className="grid grid-cols-5 gap-0.5 rounded-[10px] p-1"
-                  style={{ background: 'var(--w-surface-subtle)' }}
+                  style={{ background: 'var(--w-surface-subtle)', opacity: proxyFieldsLocked ? 0.55 : 1 }}
                 >
                   {PROXY_MODES.map((m) => {
                     const active = proxyMode === m.id;
@@ -516,12 +679,14 @@ export function WindowFormModal({
                         type="button"
                         role="radio"
                         aria-checked={active}
+                        disabled={proxyFieldsLocked}
                         onClick={() => {
+                          if (proxyFieldsLocked) return;
                           setProxyMode(m.id);
                           setTestResult(null);
                           setErrorField(null);
                         }}
-                        className="relative rounded-[7px] py-1.5 text-[12px] font-medium transition-colors"
+                        className="relative rounded-[7px] py-1.5 text-[12px] font-medium transition-colors disabled:cursor-not-allowed"
                         style={{ color: active ? 'var(--w-text)' : 'var(--w-text-muted)' }}
                       >
                         {active && (
@@ -554,6 +719,7 @@ export function WindowFormModal({
                         className="flex flex-col gap-2.5 rounded-[12px] p-3"
                         style={{
                           background: 'var(--w-surface-subtle)',
+                          opacity: proxyFieldsLocked ? 0.6 : 1,
                           border: errorField === 'proxy' ? '1px solid var(--w-danger)' : '1px solid var(--w-border)'
                         }}
                       >
@@ -561,21 +727,23 @@ export function WindowFormModal({
                           <input
                             autoComplete="off"
                             spellCheck={false}
+                            disabled={proxyFieldsLocked}
                             value={proxyHost}
                             onChange={(e) => handleHostChange(e.target.value)}
                             placeholder="主机地址（支持直接粘贴 socks5://user:pass@host:port）"
                             aria-label="代理主机"
-                            className="t-mono col-span-8 rounded-[8px] px-2.5 py-1.5 text-[12.5px] outline-none"
+                            className="t-mono col-span-8 rounded-[8px] px-2.5 py-1.5 text-[12.5px] outline-none disabled:cursor-not-allowed"
                             style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
                           />
                           <input
                             autoComplete="off"
                             spellCheck={false}
+                            disabled={proxyFieldsLocked}
                             value={proxyPort}
-                            onChange={(e) => { setProxyPort(e.target.value); setErrorField(null); setTestResult(null); }}
+                            onChange={(e) => { if (proxyFieldsLocked) return; setProxyPort(e.target.value); setErrorField(null); setTestResult(null); }}
                             placeholder="端口"
                             aria-label="代理端口"
-                            className="t-mono col-span-4 rounded-[8px] px-2.5 py-1.5 text-[12.5px] outline-none"
+                            className="t-mono col-span-4 rounded-[8px] px-2.5 py-1.5 text-[12.5px] outline-none disabled:cursor-not-allowed"
                             style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
                           />
                         </div>
@@ -584,11 +752,12 @@ export function WindowFormModal({
                           <input
                             autoComplete="off"
                             spellCheck={false}
+                            disabled={proxyFieldsLocked}
                             value={proxyUser}
-                            onChange={(e) => { setProxyUser(e.target.value); setTestResult(null); }}
+                            onChange={(e) => { if (proxyFieldsLocked) return; setProxyUser(e.target.value); setTestResult(null); }}
                             placeholder="用户名（可选）"
                             aria-label="代理用户名"
-                            className="rounded-[8px] px-2.5 py-1.5 text-[12.5px] outline-none"
+                            className="rounded-[8px] px-2.5 py-1.5 text-[12.5px] outline-none disabled:cursor-not-allowed"
                             style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
                           />
                           <div className="relative flex items-center">
@@ -596,11 +765,12 @@ export function WindowFormModal({
                               type={showPass ? 'text' : 'password'}
                               autoComplete="new-password"
                               spellCheck={false}
+                              disabled={proxyFieldsLocked}
                               value={proxyPass}
-                              onChange={(e) => { setProxyPass(e.target.value); setTestResult(null); }}
+                              onChange={(e) => { if (proxyFieldsLocked) return; setProxyPass(e.target.value); setTestResult(null); }}
                               placeholder={editingProxy ? '留空保留原密码' : '密码（可选）'}
                               aria-label="代理密码"
-                              className="w-full rounded-[8px] py-1.5 pl-2.5 pr-8 text-[12.5px] outline-none"
+                              className="w-full rounded-[8px] py-1.5 pl-2.5 pr-8 text-[12.5px] outline-none disabled:cursor-not-allowed"
                               style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
                             />
                             <button
@@ -638,7 +808,7 @@ export function WindowFormModal({
                           <motion.button
                             type="button"
                             whileTap={{ scale: 0.96 }}
-                            disabled={testing}
+                            disabled={testing || proxyFieldsLocked}
                             onClick={() => void handleTestProxy()}
                             className="inline-flex shrink-0 items-center gap-1.5 rounded-[8px] px-3 py-1 text-[12px] font-medium disabled:opacity-60"
                             style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border-strong)' }}
@@ -802,9 +972,10 @@ export function WindowFormModal({
                             <div className="grid grid-cols-2 gap-2 pt-1">
                               <select
                                 aria-label="手动时区"
+                                disabled={lockProxyFingerprint}
                                 value={declaredTimezone}
                                 onChange={(e) => setDeclaredTimezone(e.target.value)}
-                                className="t-mono rounded-[8px] px-2.5 py-1.5 text-[12px] outline-none"
+                                className="t-mono rounded-[8px] px-2.5 py-1.5 text-[12px] outline-none disabled:opacity-60"
                                 style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
                               >
                                 {Array.from(new Set([declaredTimezone, ...COMMON_TIMEZONES])).map((tz) => (
@@ -814,11 +985,12 @@ export function WindowFormModal({
                               <input
                                 autoComplete="off"
                                 spellCheck={false}
+                                disabled={lockProxyFingerprint}
                                 aria-label="手动语言"
                                 value={declaredLocale}
                                 onChange={(e) => setDeclaredLocale(e.target.value)}
                                 placeholder="如 en-US / ja-JP"
-                                className="t-mono rounded-[8px] px-2.5 py-1.5 text-[12px] outline-none"
+                                className="t-mono rounded-[8px] px-2.5 py-1.5 text-[12px] outline-none disabled:opacity-60"
                                 style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
                               />
                             </div>
@@ -829,9 +1001,10 @@ export function WindowFormModal({
                           <label htmlFor="v01-webrtc" className="text-[12.5px] font-medium">WebRTC 策略</label>
                           <select
                             id="v01-webrtc"
+                            disabled={lockProxyFingerprint}
                             value={webrtc}
                             onChange={(e) => setWebrtc(e.target.value as WebRtcPolicy)}
-                            className="rounded-[8px] px-2.5 py-1.5 text-[12.5px] outline-none"
+                            className="rounded-[8px] px-2.5 py-1.5 text-[12.5px] outline-none disabled:opacity-60"
                             style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
                           >
                             <option value="webRtcProxy">跟随代理（推荐）</option>
@@ -853,6 +1026,75 @@ export function WindowFormModal({
                             style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
                           />
                         </div>
+
+                        {editing?.coreType !== 'miniblink' && (
+                          <div className="flex flex-col gap-2">
+                            <button
+                              type="button"
+                              aria-expanded={kernelOptionsOpen}
+                              onClick={() => setKernelOptionsOpen((value) => !value)}
+                              className="flex items-center justify-between rounded-[9px] px-3 py-2 text-[12.5px] font-medium hover:bg-[var(--w-surface-subtle)]"
+                              style={{ border: '1px solid var(--w-border)' }}
+                            >
+                              内核能力
+                              <ChevronDown className={kernelOptionsOpen ? 'size-4 rotate-180' : 'size-4'} />
+                            </button>
+                            {kernelOptionsOpen && (
+                              <fieldset
+                                className="flex flex-col gap-2.5 rounded-[12px] px-3.5 pb-3 pt-1.5"
+                                style={{ border: '1px solid var(--w-border)' }}
+                              >
+                                <legend className="sr-only">内核能力</legend>
+                                <label className="flex items-start justify-between gap-3 text-[12.5px]">
+                                  <span>
+                                    <span className="block font-medium">隐藏媒体设备</span>
+                                    <span className="block text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>
+                                      隐藏网页的常规麦克风、摄像头和音频输出设备。
+                                    </span>
+                                  </span>
+                                  <input
+                                    type="checkbox"
+                                    aria-label="隐藏媒体设备"
+                                    checked={hideMediaDevices}
+                                    onChange={(e) => {
+                                      if (e.target.checked) setPendingKernelOption('hideMediaDevices');
+                                      else setHideMediaDevices(false);
+                                    }}
+                                    className="mt-0.5 size-4 shrink-0 accent-[var(--w-accent)] disabled:opacity-60"
+                                  />
+                                </label>
+                                <label className="flex items-start justify-between gap-3 text-[12.5px]">
+                                  <span>
+                                    <span className="block font-medium">使用宿主 GPU</span>
+                                    <span className="block text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>
+                                      让 WebGL 和 WebGPU 使用这台电脑的实际显卡能力。
+                                    </span>
+                                  </span>
+                                  <input
+                                    type="checkbox"
+                                    aria-label="使用宿主 GPU"
+                                    checked={hostGpu}
+                                    onChange={(e) => {
+                                      if (e.target.checked) setPendingKernelOption('hostGpu');
+                                      else setHostGpu(false);
+                                    }}
+                                    className="mt-0.5 size-4 shrink-0 accent-[var(--w-accent)] disabled:opacity-60"
+                                  />
+                                </label>
+                                {hideMediaDevices && (
+                                  <p className="text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>
+                                    隐藏媒体设备期间，窗口会使用本机显卡。
+                                  </p>
+                                )}
+                                {editing && (
+                                  <p className="text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>
+                                    保存后，重新打开窗口生效。
+                                  </p>
+                                )}
+                              </fieldset>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </motion.div>
                   )}
@@ -863,7 +1105,7 @@ export function WindowFormModal({
             <div className="flex items-center justify-end gap-2 px-5 py-3.5" style={{ borderTop: '1px solid var(--w-border)' }}>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleClose}
                 className="rounded-[9px] px-4 py-2 text-[13px] font-medium transition-colors hover:bg-[var(--w-surface-subtle)]"
                 style={{ color: 'var(--w-text-secondary)' }}
               >
@@ -885,6 +1127,21 @@ export function WindowFormModal({
         </div>
       )}
     </AnimatePresence>
+    <LockProxyFingerprintConfirmModal
+      open={unlockConfirmOpen}
+      scope="windowProxy"
+      onClose={() => setUnlockConfirmOpen(false)}
+      onConfirm={handleUnlockConfirm}
+    />
+    <ConfirmModal
+      open={open && kernelConfirmation !== null}
+      title={kernelConfirmation?.title ?? ''}
+      description={kernelConfirmation?.description}
+      tone="warning"
+      onConfirm={confirmKernelOption}
+      onClose={() => setPendingKernelOption(null)}
+    />
+    </>
   );
 }
 

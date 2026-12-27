@@ -556,6 +556,15 @@ impl<'a> ProfileCtx<'a> {
             &|q| self.find_group(q),
         )
         .map_err(|e| format!("{e}（未落盘）"))?;
+        if self.service.store.settings().lock_proxy_fingerprint() {
+            use whorl_server::lock_guard;
+            if compiled.inline_proxy.is_some() || compiled.window.proxy_id != cur.proxy_id {
+                return Err(lock_guard::PROXY_LOCK_MESSAGE.to_string());
+            }
+            if lock_guard::fingerprint_changed(&cur, &compiled.window) {
+                return Err(lock_guard::FINGERPRINT_LOCK_MESSAGE.to_string());
+            }
+        }
         let cur_id = cur.id.clone();
         let (w, proxy, created_proxy_id, align) = finalize_with_proxy(
             compiled.window,

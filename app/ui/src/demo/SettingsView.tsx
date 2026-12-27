@@ -1,10 +1,9 @@
-import { useEffect, useState, type MouseEvent } from 'react';
+import { useEffect, useState } from 'react';
 import NumberFlow from '@number-flow/react';
 import {
   AlertCircle,
   ArrowDownToLine,
   ArrowLeft,
-  Check,
   ExternalLink,
   FolderOpen,
   Loader2,
@@ -15,17 +14,15 @@ import {
 import { AnimatePresence, motion } from 'motion/react';
 import { toast } from 'sonner';
 import { AnimatedCheckDraw, AnimatedCopyCheckIcon } from './AnimatedIcons';
-import { splitVersionTag, V01_THEMES, type ThemeId } from './mockData';
+import { splitVersionTag } from './mockData';
 import { EASE_OUT, SPRING_GLIDE } from './motion';
 import { RemoveKernelModal } from './SecondaryModals';
 
 export interface SettingsViewProps {
-  themeId: ThemeId;
   runningCount: number;
   currentVersion: string;
   updateVersion: string | null;
   onBack: () => void;
-  onSelectTheme: (id: ThemeId, origin?: { x: number; y: number }) => void;
   onRequestInstallUpdate: () => void;
   updateInstalling: boolean;
   updateProgress: number;
@@ -46,12 +43,10 @@ export interface SettingsViewProps {
  * 3. 常规偏好
  */
 export function SettingsView({
-  themeId,
   runningCount,
   currentVersion,
   updateVersion,
   onBack,
-  onSelectTheme,
   onRequestInstallUpdate,
   updateInstalling,
   updateProgress,
@@ -131,11 +126,6 @@ export function SettingsView({
         toast.info(nextVer ? `发现新版本 ${nextVer.short}` : '发现新版本');
       }
     }, 480);
-  };
-
-  const handleThemePick = (id: ThemeId, e: MouseEvent<HTMLButtonElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    onSelectTheme(id, { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
   };
 
   return (
@@ -511,59 +501,6 @@ export function SettingsView({
         className="v01-card flex flex-col gap-4 p-5"
       >
         <h2 className="text-[15px] font-semibold">常规偏好</h2>
-
-        {/* Theme Grid (7 curated AAA Light & Dark palettes) */}
-        <div className="flex flex-col gap-2.5">
-          <div className="flex items-center justify-between">
-            <span className="text-[13px] font-medium">界面主题</span>
-            <span className="text-[11.5px]" style={{ color: 'var(--w-text-faint)' }}>
-              全套 AAA 对比度 · 点击实时切换
-            </span>
-          </div>
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
-            {V01_THEMES.map((t) => {
-              const active = themeId === t.id;
-              return (
-                <motion.button
-                  key={t.id}
-                  type="button"
-                  whileTap={{ scale: 0.97 }}
-                  onClick={(e) => handleThemePick(t.id, e)}
-                  className="flex flex-col gap-2 rounded-[11px] p-2.5 text-left transition-colors"
-                  style={{
-                    background: active ? 'var(--w-brand-soft)' : 'var(--w-surface-subtle)',
-                    border: active ? '1.5px solid var(--w-brand)' : '1px solid var(--w-border)'
-                  }}
-                >
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-1">
-                      {t.swatches.map((hex, i) => (
-                        <span
-                          key={i}
-                          className="size-3.5 rounded-full border border-black/15"
-                          style={{ background: hex }}
-                        />
-                      ))}
-                    </div>
-                    {active ? (
-                      <Check className="size-3.5" style={{ color: 'var(--w-brand)' }} />
-                    ) : (
-                      <span className="t-mono text-[10px]" style={{ color: 'var(--w-text-faint)' }}>
-                        {t.mode === 'light' ? '浅' : '深'}
-                      </span>
-                    )}
-                  </div>
-                  <div>
-                    <p className="text-[12.5px] font-semibold leading-tight">{t.label}</p>
-                    <p className="t-mono mt-0.5 text-[10px]" style={{ color: 'var(--w-text-muted)' }}>
-                      {t.contrast}
-                    </p>
-                  </div>
-                </motion.button>
-              );
-            })}
-          </div>
-        </div>
 
         {/* Close Action */}
         <div className="flex flex-wrap items-center justify-between gap-3">

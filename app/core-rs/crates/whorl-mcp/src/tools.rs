@@ -257,6 +257,9 @@ async fn exec_open(service: &McpService, args: &Value) -> Result<ToolCallResult,
         w.normalize_defaults();
         w
     };
+    let locked_window = (arg_str(args, "windowId").is_some()
+        && service.store.settings().lock_proxy_fingerprint())
+    .then(|| window.clone());
     if let Some(sp) = arg_str(args, "screenPreset") {
         window.screen_preset = Some(sp.to_string());
     }
@@ -286,6 +289,15 @@ async fn exec_open(service: &McpService, args: &Value) -> Result<ToolCallResult,
     }
     if let Some(url) = arg_str(args, "url") {
         window.startup_url = url.to_string();
+    }
+    if let Some(original) = locked_window.as_ref() {
+        use whorl_server::lock_guard;
+        if arg_str(args, "proxyId").is_some_and(|id| id != original.proxy_id) {
+            return Err(lock_guard::PROXY_LOCK_MESSAGE.to_string());
+        }
+        if lock_guard::fingerprint_changed(original, &window) {
+            return Err(lock_guard::FINGERPRINT_LOCK_MESSAGE.to_string());
+        }
     }
     if let Err(e) = window.validate() {
         return Err(format!("invalid window options: {e}"));
@@ -685,6 +697,9 @@ fn exec_proxy_list_health(
 }
 
 async fn exec_proxy_rotate(service: &McpService, args: &Value) -> Result<ToolCallResult, String> {
+    if service.store.settings().lock_proxy_fingerprint() {
+        return Err(whorl_server::lock_guard::PROXY_LOCK_MESSAGE.to_string());
+    }
     let lease_id = {
         let leases = service.lock_leases();
         if let Some(lid) = arg_str(args, "leaseId") {

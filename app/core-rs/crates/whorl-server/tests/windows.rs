@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{call, do_req, empty, new_test_server};
+use common::{call, do_req, empty, new_test_server, unlock_proxy_fingerprint};
 use serde_json::{Value, json};
 
 fn items(v: &Value) -> &Vec<Value> {
@@ -436,6 +436,7 @@ async fn test_new_window_defaults_all_sync_on_via_api() {
 async fn test_update_window_no_dirty_write() {
     // Go TestUpdateWindowNoDirtyWrite：校验失败时 store 一个字节都不动。
     let s = new_test_server();
+    unlock_proxy_fingerprint(&s);
     let r = do_req(
         &s,
         "POST",
@@ -507,6 +508,7 @@ async fn test_update_window_no_dirty_write() {
 async fn put_semantics_manual_flags_and_ua() {
     // applyPatch 的判别位语义（P2-1 / fixtz）：
     let s = new_test_server();
+    unlock_proxy_fingerprint(&s);
     let r = do_req(
         &s,
         "POST",
@@ -668,6 +670,7 @@ async fn put_semantics_manual_flags_and_ua() {
 #[tokio::test]
 async fn put_status_alias_and_readonly_fields() {
     let s = new_test_server();
+    unlock_proxy_fingerprint(&s);
     let r = do_req(&s, "POST", "/windows", &s.key, Some(json!({"name": "st"}))).await;
     let id = r.json["id"].as_str().unwrap().to_string();
     // status 别名：stopped → idle；error → error；running/starting 不接受（防脏数据复活）
@@ -1363,6 +1366,7 @@ async fn window_headless_field_create_patch_and_clear() {
 #[tokio::test]
 async fn window_screen_preset_and_language_manual_patch() {
     let s = new_test_server();
+    unlock_proxy_fingerprint(&s);
     let created = do_req(
         &s,
         "POST",
@@ -1477,6 +1481,7 @@ async fn window_screen_preset_and_language_manual_patch() {
 #[tokio::test]
 async fn core_type_and_version_stay_in_sync_for_miniblink() {
     let s = new_test_server();
+    unlock_proxy_fingerprint(&s);
     // 只给 coreType=miniblink：coreVersion 必须归一到 MiniBlink 的版本标签，不能留着 Chromium 159。
     let r = do_req(
         &s,
@@ -1532,6 +1537,7 @@ async fn core_type_and_version_stay_in_sync_for_miniblink() {
 #[tokio::test]
 async fn put_auto_timezone_unlocks_manual_flags_and_aligns_with_new_proxy() {
     let s = new_test_server();
+    unlock_proxy_fingerprint(&s);
     let px = call(
         &s,
         "POST",

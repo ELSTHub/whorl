@@ -12,6 +12,7 @@ pub mod bundle_routes;
 pub mod error;
 pub mod groups;
 pub mod kernel_jobs;
+pub mod lock_guard;
 pub mod model_ext;
 pub mod openapi;
 pub mod proxies;

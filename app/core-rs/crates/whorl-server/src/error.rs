@@ -18,6 +18,8 @@ pub mod codes {
     pub const BAD_REQUEST: &str = "bad_request";
     /// 400 字段级校验失败。
     pub const INVALID: &str = "invalid";
+    /// 409 已开启禁止切换代理与指纹。
+    pub const PROXY_FINGERPRINT_LOCKED: &str = "proxy_fingerprint_locked";
     /// 400 `?status=` 只接受 running / idle / error。
     pub const INVALID_STATUS: &str = "invalid_status";
     /// 400 代理 host / port / protocol 不合法。

@@ -466,16 +466,21 @@ input:-webkit-autofill:focus {
   transition: background-color 9999s ease-out 0s;
 }
 
-/* Sleek floating native-style scrollbars (scoped below titlebar & inside modals) */
+/* Keep the scrollbar gutter stable as content expands. */
 .whorl-scroll {
   scrollbar-gutter: stable;
-  scrollbar-width: thin;
-  scrollbar-color: transparent transparent;
-  transition: scrollbar-color 180ms ease;
 }
 
-.whorl-scroll:hover {
-  scrollbar-color: var(--w-border-strong) transparent;
+/* Non-auto standard properties override the rounded scrollbar in Chromium. */
+@supports not selector(::-webkit-scrollbar) {
+  .whorl-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: var(--w-border-strong) transparent;
+  }
+
+  .whorl-scroll:hover {
+    scrollbar-color: var(--w-text-muted) transparent;
+  }
 }
 
 .whorl-scroll::-webkit-scrollbar {
@@ -485,7 +490,7 @@ input:-webkit-autofill:focus {
 
 .whorl-scroll::-webkit-scrollbar-track {
   background: transparent;
-  margin-block: 6px;
+  margin: 4px;
 }
 
 .whorl-scroll::-webkit-scrollbar-button {
@@ -494,22 +499,20 @@ input:-webkit-autofill:focus {
 
 .whorl-scroll::-webkit-scrollbar-thumb {
   border-radius: 9999px;
-  border: 3px solid transparent;
+  border: 2px solid transparent;
   background-clip: content-box;
-  background-color: color-mix(in srgb, var(--w-text-faint) 32%, transparent);
+  background-color: color-mix(in srgb, var(--w-text-muted) 45%, transparent);
 }
 
 .whorl-scroll:hover::-webkit-scrollbar-thumb {
-  background-color: color-mix(in srgb, var(--w-text-faint) 56%, transparent);
+  background-color: color-mix(in srgb, var(--w-text-muted) 65%, transparent);
 }
 
 .whorl-scroll::-webkit-scrollbar-thumb:hover {
-  border-width: 2px;
-  background-color: color-mix(in srgb, var(--w-text-muted) 78%, transparent);
+  background-color: var(--w-text-muted);
 }
 
 .whorl-scroll::-webkit-scrollbar-thumb:active {
-  border-width: 2px;
   background-color: var(--w-brand);
 }
 

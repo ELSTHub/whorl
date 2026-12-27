@@ -101,7 +101,7 @@ describe('SettingsView 真实接线', () => {
     expect(mockedHost.installUpdate).not.toHaveBeenCalled();
     expect(await screen.findByRole('dialog', { name: '安装更新前确认' })).toHaveTextContent('有 1 个浏览器窗口正在运行');
 
-    fireEvent.click(screen.getByRole('button', { name: '关闭窗口并更新' }));
+    fireEvent.click(screen.getByRole('button', { name: '确定' }));
     await waitFor(() => expect(mockedHost.installUpdate).toHaveBeenCalledTimes(1));
     expect(mockedApi.stopAllWindows).toHaveBeenCalledTimes(1);
     expect(mockedApi.stopAllWindows.mock.invocationCallOrder[0]).toBeLessThan(mockedHost.installUpdate.mock.invocationCallOrder[0]);
@@ -251,7 +251,7 @@ describe('SettingsView 真实接线', () => {
     expect(dialog).toHaveTextContent('将删除本地已下载的浏览器内核文件，之后需重新下载才能打开窗口。');
     expect(mockedApi.removeKernel).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole('button', { name: '确认移除' }));
+    fireEvent.click(screen.getByRole('button', { name: '确定' }));
 
     await waitFor(() => expect(mockedApi.removeKernel).toHaveBeenCalledTimes(1));
     expect(mockedApi.stopAllWindows).not.toHaveBeenCalled();
@@ -285,7 +285,7 @@ describe('SettingsView 真实接线', () => {
 
     const dialog = await screen.findByRole('dialog', { name: '移除浏览器内核' });
     expect(dialog).toHaveTextContent('当前有 1 个窗口正在运行，移除内核将先关闭这些窗口并删除本地内核文件，之后需重新下载才能打开窗口。');
-    fireEvent.click(screen.getByRole('button', { name: '关闭窗口并移除' }));
+    fireEvent.click(screen.getByRole('button', { name: '确定' }));
 
     await waitFor(() => expect(mockedApi.removeKernel).toHaveBeenCalledTimes(1));
     expect(mockedApi.stopAllWindows).toHaveBeenCalledTimes(1);
@@ -303,7 +303,7 @@ describe('SettingsView 真实接线', () => {
     wrap(<SettingsView />);
     fireEvent.click(await screen.findByRole('button', { name: '移除内核' }));
     await screen.findByRole('dialog', { name: '移除浏览器内核' });
-    fireEvent.click(screen.getByRole('button', { name: '确认移除' }));
+    fireEvent.click(screen.getByRole('button', { name: '确定' }));
 
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('移除内核失败', { description: '存在正在运行的内核进程' }));
     const alerts = await screen.findAllByRole('alert');
@@ -338,5 +338,55 @@ describe('SettingsView 真实接线', () => {
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith('更新流程已启动', expect.anything()));
     expect(screen.queryByRole('button', { name: /前往 GitHub Releases 手动下载/ })).toBeNull();
     expect(screen.queryByText('下载更新包失败: timeout')).toBeNull();
+  });
+});
+
+describe('SettingsView 禁止切换代理与指纹', () => {
+  beforeEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    mockedApi.listWindows.mockResolvedValue([]);
+    mockedApi.kernelVersions.mockResolvedValue([
+      { id: 'k159', version: '159.0.8154.34', coreType: 'chrome', status: 'installed', installed: true, path: '/opt/whorl/chrome', sizeBytes: 180000000 }
+    ]);
+    mockedApi.getSettings.mockResolvedValue({ headless: false });
+    mockedApi.saveSettings.mockImplementation(async (patch: Record<string, unknown>) => ({ headless: false, ...patch }));
+    mockedHost.getHostVersions.mockResolvedValue({ app: 'v0.1.0', dev: true, shell: 'web' });
+    mockedHost.getUiConfig.mockResolvedValue({ minimizeToTray: true, autoUpdate: true, updaterProxy: '' });
+    mockedHost.setUiConfig.mockResolvedValue({ ok: true });
+  });
+
+  it('后端未返回该字段时默认开启，更新代理输入框锁定', async () => {
+    wrap(<SettingsView />);
+    const sw = await screen.findByRole('switch', { name: '禁止切换代理与指纹' });
+    expect(sw.getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByLabelText(/更新代理地址/)).toBeDisabled();
+  });
+
+  it('关闭开关先弹二次确认，取消保持开启，确认后才写入 false', async () => {
+    wrap(<SettingsView />);
+    const sw = await screen.findByRole('switch', { name: '禁止切换代理与指纹' });
+    fireEvent.click(sw);
+    expect(mockedApi.saveSettings).not.toHaveBeenCalled();
+
+    const dialog = await screen.findByRole('dialog', { name: '关闭禁止切换确认' });
+    expect(dialog).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '关闭禁止切换确认' })).toBeNull());
+    expect(mockedApi.saveSettings).not.toHaveBeenCalled();
+
+    fireEvent.click(sw);
+    fireEvent.click(await screen.findByRole('button', { name: '确定' }));
+    await waitFor(() => expect(mockedApi.saveSettings).toHaveBeenCalledWith({ lockProxyFingerprint: false }));
+  });
+
+  it('当前为关闭状态时开启无需二次确认', async () => {
+    mockedApi.getSettings.mockResolvedValue({ headless: false, lockProxyFingerprint: false });
+    wrap(<SettingsView />);
+    const sw = await screen.findByRole('switch', { name: '禁止切换代理与指纹' });
+    await waitFor(() => expect(sw.getAttribute('aria-checked')).toBe('false'));
+    fireEvent.click(sw);
+    expect(screen.queryByRole('dialog', { name: '关闭禁止切换确认' })).toBeNull();
+    await waitFor(() => expect(mockedApi.saveSettings).toHaveBeenCalledWith({ lockProxyFingerprint: true }));
   });
 });

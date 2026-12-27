@@ -173,6 +173,11 @@ pub async fn put_network(State(app): State<SharedApp>, req: Request) -> Response
             input.relay.protocol = "socks5".into();
         }
     }
+    if crate::lock_guard::is_locked(&app)
+        && crate::lock_guard::network_connection_changed(&cur, &input)
+    {
+        return crate::lock_guard::locked_response(crate::lock_guard::PROXY_LOCK_MESSAGE);
+    }
     input.updated_at = rfc3339_from_millis(now_ms());
     if let Err(e) = app.store.put_network(input) {
         return store_err(e).into_response();
@@ -1958,6 +1963,9 @@ pub async fn regenerate_window(State(app): State<SharedApp>, req: Request) -> Re
     let Some(win) = app.store.get_window(&id) else {
         return AppError::not_found(format!("窗口不存在: {id}")).into_response();
     };
+    if crate::lock_guard::is_locked(&app) {
+        return crate::lock_guard::locked_response(crate::lock_guard::FINGERPRINT_LOCK_MESSAGE);
+    }
     if crate::runtime::live_session(&app, &id).await.is_some() {
         return AppError::new(
             StatusCode::CONFLICT,

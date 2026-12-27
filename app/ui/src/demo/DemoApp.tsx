@@ -321,12 +321,10 @@ export function DemoApp() {
                 transition={{ duration: 0.16, ease: EASE_OUT }}
               >
                 <SettingsView
-                  themeId={themeId}
                   runningCount={runningCount}
                   currentVersion={DEMO_CURRENT_VERSION}
                   updateVersion={updateVersion}
                   onBack={() => setRoute('windows')}
-                  onSelectTheme={selectTheme}
                   onRequestInstallUpdate={() => {
                     if (runningCount > 0) setUpdateGuardOpen(true);
                     else beginUpdateInstall();

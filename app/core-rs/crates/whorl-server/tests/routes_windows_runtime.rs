@@ -1325,6 +1325,9 @@ async fn health_is_minimal_and_delete_closes_running_window_first() {
 async fn update_window_running_flags_needs_restart() {
     let fake = Arc::new(FakeRuntime::default());
     let (_app, router, key, _dir) = server_with(fake.clone());
+    _app.store
+        .patch_settings(|st| st.lock_proxy_fingerprint = Some(false))
+        .unwrap();
     let id = create_window(&router, &key, "restart").await;
     fake.inner
         .lock()

@@ -222,12 +222,10 @@ function WorkbenchApp() {
                 transition={{ duration: 0.16, ease: EASE_OUT }}
               >
                 <SettingsView
-                  themeId={themeId}
                   runningCount={runningCount}
                   updateVersion={updateVersion}
                   onUpdateVersionChange={setUpdateVersion}
                   onBack={() => navigate('windows')}
-                  onSelectTheme={selectTheme}
                 />
               </motion.div>
             )}

@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{do_req, new_test_server};
+use common::{do_req, new_test_server, unlock_proxy_fingerprint};
 use serde_json::{Value, json};
 
 fn items(v: &Value) -> &Vec<Value> {
@@ -409,6 +409,7 @@ async fn test_create_proxy_normalizes() {
 #[tokio::test]
 async fn proxy_crud_roundtrip() {
     let s = new_test_server();
+    unlock_proxy_fingerprint(&s);
     let r = do_req(
         &s,
         "POST",

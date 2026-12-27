@@ -1,11 +1,10 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useState, type MouseEvent } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import NumberFlow from '@number-flow/react';
 import {
   AlertCircle,
   ArrowDownToLine,
   ArrowLeft,
-  Check,
   ExternalLink,
   FolderOpen,
   Loader2,
@@ -30,35 +29,29 @@ import {
   setUiConfig
 } from '../lib/host';
 import { DEFAULT_KERNEL_LABEL, DEFAULT_KERNEL_VERSION, downloadDefaultKernel, isDefaultKernelReady } from '../lib/kernel-download';
-import { V01_THEMES, splitVersionTag, type ThemeId } from '../lib/v01';
+import { splitVersionTag } from '../lib/v01';
 import { queryKeys } from '../queries/keys';
 import { useKernels, useSettings, useWindows } from '../queries/hooks';
 import { AnimatedCheckDraw, AnimatedCopyCheckIcon } from './AnimatedIcons';
 import { EASE_OUT, SPRING_GLIDE } from './motion';
-import { RemoveKernelModal, UpdateGuardModal } from './SecondaryModals';
+import { RemoveKernelModal, LockProxyFingerprintConfirmModal, UpdateGuardModal } from './SecondaryModals';
 
 export const GITHUB_RELEASES_URL = 'https://github.com/ELSTHub/whorl/releases/latest';
 
 export interface SettingsViewProps {
-  themeId?: ThemeId;
   runningCount?: number;
   updateVersion?: string | null;
   onUpdateVersionChange?: (version: string | null) => void;
   onBack?: () => void;
-  onSelectTheme?: (id: ThemeId, origin?: { x: number; y: number }) => void;
 }
 
 export function SettingsView({
-  themeId: controlledThemeId,
   runningCount: controlledRunningCount,
   updateVersion: controlledUpdateVersion,
   onUpdateVersionChange,
-  onBack,
-  onSelectTheme
+  onBack
 }: SettingsViewProps = {}) {
   const queryClient = useQueryClient();
-  const [localThemeId, setLocalThemeId] = useState<ThemeId>('light');
-  const themeId = controlledThemeId ?? localThemeId;
 
   const kernelsQuery = useKernels();
   const settingsQuery = useSettings();
@@ -402,10 +395,32 @@ export function SettingsView({
     }
   };
 
-  const handleThemePick = (id: ThemeId, e: MouseEvent<HTMLButtonElement>) => {
-    setLocalThemeId(id);
-    const rect = e.currentTarget.getBoundingClientRect();
-    onSelectTheme?.(id, { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
+  // Lock proxy & fingerprint switching (default ON)
+  const lockProxyFingerprint = settingsQuery.data?.lockProxyFingerprint !== false;
+  const [lockConfirmOpen, setLockConfirmOpen] = useState(false);
+  const [lockSaving, setLockSaving] = useState(false);
+
+  const persistLockProxyFingerprint = async (next: boolean) => {
+    if (lockSaving) return;
+    setLockSaving(true);
+    try {
+      await api.saveSettings({ lockProxyFingerprint: next });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.settings.all });
+      toast.success(next ? '已开启禁止切换代理与指纹' : '已关闭禁止切换代理与指纹');
+    } catch (err) {
+      toast.error('保护设置保存失败', { description: formatApiError(err) });
+    } finally {
+      setLockSaving(false);
+    }
+  };
+
+  const handleLockToggle = () => {
+    if (lockSaving) return;
+    if (lockProxyFingerprint) {
+      setLockConfirmOpen(true);
+    } else {
+      void persistLockProxyFingerprint(true);
+    }
   };
 
   const closeAction = minimizeToTray ? 'tray' : 'exit';
@@ -551,48 +566,6 @@ export function SettingsView({
       >
         <h2 className="text-[15px] font-semibold">常规偏好</h2>
 
-        <div className="flex flex-col gap-2.5">
-          <div className="flex items-center justify-between">
-            <span className="text-[13px] font-medium">界面主题</span>
-            <span className="text-[11.5px]" style={{ color: 'var(--w-text-faint)' }}>全套 AAA 对比度 · 点击实时切换</span>
-          </div>
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
-            {V01_THEMES.map((t) => {
-              const active = themeId === t.id;
-              return (
-                <motion.button
-                  key={t.id}
-                  type="button"
-                  whileTap={{ scale: 0.97 }}
-                  onClick={(e) => handleThemePick(t.id, e)}
-                  className="flex flex-col gap-2 rounded-[11px] p-2.5 text-left transition-colors"
-                  style={{
-                    background: active ? 'var(--w-brand-soft)' : 'var(--w-surface-subtle)',
-                    border: active ? '1.5px solid var(--w-brand)' : '1px solid var(--w-border)'
-                  }}
-                >
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-1">
-                      {t.swatches.map((hex, i) => (
-                        <span key={i} className="size-3.5 rounded-full border border-black/15" style={{ background: hex }} />
-                      ))}
-                    </div>
-                    {active ? (
-                      <Check className="size-3.5" style={{ color: 'var(--w-brand)' }} />
-                    ) : (
-                      <span className="t-mono text-[10px]" style={{ color: 'var(--w-text-faint)' }}>{t.mode === 'light' ? '浅' : '深'}</span>
-                    )}
-                  </div>
-                  <div>
-                    <p className="text-[12.5px] font-semibold leading-tight">{t.label}</p>
-                    <p className="t-mono mt-0.5 text-[10px]" style={{ color: 'var(--w-text-muted)' }}>{t.contrast}</p>
-                  </div>
-                </motion.button>
-              );
-            })}
-          </div>
-        </div>
-
         {/* Close Action */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <span className="text-[13px]">关闭主窗口时</span>
@@ -659,6 +632,33 @@ export function SettingsView({
               );
             })}
           </div>
+        </div>
+
+        {/* Lock Proxy & Fingerprint Switching */}
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <p className="text-[13px] font-medium">禁止切换代理与指纹</p>
+            <p className="text-[12px]" style={{ color: 'var(--w-text-muted)' }}>
+              默认开启：锁定窗口代理与指纹参数，网络出口对齐不受影响；关闭需二次确认
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-label="禁止切换代理与指纹"
+            aria-checked={lockProxyFingerprint}
+            disabled={lockSaving}
+            onClick={handleLockToggle}
+            className="relative h-5 w-9 shrink-0 rounded-full p-0.5 transition-colors disabled:opacity-60"
+            style={{ background: lockProxyFingerprint ? 'var(--w-running)' : 'var(--w-border-strong)' }}
+          >
+            <motion.span
+              layout
+              transition={SPRING_GLIDE}
+              className="block size-4 rounded-full bg-white shadow-sm"
+              style={{ marginLeft: lockProxyFingerprint ? 'auto' : 0 }}
+            />
+          </button>
         </div>
       </motion.section>
 
@@ -763,19 +763,20 @@ export function SettingsView({
         </div>
 
         {/* Optional Update Proxy */}
-        <div className="flex flex-col gap-1.5">
+        <div className="flex flex-col gap-1.5" style={lockProxyFingerprint ? { opacity: 0.55 } : undefined}>
           <label htmlFor="v01-updater-proxy" className="text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>
-            更新代理地址（可选）
+            更新代理地址（可选）{lockProxyFingerprint ? ' · 已锁定' : ''}
           </label>
           <div className="flex items-center gap-2">
             <input
               id="v01-updater-proxy"
               autoComplete="off"
               spellCheck={false}
+              disabled={lockProxyFingerprint}
               value={updaterProxy}
               onChange={(e) => { setUpdaterProxy(e.target.value); setProxyError(null); }}
               placeholder="例如 http://127.0.0.1:7890（留空跟随系统代理）"
-              className="t-mono min-w-0 flex-1 rounded-[9px] px-3 py-1.5 text-[12.5px] outline-none focus:border-[var(--w-brand)]"
+              className="t-mono min-w-0 flex-1 rounded-[9px] px-3 py-1.5 text-[12.5px] outline-none focus:border-[var(--w-brand)] disabled:cursor-not-allowed"
               style={{
                 background: 'var(--w-surface-subtle)',
                 color: 'var(--w-text)',
@@ -784,7 +785,7 @@ export function SettingsView({
             />
             <button
               type="button"
-              disabled={proxySaving}
+              disabled={proxySaving || lockProxyFingerprint}
               onClick={() => void handleSaveUpdaterProxy()}
               className="inline-flex shrink-0 items-center rounded-[9px] px-3 py-1.5 text-[12px] font-medium disabled:opacity-50"
               style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text-secondary)', border: '1px solid var(--w-border)' }}
@@ -901,6 +902,15 @@ export function SettingsView({
         targetVersion={updateVersion || DEFAULT_KERNEL_VERSION}
         onClose={() => setUpdateGuardOpen(false)}
         onConfirm={runInstallUpdate}
+      />
+
+      <LockProxyFingerprintConfirmModal
+        open={lockConfirmOpen}
+        onClose={() => setLockConfirmOpen(false)}
+        onConfirm={async () => {
+          await persistLockProxyFingerprint(false);
+          setLockConfirmOpen(false);
+        }}
       />
 
       <RemoveKernelModal

@@ -331,7 +331,7 @@ pub fn compile_profile(
             true
         }
         None => {
-            if base.is_none() || w.seed == 0 {
+            if base.is_none() {
                 w.seed = random_seed();
                 true
             } else {

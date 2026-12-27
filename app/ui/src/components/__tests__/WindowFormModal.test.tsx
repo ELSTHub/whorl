@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { WindowFormModal } from '../WindowFormModal';
@@ -18,7 +18,9 @@ vi.mock('../../lib/api', () => ({
     deleteProxy: vi.fn(),
     checkProxy: vi.fn(),
     createWindow: vi.fn(),
-    updateWindow: vi.fn()
+    updateWindow: vi.fn(),
+    getSettings: vi.fn(),
+    saveSettings: vi.fn()
   },
   state: { mockMode: 'off', degraded: false },
   initHostConnection: vi.fn().mockResolvedValue(false)
@@ -31,6 +33,11 @@ function wrap(ui: ReactNode) {
 
 const mockedApi = api as unknown as Record<string, ReturnType<typeof vi.fn>>;
 
+function openKernelOptions() {
+  fireEvent.click(screen.getByRole('button', { name: /高级选项/ }));
+  fireEvent.click(screen.getByRole('button', { name: '内核能力' }));
+}
+
 describe('WindowFormModal 极简表单', () => {
   beforeEach(() => {
     cleanup();
@@ -41,6 +48,30 @@ describe('WindowFormModal 极简表单', () => {
     mockedApi.createWindow.mockResolvedValue({ id: 'w-new' });
     mockedApi.updateWindow.mockResolvedValue({ id: 'w-edit' });
     mockedApi.updateProxy.mockResolvedValue({ ok: true });
+    mockedApi.getSettings.mockResolvedValue({ lockProxyFingerprint: false });
+  });
+
+  it('关闭弹窗时立即收回高级选项，不依赖下次打开重置', () => {
+    const onClose = vi.fn();
+    const view = wrap(<WindowFormModal open onClose={onClose} />);
+    fireEvent.click(screen.getByRole('button', { name: /高级选项/ }));
+    expect(screen.getByRole('button', { name: /高级选项/ }).getAttribute('aria-expanded')).toBe('true');
+
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: /高级选项/ }).getAttribute('aria-expanded')).toBe('false');
+
+    view.rerender(
+      <QueryClientProvider client={new QueryClient()}>
+        <WindowFormModal open={false} onClose={onClose} />
+      </QueryClientProvider>
+    );
+    view.rerender(
+      <QueryClientProvider client={new QueryClient()}>
+        <WindowFormModal open onClose={onClose} />
+      </QueryClientProvider>
+    );
+    expect(screen.getByRole('button', { name: /高级选项/ }).getAttribute('aria-expanded')).toBe('false');
   });
 
   it('不渲染任何 Seed 控件，默认折叠高级选项，留空名称自动编号并提交真实字段', async () => {
@@ -57,6 +88,8 @@ describe('WindowFormModal 极简表单', () => {
     expect(body.seed).toBeGreaterThanOrEqual(10000);
     expect(body.seed).toBeLessThan(910000);
     expect(body.coreType).toBe('chrome');
+    expect(body.hostGpu).toBe(false);
+    expect(body.hideMediaDevices).toBe(false);
     expect(body.fingerprintNoise).toBe(false);
     expect(body.screenPreset).toBeNull();
     expect(body.windowWidth).toBe(1280);
@@ -83,6 +116,87 @@ describe('WindowFormModal 极简表单', () => {
     fireEvent.change(screen.getByLabelText('代理主机'), { target: { value: 'https://u2:p2@198.51.100.20:8443' } });
     expect(screen.getByRole('radio', { name: 'HTTPS' }).getAttribute('aria-checked')).toBe('true');
     expect((screen.getByLabelText('代理端口') as HTMLInputElement).value).toBe('8443');
+  });
+
+  it('两层折叠默认隐藏内核能力，确认开启后才提交', async () => {
+    wrap(<WindowFormModal open onClose={() => {}} />);
+    expect(screen.queryByRole('button', { name: '内核能力' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /高级选项/ }));
+    expect(screen.queryByRole('checkbox', { name: '隐藏媒体设备' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: '使用宿主 GPU' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '内核能力' }));
+
+    for (const title of ['使用宿主 GPU', '隐藏媒体设备']) {
+      const checkbox = screen.getByRole('checkbox', { name: title });
+      expect(checkbox).not.toBeChecked();
+      fireEvent.click(checkbox);
+      const cancelDialog = await screen.findByRole('dialog', { name: `确认开启「${title}」？` });
+      expect(checkbox).not.toBeChecked();
+      fireEvent.click(within(cancelDialog).getByRole('button', { name: '取消' }));
+      expect(checkbox).not.toBeChecked();
+
+      fireEvent.click(checkbox);
+      const confirmDialog = await screen.findByRole('dialog', { name: `确认开启「${title}」？` });
+      fireEvent.click(within(confirmDialog).getByRole('button', { name: '确定' }));
+      expect(checkbox).toBeChecked();
+    }
+    fireEvent.click(screen.getByRole('button', { name: '创建窗口' }));
+
+    await waitFor(() => expect(mockedApi.createWindow).toHaveBeenCalledWith(expect.objectContaining({
+      hostGpu: true, hideMediaDevices: true, fingerprintNoise: false, screenPreset: null
+    })));
+  });
+
+  it('编辑时显示现有设置，启用隐藏媒体设备会清除冲突配置', async () => {
+    const editing: WindowModel = {
+      id: 'w-edit', name: '已有窗口', status: 'stopped', hostGpu: true,
+      fingerprintNoise: true, screenPreset: '1920x1080'
+    };
+    wrap(<WindowFormModal open editing={editing} onClose={() => {}} />);
+    openKernelOptions();
+    const gpu = screen.getByRole('checkbox', { name: '使用宿主 GPU' });
+    const media = screen.getByRole('checkbox', { name: '隐藏媒体设备' });
+    await waitFor(() => expect(gpu).not.toBeDisabled());
+    expect(gpu).toBeChecked();
+    expect(media).not.toBeChecked();
+    fireEvent.click(gpu);
+    expect(gpu).not.toBeChecked();
+    fireEvent.click(media);
+    const dialog = await screen.findByRole('dialog', { name: '确认开启「隐藏媒体设备」？' });
+    expect(dialog).toHaveTextContent('关闭指纹噪声并清除屏幕预设');
+    fireEvent.click(within(dialog).getByRole('button', { name: '确定' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
+
+    await waitFor(() => expect(mockedApi.updateWindow).toHaveBeenCalledWith('w-edit', expect.objectContaining({
+      hostGpu: false, hideMediaDevices: true, fingerprintNoise: false, screenPreset: null
+    })));
+  });
+
+  it('配置锁定时两个内核能力开关仍可修改，需二次确认且不带动代理', async () => {
+    mockedApi.getSettings.mockResolvedValue({ lockProxyFingerprint: true });
+    const editing: WindowModel = {
+      id: 'w-edit', name: '已有窗口', status: 'stopped', hostGpu: true, hideMediaDevices: true
+    };
+    wrap(<WindowFormModal open editing={editing} onClose={() => {}} />);
+    openKernelOptions();
+    for (const title of ['使用宿主 GPU', '隐藏媒体设备']) {
+      const control = screen.getByRole('checkbox', { name: title });
+      expect(control).not.toBeDisabled();
+      expect(control).toBeChecked();
+      // 关闭不弹二次确认
+      fireEvent.click(control);
+      expect(control).not.toBeChecked();
+      // 再开启走二次确认
+      fireEvent.click(control);
+      const dialog = await screen.findByRole('dialog', { name: `确认开启「${title}」？` });
+      fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+      expect(control).not.toBeChecked();
+    }
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
+    await waitFor(() => expect(mockedApi.updateWindow).toHaveBeenCalledTimes(1));
+    expect(mockedApi.updateWindow.mock.calls[0][1]).toMatchObject({ hostGpu: false, hideMediaDevices: false });
+    expect(mockedApi.updateWindow.mock.calls[0][1]).not.toHaveProperty('proxyId');
+    expect(mockedApi.updateWindow.mock.calls[0][1]).not.toHaveProperty('allowProxyChange');
   });
 
   it('自定义窗口尺寸校验范围，合法预设可直接保存', async () => {
@@ -123,7 +237,9 @@ describe('WindowFormModal 极简表单', () => {
       id: 'w1', name: '已有窗口', status: 'stopped', proxyId: 'px-9',
       proxy: { id: 'px-9', protocol: 'socks5', host: '203.0.113.88', port: 1080, username: 'bob' }
     };
+    mockedApi.getSettings.mockResolvedValue({ lockProxyFingerprint: false });
     wrap(<WindowFormModal open editing={editing} onClose={() => {}} />);
+    await waitFor(() => expect(screen.getByRole('button', { name: '测试连通' })).not.toBeDisabled());
     expect((screen.getByLabelText('代理密码') as HTMLInputElement).value).toBe('');
 
     fireEvent.click(screen.getByRole('button', { name: '测试连通' }));
@@ -140,6 +256,7 @@ describe('WindowFormModal 极简表单', () => {
       proxy: { id: 'px-1', protocol: 'socks5', host: '203.0.113.88', port: 1080, username: 'bob' }
     } as unknown as WindowModel;
     wrap(<WindowFormModal open editing={editing} onClose={() => {}} />);
+    await waitFor(() => expect(screen.getByRole('radio', { name: '直连' })).not.toBeDisabled());
 
     fireEvent.change(screen.getByLabelText('窗口名称'), { target: { value: '改名后' } });
     fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
@@ -162,6 +279,7 @@ describe('WindowFormModal 极简表单', () => {
       proxy: { id: 'px-1', protocol: 'http', host: '203.0.113.88', port: 8080 }
     } as unknown as WindowModel;
     wrap(<WindowFormModal open editing={editing} onClose={() => {}} />);
+    await waitFor(() => expect(screen.getByRole('radio', { name: '直连' })).not.toBeDisabled());
     fireEvent.click(screen.getByRole('radio', { name: '直连' }));
     fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
     await waitFor(() => expect(mockedApi.updateWindow).toHaveBeenCalled());
@@ -173,6 +291,7 @@ describe('WindowFormModal 跟随出口保存', () => {
   beforeEach(() => {
     cleanup();
     vi.clearAllMocks();
+    mockedApi.getSettings.mockResolvedValue({ lockProxyFingerprint: false });
     mockedApi.createProxy.mockResolvedValue({ id: 'p-new' });
     mockedApi.updateWindow.mockResolvedValue({ id: 'w-edit' });
   });
@@ -196,5 +315,109 @@ describe('WindowFormModal 跟随出口保存', () => {
     expect(body.timezoneManual).toBe(false);
     expect(body.languageManual).toBe(false);
     expect(body.autoTimezoneFromProxy).toBe(true);
+  });
+});
+
+describe('WindowFormModal 禁止切换代理与指纹', () => {
+  beforeEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    mockedApi.getSettings.mockResolvedValue({ lockProxyFingerprint: true });
+    mockedApi.updateWindow.mockResolvedValue({ id: 'w-edit' });
+    mockedApi.createProxy.mockResolvedValue({ id: 'p-new', protocol: 'socks5', host: '203.0.113.9', port: 1080 });
+  });
+
+  const editingWin = {
+    id: 'w-lock', name: '受保护窗口', status: 'stopped', seed: 8888, proxyId: 'px-old',
+    webRtc: 'webRtcProxy',
+    proxy: { id: 'px-old', protocol: 'socks5', host: '203.0.113.88', port: 1080 }
+  } as unknown as WindowModel;
+
+  it('编辑已有窗口时代理模式、主机、端口、凭据与 WebRTC 均禁用', async () => {
+    wrap(<WindowFormModal open editing={editingWin} onClose={() => {}} />);
+    await waitFor(() => expect(screen.getByRole('radio', { name: '直连' })).toBeDisabled());
+    expect(screen.getByRole('radio', { name: 'SOCKS5' })).toBeDisabled();
+    expect(screen.getByLabelText('代理主机')).toBeDisabled();
+    expect(screen.getByLabelText('代理端口')).toBeDisabled();
+    expect(screen.getByLabelText('代理用户名')).toBeDisabled();
+    expect(screen.getByLabelText('代理密码')).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('radio', { name: '直连' }));
+    expect(screen.getByRole('radio', { name: 'SOCKS5' }).getAttribute('aria-checked')).toBe('true');
+
+    openKernelOptions();
+    expect(screen.getByLabelText('WebRTC 策略')).toBeDisabled();
+    expect(screen.getByRole('checkbox', { name: '使用宿主 GPU' })).not.toBeDisabled();
+    expect(screen.getByRole('checkbox', { name: '隐藏媒体设备' })).not.toBeDisabled();
+  });
+
+  it('锁定下编辑保存不调用 createProxy/updateProxy，且不改代理与指纹字段', async () => {
+    wrap(<WindowFormModal open editing={editingWin} onClose={() => {}} />);
+    await waitFor(() => expect(screen.getByLabelText('代理主机')).toBeDisabled());
+    fireEvent.change(screen.getByLabelText('窗口名称'), { target: { value: '只改名字' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
+    await waitFor(() => expect(mockedApi.updateWindow).toHaveBeenCalledTimes(1));
+    const [id, body] = mockedApi.updateWindow.mock.calls[0] as [string, Record<string, unknown>];
+    expect(id).toBe('w-lock');
+    expect(body.name).toBe('只改名字');
+    expect(body.proxyId).toBeUndefined();
+    expect(body.seed).toBeUndefined();
+    expect(body.webRtc).toBeUndefined();
+    expect(mockedApi.createProxy).not.toHaveBeenCalled();
+    expect(mockedApi.updateProxy).not.toHaveBeenCalled();
+  });
+
+  it('新建窗口仍可配置初始代理（创建后再受锁定保护）', async () => {
+    mockedApi.createWindow.mockResolvedValue({ id: 'w-new' });
+    wrap(<WindowFormModal open onClose={() => {}} />);
+    await waitFor(() => expect(mockedApi.getSettings).toHaveBeenCalled());
+    expect(screen.getByRole('radio', { name: 'SOCKS5' })).not.toBeDisabled();
+  });
+});
+
+describe('WindowFormModal 单窗口代理临时解锁', () => {
+  beforeEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    mockedApi.getSettings.mockResolvedValue({ lockProxyFingerprint: true });
+    mockedApi.saveSettings.mockResolvedValue({ lockProxyFingerprint: true });
+    mockedApi.updateWindow.mockResolvedValue({ id: 'w-lock' });
+    mockedApi.createProxy.mockResolvedValue({ id: 'p-new', protocol: 'http', host: '198.51.100.7', port: 8080 });
+  });
+
+  const editingWin = {
+    id: 'w-lock', name: '受保护窗口', status: 'stopped', seed: 8888, proxyId: '',
+    webRtc: 'webRtcProxy',
+    proxy: null
+  } as unknown as WindowModel;
+
+  it('解锁本窗口代理不改全局锁定、不解锁 WebRTC，保存只放行本窗口 proxyId', async () => {
+    wrap(<WindowFormModal open editing={editingWin} onClose={() => {}} />);
+    await waitFor(() => expect(screen.getByRole('radio', { name: '直连' })).toBeDisabled());
+
+    fireEvent.click(screen.getByRole('button', { name: '解锁本窗口代理' }));
+    const dialog = await screen.findByRole('dialog', { name: '解锁当前窗口代理确认' });
+    expect(dialog).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '确定' }));
+
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'HTTP' })).not.toBeDisabled());
+    expect(mockedApi.saveSettings).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('radio', { name: 'HTTP' }));
+    fireEvent.change(screen.getByLabelText('代理主机'), { target: { value: '198.51.100.7' } });
+    fireEvent.change(screen.getByLabelText('代理端口'), { target: { value: '8080' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /高级选项/ }));
+    expect(screen.getByLabelText('WebRTC 策略')).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
+    await waitFor(() => expect(mockedApi.updateWindow).toHaveBeenCalledTimes(1));
+    const [, body] = mockedApi.updateWindow.mock.calls[0] as [string, Record<string, unknown>];
+    expect(body.allowProxyChange).toBe(true);
+    expect(body.proxyId).toBe('p-new');
+    expect(body.webRtc).toBeUndefined();
+    expect(body.seed).toBeUndefined();
+    expect(body.hostGpu).toBe(false);
+    expect(body.hideMediaDevices).toBe(false);
   });
 });

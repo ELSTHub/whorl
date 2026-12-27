@@ -732,6 +732,9 @@ pub async fn update_window(State(app): State<SharedApp>, req: Request) -> Respon
     if let Err(e) = candidate.validate() {
         return AppError::invalid(e.to_string()).into_response();
     }
+    if let Err(resp) = crate::lock_guard::check_window_patch(&app, &cur, &candidate, &in_map) {
+        return resp;
+    }
     let px = proxy_of_window(&app.store, &candidate);
     let mut align_holder = crate::model_ext::AlignResult::default();
     let patched = app.store.patch_window(&id, |w| {
@@ -868,6 +871,7 @@ pub fn settings_view(app: &SharedApp) -> Value {
         st.start_port
     };
     json!({
+        "lockProxyFingerprint": st.lock_proxy_fingerprint(),
         "apiAddr": api_addr,
         "kernelPath": kernel_path,
         "defaultOsType": default_os,
@@ -901,6 +905,8 @@ pub async fn get_settings(State(app): State<SharedApp>) -> Response {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct SettingsPatch {
+    #[serde(rename = "lockProxyFingerprint")]
+    pub lock_proxy_fingerprint: Option<bool>,
     #[serde(rename = "apiAddr")]
     pub api_addr: Option<String>,
     #[serde(rename = "kernelPath")]
@@ -935,6 +941,7 @@ pub struct SettingsPatch {
 impl SettingsPatch {
     /// 全部 json 键（供大小写不敏感归一 / 未知字段拒绝）。
     pub const JSON_KEYS: &'static [&'static str] = &[
+        "lockProxyFingerprint",
         "apiAddr",
         "kernelPath",
         "defaultOsType",
@@ -987,6 +994,9 @@ pub async fn put_settings(State(app): State<SharedApp>, req: Request) -> Respons
         return AppError::invalid("startPort 必须在 1..65535").into_response();
     }
     let result = app.store.patch_settings(|st| {
+        if let Some(v) = input.lock_proxy_fingerprint {
+            st.lock_proxy_fingerprint = Some(v);
+        }
         if let Some(v) = &input.api_addr {
             st.api_addr = v.clone();
         }

@@ -231,3 +231,11 @@ pub async fn call(s: &TestServer, method: &str, path: &str, body: Option<Value>)
 pub fn empty() -> Value {
     json!({})
 }
+
+/// 测试中显式关闭「禁止切换代理与指纹」，供原有 CRUD/切换用例使用。
+pub fn unlock_proxy_fingerprint(s: &TestServer) {
+    s.app
+        .store
+        .patch_settings(|st| st.lock_proxy_fingerprint = Some(false))
+        .expect("unlock proxy/fingerprint");
+}

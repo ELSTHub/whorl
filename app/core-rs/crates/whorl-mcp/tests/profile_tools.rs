@@ -11,6 +11,7 @@ use whorl_store::Store;
 struct Fixture {
     _tmp: tempfile::TempDir,
     service: Arc<McpService>,
+    store: Store,
 }
 
 fn fixture() -> Fixture {
@@ -27,8 +28,12 @@ fn fixture() -> Fixture {
         allowed_origins: Vec::new(),
         server_version: "0.1.0-test".to_string(),
     };
-    let service = McpService::new(cfg, store, mgr, pool);
-    Fixture { _tmp: tmp, service }
+    let service = McpService::new(cfg, store.clone(), mgr, pool);
+    Fixture {
+        _tmp: tmp,
+        service,
+        store,
+    }
 }
 
 async fn rpc(service: &McpService, req: Value) -> Value {
@@ -204,6 +209,9 @@ async fn preview_and_dry_run_do_not_touch_store() {
 async fn create_update_persist_and_secret_never_leaks() {
     let fx = fixture();
     let srv = Arc::clone(&fx.service);
+    fx.store
+        .patch_settings(|st| st.lock_proxy_fingerprint = Some(false))
+        .unwrap();
 
     let cr = call_tool(&srv,
             "create_window",

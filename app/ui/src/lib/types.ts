@@ -155,6 +155,8 @@ export interface WindowModel {
   canvasRandomSwitch?: boolean;
   fontRandomSwitch?: boolean;
   fingerprintNoise?: boolean;
+  hostGpu?: boolean;
+  hideMediaDevices?: boolean;
   deviceTlsErrorIgnoreSwitch?: boolean;
   seed?: number | string;
   canvasSeed?: number | string;
@@ -300,6 +302,7 @@ export interface BackendInfo {
 }
 
 export interface SettingsModel {
+  lockProxyFingerprint?: boolean;
   theme?: string;
   ipCheckService?: string;
   cacheDir?: string;

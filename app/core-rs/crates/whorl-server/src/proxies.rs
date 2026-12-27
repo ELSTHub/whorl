@@ -6,11 +6,15 @@ use axum::response::{IntoResponse, Response};
 use serde_json::json;
 use whorl_model::Proxy;
 
-use crate::app::SharedApp;
+use crate::app::{App, SharedApp};
 use crate::error::{AppError, codes};
 use crate::proxyvalidate::validate_proxy;
 use crate::util::{decode_struct, json_response, ok, path_segment, read_body, val};
 use crate::wire::{new_proxy_view, new_proxy_views};
+
+fn proxy_in_use(app: &App, id: &str) -> bool {
+    app.store.list_windows().iter().any(|w| w.proxy_id == id)
+}
 
 /// Go `handleListProxies`。
 pub async fn list_proxies(State(app): State<SharedApp>, _req: Request) -> Response {
@@ -71,6 +75,12 @@ pub async fn update_proxy(State(app): State<SharedApp>, req: Request) -> Respons
     if input.protocol.is_empty() {
         input.protocol = cur.protocol.clone();
     }
+    if crate::lock_guard::is_locked(&app)
+        && proxy_in_use(&app, &id)
+        && crate::lock_guard::proxy_endpoint_changed(&cur, &input)
+    {
+        return crate::lock_guard::locked_response(crate::lock_guard::PROXY_LOCK_MESSAGE);
+    }
     if let Err(msg) = validate_proxy(&mut input) {
         return AppError::new(StatusCode::BAD_REQUEST, codes::INVALID_PROXY, msg).into_response();
     }
@@ -88,6 +98,9 @@ pub async fn update_proxy(State(app): State<SharedApp>, req: Request) -> Respons
 /// Go `handleDeleteProxy`：删除代理（引用它的窗口 proxyId 由 store 置空）。
 pub async fn delete_proxy(State(app): State<SharedApp>, req: Request) -> Response {
     let id = path_segment(req.uri().path(), 1);
+    if crate::lock_guard::is_locked(&app) && proxy_in_use(&app, &id) {
+        return crate::lock_guard::locked_response(crate::lock_guard::PROXY_LOCK_MESSAGE);
+    }
     match app.store.delete_proxy(&id) {
         Err(e) => AppError::new(
             StatusCode::INTERNAL_SERVER_ERROR,

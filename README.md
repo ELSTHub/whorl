@@ -1,9 +1,15 @@
-<p align="center">
+<div align="center">
   <img src="app/desktop-tauri/src-tauri/icons/128x128.png" alt="Whorl logo" width="128" height="128" />
-</p>
-<h1 align="center">Whorl</h1>
+  <h1>Whorl</h1>
+  <p>开源、本地优先的个人指纹浏览器工作台</p>
+  <p>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--only-blue.svg" alt="License: AGPL-3.0-only" /></a>
+    <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg" alt="Platforms" />
+    <img src="https://img.shields.io/badge/kernel-AliasMode%20Chromium%20159-blue.svg" alt="Kernel: AliasMode Chromium 159" />
+  </p>
+</div>
 
-开源、本地优先的个人指纹浏览器工作台，支持 Windows、macOS 和 Linux，无自有云端，零遥测。
+Whorl 支持 Windows、macOS 和 Linux，无自有云端，零遥测。
 
 Whorl 基于 [`aliasmode-chromium`](https://github.com/aliasmode/aliasmode-chromium) 原生 C++ 指纹内核运行，使用 Rust 单二进制后端、React 19 控制台和 Tauri v2 桌面壳。环境配置与代理凭据保存在本机加密库中，各窗口拥有独立的浏览器 Profile 和代理出口。
 

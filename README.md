@@ -1,13 +1,14 @@
-<div align="center">
+<p align="center">
   <img src="app/desktop-tauri/src-tauri/icons/128x128.png" alt="Whorl logo" width="128" height="128" />
-  <h1>Whorl</h1>
-  <p>开源、本地优先的个人指纹浏览器工作台</p>
-  <p>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--only-blue.svg" alt="License: AGPL-3.0-only" /></a>
-    <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg" alt="Platforms" />
-    <img src="https://img.shields.io/badge/kernel-AliasMode%20Chromium%20159-blue.svg" alt="Kernel: AliasMode Chromium 159" />
-  </p>
-</div>
+</p>
+<h1 align="center">Whorl</h1>
+<p align="center">开源、本地优先的个人指纹浏览器工作台</p>
+<p align="center">
+  <a href="https://github.com/ELSTHub/whorl/releases">下载安装</a> ·
+  <a href="SETUP.md">快速上手</a> ·
+  <a href="docs/MCP.md">MCP 文档</a> ·
+  <a href="LICENSE">AGPL-3.0-only</a>
+</p>
 
 Whorl 支持 Windows、macOS 和 Linux，无自有云端，零遥测。
 

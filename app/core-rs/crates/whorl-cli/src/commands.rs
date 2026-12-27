@@ -99,7 +99,6 @@ pub fn cmd_list(args: &ListArgs) -> Result<()> {
 
 /// `create`：批量生成并落盘。`--lang` / `--timezone` 先立 manual 再走 consistency.Align。
 pub fn cmd_create(args: &CreateArgs) -> Result<()> {
-    let a = boot()?;
     if !matches!(args.os_type.as_str(), "windows" | "macos" | "linux") {
         return Err(anyhow!("--os 必须是 windows|macos|linux"));
     }
@@ -109,6 +108,20 @@ pub fn cmd_create(args: &CreateArgs) -> Result<()> {
     if !matches!(args.core_type.as_str(), "chrome" | "miniblink") {
         return Err(anyhow!("--core-type 必须是 chrome|miniblink"));
     }
+    let hardware = args
+        .persona
+        .as_deref()
+        .map(|path| {
+            crate::persona::load_hardware(
+                path,
+                &args.os_type,
+                args.cpu,
+                args.memory,
+                &args.screen_preset,
+            )
+        })
+        .transpose()?;
+    let a = boot()?;
     let count = usize::try_from(args.count).map_err(|_| anyhow!("--count 必须在 1..200"))?;
     let mut created: Vec<Window> = Vec::with_capacity(count);
     let mut aligns: Vec<whorl_consistency::AlignResult> = Vec::with_capacity(count);
@@ -157,8 +170,19 @@ pub fn cmd_create(args: &CreateArgs) -> Result<()> {
         if args.memory > 0 {
             w.device_memory = args.memory;
         }
+        if let Some(hardware) = &hardware {
+            w.device_cpu = hardware.cpu;
+            w.device_memory = hardware.memory_gib;
+        }
         if let Some(n) = args.noise {
             w.fingerprint_noise = n;
+        }
+        w.host_gpu = args.host_gpu;
+        w.geolocation_override = args.geolocation;
+        w.allowed_local_fonts.clone_from(&args.allowed_local_fonts);
+        w.hide_media_devices = args.hide_media_devices;
+        if !w.allowed_local_fonts.is_empty() || w.hide_media_devices {
+            w.fingerprint_noise = false;
         }
         let proxy = proxy_of(&a.st, &w);
         let align = whorl_consistency::align(&mut w, proxy.as_ref());
@@ -990,8 +1014,7 @@ async fn cmd_kernel_brand_patch(args: &KernelBrandPatchArgs) -> Result<()> {
         return Ok(());
     }
 
-    let mut cfg = whorl_kernel::BrandPatchConfig::from_env()
-        .unwrap_or_else(whorl_kernel::BrandPatchConfig::default);
+    let mut cfg = whorl_kernel::BrandPatchConfig::from_env().unwrap_or_default();
     if !args.name.trim().is_empty() {
         cfg.brand_name = args.name.trim().to_string();
     }
@@ -1218,6 +1241,37 @@ pub async fn cmd_open(args: &OpenArgs) -> Result<()> {
         println!("警告（网络链路）: {e}");
     }
     cli_ip_location_gate(&a.st, &w, px.as_ref(), &st_net.mode).await?;
+    #[cfg(feature = "server-runtime")]
+    let w = {
+        let mut cfg = whorl_server::Config::new(a.st.clone(), String::new());
+        cfg.kernel_path.clear();
+        let app = whorl_server::App::new(cfg);
+        let mut w = w.clone();
+        w.geolocation_override =
+            whorl_server::risk::resolve_launch_geolocation(&app, &w, px.as_ref()).await;
+        w
+    };
+    #[cfg(not(feature = "server-runtime"))]
+    let w = {
+        let mut w = w.clone();
+        if w.geolocation_override.is_none()
+            && w.location == whorl_model::location::AUTO_IP
+            && px.is_some()
+        {
+            let endpoint = std::env::var("WHORL_IPCHECK_URL")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| whorl_net::exit_probe::DEFAULT_EXIT_PROBE_URL.to_string());
+            let exit = whorl_net::exit_probe::probe_exit_coordinates(
+                px.as_ref(),
+                &endpoint,
+                std::time::Duration::from_millis(3200),
+            )
+            .await;
+            w.geolocation_override = whorl_model::location::launch_geolocation(&w, true, exit);
+        }
+        w
+    };
     let (start, end) = port_range_for(a.st.settings().start_port);
     let mut opts = whorl_launcher::OpenOptions::default()
         .with_headless(!args.headful)
@@ -1483,13 +1537,22 @@ pub async fn cmd_verify(args: &VerifyArgs) -> Result<i32> {
     } else {
         "\n复用会话，未关闭（环境本来就在运行；runtime.json 记录未动）\n".to_string()
     };
-    let (rows, actual) = match verify_result {
+    let (mut rows, actual) = match verify_result {
         Ok(v) => v,
         Err(e) => {
             progress(&cleanup_line);
             return Err(e);
         }
     };
+    if let Some(chrome) = &args.control_chrome {
+        let control = crate::persona::capture(chrome, true).await?;
+        rows.push(verify::cpu_control(
+            &w,
+            &fp,
+            &actual,
+            control.observed.hardware_concurrency,
+        ));
+    }
     let (hard_pass, total) = whorl_launcher::count_hard(&rows);
     let fail_n = total.saturating_sub(hard_pass);
     let sum = whorl_launcher::summarize(&rows);
@@ -1540,7 +1603,11 @@ pub async fn cmd_verify(args: &VerifyArgs) -> Result<i32> {
 /// `serve`：基础 HTTP API 真启动 + 死实例清理 + 存活窗口后台接管 + Ctrl-C 关闭全部。
 pub async fn cmd_serve(args: &crate::cli::ServeArgs) -> Result<()> {
     let a = boot_with_home(Some(args.home.as_str()))?;
-    let addr = if args.addr == "127.0.0.1:52800" && args.port > 0 {
+    let addr = if let Some(ipc_http_addr) = args.ipc_http_addr.as_deref() {
+        whorl_server::loopback_addr(ipc_http_addr)
+            .map_err(|e| anyhow!(e))?
+            .to_string()
+    } else if args.addr == "127.0.0.1:52800" && args.port > 0 {
         format!("127.0.0.1:{}", args.port)
     } else {
         args.addr.clone()
@@ -1645,8 +1712,15 @@ pub async fn cmd_serve(args: &crate::cli::ServeArgs) -> Result<()> {
         println!("{key}");
     }
     println!("whorl serve {}", crate::cli::VERSION);
-    println!("  地址      http://{addr}");
-    println!("  api-key   {key}");
+    if args.ipc.is_some() {
+        println!("  地址      本地 IPC");
+        if args.ipc_http_addr.is_some() {
+            println!("  本地 API  http://{addr}");
+        }
+    } else {
+        println!("  地址      http://{addr}");
+        println!("  api-key   {key}");
+    }
     println!("  数据目录  {}", a.home);
     if !a.kernel.is_empty() {
         println!("  内核      {}", a.kernel);
@@ -1664,9 +1738,19 @@ pub async fn cmd_serve(args: &crate::cli::ServeArgs) -> Result<()> {
         println!("  静态站点  {}", args.ui);
         println!("            （非 API 路径免鉴权托管；API 优先）");
     }
-    println!("\n  curl -H 'Authorization: Bearer {key}' http://{addr}/windows\n");
+    if args.ipc.is_none() {
+        println!("\n  curl -H 'Authorization: Bearer {key}' http://{addr}/windows\n");
+    }
+    let serving = async {
+        match args.ipc.as_deref() {
+            Some(endpoint) => {
+                whorl_server::serve::serve_ipc(app, endpoint, args.ipc_http_addr.is_some()).await
+            }
+            None => whorl_server::serve::serve(app).await,
+        }
+    };
     let serve_result = tokio::select! {
-        r = whorl_server::serve::serve(app) => r.map_err(|e| anyhow!("{e}")),
+        r = serving => r.map_err(|e| anyhow!("{e}")),
         _ = tokio::signal::ctrl_c() => {
             println!("\n收到信号，关闭所有实例…");
             mgr.close_all().await;

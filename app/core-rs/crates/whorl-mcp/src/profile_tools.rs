@@ -261,6 +261,7 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
                 json!({
                     "windowId": ref_schema(),
                     "headless": { "type": ["boolean", "null"], "description": "覆盖显示模式（不传则按窗口/全局设置）" },
+                    "noActivate": { "type": "boolean", "description": "有头 Chrome 后台启动，尽量避免抢占前台焦点（默认 false）" },
                     "detach": { "type": "boolean", "description": "默认 true：后台运行并在返回前确认注入就绪" },
                     "debugCdp": { "type": "boolean", "description": "仅显式排障时开启 CDP 端口（默认 false）" },
                 }),
@@ -313,14 +314,18 @@ impl<'a> ProfileCtx<'a> {
     /// 执行一个工具（直接调用接口，供测试和 MCP 共用）。
     ///
     /// 返回值遵循 MCP 工具结果格式：`content` + `structuredContent` + `isError`。
-    async fn call_tool(&self, name: &str, args: &Value) -> Value {
+    async fn call_tool(&self, name: &str, args: &Value, secrets: &[String]) -> Value {
         if !args.is_null() && !args.is_object() {
             return tool_err("arguments 必须是 JSON 对象");
         }
         let empty = Value::Object(Map::new());
         let a = if args.is_null() { &empty } else { args };
         match self.dispatch_tool(name, a).await {
-            Ok(v) => tool_ok(v),
+            Ok(mut v) => {
+                // 两种表示共用脱敏结果，避免 JSON 转义后的密码漏过明文匹配。
+                crate::redact::redact_json_with_secrets(&mut v, secrets);
+                tool_ok(v)
+            }
             Err(msg) => tool_err(msg),
         }
     }
@@ -824,6 +829,11 @@ impl<'a> ProfileCtx<'a> {
         let net_err: Option<String> = None;
         let mut opts = whorl_launcher::OpenOptions::default()
             .with_headless(headless)
+            .with_no_activate(
+                a.get("noActivate")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            )
             .with_detach(true)
             .with_ready_timeout(Duration::from_secs(45))
             .with_debug_cdp(a.get("debugCdp").and_then(Value::as_bool).unwrap_or(false));
@@ -833,6 +843,14 @@ impl<'a> ProfileCtx<'a> {
             opts.miniblink_host_bin = Some(PathBuf::from(host));
         }
         opts.route = Some(res.kernel_route());
+
+        let geo_cfg = {
+            let mut cfg = whorl_server::Config::new(self.service.store.clone(), String::new());
+            cfg.kernel_path.clear();
+            whorl_server::App::new(cfg)
+        };
+        w.geolocation_override =
+            whorl_server::risk::resolve_launch_geolocation(&geo_cfg, &w, px.as_ref()).await;
 
         let sess = self
             .service
@@ -1134,9 +1152,14 @@ pub(crate) fn is_profile_tool(name: &str) -> bool {
 }
 
 /// 执行一个指纹参数工具（MCP 结果格式：content + structuredContent + isError）。
-pub(crate) async fn execute(service: &McpService, name: &str, args: &Value) -> Value {
+pub(crate) async fn execute(
+    service: &McpService,
+    name: &str,
+    args: &Value,
+    secrets: &[String],
+) -> Value {
     let ctx = ProfileCtx { service };
-    ctx.call_tool(name, args).await
+    ctx.call_tool(name, args, secrets).await
 }
 
 /// 本模块提供的 MCP 资源（指南 / 能力 / 参数 Schema）。

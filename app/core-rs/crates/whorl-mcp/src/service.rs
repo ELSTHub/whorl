@@ -33,6 +33,7 @@ const AGENT_GUIDE_MD: &str = "\
 
 ## Human-in-the-Loop (HITL) Handover
 - When encountering CAPTCHA or manual login, call `browser_handover_human` to reopen the exact same profile and tabs in a foreground headful window.
+- For a local handover that should leave the current desktop app in focus, set `noActivate: true` to open the browser minimized.
 - Once the human completes verification, call `browser_handover_resume` to seamlessly switch back to headless mode and continue automation.
 - If a proxy triggers anti-bot challenges, call `proxy_rotate` to cool down the current proxy and acquire a clean replacement.
 ";
@@ -188,7 +189,7 @@ impl McpService {
             return None;
         }
 
-        let secrets = self.collect_secrets();
+        let mut secrets = self.collect_secrets();
         let result = match req.method.as_str() {
             "initialize" => Ok(self.handle_initialize(&req.params)),
             "ping" => Ok(json!({})),
@@ -199,9 +200,26 @@ impl McpService {
                         tools.push(t);
                     }
                 }
-                Ok(json!({ "tools": tools }))
+                // 工具定义为静态元数据，password 等字段的值是 JSON Schema。
+                return Some(JsonRpcResponse::ok(
+                    req.id.clone(),
+                    json!({ "tools": tools }),
+                ));
             }
-            "tools/call" => self.handle_tools_call(&req.params, &secrets).await,
+            "tools/call" => {
+                // 新建代理时密码尚未入库，同一次响应及错误也需保护。
+                if let Some(args) = req.params.get("arguments") {
+                    for path in ["/password", "/proxy/password", "/patch/proxy/password"] {
+                        if let Some(password) = args.pointer(path).and_then(Value::as_str)
+                            && password.len() >= 3
+                        {
+                            let pos = secrets.partition_point(|s| s.len() > password.len());
+                            secrets.insert(pos, password.to_owned());
+                        }
+                    }
+                }
+                self.handle_tools_call(&req.params, &secrets).await
+            }
             "resources/list" => Ok(json!({ "resources": resource_definitions() })),
             "resources/read" => self.handle_resources_read(&req.params),
             other => Err(JsonRpcError::method_not_found(other)),
@@ -254,10 +272,7 @@ impl McpService {
             .cloned()
             .unwrap_or_else(|| json!({}));
         if crate::profile_tools::is_profile_tool(name) {
-            let mut value = crate::profile_tools::execute(self, name, &args).await;
-            redact_json_with_secrets(&mut value, secrets);
-            return serde_json::to_value(value)
-                .map_err(|e| JsonRpcError::internal_error(e.to_string()));
+            return Ok(crate::profile_tools::execute(self, name, &args, secrets).await);
         }
         let call_res = crate::tools::call_tool(self, name, &args, secrets).await?;
         serde_json::to_value(call_res).map_err(|e| JsonRpcError::internal_error(e.to_string()))

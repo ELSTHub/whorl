@@ -1,6 +1,6 @@
 # Whorl Rust 后端架构与工程契约（`app/core-rs`）
 
-> `app/core-rs` 是 Whorl 的唯一后端实现（Cargo workspace，**17 个 crate**，MSRV `1.88`，edition `2024`，协议 `AGPL-3.0-only`）。
+> `app/core-rs` 是 Whorl 的唯一后端实现（Cargo workspace，**20 个 crate**，MSRV `1.88`，edition `2024`，协议 `AGPL-3.0-only`）。
 > 早期 Go 参照实现已从仓库移除；本文档记录当前 Rust 工作区的模块划分、依赖方向、代码规范、持久化/接口契约与关键设计决策。
 
 ---
@@ -11,7 +11,7 @@
 |---|---|
 | **单二进制产物** | `whorl-cli` 编译产出唯一二进制 `whorl`（Windows 为 `whorl.exe`），集成本机 HTTP API、静态 UI 托管、CLI 管理、指纹验证与内建测试辅助子命令。发布产物不跟踪进 Git，走 GitHub Releases 或本地构建。 |
 | **加密存储格式** | `<home>/main-store.json` + `<home>/main-store.key`：AES-256-GCM 信封 `{iv, authTag, data}`（base64，12 B nonce，16 B tag）；Windows 使用 DPAPI 保护主密钥、Unix 使用 `0600` 权限；加载顺序 `main-store.json` → `.previous` → 空库；跨进程读写由 `<home>/main-store.json.lock` 排它锁串行化。 |
-| **HTTP API 契约** | 默认监听 `127.0.0.1:52800`，**62 条路由**（`/health` 免鉴权，其余强制 `Authorization: Bearer <api-key>`），`GET /openapi.json` 覆盖 **47 条路径**（真源位于 `whorl-server/src/router.rs`）。 |
+| **HTTP API 契约** | **62 条路由**，其中 `/health` 免鉴权，数据路由校验 `Authorization: Bearer <api-key>`。桌面壳走 Windows 命名管道或 Unix Socket，独立 `whorl serve` 默认监听 `127.0.0.1:52800`。`GET /openapi.json` 覆盖 **47 条路径**，真源在 `whorl-server/src/router.rs`。 |
 | **CLI 与磁盘布局** | 提供 `serve` / `apikey` / `list` / `create` / `open` / `close` / `verify` / `check` / `explain` / `fingerprint` / `kernel` / `detectprobe` / `fpcanvas` / `version` 等子命令；运行时数据位于 `<home>/{runtime.json,sessions/,profiles/<id>/,extensions/}`。 |
 | **确定性指纹派生** | `whorl-fpgen` 采用 `splitmix64`（`wrapping_mul`）从整型 seed 确定性派生全套基础指纹；同一 seed 在任意平台产出完全一致的基准配置，与会话级抖动严格解耦。Seed 随机屏幕按 OS 分表：Windows/Linux 走 `SCREEN_TIERS_DESKTOP`（仅 1920×1080@1.0、2560×1440@1.0、2048×1152@1.25、2560×1440@1.5、1920×1080@2.0，无 900p/768p/1080p 125%），macOS 走全 Retina 2.0 的 `SCREEN_TIERS_MACOS`。显式屏幕覆盖通过窗口字段 `screenPreset`（`1920x1080`、`2560x1440`、`2048x1152`、`3840x2160`→2560×1440@1.5、`3840x2160@2`→1920×1080@2.0）派生屏幕宽高与 DPR，未设置 `screenPreset` 的窗口按 `seed` 抽取。 |
 | **WebRTC 策略映射** | `webRtcProxy`（默认）省略 `--fingerprint-webrtc-udp` 与 UDP 阻断守卫，由内核 `automatic` 按代理 UDP 中继能力决定候选；`webRtcDisabled` 下发 `--fingerprint-webrtc-udp=block` + `--disable-non-proxied-udp` 等 UDP 守卫（0 候选）；`webRtcReal` 仅在直连（非 `proxy_active`）时完全放开，走代理时回落 `block` 防真实 IP 泄漏。 |

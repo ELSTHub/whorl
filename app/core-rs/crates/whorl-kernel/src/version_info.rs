@@ -113,8 +113,10 @@ fn rewrite_node(
 
     if w_type == 1 && value_bytes_len >= 2 {
         let units: Vec<u16> = value_bytes
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
             .collect();
         if let Ok(text) = String::from_utf16(trim_nul(&units)) {
             let new_text = map_value(&key, &text, brand, from_full);
@@ -225,17 +227,21 @@ mod tests {
             return None;
         }
         if node[6..after_key - 2]
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
             .collect::<Vec<u16>>()
             .eq(&target.encode_utf16().collect::<Vec<u16>>())
             && target != "VS_VERSION_INFO"
         {
             let units: Vec<u16> = node[voff..voff + vbytes]
-                .chunks_exact(2)
-                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes(*c))
                 .collect();
-            return String::from_utf16(&trim_nul(&units)).ok();
+            return String::from_utf16(trim_nul(&units)).ok();
         }
         voff += vbytes;
         voff += pad4(voff);

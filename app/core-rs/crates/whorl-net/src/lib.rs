@@ -2,6 +2,7 @@
 //!
 //! 对应 Go 的 `internal/relay` + `internal/netroute` + `internal/proxy` 三个包。
 
+pub mod exit_probe;
 pub mod netroute;
 pub mod proxy;
 pub mod relay;

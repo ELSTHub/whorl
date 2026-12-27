@@ -958,14 +958,14 @@ impl Manager {
                 existing.pid,
                 existing.port
             );
-            if !cfg.headless {
+            if !cfg.headless && !cfg.no_activate {
                 crate::handover::bring_windows_to_front(existing.pid).await;
             }
             return Ok(existing);
         }
         if let Some(s) = self.adopt_existing_for_open(w).await? {
             cleanup_guard.ephemeral_dir = None;
-            if !cfg.headless {
+            if !cfg.headless && !cfg.no_activate {
                 crate::handover::bring_windows_to_front(s.pid).await;
             }
             return Ok(s);

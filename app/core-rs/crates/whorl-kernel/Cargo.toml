@@ -12,6 +12,7 @@ whorl-fpgen = { workspace = true }
 chrono-tz = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+base64 = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 chrono = { workspace = true }

@@ -126,6 +126,39 @@ pub mod location {
     pub const AUTO_IP: &str = "autoIpMatch";
     /// 手动经纬度。
     pub const MANUAL: &str = "manualLocation";
+
+    #[must_use]
+    pub fn valid_coordinates([latitude, longitude]: [f64; 2]) -> bool {
+        (-90.0..=90.0).contains(&latitude) && (-180.0..=180.0).contains(&longitude)
+    }
+
+    /// 计算当次启动生效的定位覆盖：显式 `geolocationOverride` > 手工 `location` > 代理出口自动坐标。
+    ///
+    /// 直连、无代理或探测失败时不给自动坐标，避免把本机真实位置暴露给网站或与出口 IP 冲突。
+    /// 自动结果只返回给调用方用于当次启动参数，不写回存储。
+    #[must_use]
+    pub fn launch_geolocation(
+        w: &crate::Window,
+        has_proxy: bool,
+        exit_probe: Option<(f64, f64)>,
+    ) -> Option<[f64; 2]> {
+        if let Some(point) = w.geolocation_override.filter(|p| valid_coordinates(*p)) {
+            return Some(point);
+        }
+        if w.location == MANUAL {
+            let point = [w.latitude, w.longitude];
+            return (w.latitude != 0.0 || w.longitude != 0.0)
+                .then_some(point)
+                .filter(|p| valid_coordinates(*p));
+        }
+        if w.location == AUTO_IP && has_proxy {
+            return exit_probe
+                .filter(|(lat, lon)| lat.is_finite() && lon.is_finite())
+                .map(|(lat, lon)| [lat, lon])
+                .filter(|p| valid_coordinates(*p) && *p != [0.0, 0.0]);
+        }
+        None
+    }
 }
 
 /// WebRTC 模式。

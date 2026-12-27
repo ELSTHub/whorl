@@ -50,6 +50,8 @@ const GCM_TAG_LEN: usize = 16;
 const SALT_LEN_U8: u8 = MIN_SALT_LEN as u8;
 const NONCE_LEN_U8: u8 = NONCE_LEN as u8;
 const SALT_OFF: usize = 25; // magic(8)+version(2)+kdf(1)+aead(1)+m(4)+t(4)+p(4)+salt_len(1)
+/// Longest supported bundle header. A streaming reader needs only this prefix.
+pub const MAX_BUNDLE_HEADER_BYTES: usize = SALT_OFF + MAX_SALT_LEN + 1 + NONCE_LEN + 8;
 
 /// 加密信封错误。
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -164,8 +166,16 @@ pub fn decrypt_bundle(envelope: &[u8], passphrase: &str) -> Result<Vec<u8>, Bund
 
 /// 解析信封头并校验边界，返回 `(header, header_len)`。
 pub fn parse_header(envelope: &[u8]) -> Result<(BundleHeader, usize), BundleError> {
-    if envelope.len() > MAX_BUNDLE_BYTES {
-        return Err(BundleError::TooLarge(envelope.len()));
+    parse_header_prefix(envelope, envelope.len())
+}
+
+/// Validate the header against the total byte count without reading ciphertext into memory.
+pub fn parse_header_prefix(
+    envelope: &[u8],
+    envelope_len: usize,
+) -> Result<(BundleHeader, usize), BundleError> {
+    if envelope_len > MAX_BUNDLE_BYTES {
+        return Err(BundleError::TooLarge(envelope_len));
     }
     if envelope.len() < SALT_OFF {
         return Err(invalid("header too short"));
@@ -215,7 +225,9 @@ pub fn parse_header(envelope: &[u8]) -> Result<(BundleHeader, usize), BundleErro
             .try_into()
             .map_err(|_| invalid("ct_len"))?,
     );
-    if ct_len < GCM_TAG_LEN as u64 || ct_len != (envelope.len() - header_len) as u64 {
+    if ct_len < GCM_TAG_LEN as u64
+        || envelope_len.checked_sub(header_len).map(|len| len as u64) != Some(ct_len)
+    {
         return Err(invalid(&format!(
             "ct_len {ct_len} mismatch with remaining body"
         )));

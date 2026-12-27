@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 use whorl_extctl::{ControlCommand, CookieItem, SnapshotNode, SnapshotResult, WaitCondition};
+use whorl_launcher::handover::handover_to_headful_in_background;
 use whorl_launcher::{Session, handover_to_headful, handover_to_headless};
 use whorl_model::defaults::default_window_fingerprint;
 use whorl_pool::{AcquireRequest, ProxyHealth, RiskTrigger};
@@ -43,7 +44,7 @@ browser_cookies\t1\taction*:e:get|set|delete,url:s,name:s,cookie:o\tRead, set, o
 browser_downloads\t1\t\tList recent browser downloads for the session.
 proxy_list_health\t0\tcountry:s\tList configured proxies merged with live health (passwords stripped).
 proxy_rotate\t1\ttrigger:e:captcha|httpStatus|proxyOffline|timeout|other,status:i,reason:s\tReport risk trigger on an active lease, cool down proxy, and rotate.
-browser_handover_human\t1\t\tSwitch headless session to foreground headful window on the same profile.
+browser_handover_human\t1\tnoActivate:b\tSwitch to a visible window on the same profile. Set noActivate to true to start minimized.
 browser_handover_resume\t1\t\tSwitch headful session back to headless mode on the same profile.";
 
 fn build_schema(with_session: bool, dsl: &str) -> Value {
@@ -774,6 +775,8 @@ async fn exec_handover(
         .and_then(|pid| service.store.get_proxy(pid));
     let state = if to_headless {
         handover_to_headless(&service.manager, &window, proxy.as_ref(), &session).await
+    } else if arg_bool(args, "noActivate") == Some(true) {
+        handover_to_headful_in_background(&service.manager, &window, proxy.as_ref(), &session).await
     } else {
         handover_to_headful(&service.manager, &window, proxy.as_ref(), &session).await
     }

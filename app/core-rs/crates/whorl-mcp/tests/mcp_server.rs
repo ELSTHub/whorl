@@ -177,6 +177,29 @@ async fn wait_tcp_ready(addr: SocketAddr) {
 }
 
 #[tokio::test]
+async fn create_proxy_redacts_new_password_before_json_encoding() {
+    let fx = new_fixture(None);
+    let password = r#"private"quoted\password"#;
+    let response = rpc_call(
+        &fx.service,
+        json!({
+            "jsonrpc":"2.0", "id":11, "method":"tools/call",
+            "params":{"name":"create_proxy", "arguments":{
+                "host":"127.0.0.1", "port":1080, "username":"test",
+                "password":password, "name":format!("proxy-{password}")
+            }}
+        }),
+    )
+    .await;
+    let result = &response["result"];
+    assert_eq!(result["isError"], false, "{result}");
+    let text: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(text, result["structuredContent"]);
+    assert_eq!(text["proxy"]["name"], "proxy-[REDACTED]");
+    assert_eq!(fx.store.list_proxies()[0].password, password);
+}
+
+#[tokio::test]
 async fn protocol_lifecycle_tools_resources_and_errors() {
     let fx = new_fixture(None);
 
@@ -243,7 +266,27 @@ async fn protocol_lifecycle_tools_resources_and_errors() {
     }
     for t in listed {
         assert!(t["inputSchema"].is_object(), "invalid inputSchema in {t}");
+        let props = &t["inputSchema"]["properties"];
+        if t["name"] == "open_window" {
+            assert_eq!(props["noActivate"]["type"], "boolean");
+        }
+        if t["name"] == "create_proxy" {
+            assert_eq!(props["password"]["type"], "string");
+        }
     }
+    let handover_schema = &listed
+        .iter()
+        .find(|tool| tool["name"] == "browser_handover_human")
+        .expect("human handover tool")["inputSchema"];
+    assert_eq!(
+        handover_schema["properties"]["noActivate"]["type"],
+        "boolean"
+    );
+    assert!(
+        handover_schema["required"]
+            .as_array()
+            .is_none_or(|required| !required.contains(&json!("noActivate")))
+    );
 
     // 5. resources/list & resources/read
     let res_list = rpc_call(

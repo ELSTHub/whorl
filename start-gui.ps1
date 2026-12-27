@@ -41,16 +41,6 @@ $ShellBin = @(
 if (-not $ShellBin) { Show-Fatal "找不到桌面壳程序 whorl-desktop-tauri.exe，请先执行 cargo build --release（app\desktop-tauri\src-tauri）。" }
 if (-not (Test-Path $CoreBin)) { Show-Fatal "找不到后端 whorl.exe，请先编译 app\core-rs。" }
 
-# 读取壳配置里的后端端口（默认 52800）
-$Port = 52800
-$CfgFile = Join-Path $env:APPDATA "io.whorl.desktop\shell-config.json"
-if (Test-Path $CfgFile) {
-    try {
-        $cfg = Get-Content $CfgFile -Raw | ConvertFrom-Json
-        if ($cfg.port -and [int]$cfg.port -gt 0) { $Port = [int]$cfg.port }
-    } catch {}
-}
-
 # 1. 彻底退出旧桌面壳（避免关窗进托盘 / 单实例锁拦截新窗口）
 Get-Process whorl-desktop-tauri, Whorl -ErrorAction SilentlyContinue | ForEach-Object {
     if ($_.Path -and $_.Path.StartsWith($Root, [System.StringComparison]::OrdinalIgnoreCase)) {
@@ -63,21 +53,14 @@ Start-Sleep -Milliseconds 500
 $StopScript = Join-Path $Root "stop.ps1"
 if (Test-Path $StopScript) { & $StopScript | Out-Null }
 
-# 3. 等后端端口释放，避免壳复用残留旧进程
-for ($i = 0; $i -lt 40; $i++) {
-    $busy = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
-    if (-not $busy) { break }
-    Start-Sleep -Milliseconds 250
-}
-
-# 4. 显式设置数据目录与后端二进制路径（壳会把 WHORL_HOME 传给 sidecar 和 apikey）
+# 3. 显式设置数据目录与后端二进制路径。桌面壳通过命名管道检查后端是否就绪。
 $env:WHORL_HOME = Join-Path $Root "data"
 $env:WHORL_BIN = $CoreBin
 
 $proc = Start-Process -FilePath $ShellBin -WorkingDirectory $Root -PassThru
 if (-not $proc) { Show-Fatal "启动桌面壳进程失败。" }
 
-# 5. 等主窗口（标题 Whorl）出现后还原并置前
+# 4. 等主窗口（标题 Whorl）出现后还原并置前
 $hwnd = [IntPtr]::Zero
 $deadline = (Get-Date).AddSeconds(30)
 while ((Get-Date) -lt $deadline) {
@@ -97,15 +80,5 @@ if ($hwnd -eq [IntPtr]::Zero) { Show-Fatal "已启动进程，但 30 秒内未�
 [WhorlWin32]::BringWindowToTop($hwnd) | Out-Null
 [WhorlWin32]::SetForegroundWindow($hwnd) | Out-Null
 
-# 6. 简短确认后端健康状态
-$healthy = $false
-for ($i = 0; $i -lt 20; $i++) {
-    try {
-        $r = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/health" -UseBasicParsing -TimeoutSec 1
-        if ($r.StatusCode -eq 200) { $healthy = $true; break }
-    } catch {}
-    Start-Sleep -Milliseconds 250
-}
-
-Write-Host "Whorl GUI started (PID $($proc.Id), backend port $Port, healthy=$healthy)"
+Write-Host "Whorl GUI started (PID $($proc.Id))"
 exit 0

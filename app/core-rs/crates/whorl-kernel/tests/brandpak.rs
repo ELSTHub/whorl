@@ -244,7 +244,7 @@ fn patches_and_restores_pe_icon_on_real_chrome_exe_copy() {
 
     let rep = apply_brand_patch(dir, &BrandPatchConfig::default()).unwrap();
     assert!(rep.patched_files.contains(&"chrome.exe".to_string()));
-    assert!(fs::read(dir.join("chrome.exe")).unwrap().len() > 0);
+    assert!(!fs::read(dir.join("chrome.exe")).unwrap().is_empty());
 
     // 用 Win32 LoadResource 验证 IDR_MAINFRAME 组内容已经指向新图标（组数 6）。
     let path = dir.join("chrome.exe");

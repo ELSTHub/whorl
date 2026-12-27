@@ -578,6 +578,33 @@ pub struct Window {
     pub fingerprint_noise: bool,
     #[serde(
         default,
+        rename = "hostGpu",
+        skip_serializing_if = "crate::is_false",
+        deserialize_with = "crate::null_as_default"
+    )]
+    pub host_gpu: bool,
+    #[serde(
+        default,
+        rename = "geolocationOverride",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub geolocation_override: Option<[f64; 2]>,
+    #[serde(
+        default,
+        rename = "allowedLocalFonts",
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::null_to_empty"
+    )]
+    pub allowed_local_fonts: Vec<String>,
+    #[serde(
+        default,
+        rename = "hideMediaDevices",
+        skip_serializing_if = "crate::is_false",
+        deserialize_with = "crate::null_as_default"
+    )]
+    pub hide_media_devices: bool,
+    #[serde(
+        default,
         rename = "deviceTlsErrorIgnoreSwitch",
         deserialize_with = "crate::null_as_default"
     )]
@@ -723,6 +750,10 @@ impl Window {
         "canvasRandomSwitch",
         "fontRandomSwitch",
         "fingerprintNoise",
+        "hostGpu",
+        "geolocationOverride",
+        "allowedLocalFonts",
+        "hideMediaDevices",
         "deviceTlsErrorIgnoreSwitch",
         "seed",
         "canvasSeed",

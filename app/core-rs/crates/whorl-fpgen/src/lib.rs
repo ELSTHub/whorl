@@ -233,10 +233,10 @@ pub fn expected_locales_for(tz: &str) -> Vec<String> {
         return v;
     }
     let canon = canonical_timezone_name(t);
-    if canon != t {
-        if let Some(v) = find_locales_exact(&canon) {
-            return v;
-        }
+    if canon != t
+        && let Some(v) = find_locales_exact(&canon)
+    {
+        return v;
     }
     Vec::new()
 }

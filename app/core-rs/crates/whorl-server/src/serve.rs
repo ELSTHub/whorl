@@ -1,9 +1,12 @@
 //! 监听与运行（Go `ListenAndServe`）：**只允许回环地址**，默认 `127.0.0.1:52800`。
 
 use std::net::{IpAddr, SocketAddr};
+use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::net::TcpListener;
+use whorl_proc::local_ipc;
 
 use crate::app::SharedApp;
 use crate::router::build_router;
@@ -42,6 +45,13 @@ pub fn loopback_addr(addr: &str) -> Result<SocketAddr, String> {
 /// # Errors
 /// 地址被拒、绑定失败或服务异常退出。
 pub async fn serve(app: SharedApp) -> Result<(), String> {
+    let listener = bind_tcp(&app).await?;
+    axum::serve(listener, build_router(app))
+        .await
+        .map_err(|e| format!("服务退出: {e}"))
+}
+
+async fn bind_tcp(app: &SharedApp) -> Result<TcpListener, String> {
     let sa = loopback_addr(&app.addr)?;
     let listener = TcpListener::bind(sa)
         .await
@@ -53,9 +63,54 @@ pub async fn serve(app: SharedApp) -> Result<(), String> {
         "[whorl] API 就绪 http://{bound}  (Bearer {}…)",
         safe_key(&app.current_key())
     );
-    axum::serve(listener, build_router(app))
-        .await
-        .map_err(|e| format!("服务退出: {e}"))
+    Ok(listener)
+}
+
+/// Run the API over a private stream. An explicitly enabled loopback HTTP
+/// listener uses the same authenticated router and runtime state.
+pub async fn serve_ipc(app: SharedApp, endpoint: &Path, enable_http: bool) -> Result<(), String> {
+    let listener = local_ipc::Listener::bind(endpoint)
+        .map_err(|e| format!("本地 IPC {}: {e}", endpoint.display()))?;
+    let http = if enable_http {
+        Some(bind_tcp(&app).await?)
+    } else {
+        None
+    };
+    let router = build_router(app);
+    tracing::info!("[whorl] 本地 IPC 就绪");
+    let ipc_server = axum::serve(IpcListener(listener), router.clone());
+    if let Some(http) = http {
+        let http_server = axum::serve(http, router);
+        tokio::select! {
+            result = async { ipc_server.await } => result.map_err(|e| format!("本地 IPC 服务退出: {e}")),
+            result = async { http_server.await } => result.map_err(|e| format!("服务退出: {e}")),
+        }
+    } else {
+        ipc_server
+            .await
+            .map_err(|e| format!("本地 IPC 服务退出: {e}"))
+    }
+}
+
+struct IpcListener(local_ipc::Listener);
+
+impl axum::serve::Listener for IpcListener {
+    type Io = local_ipc::AcceptedStream;
+    type Addr = ();
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        loop {
+            match self.0.accept().await {
+                Ok(stream) => return (stream, ()),
+                Err(e) => tracing::warn!(error = %e, "本地 IPC 暂时无法接收连接"),
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        Ok(())
+    }
 }
 
 /// 日志脱敏：空串留空，≤10 字符全遮为 `***`，更长只露前 6 字符加 `***`。

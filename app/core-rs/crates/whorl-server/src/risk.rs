@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use whorl_model::{Proxy, Window};
+use whorl_model::{Proxy, Window, location};
 
 use crate::app::{App, SharedApp};
 use crate::wire::country_code;
@@ -152,6 +152,16 @@ struct ExitInfo {
     #[serde(default)]
     timezone: Value,
     #[serde(default)]
+    latitude: Option<f64>,
+    #[serde(default)]
+    longitude: Option<f64>,
+    #[serde(default)]
+    lat: Option<f64>,
+    #[serde(default)]
+    lon: Option<f64>,
+    #[serde(default)]
+    loc: Option<String>,
+    #[serde(default)]
     isp: String,
     #[serde(default)]
     organization: String,
@@ -210,15 +220,40 @@ impl ExitInfo {
         }
         let timezone = self.timezone_str();
         let isp = self.isp_str();
+        let latitude = self.latitude.or(self.lat);
+        let longitude = self.longitude.or(self.lon);
+        let coordinates = match (latitude, longitude) {
+            (Some(lat), Some(lon)) => valid_probe_coords(lat, lon).map(|[la, lo]| (la, lo)),
+            _ => self
+                .loc
+                .as_deref()
+                .and_then(|s| s.split_once(','))
+                .and_then(|(la, lo)| {
+                    valid_probe_coords(la.trim().parse().ok()?, lo.trim().parse().ok()?)
+                })
+                .map(|[la, lo]| (la, lo)),
+        };
+        let (latitude, longitude) = coordinates.unzip();
         ExitProbe {
             country: self.country,
             exit_ip,
             city: self.city,
             timezone,
+            latitude,
+            longitude,
             isp,
             error,
         }
     }
+}
+
+fn valid_probe_coords(latitude: f64, longitude: f64) -> Option<[f64; 2]> {
+    let point = [latitude, longitude];
+    (latitude.is_finite()
+        && longitude.is_finite()
+        && whorl_model::location::valid_coordinates(point)
+        && point != [0.0, 0.0])
+    .then_some(point)
 }
 
 /// 一次出口探测的完整结果。
@@ -236,6 +271,10 @@ pub struct ExitProbe {
     pub city: String,
     /// 探测响应里的 IANA 时区。
     pub timezone: String,
+    /// 探测响应里的纬度（未提供或无效时为 None）。
+    pub latitude: Option<f64>,
+    /// 探测响应里的经度（未提供或无效时为 None）。
+    pub longitude: Option<f64>,
     /// 探测响应里的 ISP。
     pub isp: String,
     /// `None` = 成功；`Some(文案)` = 失败。
@@ -761,6 +800,8 @@ pub struct RiskCheckResult {
     pub isp: String,
     /// 本次探测到的出口时区。
     pub exit_timezone: String,
+    pub exit_latitude: Option<f64>,
+    pub exit_longitude: Option<f64>,
 }
 
 /// Go `riskDetect`：open 前 / 手动重检的核心。
@@ -806,6 +847,8 @@ pub async fn risk_detect_with_options(
     res.city = probe.city;
     res.isp = probe.isp;
     res.exit_timezone = whorl_fpgen::canonical_timezone_name(&probe.timezone);
+    res.exit_latitude = probe.latitude;
+    res.exit_longitude = probe.longitude;
     let to = normalize_country(&probe.country);
     res.to = to.clone();
     let store = risk_store(app);
@@ -912,38 +955,29 @@ pub async fn align_for_launch_with_probe(
     reused_probe: Option<&ExitProbe>,
 ) -> Window {
     if !app.preopen_locale_align {
-        return win.clone();
+        let exit_coords =
+            exit_probe_coords(&probe_or_fetch_for_geo_only(app, win, px, reused_probe).await);
+        let mut out = win.clone();
+        out.geolocation_override =
+            location::launch_geolocation(win, has_usable_proxy(px), exit_coords);
+        return out;
     }
     let tz_auto = win.auto_timezone_on() && !win.timezone_manual;
     let lang_auto = !win.language_manual;
     if !tz_auto && !lang_auto {
-        return win.clone();
+        let exit_coords =
+            exit_probe_coords(&probe_or_fetch_for_geo_only(app, win, px, reused_probe).await);
+        let mut out = win.clone();
+        out.geolocation_override =
+            location::launch_geolocation(win, has_usable_proxy(px), exit_coords);
+        return out;
     }
     let probe = if let Some(p) =
         reused_probe.filter(|p| p.error.is_none() && !p.timezone.trim().is_empty())
     {
         p.clone()
     } else {
-        let endpoint = ip_check_endpoint_with(&app.preopen_align_endpoint);
-        if px.is_some_and(|p| !p.host.trim().is_empty() && p.port > 0) {
-            probe_exit_with_cache(
-                px,
-                &endpoint,
-                Duration::from_secs(2),
-                Duration::from_millis(3200),
-                true,
-            )
-            .await
-        } else {
-            probe_exit_with_cache(
-                None,
-                &endpoint,
-                Duration::from_secs(2),
-                Duration::from_millis(3200),
-                true,
-            )
-            .await
-        }
+        fetch_exit_probe(app, px).await
     };
 
     // 直连探测失败时回退到代理缓存的时区（若有）；代理探测失败且缓存非空同样回退。
@@ -960,7 +994,10 @@ pub async fn align_for_launch_with_probe(
         }
     }
     if exit_tz.is_empty() {
-        return win.clone();
+        let mut out = win.clone();
+        out.geolocation_override =
+            location::launch_geolocation(win, has_usable_proxy(px), exit_probe_coords(&probe));
+        return out;
     }
 
     // 顺手回填代理库时区（修复「绑了代理但 Proxy.timezone 为空导致保存时 align 永远跳过」）。
@@ -983,7 +1020,7 @@ pub async fn align_for_launch_with_probe(
         });
     }
 
-    let Some(updated) = (match app.store.patch_window(&win.id, |w| {
+    let Some(mut updated) = (match app.store.patch_window(&win.id, |w| {
         if tz_auto {
             w.timezone = exit_tz.clone();
         }
@@ -1002,7 +1039,65 @@ pub async fn align_for_launch_with_probe(
     }) else {
         return win.clone();
     };
+    updated.geolocation_override =
+        location::launch_geolocation(win, has_usable_proxy(px), exit_probe_coords(&probe));
     updated
+}
+
+/// 计算当次启动的定位覆盖（供 CLI / MCP 等不走 HTTP open 的入口复用同一套规则）。
+pub async fn resolve_launch_geolocation(
+    app: &App,
+    win: &Window,
+    px: Option<&Proxy>,
+) -> Option<[f64; 2]> {
+    align_for_launch(app, win, px, false)
+        .await
+        .geolocation_override
+}
+
+fn has_usable_proxy(px: Option<&Proxy>) -> bool {
+    px.is_some_and(|p| !p.host.trim().is_empty() && p.port > 0)
+}
+
+fn exit_probe_coords(probe: &ExitProbe) -> Option<(f64, f64)> {
+    if probe.error.is_some() {
+        return None;
+    }
+    match (probe.latitude, probe.longitude) {
+        (Some(lat), Some(lon)) => Some((lat, lon)),
+        _ => None,
+    }
+}
+
+async fn fetch_exit_probe(app: &App, px: Option<&Proxy>) -> ExitProbe {
+    let endpoint = ip_check_endpoint_with(&app.preopen_align_endpoint);
+    let effective_px = px.filter(|p| !p.host.trim().is_empty() && p.port > 0);
+    probe_exit_with_cache(
+        effective_px,
+        &endpoint,
+        Duration::from_secs(2),
+        Duration::from_millis(3200),
+        true,
+    )
+    .await
+}
+
+async fn probe_or_fetch_for_geo_only(
+    app: &App,
+    win: &Window,
+    px: Option<&Proxy>,
+    reused_probe: Option<&ExitProbe>,
+) -> ExitProbe {
+    if win.geolocation_override.is_some()
+        || win.location != location::AUTO_IP
+        || !has_usable_proxy(px)
+    {
+        return ExitProbe::default();
+    }
+    if let Some(p) = reused_probe.filter(|p| p.error.is_none()) {
+        return p.clone();
+    }
+    fetch_exit_probe(app, px).await
 }
 
 /// `risk_detect` 带独立超时的版本（Go 的 goroutine 里 `context.WithTimeout(8.5s)`）。
@@ -1369,6 +1464,101 @@ mod tests {
         let unchanged = align_for_launch(&bad_app, &orig, None, true).await;
         assert_eq!(unchanged.timezone, "America/Chicago");
         assert_eq!(unchanged.language_view, "en-US");
+
+        handle.abort();
+    }
+
+    #[test]
+    fn launch_geolocation_priority_and_fail_closed_rules() {
+        let mut w = whorl_model::defaults::default_window_fingerprint("windows");
+        w.location = location::AUTO_IP.into();
+        // 代理 + 自动模式：用出口坐标。
+        assert_eq!(
+            location::launch_geolocation(&w, true, Some((35.68, 139.76))),
+            Some([35.68, 139.76])
+        );
+        // 直连（即使探测到真实位置）：不给坐标，避免暴露本机位置。
+        assert_eq!(
+            location::launch_geolocation(&w, false, Some((35.68, 139.76))),
+            None
+        );
+        // 代理但探测失败或缺坐标：不给坐标。
+        assert_eq!(location::launch_geolocation(&w, true, None), None);
+        assert_eq!(
+            location::launch_geolocation(&w, true, Some((0.0, 0.0))),
+            None
+        );
+        assert_eq!(
+            location::launch_geolocation(&w, true, Some((91.0, 0.0))),
+            None
+        );
+
+        // 手工 location：只用 latitude/longitude。
+        w.location = location::MANUAL.into();
+        w.latitude = 48.85;
+        w.longitude = 2.35;
+        assert_eq!(
+            location::launch_geolocation(&w, true, Some((35.68, 139.76))),
+            Some([48.85, 2.35])
+        );
+        w.latitude = 0.0;
+        w.longitude = 0.0;
+        assert_eq!(
+            location::launch_geolocation(&w, true, Some((35.68, 139.76))),
+            None
+        );
+
+        // geolocationOverride 显式锁定优先于一切。
+        w.geolocation_override = Some([37.77, -122.42]);
+        assert_eq!(
+            location::launch_geolocation(&w, false, Some((35.68, 139.76))),
+            Some([37.77, -122.42])
+        );
+    }
+
+    #[tokio::test]
+    async fn align_for_launch_auto_geo_uses_proxy_exit_and_never_persists_auto_coords() {
+        let body = r#"{"status":"success","country":"Japan","query":"198.51.100.9","timezone":"Asia/Tokyo","city":"Tokyo","latitude":35.68,"longitude":139.76}"#;
+        let (port, handle) = spawn_mock_http_proxy(body).await;
+        let endpoint = format!("http://127.0.0.1:{port}/json");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = whorl_store::Store::open(dir.path()).expect("store");
+        let mut cfg = crate::Config::new(store.clone(), "k".to_string());
+        cfg.preopen_locale_align = true;
+        cfg.preopen_align_endpoint = endpoint;
+        let app = App::new(cfg);
+
+        let mut w = whorl_model::defaults::default_window_fingerprint("windows");
+        w.location = location::AUTO_IP.into();
+        let w = store.add_window(w).expect("add window");
+        let px = Proxy {
+            protocol: "http".into(),
+            host: "127.0.0.1".into(),
+            port: i64::from(port),
+            ..Proxy::default()
+        };
+
+        // 1) 挂代理且探测成功：本次启动拿到出口坐标，但不写回 DB 的 geolocation_override。
+        let aligned = align_for_launch(&app, &w, Some(&px), false).await;
+        assert_eq!(aligned.geolocation_override, Some([35.68, 139.76]));
+        assert_eq!(store.get_window(&w.id).unwrap().geolocation_override, None);
+
+        // 2) 直连：自动关闭定位覆盖。
+        let direct = align_for_launch(&app, &w, None, true).await;
+        assert_eq!(direct.geolocation_override, None);
+
+        // 3) 代理出口探测失败（换一个不可达代理端口避开 45s 成功缓存）：不注入坐标。
+        let dead_px = Proxy {
+            port: 1,
+            ..px.clone()
+        };
+        let mut bad_cfg = crate::Config::new(store.clone(), "k".to_string());
+        bad_cfg.preopen_locale_align = true;
+        bad_cfg.preopen_align_endpoint = "http://127.0.0.1:1/dead".into();
+        let bad_app = App::new(bad_cfg);
+        let failed = align_for_launch(&bad_app, &w, Some(&dead_px), false).await;
+        assert_eq!(failed.geolocation_override, None);
 
         handle.abort();
     }

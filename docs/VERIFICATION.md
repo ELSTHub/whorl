@@ -28,7 +28,7 @@
 ### L1：离线真内核指纹回归（`verify-fingerprint-e2e.ps1` + `verify-profile-cycles.ps1`）
 全部在隔离临时 `WHORL_HOME` + 本地 `127.0.0.1` 探针页完成，绝不污染 `data/`：
 1. **落参自洽（L1.1）**：`whorl verify <id> --json` 硬指标全绿（`hardFail == 0`），确认 UA / CPU / 内存 / WebGL / 屏幕 / 时区 / 语言真正落进内核。
-2. **独立反检测探针（L1.2）**：`whorl-detectprobe --port <p> --json` 全绿（`red == 0`），检查原生函数 `toString`、跨 realm `iframe`、`getter` `Illegal invocation`、WebIDL 属性描述符、`iframe` 一致性。
+2. **独立探针（L1.2）**：`whorl-detectprobe --port <p> --json` 全绿（`red == 0`）。它和 `whorl verify` 共享 `crossContext` 和 `behaviorContracts` 两项本机检查。8 个上下文包括主页面、Dedicated / Shared / Service Worker、AudioWorklet、`about:blank` / `srcdoc` / 同源 HTTP iframe。AudioWorklet 只比较实际可读取的语言环境和时区。反向对照在观测副本中移除一个上下文或改变一个字段，并用同一判定器确认会失败。行为检查覆盖 Canvas 纯色、灰阶渐变与 PNG 像素往返、WebGL 纯色读回和 Web Audio 静音输出。WebGL 不可用时明确标记跳过。
 3. **HTTP 请求头 vs JS 交叉一致（L1.3）**：本地 `/echo-headers` 验证请求头 `User-Agent` 与 `navigator.userAgent` 一致、`Accept-Language` 首语种与 `navigator.language` 一致、采集 `Sec-CH-UA` 与 `navigator.userAgentData.getHighEntropyValues(...)`。
 4. **Dedicated Worker 一致性（L1.3）**：Blob Worker 内的 `userAgent` / `platform` / `language` / `languages` / `hardwareConcurrency` 与主线程 100% 一致。
 5. **纯 CSS `@media` vs JS `matchMedia`（L1.3）**：通过真实 `<style>@media (device-width: ...px)</style>` + `getComputedStyle` 验证，防止只骗过 JS `matchMedia`。
@@ -42,7 +42,44 @@
 9. **不同种子跨窗口隔离（L1.5，`full` 模式）**：窗口 B 读不到窗口 A 的 `localStorage` 标记（profile 目录物理隔离），且 A/B 指纹签名可区分。
 10. **生产零 CDP 命令行红线与崩溃恢复（L1.6 + `verify-profile-cycles.ps1`）**：生产 `whorl open --detach` 的 `runtime.json` 中 `port == 0`、命令行无 `--remote-debugging-port` / `--enable-automation`、保留 `--load-extension` 且不携带扩展白名单禁用参数（允许窗口内手动安装 Chrome 商店扩展），强杀进程树后重开可自愈，关闭后无残留进程与锁文件。
 
+### 独立 Chrome 反向对照
+
+`whorl verify <id> --control-chrome "C:\Program Files\Google\Chrome\Application\chrome.exe" --json` 额外启动临时、无头、未配置的 Chrome，将其实际 CPU 核数交给原窗口的同一判定器。请使用显式配置了不同核数的测试窗口。若核数相同、缺少明确期望值或判定器接受了不同核数，硬指标 `unconfiguredChromeCpu` 失败。对照只验证 CPU，默认不启动第二个浏览器。
+
+### 采集本机 Chrome Persona
+
+```powershell
+whorl persona capture --chrome 'C:\Program Files\Google\Chrome\Application\chrome.exe' --output persona.json
+whorl create --name '本机配置' --persona persona.json
+```
+
+采集命令使用独立临时 Chrome 用户目录和本机回环探针页。JSON 记录浏览器版本、CPU、内存、屏幕、WebGL、WebGPU、字体样本、音频延迟、可用语音语言、媒体设备计数和定位权限状态。媒体计数以当前权限下的浏览器枚举结果为准。采集不申请权限、不读取位置，也不保存设备标签或 ID。省略 `--output` 时输出到 stdout，指定文件时要求文件尚不存在。`--headless` 适用于无桌面会话，屏幕、GPU 和音频以该会话的观测结果为准。浏览器未提供的可选能力在报告中标记为空。旧版 Persona 文件缺少新增观测字段时仍可导入。
+
+`whorl create --persona` 默认选择当前宿主机的系统。采集系统、目标 `--os` 与当前宿主机必须一致。它取 Chrome 观测和当前宿主机的共同 CPU、内存上限。`--cpu` 和 `--memory` 可以显式降低，超限会在创建环境前报错。显式指定 `--screen-preset` 时，逻辑宽高和按 DPR 换算的物理宽高均不得超过采集值。未指定预设时沿用原行为。未重新探测目标显示器，GPU、字体、音频和语音数据仅供核对。
+
+在 AliasMode Chromium 159 上，可用 `whorl create --host-gpu --geolocation 12.25,-34.5` 为新环境显式配置宿主 GPU 和固定定位。两个选项可独立使用。定位仍沿用站点权限，坐标会出现在内核命令行中。Local API 对应字段为 `hostGpu` 和 `geolocationOverride`（`[纬度, 经度]`，传 `null` 清除）。宿主 GPU 模式下，`--fingerprint-explain` 仍可能显示目录 GPU，实际渲染以页面读回为准。
+
+Windows 上已用核对过发布哈希的构建测试。宿主 GPU 模式的 WebGL 型号、WebGPU 特性和纹理限额与同机 Chrome 匹配，`requestDevice()` 成功。有头定位从 `prompt` 开始，拒绝时读不到坐标，授权时返回配置值。
+
+`whorl create --allow-font "Times New Roman" --allow-font Consolas --hide-media-devices` 可选择本地字体允许列表及隐藏网页媒体设备。两项可独立使用，对应 Local API 字段为 `allowedLocalFonts` 和 `hideMediaDevices`。启用其中任一项会用宿主设备作为基线，并保留 Whorl 的语言、时区和网络配置。浏览器不会安装缺失的字体。新建时这两个选项与 Persona、种子、CPU、内存、屏幕预设和噪声参数互斥。
+
+Windows 真机对照中，未列入允许列表的 Arial 在 DOM、Canvas 和 Worker 中回退，CSS `local()` 无法加载它；允许的 Times New Roman 保持可用。全隐藏模式下设备枚举为零，获准的本机麦克风打开也返回 `NotFoundError`。对照组能打开麦克风。本机没有可供对照的物理摄像头，浏览器测试设备可绕过数量配置。媒体访问权限仍由浏览器管理。组合配置通过 13 项硬指标。
+
+电池自定义值保持静态，当前发布版的补丁不订阅系统电池变化。WebGPU 逐项限制也未在该构建的有头及无头实测中生效。配置移除 `timestamp-query` 并把 `maxTextureDimension2D` 降至 8192 后，页面仍可分别请求该特性和 16384 的限额。
+
 ### L2：第三方 5 站基线 Diff（`detectprobe-baseline.ps1`）
+
+可在 `-Baseline` 或 `-DiffLatest` 之外传入 `-HostBaseline <裸Chrome报告.json>`，分别显示宿主机也出现的红项及与宿主机的差异。宿主机对照仅作解释，历史回归仍会失败。与历史基线相比缺失检查项也会失败，显式选站时仅比较返回站点。裸 Chrome 报告请保存在历史基线目录外。
+
+本地历史记录（159.0.8154.34，2026-12-24 UTC，原始文件位于本机 app/evidence/detectprobe 下，未纳入 Git）：
+
+| 文件 | 站点 | 通过 / 总项 | 红项 | 采集错误 |
+|---|---:|---:|---:|---:|
+| 20261224T014543Z.json | 5 | 11 / 15 | 4 | 0 |
+| 20261224T022404Z.json | 5 | 12 / 15 | 3 | 0 |
+| 20261224T040039Z.json | 5 | 13 / 15 | 2 | 0 |
+
+相邻报告各少一个红项，无新增或缺项。最后一份的两项红项均来自 PixelScan。此次仅离线回放，未重新采集外站，也未确定这三份中存在同条件裸 Chrome 对照。
 覆盖 `creepjs`、`pixelscan`、`sannysoft`、`browserleaks-canvas`、`browserleaks-webrtc`：
 - 始终保存原始 `whorl-detectprobe sites --json` 到 `app/evidence/detectprobe/<KernelVersion>/<UTC>.json`（原样落盘，不篡改）。
 - **必须对比宿主机裸 Chrome 基线 + 上一版历史基线**：例如 Windows 上 CreepJS `fonts 13/51` 在裸 Chrome 亦为 `13/51`，不是注入退化。

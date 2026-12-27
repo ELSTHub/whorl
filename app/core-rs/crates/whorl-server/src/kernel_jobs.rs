@@ -415,7 +415,7 @@ async fn install_kernel(
         sha256: entry.sha256,
         url: entry.url,
         size_bytes: entry.size_bytes,
-        kernel_root: whorl_kernel::kernel_root_dir(&app.home()),
+        kernel_root: whorl_kernel::kernel_root_dir(app.home()),
         force,
         on_progress: Some(on_progress),
         on_stage: Some(on_stage),
@@ -503,7 +503,7 @@ pub fn spawn_kernel_install(app: std::sync::Arc<App>, job_id: String, entry: Ent
                 let already = matches!(e, KernelError::AlreadyInstalled(_));
                 finish_job(&job_id, state::FAILED, &msg, |j| {
                     if already {
-                        j.installed_path = whorl_kernel::kernel_root_dir(&app.home())
+                        j.installed_path = whorl_kernel::kernel_root_dir(app.home())
                             .join(&j.dir_name)
                             .to_string_lossy()
                             .into_owned();

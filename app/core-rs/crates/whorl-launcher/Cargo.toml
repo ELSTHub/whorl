@@ -12,6 +12,7 @@ whorl-fpgen = { workspace = true }
 whorl-kernel = { workspace = true }
 whorl-inject = { workspace = true }
 whorl-cdp = { workspace = true }
+whorl-detectprobe = { workspace = true }
 whorl-proc = { workspace = true }
 whorl-extctl = { workspace = true }
 whorl-proxybridge = { workspace = true }

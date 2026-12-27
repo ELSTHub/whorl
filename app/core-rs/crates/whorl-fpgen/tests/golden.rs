@@ -58,6 +58,8 @@ fn sample_windows() -> Vec<(String, Window)> {
     let mk = |os: &str, seed: i64| -> Window {
         let mut w = default_window_fingerprint(os);
         w.name = "golden".into();
+        // Preserve the placement in the historical Go fixture.
+        w.screen_location = whorl_model::screen_location::TOP_LEFT.into();
         let fp = generate(os, seed);
         apply(&mut w, &fp);
         w

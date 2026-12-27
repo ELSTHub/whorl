@@ -164,6 +164,12 @@ fn envelope_missing_ciphertext_segment_still_fails_like_go() {
 #[test]
 fn null_scalars_structs_and_array_elements_load_as_zero() {
     let dir = TempDir::new().expect("tempdir");
+    // 排除布局迁移落盘时更新 updatedAt，本例仅校验 null 解码。
+    std::fs::write(
+        dir.path().join(whorl_store::FILE_CENTER_DEFAULT_APPLIED),
+        [],
+    )
+    .expect("migration marker");
     let plain = json!({
         "windows": [
             null,

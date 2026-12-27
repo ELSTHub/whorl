@@ -14,7 +14,7 @@ path = "src/main.rs"
 # 默认编入 whorl-server 的当前公开 API（基础 HTTP 路由与会话清理/接管）；
 # 未提供 --ui 静态托管与 SetInjectionLost，见交付报告。
 default = ["server-runtime"]
-server-runtime = ["dep:whorl-server"]
+server-runtime = ["dep:whorl-server", "dep:reqwest"]
 
 [dependencies]
 clap = { workspace = true }
@@ -37,8 +37,7 @@ whorl-miniblink = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 whorl-server = { workspace = true, optional = true }
-
-[dev-dependencies]
+reqwest = { workspace = true, optional = true }
 tempfile = { workspace = true }
 
 [lints]

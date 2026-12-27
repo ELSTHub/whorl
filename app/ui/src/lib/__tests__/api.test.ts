@@ -4,10 +4,11 @@ import { createElement } from 'react';
 import { Button } from '../../components/ui/Button';
 import { Toaster, dismissToast, pushToast, toast, upsertToast, type ToastItem } from '../../components/ui/Toast';
 
-const loadApi = async (search = '') => {
+const loadApi = async (search = '', seedStorage?: () => void) => {
   vi.resetModules();
   window.history.replaceState(null, '', `http://localhost:5173/${search}`);
   localStorage.clear();
+  seedStorage?.();
   window.history.replaceState(null, '', `http://localhost:5173/${search}`);
   return import('../api');
 };
@@ -125,6 +126,18 @@ describe('api.ts mock 模式与数据形态', () => {
 });
 
 describe('api.ts 防假成功守卫、超时与 AbortSignal', () => {
+  it('真实备份导入和导出在后端不可达时返回错误', async () => {
+    const mod = await loadApi('');
+    expect(mod.state.mockMode).toBe('auto');
+    mod.setBaseUrl('http://127.0.0.1:52800');
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
+
+    await expect(mod.api.exportWindowBundle('w1', { passphrase: 'correct-horse-1' })).rejects.toThrow();
+    await expect(mod.api.importWindowBundle({
+      file: new File(['bundle'], 'test.whorl'), passphrase: 'correct-horse-1'
+    })).rejects.toThrow();
+  });
+
   it('后端明确 HTTP 4xx/5xx 在 auto 模式下也直接抛错，绝不回落 mock', async () => {
     const mod = await loadApi('');
     expect(mod.state.mockMode).toBe('auto');
@@ -522,7 +535,7 @@ describe('query 参数注入（?base=&key=&mock=）与宿主连接', () => {
     (window as Window & { __TAURI__?: unknown }).__TAURI__ = {
       core: {
         invoke: vi.fn(async (cmd: string) => {
-          if (cmd === 'backend_info') return { baseUrl: 'http://127.0.0.1:53210', apiKey: 'tauri-key', port: 53210, running: true, error: '' };
+          if (cmd === 'backend_info') return { baseUrl: 'whorl-api://localhost', apiKey: 'tauri-key', port: 0, running: true, error: '' };
           return {};
         })
       }
@@ -531,15 +544,14 @@ describe('query 参数注入（?base=&key=&mock=）与宿主连接', () => {
     try {
       const ok = await mod.initHostConnection();
       expect(ok).toBe(true);
-      expect(mod.state.baseUrl).toBe('http://127.0.0.1:53210');
+      expect(mod.state.baseUrl).toBe('whorl-api://localhost');
       expect(mod.state.apiKey).toBe('tauri-key');
     } finally {
       delete (window as Window & { __TAURI__?: unknown }).__TAURI__;
     }
   });
 
-  it('Tauri 壳 URL 不带 ?key= 时，首个请求等待 backend_info 拿到真实 key 后再发出', async () => {
-    localStorage.setItem('whorl.apiKey', 'stale-local-key');
+  it('Tauri 忽略旧回环配置，等待本地 IPC 握手且仅在内存保留地址和密钥', async () => {
     let releaseInfo: ((value: unknown) => void) | undefined;
     const invoke = vi.fn((cmd: string) => {
       if (cmd === 'backend_info') {
@@ -549,25 +561,31 @@ describe('query 参数注入（?base=&key=&mock=）与宿主连接', () => {
     });
     (window as Window & { __TAURI__?: unknown }).__TAURI__ = { core: { invoke } };
     const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
-      const headers = init.headers as Record<string, string>;
-      expect(headers.Authorization).toBe('Bearer tauri-real-key');
+      expect(new Headers(init.headers).get('Authorization')).toBe('Bearer tauri-real-key');
       return new Response(JSON.stringify({ items: [] }), {
         status: 200, headers: { 'content-type': 'application/json' }
       });
     });
     vi.stubGlobal('fetch', fetchMock);
-    const mod = await loadApi('?mock=0&base=http%3A%2F%2F127.0.0.1%3A52800');
+    const mod = await loadApi('?mock=0&base=http%3A%2F%2F127.0.0.1%3A52800&key=stale-query-key', () => {
+      localStorage.setItem('whorl.baseUrl', 'http://127.0.0.1:53211');
+      localStorage.setItem('whorl.apiKey', 'stale-local-key');
+    });
     try {
-      const pending = mod.api.listWindows();
+      expect(mod.state.baseUrl).toBe('');
+      expect(mod.state.apiKey).toBe('');
+      const core = await import('../api-core');
+      const pending = core.bareFetch('/windows', { headers: core.authHeaders() });
       await Promise.resolve();
       expect(fetchMock).not.toHaveBeenCalled();
-      releaseInfo?.({ baseUrl: 'http://127.0.0.1:53211', apiKey: 'tauri-real-key', port: 53211, running: true, error: '' });
+      releaseInfo?.({ baseUrl: 'http://whorl-api.localhost', apiKey: 'tauri-real-key', port: 0, running: true, error: '' });
       await pending;
       expect(fetchMock).toHaveBeenCalledTimes(1);
-      expect(fetchMock.mock.calls[0]?.[0]).toBe('http://127.0.0.1:53211/windows');
+      expect(fetchMock.mock.calls[0]?.[0]).toBe('http://whorl-api.localhost/windows');
       const infoCalls = invoke.mock.calls.filter((c) => c[0] === 'backend_info');
       expect(infoCalls.length).toBe(1);
-      expect(localStorage.getItem('whorl.apiKey')).toBe('tauri-real-key');
+      expect(localStorage.getItem('whorl.baseUrl')).toBeNull();
+      expect(localStorage.getItem('whorl.apiKey')).toBeNull();
     } finally {
       delete (window as Window & { __TAURI__?: unknown }).__TAURI__;
     }

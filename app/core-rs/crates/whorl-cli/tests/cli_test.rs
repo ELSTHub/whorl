@@ -143,6 +143,31 @@ fn serve_and_apikey_flags() {
 }
 
 #[test]
+fn desktop_ipc_http_listener_requires_explicit_opt_in() {
+    let Command::Serve(private) = parsed(&["serve", "--ipc", "whorl-local"]) else {
+        panic!("expected serve args");
+    };
+    assert!(private.ipc.is_some());
+    assert!(private.ipc_http_addr.is_none());
+    let Command::Serve(dual) = parsed(&[
+        "serve",
+        "--ipc",
+        "whorl-local",
+        "--ipc-http-addr",
+        "127.0.0.1:52900",
+    ]) else {
+        panic!("expected serve args");
+    };
+    assert_eq!(dual.ipc_http_addr.as_deref(), Some("127.0.0.1:52900"));
+    for invalid in [
+        &["serve", "--ipc-http-addr", "127.0.0.1:52900"][..],
+        &["serve", "--ipc", "whorl-local", "--port", "52900"][..],
+    ] {
+        assert!(matches!(parse(invalid), Parsed::Exit { code: 2, .. }));
+    }
+}
+
+#[test]
 fn serve_allow_origin_repeatable_and_comma_separated() {
     match parsed(&[
         "serve",
@@ -220,6 +245,24 @@ fn create_flags_allow_negative_values_and_go_single_dash() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn create_with_persona_defaults_to_host_os() {
+    let Command::Create(args) = parsed(&["create", "--persona", "baseline.json"]) else {
+        panic!("expected create args");
+    };
+    assert_eq!(args.os_type, std::env::consts::OS);
+    assert_eq!(
+        args.persona.as_deref(),
+        Some(std::path::Path::new("baseline.json"))
+    );
+    let Command::Create(explicit) =
+        parsed(&["create", "--persona", "baseline.json", "--os", "macos"])
+    else {
+        panic!("expected create args");
+    };
+    assert_eq!(explicit.os_type, "macos");
 }
 
 #[test]

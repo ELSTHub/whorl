@@ -4,13 +4,14 @@
 independent Cargo project and is not a member of the `app/core-rs` workspace,
 so the headless CLI never depends on WebView or GTK.
 
-The shell carries zero business logic. It owns only five host capabilities:
+The shell handles local transport, lifecycle and native window integration.
 
 | Module | Capability |
 |---|---|
-| `src/sidecar.rs` | Resolves the `whorl` binary, spawns `whorl serve --port <port>`, polls `/health`, reads the API key through `whorl apikey --json`, restarts or stops it. |
+| `src/sidecar.rs` | Resolves the `whorl` binary, spawns `whorl serve --ipc <endpoint>`, checks `/health` over IPC, and manages restart and shutdown. |
+| `src/backend_proxy.rs` | Forwards the webview HTTP requests over a Windows named pipe or Unix domain socket. |
 | `src/tray.rs` | Native tray icon and menu: show main window, new control window, minimize to tray, restart core service, quit. Left click restores the main window. |
-| `src/config.rs` | Persists shell UI preferences (`minimizeToTray`, `port`, `stopBackendOnExit`, `autoUpdate`) in `<app_config_dir>/shell-config.json`. |
+| `src/config.rs` | Persists shell UI preferences (`minimizeToTray`, `stopBackendOnExit`, `autoUpdate`) in `<app_config_dir>/shell-config.json`. Existing `port` values are retained for config compatibility. |
 | `src/commands.rs` | Thin IPC commands aligned with `app/ui/src/lib/host.ts`: `ui_config`, `set_ui_config`, `backend_info`, `backend_restart`, `open_data_dir`, `host_versions`, `open_aux_window`, `check_update`, `install_update`, plus frameless title-bar commands `window_minimize`, `window_toggle_maximize`, `window_is_maximized`, `window_close`, `window_start_dragging`. |
 | `src/lib.rs` | Main window, single instance lock, close-to-tray policy, exit policy, updater plugin. |
 
@@ -62,6 +63,20 @@ Binary resolution order, first existing file wins:
 
 The sidecar receives `WHORL_ALLOW_ORIGINS=tauri://localhost,http://tauri.localhost,https://tauri.localhost`,
 which matches the webview origins Tauri uses on Windows, macOS, and Linux.
+
+The desktop API uses a private named pipe on Windows and a private Unix domain
+socket on Linux and macOS. The webview uses `http://whorl-api.localhost` on
+Windows and `whorl-api://localhost` elsewhere. Tauri handles these addresses in
+the app and sends the requests over the local stream. To give external Local API
+clients access to the same desktop backend, launch the shell with
+`WHORL_DESKTOP_HTTP_ADDR=127.0.0.1:52800`. The listener accepts only loopback
+addresses and uses the same Bearer API key and runtime state. For headless use
+without the desktop, launch `whorl serve --port 52800` directly. Chrome's
+extension control channel has its own listener.
+
+Profile bundle import still accepts up to 512 MiB, plus the multipart envelope.
+The desktop buffers one bundle transfer at a time at the webview boundary. The
+standalone HTTP API supports streaming when a caller needs to avoid this buffer.
 
 The shell never attaches the sidecar to a kill-on-close Job Object and kills
 only the PID it spawned. Browser windows started by the backend survive a shell

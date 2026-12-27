@@ -1,7 +1,7 @@
 //! 人机协同接管（HITL）：同 Profile 无损切换 `headless ↔ headful`。
 //!
 //! 无损流程：采集标签页与激活索引 → 优雅关闭当前进程（落盘并保留待移交临时 profile）
-//! → 同 profile 按目标模式重新拉起并恢复标签页（切有头时置前提示）。
+//! → 同 profile 按目标模式重新拉起并恢复标签页（切有头时默认置前）。
 
 use std::time::Duration;
 
@@ -196,6 +196,7 @@ async fn handover_mode(
     p: Option<&Proxy>,
     session: &Session,
     target_headless: bool,
+    no_activate: bool,
 ) -> Result<HandoverState, LauncherError> {
     let (tabs, active_index) = collect_tabs(session, &w.startup_url).await;
 
@@ -227,7 +228,7 @@ async fn handover_mode(
     }
     let mut opts = OpenOptions::default()
         .with_headless(target_headless)
-        .with_no_activate(false)
+        .with_no_activate(no_activate)
         .with_control(true);
     if let Some(dir) = preserved_ephemeral {
         opts = opts.with_ephemeral_profile_dir(dir);
@@ -235,7 +236,7 @@ async fn handover_mode(
     let new_session = mgr.open(&launch_w, p, opts).await?;
 
     restore_tabs(&w.id, &new_session, &tabs, active_index).await;
-    if !target_headless {
+    if !target_headless && !no_activate {
         let pid = new_session.pid;
         let _ = tokio::task::spawn_blocking(move || {
             if let Ok(wins) = crate::deps::proc_::window::find_top_level_windows_for_pid(pid)
@@ -338,7 +339,20 @@ pub async fn handover_to_headful(
     p: Option<&Proxy>,
     session: &Session,
 ) -> Result<HandoverState, LauncherError> {
-    handover_mode(mgr, w, p, session, false).await
+    handover_mode(mgr, w, p, session, false, false).await
+}
+
+/// 切换到同 Profile 的有头窗口，最小化启动并恢复标签页。
+///
+/// # Errors
+/// 标签页采集失败、优雅关闭失败或同 Profile 重启失败时返回 [`LauncherError`]。
+pub async fn handover_to_headful_in_background(
+    mgr: &Manager,
+    w: &Window,
+    p: Option<&Proxy>,
+    session: &Session,
+) -> Result<HandoverState, LauncherError> {
+    handover_mode(mgr, w, p, session, false, true).await
 }
 
 /// 人工处理完成后，将当前有头会话切回同 Profile 的无头模式并恢复标签页交回自动化。
@@ -351,7 +365,7 @@ pub async fn handover_to_headless(
     p: Option<&Proxy>,
     session: &Session,
 ) -> Result<HandoverState, LauncherError> {
-    handover_mode(mgr, w, p, session, true).await
+    handover_mode(mgr, w, p, session, true, false).await
 }
 
 #[cfg(test)]

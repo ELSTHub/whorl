@@ -469,10 +469,50 @@ fn args_aliasmode(p: &Window, proxy: Option<&Proxy>, o: &Opts) -> Vec<String> {
         );
     }
 
-    a.extend(kw("fingerprint", &seed_of(p).to_string()));
-    a.extend(kw("fingerprint-platform", persona));
+    if let Some([latitude, longitude]) = p.geolocation_override {
+        a.extend(kw(
+            "fingerprint-geolocation",
+            &format!("{latitude},{longitude}"),
+        ));
+    }
 
     let lang = &exp.locale;
+    if !p.allowed_local_fonts.is_empty() || p.hide_media_devices {
+        use base64::Engine as _;
+        let mut profile = serde_json::json!({});
+        if !p.allowed_local_fonts.is_empty() {
+            profile["fonts"] =
+                serde_json::json!({ "enumeration_allowlist": p.allowed_local_fonts });
+        }
+        if p.hide_media_devices {
+            profile["media"] = serde_json::json!({
+                "audioinput_count": 0,
+                "audiooutput_count": 0,
+                "videoinput_count": 0,
+            });
+        }
+        if !lang.is_empty() {
+            let base = lang.split('-').next().unwrap_or(lang);
+            profile["locale"]["application"] = serde_json::json!(lang);
+            profile["locale"]["accept_languages"] = serde_json::json!(format!("{lang},{base}"));
+        }
+        if !exp.timezone.is_empty() {
+            profile["locale"]["timezone"] = serde_json::json!(exp.timezone);
+        }
+        let encoded = base64::engine::general_purpose::STANDARD.encode(profile.to_string());
+        a.extend(kw("apostate-profile", &encoded));
+        if webrtc_blocks_udp(p, proxy, o) {
+            a.extend(kw("fingerprint-webrtc-udp", "block"));
+        }
+        a.extend(common_args(p, proxy, o, use_proxy));
+        return dedupe(&a);
+    }
+
+    a.extend(kw("fingerprint", &seed_of(p).to_string()));
+    a.extend(kw("fingerprint-platform", persona));
+    if p.host_gpu {
+        a.extend(flag("fingerprint-gpu-host"));
+    }
     if !lang.is_empty() {
         // aliasmode 认 --fingerprint-locale 写 persona 的语言。实测单传 "ja-JP" 会被内核裁成 "ja"，
         // 逗号分隔列表（"ja-JP,ja"）才同时给出 navigator.language="ja-JP" 与 navigator.languages=["ja-JP","ja"]。
@@ -610,6 +650,9 @@ fn find_note_aliasmode(name: &str) -> &'static str {
         "fingerprint-webrtc-udp" => "WebRTC UDP 策略：block 关闭非代理 UDP 候选，直连真实网络模式不输出",
         "fingerprint-noise" => "仅存在性开关：出现即开启 Canvas/Audio/Rects 噪声，绝不输出 =true/=false 形式",
         "fingerprint-explain" => "打印原生 persona 生效明细（platform/gpu/locale/screen/limitations），只读查询不启动浏览器",
+        "fingerprint-gpu-host" => "使用宿主原生 GPU",
+        "fingerprint-geolocation" => "站点获得权限后使用指定坐标",
+        "apostate-profile" => "宿主设备模式的字体、媒体、语言和时区配置",
         "headless" => "无头模式（--headless=new）；生产默认零 CDP，headful 下 outerWidth/innerWidth 才是真实窗口值",
     }
 }
@@ -673,6 +716,9 @@ fn is_live_aliasmode(name: &str) -> bool {
             | "fingerprint-webrtc-udp"
             | "fingerprint-noise"
             | "fingerprint-explain"
+            | "fingerprint-gpu-host"
+            | "fingerprint-geolocation"
+            | "apostate-profile"
             | "headless"
     ) || is_live_anywhere(name)
 }
@@ -753,7 +799,7 @@ pub fn explain_all_for(flavor: crate::KernelFlavor) -> Vec<Arg> {
         "fingerprint-platform-version",
         "fingerprint-brand",
     ];
-    const ALIASMODE_NAMES: [&str; 8] = [
+    const ALIASMODE_NAMES: [&str; 11] = [
         "fingerprint-locale",
         "fingerprint-timezone",
         "fingerprint-device-memory",
@@ -762,6 +808,9 @@ pub fn explain_all_for(flavor: crate::KernelFlavor) -> Vec<Arg> {
         "fingerprint-webrtc-udp",
         "fingerprint-explain",
         "fingerprint-hardware-concurrency",
+        "fingerprint-gpu-host",
+        "fingerprint-geolocation",
+        "apostate-profile",
     ];
     let platform = crate::manifest::platform();
     let mut names: Vec<&str> = COMMON_NAMES.to_vec();
@@ -951,6 +1000,55 @@ pub fn is_abs_path(d: &str) -> bool {
         return true;
     }
     d.starts_with("\\\\") || d.starts_with("//")
+}
+
+#[cfg(test)]
+#[test]
+fn host_device_profile_keeps_locale_and_network_policy() {
+    use base64::Engine as _;
+
+    let mut window = whorl_model::defaults::default_window_fingerprint("windows");
+    window.timezone = "Asia/Shanghai".into();
+    window.language_view = "en-US".into();
+    window.web_rtc = whorl_model::webrtc::DISABLED.into();
+    let opts = Opts::default();
+    let baseline = args(&window, None, &opts);
+    assert!(
+        baseline
+            .iter()
+            .all(|arg| !arg.starts_with("--apostate-profile="))
+    );
+
+    window.allowed_local_fonts.push("Times New Roman".into());
+    window.hide_media_devices = true;
+    let configured = args(&window, None, &opts);
+    let encoded = configured
+        .iter()
+        .find_map(|arg| arg.strip_prefix("--apostate-profile="))
+        .expect("font and media configuration");
+    let json = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .unwrap();
+    let profile: serde_json::Value = serde_json::from_slice(&json).unwrap();
+    assert_eq!(
+        profile["fonts"]["enumeration_allowlist"][0],
+        "Times New Roman"
+    );
+    assert_eq!(profile["media"]["audioinput_count"], 0);
+    assert_eq!(profile["media"]["videoinput_count"], 0);
+    assert_eq!(profile["media"]["audiooutput_count"], 0);
+    assert_eq!(profile["locale"]["timezone"], "Asia/Shanghai");
+    assert_eq!(profile["locale"]["application"], "en-US");
+    assert!(
+        !configured
+            .iter()
+            .any(|arg| arg.starts_with("--fingerprint="))
+    );
+    assert!(
+        configured
+            .iter()
+            .any(|arg| arg == "--fingerprint-webrtc-udp=block")
+    );
 }
 
 #[cfg(test)]

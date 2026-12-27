@@ -9,6 +9,42 @@ use whorl_fpgen::Fingerprint;
 use whorl_launcher::{Actual, Row, Summary};
 use whorl_model::Window;
 
+// 保留启动参数作为期望值，只把独立 Chrome 的实测核数交给相同判定器。
+pub(crate) fn cpu_control(w: &Window, fp: &Fingerprint, actual: &Actual, cpu: i64) -> Row {
+    let mut control = actual.clone();
+    control
+        .values
+        .insert("hardwareConcurrency".into(), json!(cpu));
+    let check = whorl_launcher::compare(w, fp, &control)
+        .into_iter()
+        .find(|r| r.field == "hardwareConcurrency" && r.hard && !r.info);
+    let expected = check.as_ref().and_then(|r| r.expected.parse::<i64>().ok());
+    Row {
+        field: "unconfiguredChromeCpu".into(),
+        expected: expected.map_or_else(|| "缺少明确的 CPU 期望值".into(), |n| format!("≠ {n}")),
+        actual: cpu.to_string(),
+        pass: cpu > 0
+            && expected.is_some_and(|n| n > 0 && n != cpu)
+            && check.is_some_and(|r| !r.pass),
+        hard: true,
+        info: false,
+        note: "未配置 Chrome 的核数必须与窗口配置不同且被判定器拒绝".into(),
+    }
+}
+
+#[test]
+fn cpu_control_requires_a_real_difference() {
+    let w = Window::default();
+    let fp = whorl_fpgen::from_window(&w);
+    let actual = Actual {
+        launched_args: vec!["--fingerprint-hardware-concurrency=4".into()],
+        ..Actual::default()
+    };
+    assert!(cpu_control(&w, &fp, &actual, 8).pass);
+    assert!(!cpu_control(&w, &fp, &actual, 4).pass);
+    assert!(!cpu_control(&w, &fp, &actual, 0).pass);
+}
+
 /// Go `verifyExitError`：唯一退出码判据，只看硬指标失败数。
 pub fn verify_exit_error(hard_fail: usize) -> Result<(), String> {
     if hard_fail > 0 {

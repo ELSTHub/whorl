@@ -1,10 +1,11 @@
 //! Sidecar lifecycle guard for the `whorl` service binary.
 //!
-//! The shell spawns `whorl serve --port <port>` as an independent process and
+//! The shell spawns `whorl serve --ipc <endpoint>` as an independent process and
 //! only tracks its own child PID. It never attaches the child to a kill-on-close
 //! Job Object or kills a process tree, so browser windows launched by the
 //! backend survive a shell exit.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -12,7 +13,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
+
+use crate::backend_proxy;
 
 /// Origins the backend must accept for Tauri webviews on all three platforms.
 pub const ALLOWED_ORIGINS: &str =
@@ -25,6 +28,8 @@ pub const ENV_WHORL_BIN: &str = "WHORL_BIN";
 pub const ENV_WHORL_HOME: &str = "WHORL_HOME";
 /// Managed kernel root override passed to the sidecar.
 pub const ENV_WHORL_KERNEL_DIR: &str = "WHORL_KERNEL_DIR";
+/// Optional loopback HTTP listener for external clients of the desktop sidecar.
+pub const ENV_DESKTOP_HTTP_ADDR: &str = "WHORL_DESKTOP_HTTP_ADDR";
 
 const HEALTH_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(15);
@@ -125,8 +130,16 @@ pub fn dev_core_rs_dir(exe_dir: &Path) -> Option<PathBuf> {
 
 /// `whorl serve` arguments. Kept minimal on purpose: no `--debug-cdp`, no business flags.
 #[must_use]
-pub fn build_serve_args(port: u16) -> Vec<String> {
-    vec!["serve".into(), "--port".into(), port.to_string()]
+pub fn build_serve_args(endpoint: &Path, http_addr: Option<&str>) -> Vec<OsString> {
+    let mut args = vec![
+        "serve".into(),
+        "--ipc".into(),
+        endpoint.as_os_str().to_owned(),
+    ];
+    if let Some(addr) = http_addr.map(str::trim).filter(|addr| !addr.is_empty()) {
+        args.extend([OsString::from("--ipc-http-addr"), addr.into()]);
+    }
+    args
 }
 
 /// Environment variables injected into the sidecar and the `apikey` CLI call.
@@ -135,12 +148,19 @@ pub fn build_serve_args(port: u16) -> Vec<String> {
 /// from `self.data_dir` when the parent process environment has not pinned it.
 #[must_use]
 pub fn build_serve_env() -> Vec<(String, String)> {
-    let origins = if cfg!(dev) {
-        format!("{ALLOWED_ORIGINS},http://localhost:5173,http://127.0.0.1:5173")
-    } else {
-        ALLOWED_ORIGINS.to_string()
-    };
-    vec![(ENV_ALLOW_ORIGINS.to_string(), origins)]
+    vec![(
+        ENV_ALLOW_ORIGINS.to_string(),
+        webview_origins().collect::<Vec<_>>().join(","),
+    )]
+}
+
+fn webview_origins() -> impl Iterator<Item = &'static str> {
+    let dev = cfg!(dev).then_some(["http://localhost:5173", "http://127.0.0.1:5173"]);
+    ALLOWED_ORIGINS.split(',').chain(dev.into_iter().flatten())
+}
+
+pub(crate) fn allows_origin(origin: &str) -> bool {
+    webview_origins().any(|allowed| allowed == origin)
 }
 
 /// Parsed payload of `whorl apikey --json`.
@@ -320,6 +340,7 @@ pub struct BackendInfo {
 
 struct Inner {
     child: Option<Child>,
+    stderr: Option<watch::Receiver<String>>,
     api_key: Option<String>,
     running: bool,
     error: Option<String>,
@@ -327,12 +348,10 @@ struct Inner {
 
 /// Runtime supervisor for one `whorl serve` child process.
 pub struct Sidecar {
-    port: u16,
-    base_url: String,
+    endpoint: PathBuf,
     binary: Option<PathBuf>,
     data_dir: Option<PathBuf>,
     kernel_dir: Option<PathBuf>,
-    http: reqwest::Client,
     inner: Mutex<Inner>,
 }
 
@@ -340,25 +359,18 @@ impl Sidecar {
     /// Builds a supervisor; no process is started until [`Sidecar::start`].
     #[must_use]
     pub fn new(
-        port: u16,
         binary: Option<PathBuf>,
         data_dir: Option<PathBuf>,
         kernel_dir: Option<PathBuf>,
     ) -> Self {
-        let http = reqwest::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(2))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
         Self {
-            port,
-            base_url: format!("http://127.0.0.1:{port}"),
+            endpoint: backend_proxy::endpoint(data_dir.as_deref()),
             binary,
             data_dir,
             kernel_dir,
-            http,
             inner: Mutex::new(Inner {
                 child: None,
+                stderr: None,
                 api_key: None,
                 running: false,
                 error: None,
@@ -366,16 +378,14 @@ impl Sidecar {
         }
     }
 
-    /// Loopback base URL, e.g. `http://127.0.0.1:52800`.
+    /// Private webview protocol, forwarded over the OS-local connection.
     #[must_use]
     pub fn base_url(&self) -> &str {
-        &self.base_url
+        backend_proxy::BASE_URL
     }
 
-    /// Configured backend port.
-    #[must_use]
-    pub fn port(&self) -> u16 {
-        self.port
+    pub(crate) fn endpoint(&self) -> &Path {
+        &self.endpoint
     }
 
     /// Resolved sidecar binary, if any.
@@ -394,13 +404,7 @@ impl Sidecar {
     pub async fn status(&self) -> BackendInfo {
         let mut inner = self.inner.lock().await;
         refresh_running(&mut inner);
-        BackendInfo {
-            base_url: self.base_url.clone(),
-            api_key: inner.api_key.clone().unwrap_or_default(),
-            port: self.port,
-            running: inner.running,
-            error: inner.error.clone(),
-        }
+        self.snapshot(&inner)
     }
 
     /// Starts the sidecar unless a health endpoint is already answering.
@@ -424,8 +428,11 @@ impl Sidecar {
         }
         if inner.child.is_some() {
             refresh_running(&mut inner);
-            if inner.running {
-                return Ok(self.snapshot(&inner));
+            if inner.child.is_some() {
+                let error = inner
+                    .error
+                    .get_or_insert_with(|| "backend health check timed out".into());
+                return Err(error.clone());
             }
         }
         let Some(bin) = self.binary.clone() else {
@@ -434,7 +441,9 @@ impl Sidecar {
             inner.running = false;
             return Err(msg);
         };
-        match self.spawn_child(&bin).await {
+        let (stderr_tx, stderr_rx) = watch::channel(String::new());
+        inner.stderr = Some(stderr_rx);
+        match self.spawn_child(&bin, stderr_tx).await {
             Ok(child) => {
                 inner.child = Some(child);
                 inner.error = None;
@@ -445,15 +454,14 @@ impl Sidecar {
                 return Err(e);
             }
         }
-        drop(inner);
-        let healthy = self.wait_healthy().await;
-        let mut inner = self.inner.lock().await;
+        let healthy = self.wait_healthy(&mut inner).await;
         if !healthy {
             refresh_running(&mut inner);
-            if !inner.running {
-                inner.error = Some("backend health check timed out".into());
-                return Err(inner.error.clone().unwrap_or_default());
-            }
+            inner.running = false;
+            inner
+                .error
+                .get_or_insert_with(|| "backend health check timed out".into());
+            return Err(self.snapshot(&inner).error.unwrap_or_default());
         }
         inner.running = true;
         match self.fetch_api_key().await {
@@ -494,18 +502,35 @@ impl Sidecar {
     }
 
     fn snapshot(&self, inner: &Inner) -> BackendInfo {
+        let error = inner.error.as_ref().map(|reason| {
+            let detail = inner
+                .stderr
+                .as_ref()
+                .map(|stderr| stderr.borrow().clone())
+                .unwrap_or_default();
+            if detail.is_empty() {
+                reason.clone()
+            } else {
+                format!("{reason}: {detail}")
+            }
+        });
         BackendInfo {
-            base_url: self.base_url.clone(),
+            base_url: self.base_url().into(),
             api_key: inner.api_key.clone().unwrap_or_default(),
-            port: self.port,
+            port: 0,
             running: inner.running,
-            error: inner.error.clone(),
+            error,
         }
     }
 
-    async fn spawn_child(&self, bin: &Path) -> Result<Child, String> {
+    async fn spawn_child(
+        &self,
+        bin: &Path,
+        stderr_tx: watch::Sender<String>,
+    ) -> Result<Child, String> {
         let mut cmd = Command::new(bin);
-        cmd.args(build_serve_args(self.port));
+        let http_addr = std::env::var(ENV_DESKTOP_HTTP_ADDR).ok();
+        cmd.args(build_serve_args(self.endpoint(), http_addr.as_deref()));
         for (k, v) in build_serve_env() {
             cmd.env(k, v);
         }
@@ -540,27 +565,31 @@ impl Sidecar {
             .spawn()
             .map_err(|e| format!("spawn {}: {e}", bin.display()))?;
         if let Some(stdout) = child.stdout.take() {
-            tokio::spawn(log_stream(stdout, "stdout"));
+            tokio::spawn(log_stream(stdout, "stdout", None));
         }
         if let Some(stderr) = child.stderr.take() {
-            tokio::spawn(log_stream(stderr, "stderr"));
+            tokio::spawn(log_stream(stderr, "stderr", Some(stderr_tx)));
         }
         Ok(child)
     }
 
     async fn health_ok(&self) -> bool {
-        let url = format!("{}/health", self.base_url);
-        match self.http.get(&url).send().await {
-            Ok(resp) => resp.status().is_success(),
-            Err(_) => false,
-        }
+        let Ok(request) = tauri::http::Request::get("/health").body(Vec::new()) else {
+            return false;
+        };
+        let exchange = backend_proxy::exchange(self.endpoint(), request, 4 << 10);
+        matches!(tokio::time::timeout(Duration::from_secs(2), exchange).await, Ok(Ok(response)) if response.status().is_success())
     }
 
-    async fn wait_healthy(&self) -> bool {
+    async fn wait_healthy(&self, inner: &mut Inner) -> bool {
         let deadline = tokio::time::Instant::now() + HEALTH_TIMEOUT;
         while tokio::time::Instant::now() < deadline {
             if self.health_ok().await {
                 return true;
+            }
+            refresh_running(inner);
+            if inner.child.is_none() {
+                return false;
             }
             tokio::time::sleep(HEALTH_POLL_INTERVAL).await;
         }
@@ -613,7 +642,7 @@ fn refresh_running(inner: &mut Inner) {
             inner.running = false;
             inner.error = Some(format!("backend exited with {status}"));
         }
-        Ok(None) => inner.running = true,
+        Ok(None) => {}
         Err(e) => {
             inner.running = false;
             inner.error = Some(format!("child wait failed: {e}"));
@@ -621,13 +650,18 @@ fn refresh_running(inner: &mut Inner) {
     }
 }
 
-async fn log_stream<R>(reader: R, stream: &'static str)
+async fn log_stream<R>(reader: R, stream: &'static str, stderr: Option<watch::Sender<String>>)
 where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,
 {
     let mut lines = BufReader::new(reader).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         let safe = redact_log_line(&line, None);
+        if let Some(stderr) = &stderr
+            && !safe.trim().is_empty()
+        {
+            stderr.send_replace(safe.chars().take(512).collect());
+        }
         tracing::debug!(sidecar = stream, "{safe}");
     }
 }
@@ -757,8 +791,22 @@ mod tests {
     }
 
     #[test]
-    fn serve_args_are_minimal_and_port_scoped() {
-        assert_eq!(build_serve_args(52_800), vec!["serve", "--port", "52800"]);
+    fn serve_args_are_minimal_and_ipc_scoped() {
+        let endpoint = whorl_proc::local_ipc::endpoint("test");
+        assert_eq!(
+            build_serve_args(&endpoint, None),
+            vec![
+                OsString::from("serve"),
+                OsString::from("--ipc"),
+                endpoint.clone().into_os_string()
+            ]
+        );
+        assert_eq!(
+            build_serve_args(&endpoint, Some("  ")),
+            build_serve_args(&endpoint, None)
+        );
+        let with_http = build_serve_args(&endpoint, Some(" 127.0.0.1:52800 "));
+        assert_eq!(&with_http[3..], ["--ipc-http-addr", "127.0.0.1:52800"]);
     }
 
     #[cfg(windows)]

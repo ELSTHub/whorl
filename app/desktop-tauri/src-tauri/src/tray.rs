@@ -73,9 +73,7 @@ pub fn install<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
                 show_main_window(app);
             }
             MENU_NEW_CONTROL => {
-                let config = app.state::<AppState>().shell_config();
-                if let Err(e) = commands::create_aux_window(app, Some("#/sync"), config.port, None)
-                {
+                if let Err(e) = commands::create_aux_window(app, Some("#/sync"), None) {
                     tracing::warn!("tray: open control window failed: {e}");
                 }
             }

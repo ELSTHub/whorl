@@ -25,6 +25,7 @@ param(
     [string]$Whorl = '',
     [string]$Sites = '',
     [string]$Baseline = '',
+    [string]$HostBaseline = '',
     [switch]$DiffLatest,
     [switch]$NoTestProxy,
     [switch]$KeepHome,
@@ -54,7 +55,8 @@ detectprobe-baseline.ps1 —— 采集第三方检测站原始 JSON（支持 -Au
   -Kernel         仅 -Auto 使用：chrome.exe 路径（默认优先 data\kernel\aliasmode-* / vendor\aliasmode-*，回退 ungoogled-chromium_*）。
   -Whorl          仅 -Auto 使用：whorl.exe 路径（默认 target\release 后 target\debug）。
   -Sites          可选，透传给 `whorl-detectprobe sites --sites <csv>`（如 creepjs,sannysoft）。
-  -Baseline       可选，指定历史基线 JSON；启用回归 Diff 门禁（仅 NEW RED 或 errors 导致 exit 1）。
+  -Baseline       可选，指定历史基线 JSON；新增红项、缺项或采集错误导致 exit 1。
+  -HostBaseline   可选，额外对比裸 Chrome 报告。单独标记宿主机红项，不豁免历史回归。
   -DiffLatest     可选，自动在 app\evidence\detectprobe\<KernelVersion>\ 下取最新一份既有 .json 作为对比基线。
                   与 -Baseline 互斥。
   -Out            原始报告路径；默认 app\evidence\detectprobe\<KernelVersion>\<UTC时间戳>.json（拒绝覆盖已有文件）。
@@ -119,11 +121,17 @@ function Assert-ValidSitesReport {
     $sitesProp = $Report.PSObject.Properties['sites']
     if ($null -eq $sitesProp -or $null -eq $sitesProp.Value) { throw '报告缺少 sites 数组' }
     $sites = @($sitesProp.Value)
+    $seenSites = @{}
+    $totalItems = 0
+    $totalRed = 0
     foreach ($site in $sites) {
         $name = Get-Prop $site 'site'
         if ($name -isnot [string] -or [string]::IsNullOrWhiteSpace($name)) {
             throw 'sites[] 存在缺少 site 名称的条目'
         }
+        if ($seenSites.ContainsKey($name)) { throw "重复站点: $name" }
+        $seenSites[$name] = $true
+        $seenItems = @{}
         if ($null -eq (Get-Prop $site 'url')) { throw "$name 缺少 url" }
         Assert-Summary (Get-Prop $site 'summary') "$name.summary"
         $itemsProp = $site.PSObject.Properties['items']
@@ -145,16 +153,26 @@ function Assert-ValidSitesReport {
             if ($id -isnot [string] -or [string]::IsNullOrWhiteSpace($id)) {
                 throw "${name}: items[] 存在缺少 id 的条目"
             }
+            if ($seenItems.ContainsKey($id)) { throw "重复检查项: $name.$id" }
+            $seenItems[$id] = $true
             if ($ok -isnot [bool]) { throw "${name}.${id}: ok 不是布尔值" }
             if ($detail -isnot [string]) { throw "${name}.${id}: detail 不是字符串" }
             if ($ok) { $greenCount++ } else { $redCount++ }
         }
+        $totalItems += $itemCount
+        $totalRed += $redCount
         if ($greenCount -ne (Read-Count $itemSummary 'green' "$name.summary") -or
             $redCount -ne (Read-Count $itemSummary 'red' "$name.summary")) {
             throw "${name}: summary 的 green/red 与 items 不一致"
         }
     }
+    if ($totalItems -ne $Report.summary.total -or $totalRed -ne $Report.summary.red) {
+        throw '报告汇总与站点明细不一致'
+    }
     $errorsProp = $Report.PSObject.Properties['errors']
+    if ($totalItems -eq 0 -and ($null -eq $errorsProp -or -not $errorsProp.Value)) {
+        throw '空报告不能作为成功结果'
+    }
     if ($null -ne $errorsProp -and $null -ne $errorsProp.Value) {
         foreach ($err in @($errorsProp.Value)) {
             if ($err -isnot [string]) { throw 'report.errors[] 不是字符串' }
@@ -353,9 +371,13 @@ function Build-ItemIndex($Report) {
     return $map
 }
 
-function Compare-Reports($Current, $Base) {
+function Compare-Reports($Current, $Base, [bool]$Subset = $false) {
     $curMap = Build-ItemIndex $Current
     $baseMap = Build-ItemIndex $Base
+    if ($Subset) {
+        $baseMap = Build-ItemIndex @{ sites = @($Base.sites | Where-Object { $_.site -in $Current.sites.site }) }
+    }
+    $missing = @($baseMap.Keys | Where-Object { -not $curMap.ContainsKey($_) } | Sort-Object)
     $newRed = [System.Collections.Generic.List[object]]::new()
     $knownRed = [System.Collections.Generic.List[object]]::new()
     $fixed = [System.Collections.Generic.List[object]]::new()
@@ -376,6 +398,7 @@ function Compare-Reports($Current, $Base) {
         NewRed   = $newRed
         KnownRed = $knownRed
         Fixed    = $fixed
+        Missing  = $missing
     }
 }
 
@@ -621,6 +644,14 @@ try {
         Assert-ValidSitesReport -Report $baselineReport -ExpectedPort 0 -SkipPortCheck
     }
 
+    $hostReport = $null
+    if (-not [string]::IsNullOrWhiteSpace($HostBaseline)) {
+        $hostReport = Get-Content -LiteralPath $HostBaseline -Raw -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop
+        Assert-ValidSitesReport -Report $hostReport -ExpectedPort 0 -SkipPortCheck
+        if ($hostReport.summary.total -eq 0 -or (Get-Prop $hostReport 'errors')) {
+            throw '裸 Chrome 基线为空或含采集错误'
+        }
+    }
     $versionUrl = "http://127.0.0.1:$resolvedPort/json/version"
     $versionInfo = $null
     $cdpDeadline = [DateTime]::UtcNow.AddSeconds(15)
@@ -755,8 +786,16 @@ try {
         $redCount, @($report.sites).Count, $errorCount)
 
     $finalExit = $run.ExitCode
+    $subset = -not [string]::IsNullOrWhiteSpace($Sites)
+    if ($null -ne $hostReport) {
+        $hostDiff = Compare-Reports $report $hostReport $subset
+        Write-Output "host diff vs: $HostBaseline"
+        foreach ($x in $hostDiff.KnownRed) { Write-Output "    [HOST RED] $($x.Key)" }
+        foreach ($x in $hostDiff.NewRed) { Write-Output "    [RED VS HOST] $($x.Key)" }
+        foreach ($key in $hostDiff.Missing) { Write-Output "    [MISSING VS HOST] $key" }
+    }
     if ($null -ne $baselineReport) {
-        $diff = Compare-Reports $report $baselineReport
+        $diff = Compare-Reports $report $baselineReport $subset
         Write-Output ''
         Write-Output "baseline diff vs: $baselinePath"
         $newRedList = @($diff.NewRed)
@@ -768,11 +807,12 @@ try {
         foreach ($x in $knownRedList) { Write-Output ("    [KNOWN RED] {0} — {1}" -f $x.Key, $x.Detail) }
         Write-Output ("  FIXED:     {0}" -f $fixedList.Count)
         foreach ($x in $fixedList) { Write-Output ("    [FIXED]     {0} — {1}" -f $x.Key, $x.Detail) }
-        if ($newRedList.Count -eq 0 -and $errorCount -eq 0) {
+        foreach ($key in $diff.Missing) { Write-Output "    [MISSING] $key" }
+        if ($newRedList.Count -eq 0 -and $errorCount -eq 0 -and $diff.Missing.Count -eq 0) {
             Write-Output 'verdict: PASS (baseline diff: 0 NEW RED, 0 site errors)'
             $finalExit = 0
         } else {
-            Write-Output ("verdict: REGRESSION (NEW RED={0}, site errors={1}; exit=1)" -f $newRedList.Count, $errorCount)
+            Write-Output ("verdict: REGRESSION (NEW RED={0}, site errors={1}, missing={2}; exit=1)" -f $newRedList.Count, $errorCount, $diff.Missing.Count)
             $finalExit = 1
         }
     } else {

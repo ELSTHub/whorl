@@ -357,10 +357,35 @@
       " [heuristic: vendor/renderer vs UA platform, not exhaustive]"
   });
 
+  var browserContracts = {};
+  try {
+    if (location.protocol !== 'http:' || location.hostname !== '127.0.0.1') {
+      throw new Error('offline browser contracts require a loopback page');
+    }
+    var module = await import(new URL('/whorl-context/probe.js', location.href).href);
+    browserContracts = await module.run();
+  } catch (error) {
+    browserContracts.error = String(error);
+  }
+  var crossContext = browserContracts.crossContext;
+  var behaviorContracts = browserContracts.behaviorContracts;
+  items.push({
+    id: 'contexts.consistency',
+    ok: crossContext?.passed === true,
+    detail: crossContext
+      ? `${crossContext.checkedContexts.length}/8 contexts; ${crossContext.disagreements} disagreements; controls: ${JSON.stringify(crossContext.negativeControl)}`
+      : browserContracts.error
+  });
+  items.push({
+    id: 'api.behavior',
+    ok: behaviorContracts?.passed === true,
+    detail: behaviorContracts ? JSON.stringify(behaviorContracts.cases) : browserContracts.error
+  });
+
   var limits = [
     "matchMedia 检查走页面 JS 的 matchMedia（可能由注入层改写求值器），不是纯 CSS 样式表渲染求值；真实检测站用 CSS media query 规则判定时结果可能不同。",
     "原生函数检测依赖页面内 Function.prototype.toString；若注入层同时改写该函数并精确伪造 native 文本，页面内检查可能被蒙蔽（已用同步空白 iframe 的跨 realm toString 尝试交叉验证）。",
-    "跨上下文对比只覆盖同一渲染进程内的 srcdoc iframe；跨进程/跨站点 iframe、Worker、Service Worker、WebGL2 未覆盖。",
+    "跨上下文一致性使用本机同源探针；AudioWorklet 只比较其可用的 Intl 字段，跨站点 iframe 和 WebGL2 未覆盖。",
     "未运行第三方检测集（creepjs/pixelscan/BrowserScan），本报告是启发式自评。"
   ];
 
@@ -377,7 +402,9 @@
       webgl: glInfo,
       foreignToStringAvailable: !!foreignToString,
       iframeConsistent: mismatches.length === 0,
-      matchMediaConsistent: mmIssues.length === 0
+      matchMediaConsistent: mmIssues.length === 0,
+      crossContext,
+      behaviorContracts
     },
     limits: limits
   };

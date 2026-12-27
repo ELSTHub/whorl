@@ -4,6 +4,7 @@
 //! shell preference persistence, IPC commands aligned with `app/ui/assets/host.js`,
 //! and the updater check. All business logic stays in `whorl serve`.
 
+mod backend_proxy;
 pub mod commands;
 pub mod config;
 pub mod migration;
@@ -158,8 +159,8 @@ pub(crate) fn apply_platform_window_chrome<R: Runtime>(window: &tauri::WebviewWi
 pub(crate) fn apply_windows_hd_icon<R: Runtime>(window: &tauri::WebviewWindow<R>) {
     use std::sync::OnceLock;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_LOADFROMFILE, LoadImageW,
-        SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_SETICON,
+        ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_LOADFROMFILE, LoadImageW, SMTO_ABORTIFHUNG,
+        SendMessageTimeoutW, WM_SETICON,
     };
 
     struct PinnedHandles(isize, isize);
@@ -177,13 +178,35 @@ pub(crate) fn apply_windows_hd_icon<R: Runtime>(window: &tauri::WebviewWindow<R>
             return None;
         }
         use std::os::windows::ffi::OsStrExt;
-        let wide: Vec<u16> = path_buf.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-        let big = unsafe { LoadImageW(std::ptr::null_mut(), wide.as_ptr(), IMAGE_ICON, 256, 256, LR_LOADFROMFILE) };
+        let wide: Vec<u16> = path_buf
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let big = unsafe {
+            LoadImageW(
+                std::ptr::null_mut(),
+                wide.as_ptr(),
+                IMAGE_ICON,
+                256,
+                256,
+                LR_LOADFROMFILE,
+            )
+        };
         if big.is_null() {
             tracing::warn!(path = %path_buf.display(), "failed to load 256px taskbar icon");
             return None;
         }
-        let small = unsafe { LoadImageW(std::ptr::null_mut(), wide.as_ptr(), IMAGE_ICON, 32, 32, LR_LOADFROMFILE) };
+        let small = unsafe {
+            LoadImageW(
+                std::ptr::null_mut(),
+                wide.as_ptr(),
+                IMAGE_ICON,
+                32,
+                32,
+                LR_LOADFROMFILE,
+            )
+        };
         let small_ptr = if small.is_null() { big } else { small };
         Some(PinnedHandles(big as isize, small_ptr as isize))
     });
@@ -192,7 +215,7 @@ pub(crate) fn apply_windows_hd_icon<R: Runtime>(window: &tauri::WebviewWindow<R>
     };
     if let Ok(hwnd) = window.hwnd() {
         let mut out = 0usize;
-        for (slot, ptr) in [(ICON_SMALL as u32, h.1), (2u32, h.1), (ICON_BIG as u32, h.0)] {
+        for (slot, ptr) in [(ICON_SMALL, h.1), (2, h.1), (ICON_BIG, h.0)] {
             unsafe {
                 SendMessageTimeoutW(
                     hwnd.0 as _,
@@ -364,7 +387,14 @@ pub fn run() -> tauri::Result<()> {
         )
         .init();
 
+    let proxy = backend_proxy::BackendProxy::new();
     tauri::Builder::default()
+        .register_asynchronous_uri_scheme_protocol(
+            backend_proxy::SCHEME,
+            move |context, request, responder| {
+                proxy.handle(context, request, responder);
+            },
+        )
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             tray::show_main_window(app);
         }))
@@ -400,8 +430,6 @@ pub fn run() -> tauri::Result<()> {
             #[cfg(windows)]
             run_windows_legacy_migration(app, &data_dir, &kernel_dir);
             let config_file = config_path(&config_dir);
-            let prefs = config::load_from(&config_file);
-            let port = prefs.effective_port();
             let binary = locate_sidecar_binary();
             if let Some(bin) = binary.as_deref() {
                 tracing::info!(path = %bin.display(), "sidecar binary resolved");
@@ -409,7 +437,6 @@ pub fn run() -> tauri::Result<()> {
                 tracing::warn!("sidecar binary not found; backend will stay down");
             }
             let sidecar = Arc::new(Sidecar::new(
-                port,
                 binary,
                 Some(data_dir.clone()),
                 Some(kernel_dir),

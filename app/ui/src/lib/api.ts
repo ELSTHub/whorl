@@ -115,12 +115,9 @@ export const windowArchive = {
       return { blob, headers, filename, mock: false };
     } catch (err) {
       state.lastError = err;
+      if (!isHttpAnswered(err) && state.mockMode === 'auto') state.degraded = true;
       emitApiState();
-      if (isHttpAnswered(err) || state.mockMode === 'off') throw err;
-      state.degraded = true;
-      emitApiState();
-      const local = await mock.exportWindowBundle(id, opts);
-      return Object.assign(local, { mock: true, degraded: String(err instanceof Error ? err.message : err) });
+      throw err;
     }
   },
 
@@ -150,12 +147,9 @@ export const windowArchive = {
       return data as ImportBundleResult;
     } catch (err) {
       state.lastError = err;
+      if (!isHttpAnswered(err) && state.mockMode === 'auto') state.degraded = true;
       emitApiState();
-      if (isHttpAnswered(err) || state.mockMode === 'off') throw err;
-      state.degraded = true;
-      emitApiState();
-      const local = await mock.importWindowBundle(opts);
-      return Object.assign(local, { mock: true, degraded: String(err instanceof Error ? err.message : err) });
+      throw err;
     }
   }
 };

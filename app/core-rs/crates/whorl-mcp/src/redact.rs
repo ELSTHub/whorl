@@ -193,9 +193,9 @@ pub(crate) fn collect_store_secrets(store: &Store, extra_token: Option<&str>) ->
 /// 使用默认静态规则脱敏文本。
 pub(crate) fn redact_text(raw: &str) -> String {
     let s = redact_url_credentials(raw);
-    let s = redact_bearer_headers(&s);
+    let s = redact_authorization_headers(&s);
     let s = redact_named_headers(&s, "x-whorl-session");
-    let s = redact_token_params(&s);
+    let s = redact_credential_params(&s);
     let s = redact_whorl_api_keys(&s);
     redact_key_paths(&s)
 }
@@ -343,8 +343,8 @@ fn scan_authority_end(bytes: &[u8], start: usize) -> usize {
     end
 }
 
-/// `Authorization: Bearer <token>` → `Authorization: Bearer [REDACTED]`。
-fn redact_bearer_headers(input: &str) -> String {
+/// 同时覆盖 Authorization 和 Proxy-Authorization 中的 Bearer 及 Basic 凭据。
+fn redact_authorization_headers(input: &str) -> String {
     let lower = input.to_ascii_lowercase();
     let mut out = String::with_capacity(input.len());
     let mut i = 0;
@@ -355,11 +355,10 @@ fn redact_bearer_headers(input: &str) -> String {
         let trimmed_ws = rest.trim_start_matches([' ', '\t']);
         if let Some(after_colon) = trimmed_ws.strip_prefix(':') {
             let after_colon_ws = after_colon.trim_start_matches([' ', '\t']);
-            if after_colon_ws.len() >= 7
-                && after_colon_ws.as_bytes()[..6].eq_ignore_ascii_case(b"bearer")
-                && after_colon_ws.as_bytes()[6].is_ascii_whitespace()
+            if let Some((scheme, _)) = after_colon_ws.split_once([' ', '\t'])
+                && (scheme.eq_ignore_ascii_case("bearer") || scheme.eq_ignore_ascii_case("basic"))
             {
-                let prefix_len = after_name + (rest.len() - after_colon_ws.len()) + 6;
+                let prefix_len = after_name + (rest.len() - after_colon_ws.len()) + scheme.len();
                 let mut val_start = prefix_len;
                 while val_start < input.len() && matches!(input.as_bytes()[val_start], b' ' | b'\t')
                 {
@@ -409,19 +408,22 @@ fn redact_named_headers(input: &str, header_lower: &str) -> String {
     out
 }
 
-/// `token=<hex/token>` → `token=[REDACTED]`（要求前缀边界不是字母/数字/下划线）。
-fn redact_token_params(input: &str) -> String {
-    let lower = input.to_ascii_lowercase();
+/// URL 参数沿用 JSON 敏感键规则，保留相邻的非敏感参数。
+fn redact_credential_params(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
     let mut i = 0;
-    while let Some(rel) = lower[i..].find("token=") {
+    while let Some(rel) = input[i..].find('=') {
         let pos = i + rel;
-        let boundary_ok =
-            pos == 0 || !(bytes[pos - 1].is_ascii_alphanumeric() || bytes[pos - 1] == b'_');
-        let val_start = pos + "token=".len();
-        if boundary_ok && val_start < bytes.len() {
-            let val_end = scan_param_token_end(bytes, val_start);
+        let mut start = pos;
+        while start > i
+            && (bytes[start - 1].is_ascii_alphanumeric() || matches!(bytes[start - 1], b'_' | b'-'))
+        {
+            start -= 1;
+        }
+        let val_start = pos + 1;
+        if start < pos && is_sensitive_key(&input[start..pos]) {
+            let val_end = scan_param_end(bytes, val_start);
             if val_end > val_start {
                 out.push_str(&input[i..val_start]);
                 out.push_str(REDACTED);
@@ -528,15 +530,14 @@ fn scan_token_end(bytes: &[u8], start: usize) -> usize {
     end
 }
 
-fn scan_param_token_end(bytes: &[u8], start: usize) -> usize {
+fn scan_param_end(bytes: &[u8], start: usize) -> usize {
     let mut end = start;
     while end < bytes.len() {
         let b = bytes[end];
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            end += 1;
-        } else {
+        if b.is_ascii_whitespace() || matches!(b, b'&' | b'#' | b'"' | b'\'' | b')' | b'}' | b'>') {
             break;
         }
+        end += 1;
     }
     end
 }
@@ -546,6 +547,15 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn redact_credentials_in_query_and_proxy_headers() {
+        let text = "Proxy-Authorization: Basic QTpC= https://example.org/?access_token=a%2Bb+c==&page=2&api_key=foobar&password=密码#ok";
+        assert_eq!(
+            redact_text(text),
+            "Proxy-Authorization: Basic [REDACTED] https://example.org/?access_token=[REDACTED]&page=2&api_key=[REDACTED]&password=[REDACTED]#ok"
+        );
+    }
 
     #[test]
     fn redact_text_scrubs_all_credential_patterns() {

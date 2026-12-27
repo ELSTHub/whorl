@@ -20,6 +20,17 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 /// 探针页 HTML：空文档 + 固定标题。
 pub const PROBE_PAGE_HTML: &str = r#"<!doctype html><html><head><meta charset="utf-8"><title>whorl-detectprobe</title></head><body></body></html>"#;
 
+/// Run the offline browser contracts on the current `ProbePage` target.
+pub const CONTEXT_PROBE_EXPRESSION: &str = r#"
+(async () => {
+    if (location.protocol !== 'http:' || location.hostname !== '127.0.0.1') {
+        throw new Error('offline browser contracts require a loopback page');
+    }
+    const module = await import(new URL('/whorl-context/probe.js', location.href).href);
+    return module.run();
+})()
+"#;
+
 /// `run` 的错误；`Display` 对应 Go 侧 `err.Error()`。
 #[derive(Debug)]
 pub enum RunError {
@@ -51,10 +62,10 @@ impl std::fmt::Display for RunError {
 
 impl std::error::Error for RunError {}
 
-/// `startProbePage`：起一个只返回空页面的 `127.0.0.1` 临时服务。
+/// `startProbePage`：启动 `127.0.0.1` 临时探针服务。
 ///
 /// 作用：给探针一个真实的 http 文档（secure context、非 about:blank 初始文档），
-/// 这样注入层对"新文档"的注入与普通网页一致。与 verify 的探针页是两套独立实现。
+/// 测量页面、工作线程和音频工作处理器都从该临时服务读取固定探针资源。
 pub struct ProbePage {
     /// 例如 `http://127.0.0.1:54321/`。
     pub url: String,
@@ -102,9 +113,7 @@ impl Drop for ProbePage {
     }
 }
 
-/// 极简 HTTP/1.1：读一个请求头，回固定文档，`Connection: close`。
-/// 只复刻 Go `http.ServeMux` 对 `/` 的处理器行为：根路径 200 返回探针页，
-/// 其余路径 404 `404 page not found\n`。
+/// 极简 HTTP/1.1：只提供内置探针资源，`Connection: close`。
 async fn serve_probe_conn(mut stream: tokio::net::TcpStream) {
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
@@ -132,22 +141,30 @@ async fn serve_probe_conn(mut stream: tokio::net::TcpStream) {
         .next()
         .and_then(|l| l.split_whitespace().nth(1))
         .unwrap_or("/");
-    let (status, extra, body): (&str, &str, &str) = if path == "/" && method != "CONNECT" {
-        (
-            "200 OK",
-            "Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n",
-            PROBE_PAGE_HTML,
-        )
-    } else {
-        (
-            "404 Not Found",
-            "Content-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\n",
-            "404 page not found\n",
-        )
+    let resource = match (method, path) {
+        ("GET" | "HEAD", "/" | "/whorl-context/frame") => Some(("text/html", PROBE_PAGE_HTML)),
+        ("GET", "/whorl-context/probe.js") => {
+            Some(("text/javascript", include_str!("contexts/probe.js")))
+        }
+        ("GET", "/whorl-context/snapshot.js") => {
+            Some(("text/javascript", include_str!("contexts/snapshot.js")))
+        }
+        ("GET", "/whorl-context/worker.js") => {
+            Some(("text/javascript", include_str!("contexts/worker.js")))
+        }
+        ("GET", "/whorl-context/worklet.js") => {
+            Some(("text/javascript", include_str!("contexts/worklet.js")))
+        }
+        _ => None,
     };
+    let (status, mime, body) = resource.map_or(
+        ("404 Not Found", "text/plain", "404 page not found\n"),
+        |(mime, body)| ("200 OK", mime, body),
+    );
     let resp = format!(
-        "HTTP/1.1 {status}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
+        "HTTP/1.1 {status}\r\nContent-Type: {mime}; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body.len(),
+        if method == "HEAD" { "" } else { body },
     );
     let _ = stream.write_all(resp.as_bytes()).await;
     let _ = stream.shutdown().await;

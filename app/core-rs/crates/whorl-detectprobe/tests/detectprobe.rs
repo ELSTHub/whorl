@@ -726,6 +726,24 @@ async fn probe_page_serves_html() {
     );
     assert_eq!(r.headers()["cache-control"].to_str().unwrap(), "no-store");
     assert_eq!(r.text().await.unwrap(), PROBE_PAGE_HTML);
+    for resource in ["probe.js", "snapshot.js", "worker.js", "worklet.js"] {
+        let response = http
+            .get(format!("{url}whorl-context/{resource}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status().as_u16(), 200, "{resource}");
+        assert_eq!(
+            response.headers()["content-type"],
+            "text/javascript; charset=utf-8",
+            "{resource}"
+        );
+        assert_eq!(
+            response.headers()["cache-control"],
+            "no-store",
+            "{resource}"
+        );
+    }
     let r = http.get(format!("{url}missing")).send().await.unwrap();
     assert_eq!(r.status().as_u16(), 404);
     assert_eq!(r.text().await.unwrap(), "404 page not found\n");

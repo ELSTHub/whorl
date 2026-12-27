@@ -252,11 +252,15 @@ installedWithoutLatin:cxn.length, installedWithoutLatinNames:cxn});
         ),
         (
             "geoPermState",
-            "(function(){try{return document.visibilityState?null:null}catch(e){return null}})()",
+            "(async()=>{try{return (await navigator.permissions.query({name:'geolocation'})).state}catch(e){return null}})()",
+        ),
+        (
+            "mediaDeviceCount",
+            "(async()=>{try{return (await navigator.mediaDevices.enumerateDevices()).length}catch(e){return null}})()",
         ),
         (
             "geoCoords",
-            "(function(){return new Promise(function(res){try{navigator.geolocation.getCurrentPosition(function(p){res(p.coords.latitude+','+p.coords.longitude)},function(e){res('ERR:'+e.code)},{timeout:3000})}catch(e){res('THROW')}})})()",
+            "(async()=>{try{if((await navigator.permissions.query({name:'geolocation'})).state!=='granted')return null;return await new Promise(res=>navigator.geolocation.getCurrentPosition(p=>res(p.coords.latitude+','+p.coords.longitude),e=>res('ERR:'+e.code),{timeout:3000}))}catch(e){return null}})()",
         ),
         ("webdriver", "navigator.webdriver"),
         ("screenWidth", "screen.width"),
@@ -424,14 +428,14 @@ fn font_probe_tables() -> (String, String, String) {
 
 /// 连上已连好的 CDP 读回一份实际值（只读探测，不注入任何脚本）。
 pub async fn verify_with_client(c: &Client) -> Result<Actual, LauncherError> {
-    let (probe_url, stop) = crate::selfcheck::start_probe_server()
+    let page = whorl_detectprobe::ProbePage::start()
         .await
         .map_err(|e| LauncherError::Other(format!("起探针服务失败: {e}")))?;
     let tid = match c
         .send_with_timeout(
             None,
             "Target.createTarget",
-            serde_json::json!({ "url": probe_url }),
+            serde_json::json!({ "url": page.url }),
             Duration::from_secs(60),
         )
         .await
@@ -442,7 +446,6 @@ pub async fn verify_with_client(c: &Client) -> Result<Actual, LauncherError> {
             .unwrap_or_default()
             .to_string(),
         Err(e) => {
-            stop.stop();
             return Err(LauncherError::Other(format!(
                 "开探针页失败: {}",
                 error_text(&e)
@@ -453,7 +456,6 @@ pub async fn verify_with_client(c: &Client) -> Result<Actual, LauncherError> {
         Ok(s) => s,
         Err(e) => {
             let _ = c.close_target(&tid).await;
-            stop.stop();
             return Err(LauncherError::Other(format!(
                 "attach 探针页失败: {}",
                 error_text(&e)
@@ -510,8 +512,26 @@ pub async fn verify_with_client(c: &Client) -> Result<Actual, LauncherError> {
             }
         }
     }
+    match eval_one(
+        c,
+        &sid,
+        whorl_detectprobe::run::CONTEXT_PROBE_EXPRESSION,
+        Duration::from_secs(12),
+    )
+    .await
+    {
+        Ok(report) => {
+            for key in ["crossContext", "behaviorContracts"] {
+                act.values.insert(key.to_string(), report[key].clone());
+            }
+        }
+        Err(error) => {
+            for key in ["crossContext", "behaviorContracts"] {
+                act.errors.insert(key.to_string(), error.clone());
+            }
+        }
+    }
     let _ = tokio::time::timeout(Duration::from_secs(3), c.close_target(&tid)).await;
-    stop.stop();
     Ok(act)
 }
 
@@ -1020,6 +1040,54 @@ fn info_row(field: &str, got: String, readable: bool, note: &str) -> Row {
         hard: false,
         info: true,
         note: note.to_string(),
+    }
+}
+
+fn append_contract_rows(rows: &mut Vec<Row>, act: &Actual) {
+    for (key, expected) in [
+        ("crossContext", "8 个上下文一致，两个反向对照均被检出"),
+        (
+            "behaviorContracts",
+            "Canvas 纯色与渐变 PNG 往返、WebGL 纯色读回（若可用）、Web Audio 静音检查通过",
+        ),
+    ] {
+        let report = act.get(key);
+        let error = act.errors.get(key);
+        if report.is_none() && error.is_none() {
+            continue;
+        }
+        let pass = error.is_none()
+            && report.is_some_and(|value| {
+                if value["passed"] != true {
+                    return false;
+                }
+                if key != "behaviorContracts" {
+                    return true;
+                }
+                let cases = &value["cases"];
+                let gl = &cases["webglReadback"];
+                ["canvasRoundTrip", "canvasGradient", "silentAudio"]
+                    .iter()
+                    .all(|&name| cases[name]["pass"] == true)
+                    && (gl["pass"] == true || (gl["skipped"] == true && gl.get("pass").is_none()))
+            });
+        let actual = error.map_or_else(
+            || {
+                report
+                    .filter(|value| value.is_object())
+                    .map_or_else(|| "未返回探针结果".to_string(), Value::to_string)
+            },
+            String::clone,
+        );
+        rows.push(Row {
+            field: key.to_string(),
+            expected: expected.to_string(),
+            actual,
+            pass,
+            hard: true,
+            info: false,
+            note: "本机回环测试页".to_string(),
+        });
     }
 }
 
@@ -1778,6 +1846,7 @@ pub fn compare_with_proxy(w: &Window, fp: &Fingerprint, act: &Actual, proxy_tz: 
         info: false,
         note: "ClientRects 只透传不抖动（inject.go patchClientRects）；带小数说明有人又加回了亚像素扰动，会被 creepjs 的 rects 恒等式抓住".to_string(),
     });
+    append_contract_rows(&mut rows, act);
     rows
 }
 
@@ -1851,8 +1920,11 @@ pub fn compare_native_with_proxy(
     proxy_tz: &str,
 ) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::with_capacity(60);
-    let persona = act.native_persona.as_ref();
     let args = &act.launched_args;
+    let host_device_profile = arg_value(args, "apostate-profile").is_some();
+    // The explain report can describe the seed catalogue even when the
+    // custom font profile inherits the browser's device values.
+    let persona = act.native_persona.as_ref().filter(|_| !host_device_profile);
 
     let tz_name = arg_value(args, "fingerprint-timezone")
         .filter(|s| !s.is_empty())
@@ -1906,7 +1978,11 @@ pub fn compare_native_with_proxy(
         "navigator.platform",
         want_platform.clone(),
         act.str_of("platform"),
-        act.str_of("platform") == want_platform,
+        if host_device_profile && cfg!(target_os = "linux") {
+            act.str_of("platform").starts_with("Linux")
+        } else {
+            act.str_of("platform") == want_platform
+        },
         "原生 persona：--fingerprint-platform 对齐宿主 OS",
     );
 
@@ -2188,7 +2264,12 @@ pub fn compare_native_with_proxy(
     // ---- WebGL：persona.webgpu 子串 ----
     let gv = act.str_of("gpuVendor");
     let gr = act.str_of("gpuRenderer");
-    match persona.map(|p| p.webgl_hint()).filter(|s| !s.is_empty()) {
+    let host_gpu = host_device_profile || args.iter().any(|arg| arg == "--fingerprint-gpu-host");
+    match persona
+        .filter(|_| !host_gpu)
+        .map(|p| p.webgl_hint())
+        .filter(|s| !s.is_empty())
+    {
         Some(hint) => {
             let key = persona_gpu_token(hint);
             add(
@@ -2209,7 +2290,11 @@ pub fn compare_native_with_proxy(
                 "非空".to_string(),
                 gr.clone(),
                 !gr.is_empty(),
-                "无 persona 信息时只验可读",
+                if host_gpu {
+                    "宿主 GPU 模式，内核 explain 仍可能报告目录 GPU"
+                } else {
+                    "无 persona 信息时只验可读"
+                },
             );
         }
     }
@@ -2221,6 +2306,19 @@ pub fn compare_native_with_proxy(
         !gv.is_empty(),
         "原生 WebGL 读回",
     );
+
+    if w.hide_media_devices {
+        let count = act.get("mediaDeviceCount").and_then(Value::as_u64);
+        rows.push(Row {
+            field: "mediaDeviceCount".into(),
+            expected: "0".into(),
+            actual: count.map_or_else(|| "（读不到）".into(), |count| count.to_string()),
+            pass: count == Some(0),
+            hard: true,
+            info: false,
+            note: "隐藏媒体设备后，浏览器枚举必须为空".into(),
+        });
+    }
 
     // ---- 字体：原生模式不依赖 JS 字体表，只留信息行 ----
     rows.push(info_row(
@@ -2342,6 +2440,7 @@ pub fn compare_native_with_proxy(
     if let Some(r) = proxy_timezone_row(w, &tz_name, proxy_tz) {
         rows.push(r);
     }
+    append_contract_rows(&mut rows, act);
     rows
 }
 
@@ -2595,6 +2694,57 @@ mod tests {
         assert_eq!(s.fail, 2);
         assert_eq!(s.info, 1);
         assert_eq!(s.map()["rowsTotal"], 4);
+    }
+
+    #[test]
+    fn browser_behavior_requires_complete_results() {
+        let mut actual = Actual::default();
+        let report = serde_json::json!({"passed": true, "cases": {
+            "canvasRoundTrip": {"pass": true},
+            "canvasGradient": {"pass": true},
+            "silentAudio": {"pass": true},
+            "webglReadback": {"pass": true}
+        }});
+        let mut check = |value: Value, expected| {
+            actual.values.insert("behaviorContracts".into(), value);
+            let mut rows = vec![];
+            append_contract_rows(&mut rows, &actual);
+            assert_eq!(count_hard(&rows), (expected, 1));
+        };
+        check(report.clone(), 1);
+        for name in [
+            "canvasGradient",
+            "webglReadback",
+            "canvasRoundTrip",
+            "silentAudio",
+        ] {
+            let mut broken = report.clone();
+            broken["cases"][name]["pass"] = Value::Bool(false);
+            check(broken.clone(), 0);
+            broken["cases"][name] = Value::Null;
+            check(broken, 0);
+        }
+        let mut unavailable = report;
+        unavailable["cases"]["webglReadback"] = serde_json::json!({"skipped": true});
+        check(unavailable, 1);
+    }
+
+    #[test]
+    fn browser_contract_failures_are_hard() {
+        let mut actual = Actual::default();
+        let mut rows = vec![];
+        append_contract_rows(&mut rows, &actual);
+        assert!(rows.is_empty());
+
+        actual
+            .values
+            .insert("crossContext".into(), serde_json::json!({"passed": false}));
+        actual
+            .errors
+            .insert("behaviorContracts".into(), "probe timed out".into());
+        append_contract_rows(&mut rows, &actual);
+        assert_eq!(count_hard(&rows), (0, 2));
+        assert_eq!(rows[1].actual, "probe timed out");
     }
 
     #[test]

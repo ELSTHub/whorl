@@ -69,9 +69,12 @@ function makeMockError(message: string, extra: Record<string, unknown>): Error {
 }
 
 function assertMockPassphrase(passphrase: string): void {
-  const len = typeof passphrase === 'string' ? passphrase.length : 0;
-  if (len < 8) throw makeMockError('加密口令至少 8 个字符（400 invalid）', { code: 'invalid', status: 400 });
-  if (len > 1024) throw makeMockError('加密口令过长（400 invalid）', { code: 'invalid', status: 400 });
+  if (typeof passphrase !== 'string' || [...passphrase].length < 8) {
+    throw makeMockError('加密口令至少 8 个字符（400 invalid）', { code: 'invalid', status: 400 });
+  }
+  if (new TextEncoder().encode(passphrase).length > 1024) {
+    throw makeMockError('加密口令过长（400 invalid）', { code: 'invalid', status: 400 });
+  }
 }
 
 const mockCore = {

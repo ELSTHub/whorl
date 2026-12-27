@@ -423,6 +423,9 @@ export function BundleModal({ mode, targetWindow = null, targetName, onClose, on
   const [busy, setBusy] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const passphraseError = [...passphrase].length < 8
+    ? '加密口令至少需要 8 个字符'
+    : new TextEncoder().encode(passphrase).length > 1024 ? '加密口令不能超过 1024 字节' : '';
 
   useEffect(() => {
     if (!mode) return;
@@ -443,8 +446,12 @@ export function BundleModal({ mode, targetWindow = null, targetName, onClose, on
     setErrorText('');
     try {
       const res = await api.exportWindowBundle(targetWindow.id, { passphrase, includeProxy });
-      triggerBlobDownload(res.blob, res.filename || `${targetWindow.name}.whorl`);
-      toast.success(`已生成「${targetWindow.name}」加密归档`);
+      if (res.mock) {
+        toast.info('演示模式没有生成真实加密归档');
+      } else {
+        triggerBlobDownload(res.blob, res.filename || `${targetWindow.name}.whorl`);
+        toast.success(`已生成「${targetWindow.name}」加密归档`);
+      }
       onSuccess?.('export');
       onClose();
     } catch (err) {
@@ -463,7 +470,11 @@ export function BundleModal({ mode, targetWindow = null, targetName, onClose, on
         queryClient.invalidateQueries({ queryKey: queryKeys.windows.all }),
         queryClient.invalidateQueries({ queryKey: queryKeys.proxies.all })
       ]);
-      toast.success(res.window?.name ? `已导入窗口「${res.window.name}」` : '已导入加密备份');
+      if (res.mock) {
+        toast.info('演示模式没有恢复实际浏览器数据');
+      } else {
+        toast.success(res.window?.name ? `已导入窗口「${res.window.name}」` : '已导入加密备份');
+      }
       onSuccess?.('import');
       onClose();
     } catch (err) {
@@ -476,8 +487,8 @@ export function BundleModal({ mode, targetWindow = null, targetName, onClose, on
 
   const handleSubmit = () => {
     if (!mode || busy) return;
-    if (passphrase.trim().length < 4) {
-      setErrorText('加密口令至少需要 4 位字符');
+    if (passphraseError) {
+      setErrorText(passphraseError);
       setShakeTick((t) => t + 1);
       return;
     }
@@ -544,7 +555,7 @@ export function BundleModal({ mode, targetWindow = null, targetName, onClose, on
                 e.target.value = '';
                 if (!f) return;
                 setSelectedFile(f);
-                if (passphrase.trim().length >= 4) void doImport(f);
+                if (!passphraseError) void doImport(f);
               }}
             />
 
@@ -564,7 +575,7 @@ export function BundleModal({ mode, targetWindow = null, targetName, onClose, on
                   autoFocus
                   value={passphrase}
                   onChange={(e) => { setPassphrase(e.target.value); setErrorText(''); }}
-                  placeholder="输入至少 4 位口令"
+                  placeholder="输入至少 8 个字符"
                   className="rounded-[9px] px-3 py-2 text-[13px] outline-none"
                   style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text)', border: errorText ? '1px solid var(--w-danger)' : '1px solid var(--w-border)' }}
                 />

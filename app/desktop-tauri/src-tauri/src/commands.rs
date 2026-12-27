@@ -125,7 +125,7 @@ fn ui_config_from(cfg: &crate::config::ShellConfig) -> UiConfig {
         minimize_to_tray: cfg.minimize_to_tray,
         auto_update: cfg.auto_update,
         shell: "tauri",
-        port: cfg.effective_port(),
+        port: 0,
         updater_proxy: cfg.effective_updater_proxy().map(str::to_string),
     }
 }
@@ -354,14 +354,12 @@ pub async fn open_aux_window<R: Runtime>(
     route: Option<String>,
     title: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    let cfg = state.shell_config();
     let info = state.sidecar().status().await;
     let label = state.next_aux_label();
     build_aux_window(
         &app,
         &label,
         &info.base_url,
-        cfg.port,
         route.as_deref(),
         title.as_deref(),
     )
@@ -371,7 +369,6 @@ pub async fn open_aux_window<R: Runtime>(
 pub fn create_aux_window<R: Runtime>(
     app: &AppHandle<R>,
     route: Option<&str>,
-    port: u16,
     title: Option<&str>,
 ) -> Result<(), String> {
     let label = app.state::<AppState>().next_aux_label();
@@ -384,7 +381,6 @@ pub fn create_aux_window<R: Runtime>(
             &handle,
             &label,
             &info.base_url,
-            port,
             route.as_deref(),
             title.as_deref(),
         ) {
@@ -398,14 +394,13 @@ fn build_aux_window<R: Runtime>(
     app: &AppHandle<R>,
     label: &str,
     base_url: &str,
-    port: u16,
     route: Option<&str>,
     title: Option<&str>,
 ) -> Result<serde_json::Value, String> {
     let path = build_ui_entry_path(base_url, route);
     let window_title = title
         .filter(|t| !t.is_empty())
-        .map_or_else(|| format!("Whorl 控制窗 {label} :{port}"), str::to_string);
+        .map_or_else(|| format!("Whorl 控制窗 {label}"), str::to_string);
     let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(path.into()))
         .title(window_title)
         .inner_size(640.0, 480.0)

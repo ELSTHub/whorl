@@ -180,6 +180,9 @@ fn headful_css_warning(leaks: bool, known: bool) -> Option<&'static str> {
 /// Go `handleOpen`：启动内核实例并完成注入自检。
 pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response {
     let id = path_segment(req.uri().path(), 1);
+    let _profile_guard = crate::bundle_routes::window_lock(app.home(), &id)
+        .lock_owned()
+        .await;
     let Some(mut win) = app.store.get_window(&id) else {
         return AppError::not_found(format!("窗口不存在: {id}")).into_response();
     };
@@ -261,14 +264,20 @@ pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response
             .with("warning", w.clone())
             .into_response();
         }
-        if !risk_res.exit_timezone.trim().is_empty() {
+        if !risk_res.exit_timezone.trim().is_empty() || risk_res.error.is_empty() {
             reused_probe = Some(crate::risk::ExitProbe {
                 country: risk_res.country,
                 exit_ip: risk_res.exit_ip,
                 city: risk_res.city,
                 timezone: risk_res.exit_timezone,
+                latitude: risk_res.exit_latitude,
+                longitude: risk_res.exit_longitude,
                 isp: risk_res.isp,
-                error: None,
+                error: if risk_res.error.is_empty() {
+                    None
+                } else {
+                    Some(risk_res.error.clone())
+                },
             });
         }
     }
@@ -475,6 +484,9 @@ async fn open_failure(app: &SharedApp, id: &str, e: &RuntimeError) -> Response {
 /// Go `handleClose`：幂等关闭。进程早就没了也回 200（不回 404 not_running）。
 pub async fn close_window(State(app): State<SharedApp>, req: Request) -> Response {
     let id = path_segment(req.uri().path(), 1);
+    let _profile_guard = crate::bundle_routes::window_lock(app.home(), &id)
+        .lock_owned()
+        .await;
     let start = Instant::now();
     if app.store.get_window(&id).is_none() {
         return AppError::not_found(format!("窗口不存在: {id}")).into_response();
@@ -962,9 +974,6 @@ const VERIFY_BUDGET: Duration = Duration::from_secs(90);
 /// Go `handleVerify`：读回运行中实例的指纹；没在跑就临时起一个，读完关掉（不留进程）。
 pub async fn verify_window(State(app): State<SharedApp>, req: Request) -> Response {
     let id = path_segment(req.uri().path(), 1);
-    let Some(win) = app.store.get_window(&id) else {
-        return AppError::not_found(format!("窗口不存在: {id}")).into_response();
-    };
     // 同一环境的 verify 按 windowId 串行化：拿不到锁 → 409 + Retry-After: 1，不排队。
     let Some(_guard) = app.verify_locks().try_lock(&id) else {
         let mut r = AppError::new(
@@ -976,6 +985,12 @@ pub async fn verify_window(State(app): State<SharedApp>, req: Request) -> Respon
         r.headers_mut()
             .insert(header::RETRY_AFTER, header::HeaderValue::from_static("1"));
         return r;
+    };
+    let _profile_guard = crate::bundle_routes::window_lock(app.home(), &id)
+        .lock_owned()
+        .await;
+    let Some(win) = app.store.get_window(&id) else {
+        return AppError::not_found(format!("窗口不存在: {id}")).into_response();
     };
     verify_with_budget(&app, &id, &win, VERIFY_BUDGET).await
 }

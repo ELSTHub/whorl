@@ -13,7 +13,7 @@ use aes_gcm::{Aes256Gcm, Key, Nonce};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::{Value, json};
-use whorl_store::{Data, Store};
+use whorl_store::{Data, FILE_CENTER_DEFAULT_APPLIED, Store};
 
 fn testdata() -> PathBuf {
     whorl_golden::testdata_dir(env!("CARGO_MANIFEST_DIR"))
@@ -160,6 +160,8 @@ fn rust_envelope_fixture_is_deterministic_and_decrypts_to_golden_data() {
 
     // 自检：Rust 自己的 Store 也能解开这份夹具并还原整份 Data。
     let home = tempfile::tempdir().expect("tempdir");
+    // 排除一次性布局迁移，以便逐值核对加密夹具。
+    std::fs::write(home.path().join(FILE_CENTER_DEFAULT_APPLIED), []).expect("migration marker");
     std::fs::write(home.path().join("main-store.key"), key).expect("write key");
     std::fs::write(
         home.path().join("main-store.json"),
@@ -186,6 +188,7 @@ fn go_envelope_decrypts_with_rustcrypto_and_matches_plaintext() {
     }
 
     let home = tempfile::tempdir().expect("tempdir");
+    std::fs::write(home.path().join(FILE_CENTER_DEFAULT_APPLIED), []).expect("migration marker");
     let key = golden_key(&fixture);
     std::fs::write(home.path().join("main-store.key"), key).expect("write key");
     let raw = serde_json::to_vec(&fixture["envelope"]).expect("serialize envelope");

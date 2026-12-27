@@ -3,7 +3,7 @@
 use std::str::FromStr;
 use std::time::Duration;
 
-use clap::builder::BoolishValueParser;
+use clap::builder::{ArgPredicate, BoolishValueParser};
 use clap::{ArgAction, Args, Parser, Subcommand};
 
 /// Go `cmd/whorl/main.go` 的 `const version`。
@@ -12,6 +12,11 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Go `usage()` 的原文。
 pub fn usage() -> String {
     let version = VERSION;
+    let sync_help = if cfg!(feature = "server-runtime") {
+        "  sync                 同步 .whorl 加密归档（serve / push / list / pull）\n"
+    } else {
+        ""
+    };
     format!(
         r#"whorl {version} —— 指纹浏览器环境管理器
 
@@ -26,6 +31,7 @@ pub fn usage() -> String {
                        flag 可写在 id 前或后：open --detach <id> 同样有效
   close <id>           关闭实例
   fingerprint <id>     打印指纹与启动参数
+  persona capture      从本机 Chrome 导出 Persona 基线（--chrome / --output）
   check                自检（内核/目录/CDP/依赖）
   verify <id>          启动→读回→比对→关闭
                        [--json] 输出纯 JSON（stdout），进度/提示走 stderr
@@ -40,7 +46,7 @@ pub fn usage() -> String {
   fpcanvas -port       打印某个已运行环境页面的「文字 canvas」指纹哈希
   version              版本
   mcp                  启动原生 MCP Server（默认 stdio；--http <addr> 独立 HTTP）
-
+{sync_help}
 环境变量:
   WHORL_HOME      数据目录，默认 <项目根>/data（项目根 = 含 start.sh 与 app/core-rs/Cargo.toml 的目录）
   WHORL_KERNEL    内核可执行文件路径（文件），优先级最高
@@ -241,6 +247,12 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    #[cfg(feature = "server-runtime")]
+    /// 手动同步 .whorl 加密归档。
+    Sync {
+        #[command(subcommand)]
+        command: crate::sync::SyncCommand,
+    },
     #[command(name = "serve")]
     Serve(ServeArgs),
     #[command(name = "apikey")]
@@ -257,6 +269,11 @@ pub enum Command {
     Verify(VerifyArgs),
     #[command(name = "fingerprint")]
     Fingerprint(FingerprintArgs),
+    #[command(name = "persona")]
+    Persona {
+        #[command(subcommand)]
+        command: PersonaCommand,
+    },
     #[command(name = "check")]
     Check(CheckArgs),
     #[command(name = "explain")]
@@ -283,6 +300,22 @@ pub enum Command {
         allow_hyphen_values = true
     )]
     MiniblinkHost(DetectprobeArgs),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PersonaCommand {
+    /// 在独立临时配置下采集本机 Chrome，导出 JSON 基线。
+    Capture {
+        /// 本机 Chrome 可执行文件路径。
+        #[arg(long)]
+        chrome: std::path::PathBuf,
+        /// 输出文件。省略时将 JSON 写到 stdout。
+        #[arg(long)]
+        output: Option<std::path::PathBuf>,
+        /// 无头采集。屏幕、GPU 和音频结果可能不同于桌面会话。
+        #[arg(long)]
+        headless: bool,
+    },
 }
 
 /// `mcp`：启动原生 MCP Server（stdio / Streamable HTTP）。
@@ -329,6 +362,12 @@ pub struct DetectprobeArgs {
 
 #[derive(Args, Debug)]
 pub struct ServeArgs {
+    /// Private desktop transport, mutually exclusive with the standalone HTTP listener.
+    #[arg(long, hide = true, conflicts_with_all = ["addr", "port", "ui"])]
+    pub ipc: Option<std::path::PathBuf>,
+    /// Opt in to a loopback HTTP listener in the same desktop backend.
+    #[arg(long, hide = true, requires = "ipc")]
+    pub ipc_http_addr: Option<String>,
     /// 监听地址
     #[arg(long, default_value = "127.0.0.1:52800")]
     pub addr: String,
@@ -466,9 +505,28 @@ pub struct CreateArgs {
     /// 环境名称前缀
     #[arg(long, default_value = "未命名")]
     pub name: String,
-    /// 操作系统: windows|macos|linux
-    #[arg(long = "os", default_value = "windows")]
+    /// 操作系统: windows|macos|linux。使用 --persona 时默认当前宿主系统。
+    #[arg(
+        long = "os",
+        default_value = "windows",
+        default_value_if("persona", ArgPredicate::IsPresent, std::env::consts::OS)
+    )]
     pub os_type: String,
+    /// 使用本机 Chrome Persona 基线限制新环境的 CPU 与内存。
+    #[arg(long)]
+    pub persona: Option<std::path::PathBuf>,
+    /// 使用当前宿主的原生 GPU 能力。
+    #[arg(long)]
+    pub host_gpu: bool,
+    /// 在站点取得权限后使用指定坐标，格式为纬度,经度。
+    #[arg(long, allow_hyphen_values = true, value_parser = parse_geolocation)]
+    pub geolocation: Option<[f64; 2]>,
+    /// 使用宿主设备，仅允许指定的本地字体家族。可重复指定。
+    #[arg(long = "allow-font", conflicts_with_all = ["persona", "seed", "screen_preset", "cpu", "memory", "noise"])]
+    pub allowed_local_fonts: Vec<String>,
+    /// 使用宿主设备配置，将网页常规媒体设备列表设为空。
+    #[arg(long, conflicts_with_all = ["persona", "seed", "screen_preset", "cpu", "memory", "noise"])]
+    pub hide_media_devices: bool,
     /// 创建个数
     #[arg(long, default_value_t = 1, allow_hyphen_values = true)]
     pub count: i64,
@@ -521,6 +579,18 @@ pub struct CreateArgs {
     pub json: bool,
     #[arg(value_name = "ARGS")]
     pub rest: Vec<String>,
+}
+
+fn parse_geolocation(input: &str) -> Result<[f64; 2], String> {
+    let error = || "定位参数要求有效经纬度，格式为 纬度,经度".to_string();
+    let (latitude, longitude) = input.split_once(',').ok_or_else(error)?;
+    let point = [
+        latitude.trim().parse().map_err(|_| error())?,
+        longitude.trim().parse().map_err(|_| error())?,
+    ];
+    whorl_model::location::valid_coordinates(point)
+        .then_some(point)
+        .ok_or_else(error)
 }
 
 #[derive(Args, Debug)]
@@ -597,6 +667,9 @@ pub struct CloseArgs {
 
 #[derive(Args, Debug)]
 pub struct VerifyArgs {
+    /// 额外启动未配置的本机 Chrome，要求其 CPU 读数被当前窗口的硬指标拒绝
+    #[arg(long, value_name = "EXE")]
+    pub control_chrome: Option<std::path::PathBuf>,
     /// 输出 JSON
     #[arg(
         long,
@@ -838,6 +911,8 @@ pub fn parse_cli(args: &[String]) -> Parsed {
     let mut normalized = args.to_vec();
     let top = normalized.get(1).map(String::as_str).unwrap_or_default();
     let known_top = [
+        #[cfg(feature = "server-runtime")]
+        "sync",
         "serve",
         "apikey",
         "list",
@@ -846,6 +921,7 @@ pub fn parse_cli(args: &[String]) -> Parsed {
         "close",
         "verify",
         "fingerprint",
+        "persona",
         "check",
         "explain",
         "kernel",

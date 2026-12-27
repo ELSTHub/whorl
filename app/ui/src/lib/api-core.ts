@@ -39,8 +39,8 @@ function storageRemove(k: string): void {
 }
 
 export const state: ApiState = {
-  baseUrl: storageGet(LS_BASE) || DEFAULT_BASE,
-  apiKey: storageGet(LS_KEY) || seed.apiKey.value,
+  baseUrl: shellKind() === 'tauri' ? '' : storageGet(LS_BASE) || DEFAULT_BASE,
+  apiKey: shellKind() === 'tauri' ? '' : storageGet(LS_KEY) || seed.apiKey.value,
   mockMode: 'auto',
   degraded: false,
   lastError: null,
@@ -66,11 +66,11 @@ export function applyQueryParams(): void {
   const forced = qs('mock');
   const qBase = qs('base');
   const qKey = qs('key');
-  if (qBase) {
+  if (qBase && shellKind() !== 'tauri') {
     state.baseUrl = qBase.replace(/\/+$/, '');
     storageSet(LS_BASE, state.baseUrl);
   }
-  if (qKey) {
+  if (qKey && shellKind() !== 'tauri') {
     state.apiKey = qKey;
     storageSet(LS_KEY, qKey);
   }
@@ -115,7 +115,10 @@ let hostHandshakePromise: Promise<boolean> | null = null;
 export async function waitForHostConnection(): Promise<void> {
   if (shellKind() !== 'tauri') return;
   const ok = await initHostConnection();
-  if (!ok) throw new Error('Tauri 宿主连接握手失败，未获取到后端 apiKey');
+  if (!ok) {
+    const info = await getBackendInfo();
+    throw new Error(info?.error || 'Tauri 宿主连接握手失败，未获取到后端 apiKey');
+  }
 }
 
 export function initHostConnection(): Promise<boolean> {
@@ -126,8 +129,10 @@ export function initHostConnection(): Promise<boolean> {
       let info = null;
       try { info = await getBackendInfo(); } catch { info = null; }
       if (info && info.running && info.baseUrl && info.apiKey) {
-        setBaseUrl(info.baseUrl);
-        setApiKey(info.apiKey);
+        state.baseUrl = info.baseUrl;
+        state.apiKey = info.apiKey;
+        storageRemove(LS_BASE);
+        storageRemove(LS_KEY);
         state.degraded = false;
         state.lastError = null;
         emitApiState();
@@ -280,7 +285,7 @@ export async function bareFetch(path: string, opts: RequestInit & { timeoutMs?: 
   let timedOut = false;
   const headers = new Headers(fetchOpts.headers || undefined);
   const auth = headers.get('Authorization');
-  if (auth && /^Bearer /i.test(auth)) headers.set('Authorization', 'Bearer ' + state.apiKey);
+  if (auth && /^Bearer(?:\s|$)/i.test(auth)) headers.set('Authorization', 'Bearer ' + state.apiKey);
   const ctrl = new AbortController();
   const timer = setTimeout(() => { timedOut = true; ctrl.abort(timeoutError(limit)); }, limit);
   const detach = combineSignal(ctrl, fetchOpts.signal || null);

@@ -25,6 +25,7 @@ pub mod routes_windows_runtime;
 pub mod runtime;
 pub mod serve;
 pub mod server;
+pub mod sync;
 pub mod ui;
 pub mod util;
 pub mod wire;

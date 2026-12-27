@@ -4,6 +4,18 @@
 > 参考仓库：`https://github.com/furyteamtop/fury-antidetect-browser`（核心参考文件：`README.md`、`CONTRIBUTING.md`、`docs/01-architecture.md`、`core/patches/series`）
 > 用途：沉淀同类开源防关联浏览器在**安全边界、指纹工程方法论、验证门禁与 AI/MCP 集成**上的成熟实践，作为 Whorl 后续迭代的定向输入；同时明确与 Whorl 当前路线（免自编 `aliasmode-chromium` 单一原生指纹内核 + 零 CDP `extctl`）的取舍边界。
 
+## Whorl 当前实现
+
+| 借鉴方向 | Whorl 的实现与边界 |
+|---|---|
+| 进程与凭据隔离 | 桌面壳通过当前用户的 Windows 命名管道或 Unix Socket 访问本机 Rust 后端。桌面 Local API 可显式开启回环监听，独立 `whorl serve` 也提供回环 API。密钥使用 DPAPI 或 Unix 文件权限保护。手动 `.whorl` 归档由本地后端加密，可用口令在另一台机器导入。Cookie 通过浏览器接口导出和恢复，系统加密的浏览器密码留在原设备。 |
+| 真机 Persona 与「只缩不扩」 | `whorl persona capture` 从独立临时 Chrome 会话采集 JSON。`whorl create --persona` 在同系统下用 Chrome 观测和当前宿主机共同约束 CPU、内存。显式屏幕预设同时受采集的逻辑和物理像素尺寸约束。其余观测值供核对。 |
+| 跨 API 行为一致性 | 内置离线探针检查 Canvas 纯色和渐变的 PNG 往返、可用时的 WebGL 纯色读回及 Web Audio 静音渲染结果。 |
+| 验证门禁 | `whorl verify` 和 `whorl detectprobe` 共享本机探针。主页面、3 种 Worker、AudioWorklet、3 种同源 iframe 按各自可用的字段校验。反向对照覆盖上下文缺失和字段分歧。`verify --control-chrome` 可附加真实未配置 Chrome 的 CPU 对照。五站历史回放详见验证指南。 |
+| MCP 与许可 | `whorl mcp` 原生提供 stdio 和可选 HTTP，附内置资源，统一脱敏工具结果及错误。`open_window`、`browser_open` 和 `browser_handover_human` 支持 `noActivate`。Whorl 沿用 `AGPL-3.0-only`，Fury 的内核补丁分层许可仅作历史参考。 |
+
+命令和字段口径见 [验证指南](VERIFICATION.md) 与 [MCP 文档](MCP.md)。下文保留原始调研和当时的落地规划。
+
 ---
 
 ## 一、可借鉴的五大设计维度

@@ -796,7 +796,7 @@ fn replace_pe_version_info(
             out.push(vec![0xFFFF, name.0 as usize as u16]);
         } else {
             let mut s = Vec::new();
-            let mut p = name.0 as *const u16;
+            let mut p = name.0;
             unsafe {
                 while *p != 0 {
                     s.push(*p);
@@ -946,7 +946,7 @@ fn list_pe_icon_group_names(path: &Path) -> Result<Vec<Vec<u16>>, KernelError> {
             out.push(vec![0xFFFF, raw as u16]);
         } else {
             let mut s = Vec::new();
-            let mut p = name.0 as *const u16;
+            let mut p = name.0;
             unsafe {
                 while *p != 0 {
                     s.push(*p);

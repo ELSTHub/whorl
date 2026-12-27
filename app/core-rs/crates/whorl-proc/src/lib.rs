@@ -22,6 +22,7 @@ mod filelock_windows;
 mod job_other;
 #[cfg(windows)]
 mod job_windows;
+pub mod local_ipc;
 mod portalloc;
 mod proc_platform;
 #[cfg(not(windows))]

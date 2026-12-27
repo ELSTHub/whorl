@@ -1,7 +1,7 @@
 # Whorl 演进路线图与内核选型（ROADMAP）
 
 > 本文档是 Whorl 开源后的统一演进路线图，汇总：**产品定位、内核选型、已完成的基线改造、未实现能力清单与分阶段里程碑**。
-> 当前代码基线：Rust **17-crate** 工作区（`app/core-rs`，**62 路由**）+ React 19 + Vite 前端（`app/ui`，特性模块位于 `src/features/`）+ **Tauri v2** 极薄原生桌面壳（`app/desktop-tauri`，唯一桌面壳）+ **`aliasmode-chromium 159.0.8154.34`** 单一原生 C++ 指纹内核，协议 `AGPL-3.0-only`。
+> 当前代码基线：Rust **20-crate** 工作区（`app/core-rs`，**62 路由**）+ React 19 + Vite 前端（`app/ui`）+ **Tauri v2** 桌面壳（`app/desktop-tauri`）+ 默认原生内核 **`aliasmode-chromium 159.0.8154.34`**，协议 `AGPL-3.0-only`。
 > 精简前完整版（19 crates / 99 路由 / 15 视图 / 旧 Electron 壳 / `native/` C++ 补丁源包与自编译脚本）已归档至 **`origin/archive/full-v1`**。当前工程状态与未闭合项另见 [`STATUS.md`](../STATUS.md)。
 > 同类开源架构调研与后续开发参考要点见 [`docs/fury-design-notes.md`](fury-design-notes.md)（基于 `furyteamtop/fury-antidetect-browser` 的安全边界、指纹克制原则、8 上下文验证门禁与 MCP 设计取舍）。
 
@@ -14,7 +14,7 @@ Whorl 定位为**本地优先的个人指纹浏览器工作台**，通过**同�
 | 方向 | 当前状态 | 默认形态 | 指纹与渲染策略 | 控制面策略 | 典型用途 |
 |---|---|---|---|---|---|
 | **个人隐私日常 + 多账号防关联（统一原生指纹内核）** | **已落地（唯一主力模式）** | Windows / macOS 桌面 UI 默认有头（`Settings.headless = false`），支持逐窗口 `headless` 覆盖跟随全局；CLI `whorl open`（需 `--headful`）、`autoOpen`、Linux 无 `DISPLAY` 环境默认无头 | `aliasmode-chromium 159.0.8154.34` 原生 C++ 指纹参数 + IP/时区/语言对齐 + 持久独立 Profile；仅 `--load-extension`，可在窗口内从 Chrome Web Store 手动安装扩展 | 默认**零 CDP**（`whorl-extctl` 握手控制面） | 个人隐私日常分身（独立代理与 Profile）、社媒养号、跨境运营、多账号防关联隔离 |
-| **Agent / Crawler（规划）** | 未实现（路线规划） | 默认无头高并发（可切有头人工接管）+ 临时池 | 按站点风控强度选轻/重指纹 + 代理池健康检查与轮换 | **零 CDP `extctl` 控制面** + **MCP Server** | AI Agent 浏览器工具、结构化提取、抗反爬采集 |
+| **Agent 浏览器工具** | 已提供单内核会话池与 MCP 工具，双内核仍在规划 | 会话支持无头运行、临时 Profile 和有头人工接管 | 使用现有内核与代理配置 | **零 CDP `extctl` 控制面** + **MCP Server** | AI Agent 浏览器操作、页面快照与人机接管 |
 
 ---
 
@@ -67,7 +67,7 @@ Whorl 定位为**本地优先的个人指纹浏览器工作台**，通过**同�
 5. **单一内核参数翻译与验证链路**：
    - `KernelFlavor` 当前仅保留 `AliasModeChromium`（旧 `Adryfish`、`Stock` 分支与 JS 注入兼容层均已移除，预留未来 `Camoucat` 扩展），支持 `.tar.zst` 解压与 macOS `.app` 发现及 `xattr -cr`；内置清单默认指向 `aliasmode-chromium 159.0.8154.34`；
    - 移除窗口环境档位字段与 UI 档位切换，统一走原生 C++ 指纹内核；扩展加载仅保留 `--load-extension`，支持窗口内从 Chrome Web Store 手动安装扩展；
-   - `whorl verify` 基于内核 `--fingerprint-explain`（`NativePersona`）读回比对，Windows 实测 `10/10` 硬指标通过。
+   - `whorl verify` 基于内核 `--fingerprint-explain`（`NativePersona`）读回比对。加入本机上下文和行为门禁后，Windows 隔离环境实测 `12/12` 项硬指标通过。
 6. **自动更新签名与 CI 门禁**：
    - Tauri Updater minisign 密钥对已配置：`tauri.bundle.conf.json` 写入公钥与官方 `latest.json` 端点，Repository Variable `WHORL_UPDATER_PUBKEY` 与 Secrets `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 已就位，tag 发版自动签名更新包并生成带签名的 `latest.json`；桌面壳已实现手动「检查更新 → 下载并更新」（`install_update` IPC + 进度事件）与「自动更新桌面客户端」开关（`shell-config.json` 的 `autoUpdate` 开启时，正式包启动 5 秒后自动检查、下载、验签、停后端并安装重启；Windows NSIS 安装前显式停止 sidecar 防文件占用）。开发模式（`tauri::is_dev()`）永不自动安装更新，且版本号位置只显示「开发模式」；正式包版本号取 `app.package_info().version`（对应 `tauri.ci.conf.json` 注入的 tag 版本）；
    - CI（`.github/workflows/ci.yml`）覆盖 Windows / Linux（必过）与 macOS（PR / tag / 手动，`continue-on-error: true`）上的 `cargo fmt --check`、`cargo clippy -D warnings`、全量单测、PowerShell AST 校验与开源卫生门禁；另有 `.github/workflows/fingerprint-verify.yml` 执行 L1/L2 指纹验证。
@@ -81,19 +81,19 @@ Whorl 定位为**本地优先的个人指纹浏览器工作台**，通过**同�
 - [ ] **跨平台与检测基线闭环**：
   - 在 Linux（含编解码/Canvas/无头 Xvfb）与 macOS（`arm64` 实机、WKWebView、ad-hoc 签名与 Widevine 边界）实机验收 `aliasmode-chromium 159`；
   - 完成生产零 CDP 有头 + 真代理出口对齐下的人工复核（L3）与五站基线持续 Diff（见 [`docs/VERIFICATION.md`](VERIFICATION.md)）；
-  - 升级 `whorl verify` / `detectprobe` 门禁：覆盖 **8 执行上下文零分歧校验**（主页面、Dedicated/Shared/Service Worker、AudioWorklet 及 3 类 iframe）并补充“未配置/关闭态”反向对照（参考 [`docs/fury-design-notes.md`](fury-design-notes.md)）；
-  - 评估“只缩不扩”一致性约束与真机 Chrome Persona 采集导出工具，继续退场与 `aliasmode-chromium 159` 原生能力重叠或会引入二阶特征的 JS 包装；
+  - **已实现** `whorl verify` / `detectprobe` 共用的 8 上下文门禁、缺失及不一致的反向对照，以及 Canvas PNG 往返和 Web Audio 静音检查；
+  - **已实现** `whorl persona capture` 导出本机 Chrome 基线与 `whorl create --persona` 的同系统 CPU、内存上限校验。持续精简与内核原生能力重叠的 JS 包装；
   - 清理或接线 `webGlRandomSwitch` / `fingerprintNoise` 等未消费字段。
 
-### 阶段 2：AI Agent 与爬虫能力增强（规划，非当前个人自用主线）
-- [ ] **原生 MCP Server（`whorl mcp`）**：支持 `stdio` 与 `Streamable HTTP`，补齐 AI 高频原语（A11y Tree / 精简 Markdown 快照、元素 ref 点击/输入、标签页管理、等待条件、Cookie/下载管理）；遵循**凭据隔离**（代理密码、API Key 不暴露给 MCP 客户端），支持后台无焦点启动窗口避免自动化抢占桌面焦点。
-- [ ] **零 CDP 扩展控制面（升级 `whorl-extctl`）**：将 `extctl` + `sw.js` 从启动握手升级为双向轻量控制通道，让填表、导航、DOM 提取、截图在**零 CDP 模式**下直接可执行。
+### 阶段 2：AI Agent 与爬虫能力增强（持续）
+- [x] **原生 MCP Server（`whorl mcp`）**：支持 `stdio` 与 `Streamable HTTP`、工具与资源、输出及错误的凭据脱敏。`browser_open` 与 `browser_handover_human` 均支持 `noActivate`。工具覆盖范围见 [MCP 文档](MCP.md)。
+- [x] **零 CDP 扩展控制面（`whorl-extctl`）**：原生 MCP 可以通过扩展控制通道调用导航、DOM / A11y 快照、点击、输入和截图。
 - [ ] **双引擎爬虫池化与代理调度**：
   - 支持 `ephemeral` 临时会话、预热池、并发上限与 OOM/崩溃自愈；
   - 面向 Linux / macOS 的硬反爬任务评估接入 `daijro/camoucat`（Firefox）第二引擎；
   - 代理池定时健康巡检、按地域自动匹配、风控状态码自动轮换；
   - 落实 `ipLocationPauseSwitch` 的真实阻断/暂停语义。
-- [ ] **人机协同接管（Human-in-the-Loop）**：无头 Agent/爬虫遇复杂登录或验证时支持一键拉起有头窗口人工接管，完成后无损交回会话。
+- [x] **人机协同接管（Human-in-the-Loop）**：`browser_handover_human` 和 `browser_handover_resume` 使用同一 Profile 在有头和无头之间切换，并恢复标签页。接管默认将窗口置前，可通过 `noActivate` 请求最小化启动。
 
 ### 阶段 3：可选自编译 Native Chromium 补丁（已冻结 / 移出主线）
 - 原 `native/` 补丁源包、自编译计划文档与构建脚本均已从 `main` 移除，完整保存在 `origin/archive/full-v1` 供离线考古。
@@ -102,6 +102,7 @@ Whorl 定位为**本地优先的个人指纹浏览器工作台**，通过**同�
 ### 阶段 4：分发成熟化与代码健康（持续）
 - [ ] 拆分 `whorl-launcher/src/{open.rs,verify.rs}` 与 `whorl-server/src/routes_misc.rs` 等超大单文件。
 - [x] 补齐 `release.yml` 的 `offline_bundle: true` 对 `.tar.zst` Linux 内核归档的解压支持（已同步覆盖 Windows / macOS）。
-- [ ] 评估桌面壳 ↔ 本地 Rust 后端改用 **Unix Socket / Windows Named Pipe**（减少默认本地 TCP 端口暴露面），以及纯客户端加密的可迁移 Profile Bundle 备份方案。
+- [x] 桌面壳通过 **Unix Socket / Windows Named Pipe** 访问本地 Rust 后端。同一后端的回环 API 可显式开启。需要独立 HTTP API 或托管 Web UI 时使用 `whorl serve`。
+- [x] 窗口配置与所选浏览数据可手动导出为口令加密的 `.whorl` 文件并在另一台机器上导入。桌面版在本机后端完成加密和解密。
 - [ ] 跨环境指纹相似度/防碰撞策略与模板继承。
 - [ ] 按需配置 OS 级 Windows Authenticode 与 Apple 代码签名 / 公证（Tauri Updater minisign 自动更新签名已配置），并完成三端安装包实机升级链路验收（`latest.json` → 下载 → 验签 → 安装）。

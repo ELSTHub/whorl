@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 /// File name of the shell preference file inside the app config directory.
 pub const SHELL_CONFIG_FILE: &str = "shell-config.json";
-/// Default backend port of `whorl serve`.
+/// Default port for standalone HTTP clients and legacy shell configuration.
 pub const DEFAULT_PORT: u16 = 52_800;
 
 /// Shell-owned preferences; never contains backend data or secrets.
@@ -20,7 +20,7 @@ pub const DEFAULT_PORT: u16 = 52_800;
 pub struct ShellConfig {
     /// Hiding the main window on close keeps the tray icon and backend alive.
     pub minimize_to_tray: bool,
-    /// Loopback port passed to `whorl serve --port`.
+    /// Legacy loopback setting retained so existing preference files still round-trip.
     pub port: u16,
     /// Whether a real quit stops the sidecar or leaves it running in the background.
     pub stop_backend_on_exit: bool,

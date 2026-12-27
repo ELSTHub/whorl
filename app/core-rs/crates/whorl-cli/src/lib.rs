@@ -5,6 +5,9 @@ pub mod app;
 pub mod cli;
 pub mod commands;
 mod mcp_cmd;
+mod persona;
+#[cfg(feature = "server-runtime")]
+mod sync;
 pub mod verify;
 
 use std::io::Write as _;
@@ -53,6 +56,7 @@ pub async fn run_main(args: &[String]) -> i32 {
         Command::List(a) => commands::cmd_list(a).map(|()| 0),
         Command::Create(a) => commands::cmd_create(a).map(|()| 0),
         Command::Fingerprint(a) => commands::cmd_fingerprint(a).await.map(|()| 0),
+        Command::Persona { command } => persona::run(command).await.map(|()| 0),
         Command::Check(a) => commands::cmd_check(a).await.map(|()| 0),
         Command::Explain(a) => commands::cmd_explain(a).map(|()| 0),
         Command::Kernel(k) => match &k.command {
@@ -69,6 +73,8 @@ pub async fn run_main(args: &[String]) -> i32 {
         }
         Command::Verify(a) => commands::cmd_verify(a).await,
         Command::Serve(a) => commands::cmd_serve(a).await.map(|()| 0),
+        #[cfg(feature = "server-runtime")]
+        Command::Sync { command } => sync::run(command).await.map(|()| 0),
         Command::Mcp(a) => mcp_cmd::cmd_mcp(a)
             .await
             .map(|()| 0)

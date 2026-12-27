@@ -384,6 +384,22 @@ pub fn apply_patch(w: &mut Window, in_map: &Map<String, Value>) {
     set_bool(in_map, "canvasRandomSwitch", &mut w.canvas_random_switch);
     set_bool(in_map, "fontRandomSwitch", &mut w.font_random_switch);
     set_bool(in_map, "fingerprintNoise", &mut w.fingerprint_noise);
+    set_bool(in_map, "hostGpu", &mut w.host_gpu);
+    if let Some(fonts) = raw_strings(in_map, "allowedLocalFonts") {
+        w.allowed_local_fonts = fonts;
+    }
+    set_bool(in_map, "hideMediaDevices", &mut w.hide_media_devices);
+    if (in_map.contains_key("allowedLocalFonts") || in_map.contains_key("hideMediaDevices"))
+        && (!w.allowed_local_fonts.is_empty() || w.hide_media_devices)
+        && !in_map.contains_key("fingerprintNoise")
+    {
+        w.fingerprint_noise = false;
+    }
+    if let Some(value) = in_map.get("geolocationOverride")
+        && let Ok(point) = serde_json::from_value::<Option<[f64; 2]>>(value.clone())
+    {
+        w.geolocation_override = point;
+    }
     set_bool(
         in_map,
         "deviceTlsErrorIgnoreSwitch",
@@ -419,7 +435,7 @@ pub fn apply_patch(w: &mut Window, in_map: &Map<String, Value>) {
 }
 
 /// Go `launchFieldNames`：会影响内核启动参数的字段。
-pub const LAUNCH_FIELD_NAMES: [&str; 54] = [
+pub const LAUNCH_FIELD_NAMES: [&str; 58] = [
     "osType",
     "osVersion",
     "platformVersion",
@@ -441,6 +457,10 @@ pub const LAUNCH_FIELD_NAMES: [&str; 54] = [
     "canvasRandomSwitch",
     "fontRandomSwitch",
     "fingerprintNoise",
+    "hostGpu",
+    "allowedLocalFonts",
+    "hideMediaDevices",
+    "geolocationOverride",
     "deviceTlsErrorIgnoreSwitch",
     "seed",
     "canvasSeed",
@@ -700,6 +720,9 @@ pub async fn update_window(State(app): State<SharedApp>, req: Request) -> Respon
         Ok(m) => m,
         Err(e) => return AppError::bad_request(format!("JSON 解析失败: {e}")).into_response(),
     };
+    let _profile_guard = crate::bundle_routes::window_lock(app.home(), &id)
+        .lock_owned()
+        .await;
     let Some(cur) = app.store.get_window(&id) else {
         return AppError::not_found(format!("窗口不存在: {id}")).into_response();
     };
@@ -759,6 +782,9 @@ fn live_session_running(app: &SharedApp, id: &str) -> bool {
 /// Go `handleDeleteWindow`：关进程 → 归档 profile → 删记录 → 删 profile 目录。
 pub async fn delete_window(State(app): State<SharedApp>, req: Request) -> Response {
     let id = path_segment(req.uri().path(), 1);
+    let _profile_guard = crate::bundle_routes::window_lock(app.home(), &id)
+        .lock_owned()
+        .await;
     if app.store.get_window(&id).is_none() {
         return AppError::not_found(format!("窗口不存在: {id}")).into_response();
     }

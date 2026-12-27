@@ -990,6 +990,79 @@ async fn import_rolls_back_created_window_and_proxy_when_cookie_session_fails() 
 }
 
 #[tokio::test]
+async fn import_existing_preserves_profile_on_file_or_cookie_failure_and_allows_retry() {
+    let h = harness();
+    let mut current = sample_window("", "现有窗口");
+    current.timezone = "Europe/London".into();
+    let current = h.app.store.add_window(current).unwrap();
+    let profile = whorl_server::runtime::profile_dir(&h.app, &current.id);
+    let bookmarks = profile.join("Default/Bookmarks");
+    let local_state = profile.join("Local State");
+    std::fs::create_dir_all(&bookmarks).unwrap();
+    std::fs::write(&local_state, b"existing local state").unwrap();
+
+    let source = sample_window("win_import_source", "导入来源");
+    let env = build_envelope(
+        &source,
+        Some(sample_proxy()),
+        &[cookie("retry", None, Some(true))],
+        &[("Default/Bookmarks", b"imported bookmarks")],
+        PASS,
+    );
+    let bundle = h.app.home().join("retry.whorl");
+    std::fs::write(&bundle, env).unwrap();
+    let request = json!({
+        "path": bundle.to_string_lossy(), "passphrase": PASS,
+        "targetWindowId": current.id, "restoreConfig": true
+    });
+
+    let failed = post_json(&h, "/windows/bundle/import", request.clone()).await;
+    assert_eq!(failed.code(), 500, "{}", failed.json);
+    assert_eq!(failed.err_code(), "fs_error");
+    assert!(bookmarks.is_dir());
+    assert!(h.runtime.state().opens.is_empty());
+    assert!(h.app.store.list_proxies().is_empty());
+
+    std::fs::remove_dir(&bookmarks).unwrap();
+    std::fs::write(&bookmarks, b"existing bookmarks").unwrap();
+    h.runtime.state().fail_cookies_set = true;
+    let failed = post_json(&h, "/windows/bundle/import", request.clone()).await;
+    assert_eq!(failed.code(), 500, "{}", failed.json);
+    assert_eq!(failed.err_code(), "control_unavailable");
+    assert_eq!(std::fs::read(&bookmarks).unwrap(), b"existing bookmarks");
+    assert_eq!(
+        std::fs::read(&local_state).unwrap(),
+        b"existing local state"
+    );
+    let failed_target = h.app.store.get_window(&current.id).unwrap();
+    assert_eq!(failed_target.timezone, "Europe/London");
+    assert!(failed_target.proxy_id.is_empty());
+    assert!(h.app.store.list_proxies().is_empty());
+    assert!(h.runtime.state().sessions.is_empty());
+
+    h.runtime.state().fail_cookies_set = false;
+    let retried = post_json(&h, "/windows/bundle/import", request).await;
+    assert_eq!(retried.code(), 200, "{}", retried.json);
+    assert_eq!(retried.json["created"], false);
+    assert_eq!(retried.json["cookies"]["imported"], 1);
+    assert_eq!(std::fs::read(&bookmarks).unwrap(), b"imported bookmarks");
+    assert_eq!(
+        std::fs::read(&local_state).unwrap(),
+        b"existing local state"
+    );
+    let restored_target = h.app.store.get_window(&current.id).unwrap();
+    assert_eq!(restored_target.timezone, source.timezone);
+    assert!(!restored_target.proxy_id.is_empty());
+    assert_eq!(h.app.store.list_proxies().len(), 1);
+    assert_eq!(
+        std::fs::read_dir(profile.parent().unwrap())
+            .unwrap()
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn export_open_failure_still_closes_and_does_not_mutate_store_status() {
     let h = harness();
     let w = h

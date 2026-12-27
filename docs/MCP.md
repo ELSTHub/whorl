@@ -112,6 +112,10 @@ MCP 服务器通过 **标准输入/输出** 与客户端通信（stdout 只输�
 | 代理风控 | `proxy_list_health`、`proxy_rotate` |
 | 人机协同 | `browser_handover_human`、`browser_handover_resume` |
 
+`browser_handover_human` 默认把切换后的有头窗口置前。传入 `noActivate: true` 可请求最小化启动，同时恢复原 Profile 和标签页。通过 `open_window` 或 `browser_open` 新开有头窗口时，也可传入 `headless: false` 与 `noActivate: true`。
+
+Windows 已使用 AliasMode Chromium 159 实测 `open_window` 后台启动和 `browser_handover_human` 后台移交。两条路径中窗口均处于最小化状态，采样期间前台进程保持不变，CDP 端口为 0。
+
 MCP Resources：`whorl://guide/agent`（Agent 控制面指南）、`whorl://guide/profile`、`whorl://fingerprint-schema`、`whorl://capabilities`。所有工具输出与错误在返回前统一经凭据脱敏过滤（代理密码、API Key、主密钥路径等不会回传给 AI 客户端）。
 
 ---

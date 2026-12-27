@@ -1,16 +1,26 @@
-//! 启动前把语言偏好写进 profile（Go `prefs.go`）。
+//! 启动前把语言与定位权限偏好写进 profile（Go `prefs.go` + `locationAssable`）。
 //!
 //! Chromium 会把 `--accept-lang` 持久化进 `Default/Preferences` 的 `intl.accept_languages`，
-//! 之后每次启动以 Preferences 为准。所以启动前只改这一个键，其余偏好原样保留；
-//! 文件不存在（首次启动）或 JSON 解析失败（半截文件）就直接放弃。
+//! 之后每次启动以 Preferences 为准。定位权限写入
+//! `profile.content_settings.exceptions.geolocation` 的 `*` 通配规则（1=allow, 2=block, 3=ask）。
+//! 其余偏好原样保留；JSON 解析失败（半截文件）时直接放弃，绝不写坏用户配置。
 
 use std::io::Write;
 use std::path::PathBuf;
 
-use serde_json::Value;
-use whorl_model::Window;
+use serde_json::{Value, json};
+use whorl_model::{Window, location};
 
 use crate::{deps::kernel, paths};
+
+/// Chromium `ContentSettingsType::GEOLOCATION` 数值映射。
+fn geolocation_setting_value(mode: &str) -> i64 {
+    match mode {
+        location::ALLOW => 1,
+        location::DENY => 2,
+        _ => 3,
+    }
+}
 
 /// 与 kernel 侧保持同一套规则（不带 q 权重）：返回 `(lang, accept)`。
 #[must_use]
@@ -29,31 +39,77 @@ pub fn accept_lang_of(w: &Window) -> (String, String) {
 /// 静默 best-effort：任何一步失败都直接返回，不把用户的 profile 写坏。
 pub fn sync_profile_prefs(profile_dir: &str, w: &Window) {
     let (lang, accept) = accept_lang_of(w);
-    if accept.is_empty() {
-        return;
-    }
-    let path = paths::join(&[profile_dir, "Default", "Preferences"]);
-    let Ok(raw) = std::fs::read(&path) else {
-        return; // 首次启动：没有 Preferences，flag 会生效
+    let geo_mode = if w.location_assable.is_empty() {
+        location::ASK
+    } else {
+        w.location_assable.as_str()
     };
-    let Ok(mut prefs) = serde_json::from_slice::<Value>(&raw) else {
-        return; // 半截文件，不去动它
+    let geo_value = geolocation_setting_value(geo_mode);
+    let path = paths::join(&[profile_dir, "Default", "Preferences"]);
+    let mut prefs = match std::fs::read(&path) {
+        Ok(raw) => match serde_json::from_slice::<Value>(&raw) {
+            Ok(v) => v,
+            Err(_) => return, // 半截文件，不去动它
+        },
+        Err(_) => {
+            if geo_mode == location::ASK {
+                return; // 首次启动且为默认询问模式：保留 Chromium 原生新建流程
+            }
+            json!({})
+        }
     };
     let Some(root) = prefs.as_object_mut() else {
         return;
     };
-    if !root.get("intl").is_some_and(Value::is_object) {
-        root.insert("intl".to_string(), Value::Object(serde_json::Map::new()));
+    if !accept.is_empty() {
+        if !root.get("intl").is_some_and(Value::is_object) {
+            root.insert("intl".to_string(), Value::Object(serde_json::Map::new()));
+        }
+        if let Some(intl) = root.get_mut("intl").and_then(Value::as_object_mut) {
+            intl.insert("accept_languages".to_string(), Value::String(accept));
+            if intl.contains_key("selected_languages") {
+                intl.insert("selected_languages".to_string(), Value::String(lang));
+            }
+        }
     }
-    let Some(intl) = root.get_mut("intl").and_then(Value::as_object_mut) else {
-        return;
-    };
-    intl.insert("accept_languages".to_string(), Value::String(accept));
-    // selected_languages 是 UI 里"语言列表"的来源；只在原本就存在时同步，
-    // 不存在不凭空造（与 Go 的 `if _, exists := ...; exists` 一致）。
-    if intl.contains_key("selected_languages") {
-        intl.insert("selected_languages".to_string(), Value::String(lang));
+
+    // Chromium 全局默认定位权限读 default_content_setting_values.geolocation（1=allow, 2=block, 3=ask）；
+    // 同时清空按站点 geolocation 例外，避免旧站点设置盖过当前模式。
+    if !root.get("profile").is_some_and(Value::is_object) {
+        root.insert("profile".to_string(), Value::Object(serde_json::Map::new()));
     }
+    if let Some(profile) = root.get_mut("profile").and_then(Value::as_object_mut) {
+        if !profile
+            .get("content_settings")
+            .is_some_and(Value::is_object)
+        {
+            profile.insert("content_settings".to_string(), json!({}));
+        }
+        if let Some(cs) = profile
+            .get_mut("content_settings")
+            .and_then(Value::as_object_mut)
+        {
+            if !cs.get("exceptions").is_some_and(Value::is_object) {
+                cs.insert("exceptions".to_string(), json!({}));
+            }
+            if let Some(ex) = cs.get_mut("exceptions").and_then(Value::as_object_mut) {
+                ex.insert("geolocation".to_string(), json!({}));
+            }
+        }
+        if !profile
+            .get("default_content_setting_values")
+            .is_some_and(Value::is_object)
+        {
+            profile.insert("default_content_setting_values".to_string(), json!({}));
+        }
+        if let Some(defaults) = profile
+            .get_mut("default_content_setting_values")
+            .and_then(Value::as_object_mut)
+        {
+            defaults.insert("geolocation".to_string(), json!(geo_value));
+        }
+    }
+
     let Ok(out) = serde_json::to_vec(&prefs) else {
         return;
     };
@@ -63,6 +119,9 @@ pub fn sync_profile_prefs(profile_dir: &str, w: &Window) {
     tmp = PathBuf::from(tmp_name);
 
     let mut opts = std::fs::OpenOptions::new();
+    if let Some(parent) = std::path::Path::new(&path).parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
     opts.write(true).create(true).truncate(true);
     #[cfg(unix)]
     {
@@ -164,6 +223,56 @@ mod tests {
             v["intl"].get("selected_languages").is_none(),
             "本来不存在的键不该凭空造"
         );
+    }
+
+    #[test]
+    fn geolocation_permission_modes_write_default_and_preserve_other_settings() {
+        for (mode, want) in [("allow", 1), ("deny", 2), ("ask", 3)] {
+            let dir = tempfile::tempdir().unwrap();
+            let def = dir.path().join("Default");
+            std::fs::create_dir_all(&def).unwrap();
+            let path = def.join("Preferences");
+            std::fs::write(
+                &path,
+                r#"{"profile":{"default_content_setting_values":{"notifications":2},"content_settings":{"exceptions":{"geolocation":{"https://old.example,*":{"setting":1}}}}}}"#,
+            )
+            .unwrap();
+            let mut w = window_with_lang("en-US");
+            w.location_assable = mode.to_string();
+            sync_profile_prefs(dir.path().to_str().unwrap(), &w);
+            let v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(
+                v["profile"]["default_content_setting_values"]["geolocation"],
+                want
+            );
+            assert_eq!(
+                v["profile"]["default_content_setting_values"]["notifications"],
+                2
+            );
+            assert_eq!(
+                v["profile"]["content_settings"]["exceptions"]["geolocation"],
+                json!({})
+            );
+        }
+
+        // 首次启动（Preferences 不存在）且显式设为 allow/deny：直接创建 Preferences 写入规则。
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = window_with_lang("en-US");
+        w.location_assable = "allow".into();
+        sync_profile_prefs(dir.path().to_str().unwrap(), &w);
+        let v: Value =
+            serde_json::from_slice(&std::fs::read(dir.path().join("Default/Preferences")).unwrap())
+                .unwrap();
+        assert_eq!(
+            v["profile"]["default_content_setting_values"]["geolocation"],
+            1
+        );
+
+        // 首次启动且默认 ask：不创建 Preferences。
+        let dir2 = tempfile::tempdir().unwrap();
+        w.location_assable = "ask".into();
+        sync_profile_prefs(dir2.path().to_str().unwrap(), &w);
+        assert!(!dir2.path().join("Default/Preferences").exists());
     }
 
     #[test]

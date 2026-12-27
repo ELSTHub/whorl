@@ -96,6 +96,11 @@ impl Window {
         if !is_valid_location(&self.location) {
             errs.push("location 必须是 autoIpMatch|manualLocation".to_string());
         }
+        if let Some(point) = self.geolocation_override
+            && !location::valid_coordinates(point)
+        {
+            errs.push("geolocationOverride 要求有效经纬度 [纬度, 经度]".to_string());
+        }
         if self.web_rtc.is_empty() {
             self.web_rtc = webrtc::PROXY.to_string();
         }
@@ -107,6 +112,36 @@ impl Window {
         }
         if !is_valid_core_type(&self.core_type) {
             errs.push("coreType 必须是 chrome|forward|miniblink".to_string());
+        }
+        if self.core_type == core_type::MINIBLINK
+            && (self.host_gpu
+                || self.geolocation_override.is_some()
+                || !self.allowed_local_fonts.is_empty()
+                || self.hide_media_devices)
+        {
+            errs.push(
+                "hostGpu、geolocationOverride、allowedLocalFonts 和 hideMediaDevices 需要 Chromium 内核".to_string(),
+            );
+        }
+        if self.allowed_local_fonts.len() > 32
+            || self.allowed_local_fonts.iter().any(|name| {
+                name.trim() != name
+                    || name.is_empty()
+                    || name.len() > 128
+                    || name.chars().any(char::is_control)
+            })
+        {
+            errs.push(
+                "allowedLocalFonts 最多 32 个有效字体家族名称，每项最多 128 字节".to_string(),
+            );
+        }
+        if (!self.allowed_local_fonts.is_empty() || self.hide_media_devices)
+            && (self.fingerprint_noise || self.screen_preset.is_some())
+        {
+            errs.push(
+                "字体允许列表和媒体设备隐藏使用宿主设备配置，不能与噪声或屏幕预设同时使用"
+                    .to_string(),
+            );
         }
         if self.device_memory != 0 && !matches!(self.device_memory, 1 | 2 | 4 | 8) {
             errs.push(

@@ -44,6 +44,7 @@ export function WindowExtensionsModal({ window: target, onClose, onSaved }: Wind
   const [storeBusy, setStoreBusy] = useState(false);
   const seenStoreExtRef = useRef<Set<string>>(new Set());
   const knownPluginIdsRef = useRef<Set<string>>(new Set());
+  const lastPolledPluginAllRef = useRef<boolean>(target?.pluginAll === true);
   const pluginAll = pluginAllOverride ?? (target?.pluginAll === true);
   const bound = new Set(normalizeDemoPluginIds(target?.pluginId));
   const selected = extensions
@@ -58,6 +59,7 @@ export function WindowExtensionsModal({ window: target, onClose, onSaved }: Wind
     setStoreBusy(false);
     seenStoreExtRef.current = new Set(extensions.map((e) => e.id));
     knownPluginIdsRef.current = new Set(normalizeDemoPluginIds(target?.pluginId));
+    lastPolledPluginAllRef.current = target?.pluginAll === true;
   }, [target?.id]);
 
   useEffect(() => {
@@ -82,8 +84,10 @@ export function WindowExtensionsModal({ window: target, onClose, onSaved }: Wind
       try {
         const w = await api.getWindow(target.id);
         if (stopped || !w) return;
-        if (w.pluginAll === true) {
-          setPluginAll(true);
+        const nextPluginAll = w.pluginAll === true;
+        if (nextPluginAll !== lastPolledPluginAllRef.current) {
+          lastPolledPluginAllRef.current = nextPluginAll;
+          setPluginAll(nextPluginAll);
         }
         if (Array.isArray(w.pluginId)) {
           const added: string[] = [];
@@ -273,7 +277,7 @@ export function WindowExtensionsModal({ window: target, onClose, onSaved }: Wind
               </div>
             )}
 
-            <div className="flex items-center justify-between gap-2 px-5 pt-3 text-[12px]">
+            <div className={`flex items-center justify-between gap-2 px-5 pt-3 text-[12px] ${pluginAll ? "pb-4" : ""}`}>
               <button
                 type="button"
                 onClick={() => void handleOpenStore()}

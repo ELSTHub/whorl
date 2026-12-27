@@ -27,9 +27,11 @@ Whorl 基于 [`aliasmode-chromium`](https://github.com/aliasmode/aliasmode-chrom
 
 从 [GitHub Releases](https://github.com/ELSTHub/whorl/releases) 下载对应平台的安装包：
 
-- **Windows**：`Whorl_<ver>_x64-setup.exe`（未签名安装包需在 SmartScreen 点击「仍要运行」）。
-- **macOS**：`Whorl_<ver>_aarch64.dmg` 或 `x64.dmg`（未签名包首次打开前执行 `xattr -cr /Applications/Whorl.app`）。
-- **Linux**：`Whorl_<ver>_amd64.AppImage` 或 `.deb`。
+发布资产统一命名为 `Whorl_<版本>_<构建时间>_<类型>_<平台>.<扩展名>`：`<版本>` 是完整版本号（不含 `v`），`<构建时间>` 是被构建提交的 UTC 时间（分钟精度，如 `202612271354`），`<类型>` 为 `cli`（命令行版）/ `desktop`（桌面便携版）/ `setup`（安装程序），`<平台>` 为 `windows-x64` / `linux-x64` / `macos-arm64` / `macos-x64`。
+
+- **Windows**：`Whorl_<ver>_<build>_setup_windows-x64.exe`（安装程序；未签名安装包需在 SmartScreen 点击「仍要运行」）、`Whorl_<ver>_<build>_desktop_windows-x64.zip`（便携版）、`Whorl_<ver>_<build>_cli_windows-x64.zip`（命令行版）。
+- **macOS**：`Whorl_<ver>_<build>_desktop_macos-arm64.dmg` 或 `..._macos-x64.dmg`（未签名包首次打开前执行 `xattr -cr /Applications/Whorl.app`）。
+- **Linux**：`Whorl_<ver>_<build>_desktop_linux-x64.AppImage` 或 `.deb`。
 
 ## 快速开始
 

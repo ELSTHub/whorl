@@ -143,9 +143,12 @@ git push origin v0.0.0-20261223.<short-hash>
 ```
 
 产出：
-- Windows：`Whorl_<ver>_x64-setup.exe`、`Whorl_<ver>_x64-portable.zip`
-- macOS：`Whorl_<ver>_aarch64.dmg`、`Whorl_<ver>_x64.dmg`（及 `.app.tar.gz`）
-- Linux：`Whorl_<ver>_amd64.AppImage`、`Whorl_<ver>_amd64.deb`
+
+命名规则 `Whorl_<版本>_<构建时间>_<类型>_<平台>.<扩展名>`：`<版本>` 为完整版本号（不含 `v`），`<构建时间>` 为被构建提交的 UTC 时间（分钟精度，取自提交时间戳而非 runner 时钟，因此同一次发布各平台同名、重跑与补发平台时文件名不变），`<类型>` 为 `cli` / `desktop` / `setup`，`<平台>` 为 `windows-x64` / `linux-x64` / `macos-arm64` / `macos-x64`。Tauri Updater 的签名 sidecar 仍为 `<资产名>.sig`。
+
+- Windows：`Whorl_<ver>_<build>_setup_windows-x64.exe`、`Whorl_<ver>_<build>_desktop_windows-x64.zip`、`Whorl_<ver>_<build>_cli_windows-x64.zip`
+- macOS：`Whorl_<ver>_<build>_desktop_macos-arm64.dmg`、`Whorl_<ver>_<build>_desktop_macos-x64.dmg`（及 `.app.tar.gz`）、`Whorl_<ver>_<build>_cli_macos-{arm64,x64}.tar.gz`
+- Linux：`Whorl_<ver>_<build>_desktop_linux-x64.AppImage`、`Whorl_<ver>_<build>_desktop_linux-x64.deb`、`Whorl_<ver>_<build>_cli_linux-x64.tar.gz`
 - 清单：`latest.json`、`SHA256SUMS.txt`
 
 > 未配置 OS 级签名 secrets（`WINDOWS_CERTIFICATE` / `APPLE_*`）也能正常构建未签名的 OS 安装包；macOS 首次打开执行一次 `xattr -cr /Applications/Whorl.app`。Tauri Updater minisign 密钥对已配置（`tauri.bundle.conf.json` 公钥 + Repository Variable `WHORL_UPDATER_PUBKEY` + Secrets `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`），正式 tag 发版会自动生成并签名 `latest.json`。

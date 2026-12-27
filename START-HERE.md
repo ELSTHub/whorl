@@ -15,9 +15,12 @@
 ### 方式一：安装包（推荐）
 
 从 GitHub Releases 下载最新 `v0.0.0-YYYYMMDD.<hash>` tag 对应安装包：
-- Windows：`Whorl_<ver>_x64-setup.exe`
-- macOS：`Whorl_<ver>_aarch64.dmg` / `x64.dmg`（未签名首次执行 `xattr -cr /Applications/Whorl.app`）
-- Linux：`Whorl_<ver>_amd64.AppImage` / `.deb`
+
+资产命名规则：`Whorl_<版本>_<构建时间>_<类型>_<平台>.<扩展名>`（`<构建时间>` 为提交 UTC 时间，分钟精度；`<类型>` = `cli` / `desktop` / `setup`）。
+
+- Windows：`Whorl_<ver>_<build>_setup_windows-x64.exe`（安装程序）/ `Whorl_<ver>_<build>_desktop_windows-x64.zip`（便携版）/ `Whorl_<ver>_<build>_cli_windows-x64.zip`（命令行版）
+- macOS：`Whorl_<ver>_<build>_desktop_macos-arm64.dmg` / `..._macos-x64.dmg`（未签名首次执行 `xattr -cr /Applications/Whorl.app`）
+- Linux：`Whorl_<ver>_<build>_desktop_linux-x64.AppImage` / `.deb`
 
 ### 方式二：源码启动
 

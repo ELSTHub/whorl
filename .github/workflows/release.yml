@@ -1,13 +1,23 @@
 # Release pipeline: four-target CLI slim packages + Tauri v2 desktop installers.
 #
+# Published asset naming rule (every build job derives names from it):
+#   Whorl_<version>_<build-time>_<kind>_<platform>.<ext>
+#     <version>    full release version without the leading `v` (e.g. 0.1.5-20261227.825c773)
+#     <build-time> UTC commit time of the built commit, minute precision (e.g. 202612271354)
+#     <kind>       cli | desktop | setup
+#     <platform>   windows-x64 | linux-x64 | macos-arm64 | macos-x64
+#   The build time comes from the commit, not the runner clock, so every platform of one
+#   release shares the same prefix and reruns / platform backfills keep stable file names.
+#   Updater sidecars keep Tauri's `<asset>.sig` suffix.
+#
 # End-to-end per-OS build jobs (CLI + Desktop built once per machine):
 #   build-windows (windows-latest, artifact dist-windows-x64):
-#     whorl-<ver>-windows-x64.zip            | Whorl_<ver>_x64-setup.exe (+.sig), Whorl_<ver>_x64-portable.zip
+#     Whorl_<ver>_<time>_cli_windows-x64.zip | Whorl_<ver>_<time>_setup_windows-x64.exe (+.sig), Whorl_<ver>_<time>_desktop_windows-x64.zip
 #   build-linux   (ubuntu-22.04,   artifact dist-linux-x64):
-#     whorl-<ver>-linux-x64.tar.gz           | Whorl_<ver>_amd64.AppImage (+.sig), Whorl_<ver>_amd64.deb (+.sig)
+#     Whorl_<ver>_<time>_cli_linux-x64.tar.gz | Whorl_<ver>_<time>_desktop_linux-x64.AppImage (+.sig), Whorl_<ver>_<time>_desktop_linux-x64.deb (+.sig)
 #   build-macos   (matrix of 2 parallel native jobs, artifacts dist-macos-arm64 / dist-macos-x64):
-#     arm64 (macos-15):       whorl-<ver>-macos-arm64.tar.gz | Whorl_<ver>_aarch64.dmg, Whorl_<ver>_aarch64.app.tar.gz (+.sig)
-#     x64   (macos-15-intel): whorl-<ver>-macos-x64.tar.gz   | Whorl_<ver>_x64.dmg, Whorl_<ver>_x64.app.tar.gz (+.sig)
+#     arm64 (macos-15):       Whorl_<ver>_<time>_cli_macos-arm64.tar.gz | Whorl_<ver>_<time>_desktop_macos-arm64.dmg, Whorl_<ver>_<time>_desktop_macos-arm64.app.tar.gz (+.sig)
+#     x64   (macos-15-intel): Whorl_<ver>_<time>_cli_macos-x64.tar.gz   | Whorl_<ver>_<time>_desktop_macos-x64.dmg, Whorl_<ver>_<time>_desktop_macos-x64.app.tar.gz (+.sig)
 #
 # Resilience & manual dispatch:
 #   - Windows, Linux and both macOS arch jobs are independent (no cross-OS `needs`). One arch's queue
@@ -37,9 +47,9 @@
 # Offline bundle naming:
 #   CLI slim package + kernel:     whorl-offline-<ver>-<artifact>.<zip|tar.gz>
 #   Desktop slim package + kernel: whorl-offline-desktop-<ver>-<artifact>.<zip|tar.gz>
-#       Windows zip: portable zip (Whorl.exe + whorl-<target-triple>.exe + LICENSE + README) + vendor/
-#       macOS tar.gz: Whorl_<ver>_<arch>.dmg / .app.tar.gz + vendor/
-#       Linux tar.gz: Whorl_<ver>_amd64.AppImage / .deb + vendor/
+#       Windows zip: desktop zip (Whorl.exe + whorl-<target-triple>.exe + LICENSE + README) + vendor/
+#       macOS tar.gz: Whorl_<ver>_<time>_desktop_<platform>.dmg / .app.tar.gz + vendor/
+#       Linux tar.gz: Whorl_<ver>_<time>_desktop_linux-x64.AppImage / .deb + vendor/
 #   Kernel archives (.zip / .tar / .tar.gz / .tgz / .tar.xz / .tar.zst) are downloaded,
 #   SHA256-checked, then extracted into <package>/vendor/.
 
@@ -165,8 +175,35 @@ jobs:
             echo "非法版本号: $tag" >&2
             exit 1
           fi
+          # Build time = UTC commit time (minute precision) of the commit the release is
+          # named after. Tag push: the tagged commit (github.sha). Manual dispatch with a
+          # `tag` input (platform backfill on an existing tag): that tag's own commit, so a
+          # backfill produces the same file names as the original run.
+          commit_ref="$SHA_SHORT"
+          if [ -n "$INPUT_TAG" ]; then
+            # A backfill publishes under v${tag}, so only that tag's commit is the right source.
+            if git fetch --no-tags origin "+refs/tags/v${tag}:refs/tags/v${tag}" >/dev/null 2>&1 \
+              && git rev-parse --verify --quiet "refs/tags/v${tag}^{commit}" >/dev/null; then
+              commit_ref="refs/tags/v${tag}^{commit}"
+            else
+              echo "::warning::tag v${tag} is not fetchable; build time falls back to the current commit"
+            fi
+          fi
+          # `^{commit}` peels an annotated tag object, which would otherwise print the tag
+          # header before the timestamp.
+          commit_ts="$(git show -s --format=%ct "${commit_ref}^{commit}")"
+          if ! printf '%s' "$commit_ts" | grep -Eq '^[0-9]+$'; then
+            echo "无法解析提交时间: ${commit_ref}" >&2
+            exit 1
+          fi
+          build_time="$(node -e 'const t=Number(process.argv[1]);const d=new Date(t*1000);const p=(n)=>String(n).padStart(2,"0");process.stdout.write(String(d.getUTCFullYear())+p(d.getUTCMonth()+1)+p(d.getUTCDate())+p(d.getUTCHours())+p(d.getUTCMinutes()))' "$commit_ts")"
+          if ! printf '%s' "$build_time" | grep -Eq '^[0-9]{12}$'; then
+            echo "非法构建时间: $build_time" >&2
+            exit 1
+          fi
+          echo "BUILD_TIME=$build_time" >> "$GITHUB_ENV"
           echo "VERSION=$tag" >> "$GITHUB_ENV"
-          echo "PKG_NAME=whorl-${tag}-${ARTIFACT}" >> "$GITHUB_ENV"
+          echo "NAME_PREFIX=Whorl_${tag}_${build_time}" >> "$GITHUB_ENV"
 
       - name: Build whorl CLI
         shell: pwsh
@@ -187,7 +224,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $stage = Join-Path 'stage' $env:PKG_NAME
+          $stageName = "$($env:NAME_PREFIX)_cli_$($env:ARTIFACT)"
+          $stage = Join-Path 'stage' $stageName
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item -LiteralPath "app/core-rs/target/$($env:TARGET)/release/whorl.exe" -Destination (Join-Path $stage 'whorl.exe') -Force
           New-Item -ItemType Directory -Force -Path (Join-Path $stage 'app\ui') | Out-Null
@@ -195,7 +233,7 @@ jobs:
           Copy-Item -LiteralPath 'LICENSE' -Destination (Join-Path $stage 'LICENSE') -Force
           Copy-Item -LiteralPath 'README.md' -Destination (Join-Path $stage 'README.md') -Force
           New-Item -ItemType Directory -Force -Path 'dist' | Out-Null
-          Compress-Archive -Path $stage -DestinationPath (Join-Path 'dist' "$($env:PKG_NAME).zip") -Force
+          Compress-Archive -Path $stage -DestinationPath (Join-Path 'dist' "$stageName.zip") -Force
 
       - name: Copy sidecar binary
         shell: pwsh
@@ -316,7 +354,7 @@ jobs:
             }
           }
           if (-not $setup) { throw 'NSIS setup exe not found under bundle/nsis or bundle/nsis-updater' }
-          $setupOut = "dist/Whorl_$($env:VERSION)_x64-setup.exe"
+          $setupOut = "dist/$($env:NAME_PREFIX)_setup_$($env:ARTIFACT).exe"
           Copy-Item -LiteralPath $setup.FullName -Destination $setupOut -Force
           # Tauri v2 native updater format (createUpdaterArtifacts: true) signs the NSIS installer
           # directly as <setup>.exe + <setup>.exe.sig; Tauri v1's .nsis.zip is no longer produced.
@@ -338,7 +376,7 @@ jobs:
             if (Test-Path $p) { $exe = $p; break }
           }
           if (-not $exe) { throw "desktop shell exe not found under $base" }
-          $portableName = "Whorl_$($env:VERSION)_x64-portable"
+          $portableName = "$($env:NAME_PREFIX)_desktop_$($env:ARTIFACT)"
           $stage = Join-Path 'stage' $portableName
           if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
@@ -427,7 +465,7 @@ jobs:
           $sha = [Environment]::GetEnvironmentVariable("WHORL_KERNEL_SHA256_$($env:KERNEL_KEY)")
           if ([string]::IsNullOrWhiteSpace($url)) { throw "offline_bundle=true but repository variable WHORL_KERNEL_URL_$($env:KERNEL_KEY) is not set" }
           if ([string]::IsNullOrWhiteSpace($sha)) { throw "offline_bundle=true but repository variable WHORL_KERNEL_SHA256_$($env:KERNEL_KEY) is not set" }
-          $portable = "dist/Whorl_$($env:VERSION)_x64-portable.zip"
+          $portable = "dist/$($env:NAME_PREFIX)_desktop_$($env:ARTIFACT).zip"
           if (-not (Test-Path $portable)) { throw "offline desktop bundle: portable zip not found: $portable" }
           $name = "whorl-offline-desktop-$($env:VERSION)-$($env:ARTIFACT)"
           $stage = Join-Path 'stage' $name
@@ -566,8 +604,35 @@ jobs:
             echo "非法版本号: $tag" >&2
             exit 1
           fi
+          # Build time = UTC commit time (minute precision) of the commit the release is
+          # named after. Tag push: the tagged commit (github.sha). Manual dispatch with a
+          # `tag` input (platform backfill on an existing tag): that tag's own commit, so a
+          # backfill produces the same file names as the original run.
+          commit_ref="$SHA_SHORT"
+          if [ -n "$INPUT_TAG" ]; then
+            # A backfill publishes under v${tag}, so only that tag's commit is the right source.
+            if git fetch --no-tags origin "+refs/tags/v${tag}:refs/tags/v${tag}" >/dev/null 2>&1 \
+              && git rev-parse --verify --quiet "refs/tags/v${tag}^{commit}" >/dev/null; then
+              commit_ref="refs/tags/v${tag}^{commit}"
+            else
+              echo "::warning::tag v${tag} is not fetchable; build time falls back to the current commit"
+            fi
+          fi
+          # `^{commit}` peels an annotated tag object, which would otherwise print the tag
+          # header before the timestamp.
+          commit_ts="$(git show -s --format=%ct "${commit_ref}^{commit}")"
+          if ! printf '%s' "$commit_ts" | grep -Eq '^[0-9]+$'; then
+            echo "无法解析提交时间: ${commit_ref}" >&2
+            exit 1
+          fi
+          build_time="$(node -e 'const t=Number(process.argv[1]);const d=new Date(t*1000);const p=(n)=>String(n).padStart(2,"0");process.stdout.write(String(d.getUTCFullYear())+p(d.getUTCMonth()+1)+p(d.getUTCDate())+p(d.getUTCHours())+p(d.getUTCMinutes()))' "$commit_ts")"
+          if ! printf '%s' "$build_time" | grep -Eq '^[0-9]{12}$'; then
+            echo "非法构建时间: $build_time" >&2
+            exit 1
+          fi
+          echo "BUILD_TIME=$build_time" >> "$GITHUB_ENV"
           echo "VERSION=$tag" >> "$GITHUB_ENV"
-          echo "PKG_NAME=whorl-${tag}-${ARTIFACT}" >> "$GITHUB_ENV"
+          echo "NAME_PREFIX=Whorl_${tag}_${build_time}" >> "$GITHUB_ENV"
 
       - name: Build whorl CLI
         shell: bash
@@ -587,7 +652,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          stage="stage/${PKG_NAME}"
+          stage_name="${NAME_PREFIX}_cli_${ARTIFACT}"
+          stage="stage/${stage_name}"
           mkdir -p "$stage/app"
           cp "app/core-rs/target/${TARGET}/release/whorl" "$stage/whorl"
           chmod +x "$stage/whorl"
@@ -596,8 +662,8 @@ jobs:
           cp LICENSE "$stage/LICENSE"
           cp README.md "$stage/README.md"
           mkdir -p dist
-          tar -czf "dist/${PKG_NAME}.tar.gz" -C stage "$PKG_NAME"
-          ls -l "dist/${PKG_NAME}.tar.gz"
+          tar -czf "dist/${stage_name}.tar.gz" -C stage "$stage_name"
+          ls -l "dist/${stage_name}.tar.gz"
 
       - name: Copy sidecar binary
         shell: bash
@@ -692,13 +758,13 @@ jobs:
           deb=$(find "$bundle/deb" -maxdepth 1 -name '*.deb' | head -n 1)
           [ -n "$appimage" ] || { echo "AppImage not found under $bundle/appimage" >&2; exit 1; }
           [ -n "$deb" ] || { echo "deb not found under $bundle/deb" >&2; exit 1; }
-          cp "$appimage" "dist/Whorl_${VERSION}_amd64.AppImage"
+          cp "$appimage" "dist/${NAME_PREFIX}_desktop_${ARTIFACT}.AppImage"
           if [ -f "${appimage}.sig" ]; then
-            cp "${appimage}.sig" "dist/Whorl_${VERSION}_amd64.AppImage.sig"
+            cp "${appimage}.sig" "dist/${NAME_PREFIX}_desktop_${ARTIFACT}.AppImage.sig"
           fi
-          cp "$deb" "dist/Whorl_${VERSION}_amd64.deb"
+          cp "$deb" "dist/${NAME_PREFIX}_desktop_${ARTIFACT}.deb"
           if [ -f "${deb}.sig" ]; then
-            cp "${deb}.sig" "dist/Whorl_${VERSION}_amd64.deb.sig"
+            cp "${deb}.sig" "dist/${NAME_PREFIX}_desktop_${ARTIFACT}.deb.sig"
           fi
           # Tauri v2 native updater format signs the AppImage directly as .AppImage + .AppImage.sig;
           # Tauri v1's .AppImage.tar.gz is no longer produced.
@@ -765,7 +831,7 @@ jobs:
           rm -rf "$stage"
           mkdir -p "$stage/vendor" dist
           chosen=()
-          for f in "dist/Whorl_${VERSION}_amd64.AppImage" "dist/Whorl_${VERSION}_amd64.deb"; do
+          for f in "dist/${NAME_PREFIX}_desktop_${ARTIFACT}.AppImage" "dist/${NAME_PREFIX}_desktop_${ARTIFACT}.deb"; do
             if [ -f "$f" ]; then chosen+=("$f"); fi
           done
           if [ "${#chosen[@]}" -eq 0 ]; then
@@ -900,8 +966,36 @@ jobs:
             echo "非法版本号: $tag" >&2
             exit 1
           fi
+          # Build time = UTC commit time (minute precision) of the commit the release is
+          # named after. Tag push: the tagged commit (github.sha). Manual dispatch with a
+          # `tag` input (platform backfill on an existing tag): that tag's own commit, so a
+          # backfill produces the same file names as the original run.
+          commit_ref="$SHA_SHORT"
+          if [ -n "$INPUT_TAG" ]; then
+            # A backfill publishes under v${tag}, so only that tag's commit is the right source.
+            if git fetch --no-tags origin "+refs/tags/v${tag}:refs/tags/v${tag}" >/dev/null 2>&1 \
+              && git rev-parse --verify --quiet "refs/tags/v${tag}^{commit}" >/dev/null; then
+              commit_ref="refs/tags/v${tag}^{commit}"
+            else
+              echo "::warning::tag v${tag} is not fetchable; build time falls back to the current commit"
+            fi
+          fi
+          # `^{commit}` peels an annotated tag object, which would otherwise print the tag
+          # header before the timestamp.
+          commit_ts="$(git show -s --format=%ct "${commit_ref}^{commit}")"
+          if ! printf '%s' "$commit_ts" | grep -Eq '^[0-9]+$'; then
+            echo "无法解析提交时间: ${commit_ref}" >&2
+            exit 1
+          fi
+          build_time="$(node -e 'const t=Number(process.argv[1]);const d=new Date(t*1000);const p=(n)=>String(n).padStart(2,"0");process.stdout.write(String(d.getUTCFullYear())+p(d.getUTCMonth()+1)+p(d.getUTCDate())+p(d.getUTCHours())+p(d.getUTCMinutes()))' "$commit_ts")"
+          if ! printf '%s' "$build_time" | grep -Eq '^[0-9]{12}$'; then
+            echo "非法构建时间: $build_time" >&2
+            exit 1
+          fi
+          echo "BUILD_TIME=$build_time" >> "$GITHUB_ENV"
           echo "VERSION=$tag" >> "$GITHUB_ENV"
-          echo "PKG_NAME=whorl-${tag}-macos-${{ matrix.pkg_arch }}" >> "$GITHUB_ENV"
+          echo "NAME_PREFIX=Whorl_${tag}_${build_time}" >> "$GITHUB_ENV"
+          echo "PKG_PLATFORM=macos-${{ matrix.pkg_arch }}" >> "$GITHUB_ENV"
 
       - name: Build whorl CLI (${{ matrix.target }})
         shell: bash
@@ -919,14 +1013,15 @@ jobs:
           "$bin" --version
           "$bin" --help > /dev/null
 
-          stage="stage/${PKG_NAME}"
+          stage_name="${NAME_PREFIX}_cli_${PKG_PLATFORM}"
+          stage="stage/${stage_name}"
           mkdir -p "$stage/app/ui"
           cp "$bin" "$stage/whorl"
           chmod +x "$stage/whorl"
           cp -R app/ui/dist "$stage/app/ui/dist"
           cp LICENSE "$stage/LICENSE"
           cp README.md "$stage/README.md"
-          tar -czf "dist/${PKG_NAME}.tar.gz" -C stage "$PKG_NAME"
+          tar -czf "dist/${stage_name}.tar.gz" -C stage "$stage_name"
           cp "$bin" "app/desktop-tauri/src-tauri/binaries/whorl-${{ matrix.target }}"
           chmod +x "app/desktop-tauri/src-tauri/binaries/whorl-${{ matrix.target }}"
           ls -l dist app/desktop-tauri/src-tauri/binaries
@@ -1022,10 +1117,10 @@ jobs:
           if [ -d "$bundle" ]; then find "$bundle" -maxdepth 2 | sort; else echo "bundle dir missing: $bundle" >&2; exit 1; fi
           dmg=$(find "$bundle/dmg" -maxdepth 1 -name '*.dmg' | head -n 1)
           [ -n "$dmg" ] || { echo "dmg not found under $bundle/dmg" >&2; exit 1; }
-          cp "$dmg" "dist/Whorl_${VERSION}_${arch_label}.dmg"
+          cp "$dmg" "dist/${NAME_PREFIX}_desktop_${PKG_PLATFORM}.dmg"
           app="$bundle/macos/Whorl.app"
           tgz="$bundle/macos/Whorl.app.tar.gz"
-          out="dist/Whorl_${VERSION}_${arch_label}.app.tar.gz"
+          out="dist/${NAME_PREFIX}_desktop_${PKG_PLATFORM}.app.tar.gz"
           if [ -f "$tgz" ]; then
             cp "$tgz" "$out"
           else
@@ -1098,7 +1193,7 @@ jobs:
           rm -rf "$dstage"
           mkdir -p "$dstage/vendor" dist
           chosen=()
-          for f in "dist/Whorl_${VERSION}_${arch_label}.dmg" "dist/Whorl_${VERSION}_${arch_label}.app.tar.gz"; do
+          for f in "dist/${NAME_PREFIX}_desktop_${PKG_PLATFORM}.dmg" "dist/${NAME_PREFIX}_desktop_${PKG_PLATFORM}.app.tar.gz"; do
             if [ -f "$f" ]; then chosen+=("$f"); fi
           done
           if [ "${#chosen[@]}" -eq 0 ]; then
@@ -1191,6 +1286,31 @@ jobs:
             echo "非法版本号: $tag" >&2
             exit 1
           fi
+          # Same build-time rule as the build jobs, so publish derives identical asset names.
+          commit_ref="$SHA_SHORT"
+          if [ -n "$INPUT_TAG" ]; then
+            # A backfill publishes under v${tag}, so only that tag's commit is the right source.
+            if git fetch --no-tags origin "+refs/tags/v${tag}:refs/tags/v${tag}" >/dev/null 2>&1 \
+              && git rev-parse --verify --quiet "refs/tags/v${tag}^{commit}" >/dev/null; then
+              commit_ref="refs/tags/v${tag}^{commit}"
+            else
+              echo "::warning::tag v${tag} is not fetchable; build time falls back to the current commit"
+            fi
+          fi
+          # `^{commit}` peels an annotated tag object, which would otherwise print the tag
+          # header before the timestamp.
+          commit_ts="$(git show -s --format=%ct "${commit_ref}^{commit}")"
+          if ! printf '%s' "$commit_ts" | grep -Eq '^[0-9]+$'; then
+            echo "无法解析提交时间: ${commit_ref}" >&2
+            exit 1
+          fi
+          build_time="$(node -e 'const t=Number(process.argv[1]);const d=new Date(t*1000);const p=(n)=>String(n).padStart(2,"0");process.stdout.write(String(d.getUTCFullYear())+p(d.getUTCMonth()+1)+p(d.getUTCDate())+p(d.getUTCHours())+p(d.getUTCMinutes()))' "$commit_ts")"
+          if ! printf '%s' "$build_time" | grep -Eq '^[0-9]{12}$'; then
+            echo "非法构建时间: $build_time" >&2
+            exit 1
+          fi
+          echo "BUILD_TIME=$build_time" >> "$GITHUB_ENV"
+          echo "NAME_PREFIX=Whorl_${tag}_${build_time}" >> "$GITHUB_ENV"
           echo "VERSION=$tag" >> "$GITHUB_ENV"
           full_tag="v${tag}"
           echo "RELEASE_TAG=$full_tag" >> "$GITHUB_ENV"
@@ -1238,13 +1358,18 @@ jobs:
           const fs = require('node:fs');
           const path = require('node:path');
           const version = process.env.VERSION;
+          const prefix = process.env.NAME_PREFIX;
+          if (!/^Whorl_[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?_[0-9]{12}$/.test(prefix || '')) {
+            console.error('NAME_PREFIX missing or malformed: ' + prefix);
+            process.exit(1);
+          }
           const repo = process.env.GITHUB_REPOSITORY;
           const base = `https://github.com/${repo}/releases/download/v${version}`;
           const canonical = [
-            { key: 'windows-x86_64', group: 'windows', label: 'Windows x64', file: `Whorl_${version}_x64-setup.exe` },
-            { key: 'darwin-aarch64', group: 'macos', label: 'macOS arm64', file: `Whorl_${version}_aarch64.app.tar.gz` },
-            { key: 'darwin-x86_64', group: 'macos', label: 'macOS x64', file: `Whorl_${version}_x64.app.tar.gz` },
-            { key: 'linux-x86_64', group: 'linux', label: 'Linux x64', file: `Whorl_${version}_amd64.AppImage` },
+            { key: 'windows-x86_64', group: 'windows', label: 'Windows x64', file: `${prefix}_setup_windows-x64.exe` },
+            { key: 'darwin-aarch64', group: 'macos', label: 'macOS arm64', file: `${prefix}_desktop_macos-arm64.app.tar.gz` },
+            { key: 'darwin-x86_64', group: 'macos', label: 'macOS x64', file: `${prefix}_desktop_macos-x64.app.tar.gz` },
+            { key: 'linux-x86_64', group: 'linux', label: 'Linux x64', file: `${prefix}_desktop_linux-x64.AppImage` },
           ];
           const prevFile = '/tmp/prev-release/latest.json';
           let prevPlatforms = {};
@@ -1403,6 +1528,11 @@ jobs:
           const { execFileSync } = require('node:child_process');
           const tag = process.argv[2];
           const version = process.argv[3];
+          const prefix = process.env.NAME_PREFIX;
+          if (!/^Whorl_[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?_[0-9]{12}$/.test(prefix || '')) {
+            console.error('NAME_PREFIX missing or malformed: ' + prefix);
+            process.exit(1);
+          }
           const repo = process.env.GH_REPO;
           const base = `https://github.com/${repo}/releases/download/${tag}`;
           const files = new Set(fs.readdirSync('dist'));
@@ -1414,22 +1544,22 @@ jobs:
           lines.push('| 平台 | 直接下载 |');
           lines.push('| --- | --- |');
           const winLinks = joinLinks([
-            link('安装版（推荐）', `Whorl_${version}_x64-setup.exe`),
-            link('便携版', `Whorl_${version}_x64-portable.zip`),
-            link('命令行版', `whorl-${version}-windows-x64.zip`),
+            link('安装版（推荐）', `${prefix}_setup_windows-x64.exe`),
+            link('便携版', `${prefix}_desktop_windows-x64.zip`),
+            link('命令行版', `${prefix}_cli_windows-x64.zip`),
           ]);
           const macArmLinks = joinLinks([
-            link('安装包（DMG）', `Whorl_${version}_aarch64.dmg`),
-            link('命令行版', `whorl-${version}-macos-arm64.tar.gz`),
+            link('安装包（DMG）', `${prefix}_desktop_macos-arm64.dmg`),
+            link('命令行版', `${prefix}_cli_macos-arm64.tar.gz`),
           ]);
           const macX64Links = joinLinks([
-            link('安装包（DMG）', `Whorl_${version}_x64.dmg`),
-            link('命令行版', `whorl-${version}-macos-x64.tar.gz`),
+            link('安装包（DMG）', `${prefix}_desktop_macos-x64.dmg`),
+            link('命令行版', `${prefix}_cli_macos-x64.tar.gz`),
           ]);
           const linuxLinks = joinLinks([
-            link('AppImage', `Whorl_${version}_amd64.AppImage`),
-            link('Debian/Ubuntu 包', `Whorl_${version}_amd64.deb`),
-            link('命令行版', `whorl-${version}-linux-x64.tar.gz`),
+            link('AppImage', `${prefix}_desktop_linux-x64.AppImage`),
+            link('Debian/Ubuntu 包', `${prefix}_desktop_linux-x64.deb`),
+            link('命令行版', `${prefix}_cli_linux-x64.tar.gz`),
           ]);
           if (winLinks) lines.push(`| Windows 10/11（64 位） | ${winLinks} |`);
           if (macArmLinks) lines.push(`| macOS（Apple 芯片 M 系列） | ${macArmLinks} |`);

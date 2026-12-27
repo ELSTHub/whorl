@@ -1295,16 +1295,12 @@ jobs:
           const publishedList = canonical.filter((e) => Object.prototype.hasOwnProperty.call(platforms, e.key));
           const unsignedKeys = Object.entries(platforms).filter(([, v]) => !v || !v.signature).map(([k]) => k);
           const notesParts = [];
-          notesParts.push(`Whorl ${tag} - published/available platforms: ${labelList(publishedList)}.`);
+          notesParts.push(`Whorl ${tag} 当前可用平台：${labelList(publishedList)}。`);
           if (mergedPrev.length) {
-            notesParts.push(`Retained from previous release assets (not rebuilt in this run): ${labelList(mergedPrev)}.`);
+            notesParts.push(`沿用上一版本安装包（本次未重新构建）：${labelList(mergedPrev)}。`);
           }
           if (missingKeys.length) {
-            notesParts.push(`Missing platforms in this run: ${missingLabels}.`);
-            notesParts.push(`Backfill hint: run workflow_dispatch (Actions -> Release -> Run workflow) with platforms=macos (or windows / linux / windows,linux), tag=${tag}, dry_run=false to build and merge the missing platform(s) into this release without overwriting the others in latest.json.`);
-          }
-          if (unsignedKeys.length > 0) {
-            notesParts.push(`Warning: ${unsignedKeys.length}/${total} platform entries have no updater signature (${unsignedKeys.join(', ')}); desktop shells reject automatic updates for unsigned entries until TAURI_SIGNING_PRIVATE_KEY and TAURI_UPDATER_PUBKEY sign them.`);
+            notesParts.push(`本次暂未发布的平台：${missingLabels}。`);
           }
           const doc = {
             version,
@@ -1400,39 +1396,94 @@ jobs:
           fi
           mapfile -t assets < <(find dist -maxdepth 1 -type f | LC_ALL=C sort)
           printf '%s\n' "${assets[@]}"
-          if gh release view "$tag" > /dev/null 2>&1; then
-            gh release upload "$tag" "${assets[@]}" --clobber
-          else
-            notes_file=$(mktemp)
-            node - "$tag" > "$notes_file" <<'JS'
+
+          notes_file=$(mktemp)
+          node - "$tag" "$VERSION" > "$notes_file" <<'JS'
+          const fs = require('node:fs');
           const { execFileSync } = require('node:child_process');
           const tag = process.argv[2];
-          const tags = execFileSync('git', ['tag', '--merged', 'HEAD', '--sort=-creatordate'], { encoding: 'utf8' })
-            .split('\n').map(s => s.trim())
-            .filter(t => t && t !== tag && /^v\d+\.\d+\.\d+/.test(t));
-          const prevTag = tags[0] || '';
-          const range = prevTag ? `${prevTag}..HEAD` : 'HEAD';
-          const shas = execFileSync('git', ['rev-list', '--no-merges', '--reverse', range], { encoding: 'utf8' })
-            .split('\n').map(s => s.trim()).filter(Boolean);
-          const groups = { features: [], fixes: [], others: [] };
-          for (const sha of shas) {
-            const subject = execFileSync('git', ['log', '-1', '--format=%s', sha], { encoding: 'utf8' }).trim();
-            if (/\[skip release\]/i.test(subject)) continue;
-            const m = subject.match(/^(\w+)(?:\([^)]*\))?!?:\s*(.+)$/);
-            const text = m ? m[2] : subject;
-            const line = `- ${text} (\`${sha.slice(0, 7)}\`)`;
-            if (m && ['feat', 'perf', 'refactor'].includes(m[1])) groups.features.push(line);
-            else if (m && ['fix', 'security'].includes(m[1])) groups.fixes.push(line);
-            else if (m && ['docs', 'chore', 'ci', 'test', 'style', 'build'].includes(m[1])) groups.others.push(line);
-            else groups.features.push(line);
-          }
+          const version = process.argv[3];
+          const repo = process.env.GH_REPO;
+          const base = `https://github.com/${repo}/releases/download/${tag}`;
+          const files = new Set(fs.readdirSync('dist'));
+          const link = (label, name) => files.has(name) ? `[${label}](${base}/${encodeURIComponent(name)})` : '';
+          const joinLinks = (items) => items.filter(Boolean).join(' · ');
+
           const lines = [`## Whorl ${tag}`, ''];
-          if (prevTag) lines.push(`自 [\`${prevTag}\`](https://github.com/${process.env.GH_REPO}/releases/tag/${prevTag}) 以来的变更：`, '');
-          if (groups.features.length) lines.push('### 新功能与改进', '', ...groups.features, '');
-          if (groups.fixes.length) lines.push('### 问题修复', '', ...groups.fixes, '');
-          if (groups.others.length) lines.push('### 其他变更', '', ...groups.others, '');
-          process.stdout.write(lines.join('\n'));
+          lines.push('### 下载安装', '');
+          lines.push('| 平台 | 直接下载 |');
+          lines.push('| --- | --- |');
+          const winLinks = joinLinks([
+            link('安装版（推荐）', `Whorl_${version}_x64-setup.exe`),
+            link('便携版', `Whorl_${version}_x64-portable.zip`),
+            link('命令行版', `whorl-${version}-windows-x64.zip`),
+          ]);
+          const macArmLinks = joinLinks([
+            link('安装包（DMG）', `Whorl_${version}_aarch64.dmg`),
+            link('命令行版', `whorl-${version}-macos-arm64.tar.gz`),
+          ]);
+          const macX64Links = joinLinks([
+            link('安装包（DMG）', `Whorl_${version}_x64.dmg`),
+            link('命令行版', `whorl-${version}-macos-x64.tar.gz`),
+          ]);
+          const linuxLinks = joinLinks([
+            link('AppImage', `Whorl_${version}_amd64.AppImage`),
+            link('Debian/Ubuntu 包', `Whorl_${version}_amd64.deb`),
+            link('命令行版', `whorl-${version}-linux-x64.tar.gz`),
+          ]);
+          if (winLinks) lines.push(`| Windows 10/11（64 位） | ${winLinks} |`);
+          if (macArmLinks) lines.push(`| macOS（Apple 芯片 M 系列） | ${macArmLinks} |`);
+          if (macX64Links) lines.push(`| macOS（Intel 芯片） | ${macX64Links} |`);
+          if (linuxLinks) lines.push(`| Linux（64 位） | ${linuxLinks} |`);
+          if (files.has('SHA256SUMS.txt')) {
+            lines.push('', `文件完整性校验：[SHA256SUMS.txt](${base}/SHA256SUMS.txt)`, '');
+          }
+          lines.push('');
+
+          const versionKey = version.split('-')[0];
+          let changelogBody = '';
+          if (fs.existsSync('CHANGELOG.md')) {
+            const content = fs.readFileSync('CHANGELOG.md', 'utf8').replace(/\r\n/g, '\n');
+            const re = new RegExp(`^##\\s+${versionKey.replace('.', '\\.')}(?:\\s|$)[\\s\\S]*?(?=^##\\s+|(?![\\s\\S]))`, 'm');
+            const m = content.match(re);
+            if (m) changelogBody = m[0].replace(/^##[^\n]*\n/, '').replace(/^###\s+/gm, '#### ').trim();
+          }
+
+          if (changelogBody) {
+            lines.push('### 更新内容', '', changelogBody, '');
+          } else {
+            const tags = execFileSync('git', ['tag', '--merged', 'HEAD', '--sort=-creatordate'], { encoding: 'utf8' })
+              .split('\n').map(s => s.trim())
+              .filter(t => t && t !== tag && /^v\d+\.\d+\.\d+/.test(t));
+            const prevTag = tags[0] || '';
+            const range = prevTag ? `${prevTag}..HEAD` : 'HEAD';
+            const shas = execFileSync('git', ['rev-list', '--no-merges', '--reverse', range], { encoding: 'utf8' })
+              .split('\n').map(s => s.trim()).filter(Boolean);
+            const groups = { features: [], fixes: [], others: [] };
+            for (const sha of shas) {
+              const subject = execFileSync('git', ['log', '-1', '--format=%s', sha], { encoding: 'utf8' }).trim();
+              if (/\[skip release\]/i.test(subject)) continue;
+              const m = subject.match(/^(\w+)(?:\([^)]*\))?!?:\s*(.+)$/);
+              const text = m ? m[2] : subject;
+              const line = `- ${text}（\`${sha.slice(0, 7)}\`）`;
+              if (m && ['feat', 'perf', 'refactor'].includes(m[1])) groups.features.push(line);
+              else if (m && ['fix', 'security'].includes(m[1])) groups.fixes.push(line);
+              else if (m && ['docs', 'chore', 'ci', 'test', 'style', 'build'].includes(m[1])) groups.others.push(line);
+              else groups.features.push(line);
+            }
+            lines.push('### 更新内容', '');
+            if (prevTag) lines.push(`自 [${prevTag}](https://github.com/${repo}/releases/tag/${prevTag}) 以来的变更：`, '');
+            if (groups.features.length) lines.push('#### 新功能与改进', '', ...groups.features, '');
+            if (groups.fixes.length) lines.push('#### 问题修复', '', ...groups.fixes, '');
+            if (groups.others.length) lines.push('#### 其他变更', '', ...groups.others, '');
+          }
+          process.stdout.write(lines.join('\n') + '\n');
           JS
+
+          if gh release view "$tag" > /dev/null 2>&1; then
+            gh release upload "$tag" "${assets[@]}" --clobber
+            gh release edit "$tag" --title "Whorl ${tag}" --notes-file "$notes_file"
+          else
             gh release create "$tag" "${assets[@]}" --title "Whorl ${tag}" --notes-file "$notes_file" --target "$GITHUB_SHA"
           fi
 

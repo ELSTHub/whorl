@@ -386,7 +386,6 @@ async fn spawn_pipe_unix(
 
     let to_browser = cdp_in_w.0;
     let from_browser = cdp_out_r.0;
-    use std::os::unix::io::AsRawFd;
     let log_stdio = |p: &Option<std::path::PathBuf>| -> io::Result<Stdio> {
         match p {
             Some(path) => {
@@ -403,8 +402,14 @@ async fn spawn_pipe_unix(
     let mut cmd = Command::new(&spec.program);
     cmd.args(&args)
         .stdin(Stdio::null())
-        .stdout(log_stdio(&spec.stdout)?)
-        .stderr(log_stdio(&spec.stderr)?);
+        .stdout(
+            log_stdio(&spec.stdout)
+                .map_err(|e| ProcError::Spawn(format!("open log stdout: {e}")))?,
+        )
+        .stderr(
+            log_stdio(&spec.stderr)
+                .map_err(|e| ProcError::Spawn(format!("open log stderr: {e}")))?,
+        );
     let cdp_in_r_fd = cdp_in_r.0;
     let cdp_out_w_fd = cdp_out_w.0;
     if !spec.env.is_empty() {

@@ -7,9 +7,9 @@ import { WindowsWorkbench } from '../WindowsWorkbench';
 import { api } from '../../lib/api';
 import type { WindowModel } from '../../lib/types';
 
-vi.mock('sonner', () => ({
-  toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn(), info: vi.fn(), loading: vi.fn() }),
-  Toaster: () => null
+vi.mock('../ui/message', () => ({
+  message: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn(), loading: vi.fn(), dismiss: vi.fn() }),
+  messageError: (action: string, reason: unknown) => `${action}：${String(reason)}`
 }));
 
 const hostMocks = vi.hoisted(() => ({
@@ -144,7 +144,7 @@ describe('WindowsWorkbench 真实数据接线', () => {
   });
 
   it('出口时区旁刷新图标触发按出口对齐并提示结果', async () => {
-    const { toast } = await import('sonner');
+    const { message: toast } = await import('../ui/message');
     mockedApi.riskCheck.mockResolvedValueOnce({
       checked: true, error: '', aligned: true, localeRepaired: false, restartRequired: false,
       declaredTimezone: 'America/Perth', declaredLocale: 'en-AU', exitTimezone: 'America/Perth', country: 'AU'
@@ -176,7 +176,7 @@ describe('WindowsWorkbench 真实数据接线', () => {
   });
 
   it('openWindow 超时但窗口实际已运行时按已打开收尾，不再报错', async () => {
-    const { toast } = await import('sonner');
+    const { message: toast } = await import('../ui/message');
     mockedApi.openWindow.mockImplementationOnce((id: string) => {
       currentWindows = currentWindows.map((w) => (w.id === id ? { ...w, status: 'running' } : w));
       const err = Object.assign(new Error('请求超时（50s），请稍后重试或检查代理连通性'), { name: 'AbortError' });
@@ -211,7 +211,7 @@ describe('WindowsWorkbench 真实数据接线', () => {
   });
 
   it('无内核打开窗口时弹出简洁提示与「去下载」跳转动作，不暴露 CLI 长文', async () => {
-    const { toast } = await import('sonner');
+    const { message: toast } = await import('../ui/message');
     const onOpenKernelSetup = vi.fn();
     const cliHelp =
       '未找到指纹内核（chrome.exe）。请按以下任一方式提供：\n' +
@@ -227,9 +227,8 @@ describe('WindowsWorkbench 真实数据接线', () => {
     fireEvent.click(openBtn);
 
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
-      '打开「美西店铺」失败',
+      '打开「美西店铺」失败：尚未安装浏览器内核',
       expect.objectContaining({
-        description: '尚未安装浏览器内核',
         duration: 6000,
         action: expect.objectContaining({ label: '去下载' })
       })
@@ -245,7 +244,7 @@ describe('WindowsWorkbench 真实数据接线', () => {
   });
 
   it('未传 onOpenKernelSetup 时缺内核提示仍可正常展示且不附带 action', async () => {
-    const { toast } = await import('sonner');
+    const { message: toast } = await import('../ui/message');
     mockedApi.openWindow.mockRejectedValueOnce(new Error('未配置内核路径（KernelPath 为空）'));
 
     wrap(<WindowsWorkbench />);
@@ -259,12 +258,12 @@ describe('WindowsWorkbench 真实数据接线', () => {
     await waitFor(() => expect(toast.error).toHaveBeenCalled());
     const calls = (toast.error as ReturnType<typeof vi.fn>).mock.calls;
     const lastOpts = calls[calls.length - 1]?.[1] as Record<string, unknown>;
-    expect(lastOpts.description).toBe('尚未安装浏览器内核');
+    expect(calls[calls.length - 1]?.[0]).toContain('尚未安装浏览器内核');
     expect('action' in lastOpts).toBe(false);
   });
 
   it('普通打开失败错误走 formatApiError 并展示具体原因', async () => {
-    const { toast } = await import('sonner');
+    const { message: toast } = await import('../ui/message');
     mockedApi.openWindow.mockRejectedValueOnce(new Error('代理握手失败'));
 
     wrap(<WindowsWorkbench />);
@@ -276,8 +275,8 @@ describe('WindowsWorkbench 真实数据接线', () => {
     fireEvent.click(openBtn);
 
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
-      '打开「美西店铺」失败',
-      expect.objectContaining({ description: '代理握手失败', duration: 5000 })
+      '打开「美西店铺」失败：代理握手失败',
+      expect.objectContaining({ duration: 5000 })
     ));
   });
 });

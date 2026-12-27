@@ -9,6 +9,10 @@ use whorl_inject::{
     write_native_control_extension, write_native_handshake_extension,
 };
 
+fn worker_name(manifest: &Value) -> &str {
+    manifest["background"]["service_worker"].as_str().unwrap()
+}
+
 fn temp_profile(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "whorl-ctrl-ext-{tag}-{}-{}",
@@ -31,13 +35,7 @@ fn control_extension_writes_all_files_and_manifest_permissions() {
     assert_eq!(ext_dir, root.join(DIR_INJECT_EXT));
     assert!(inject_ext_ready(ext_dir.to_str().expect("utf8 ext dir")));
 
-    for name in [
-        "manifest.json",
-        "inject.js",
-        "bridge.js",
-        "whorl_control_sw.js",
-        "dom_ops.js",
-    ] {
+    for name in ["manifest.json", "inject.js", "bridge.js", "dom_ops.js"] {
         let p = ext_dir.join(name);
         assert!(p.is_file(), "missing expected file: {}", p.display());
     }
@@ -45,10 +43,7 @@ fn control_extension_writes_all_files_and_manifest_permissions() {
     let manifest_raw = std::fs::read_to_string(ext_dir.join("manifest.json")).unwrap();
     let manifest: Value = serde_json::from_str(&manifest_raw).expect("valid manifest json");
     assert_eq!(manifest["manifest_version"], 3);
-    assert_eq!(
-        manifest["background"]["service_worker"],
-        "whorl_control_sw.js"
-    );
+    assert!(worker_name(&manifest).starts_with("whorl-sw-"));
 
     let perms: BTreeSet<&str> = manifest["permissions"]
         .as_array()
@@ -56,7 +51,14 @@ fn control_extension_writes_all_files_and_manifest_permissions() {
         .iter()
         .filter_map(Value::as_str)
         .collect();
-    for expected in ["scripting", "tabs", "cookies", "downloads", "alarms"] {
+    for expected in [
+        "scripting",
+        "tabs",
+        "cookies",
+        "downloads",
+        "alarms",
+        "management",
+    ] {
         assert!(
             perms.contains(expected),
             "manifest missing permission {expected}: {perms:?}"
@@ -77,7 +79,7 @@ fn control_extension_writes_all_files_and_manifest_permissions() {
     assert!(bridge.contains("\"tok-control-0123456789abcdef\""));
     assert!(!bridge.contains("@@NXCTRL@@") && !bridge.contains("@@NXTOKEN@@"));
 
-    let sw = std::fs::read_to_string(ext_dir.join("whorl_control_sw.js")).unwrap();
+    let sw = std::fs::read_to_string(ext_dir.join(worker_name(&manifest))).unwrap();
     assert!(sw.contains("\"http://127.0.0.1:43210\""));
     assert!(sw.contains("\"tok-control-0123456789abcdef\""));
     assert!(!sw.contains("@@NXCTRL@@") && !sw.contains("@@NXTOKEN@@"));
@@ -175,10 +177,12 @@ fn control_extension_contains_no_fingerprint_monkey_patches() {
         "patchNavigator",
         "patchTimezone",
     ];
+    let manifest: Value =
+        serde_json::from_slice(&std::fs::read(ext_dir.join("manifest.json")).unwrap()).unwrap();
     for file in [
         "inject.js",
         "bridge.js",
-        "whorl_control_sw.js",
+        worker_name(&manifest),
         "dom_ops.js",
     ] {
         let content = std::fs::read_to_string(ext_dir.join(file)).unwrap();
@@ -240,7 +244,9 @@ fn control_extension_escapes_special_token_characters() {
     .unwrap();
 
     let expected_json = serde_json::to_string(tricky_token).unwrap();
-    let sw = std::fs::read_to_string(ext_dir.join("whorl_control_sw.js")).unwrap();
+    let manifest: Value =
+        serde_json::from_slice(&std::fs::read(ext_dir.join("manifest.json")).unwrap()).unwrap();
+    let sw = std::fs::read_to_string(ext_dir.join(worker_name(&manifest))).unwrap();
     let bridge = std::fs::read_to_string(ext_dir.join("bridge.js")).unwrap();
     assert!(sw.contains(&expected_json));
     assert!(bridge.contains(&expected_json));
@@ -271,13 +277,16 @@ fn handshake_extension_remains_isolated_with_scripting_only() {
     let hs_mf: Value =
         serde_json::from_str(&std::fs::read_to_string(hs_dir.join("manifest.json")).unwrap())
             .unwrap();
-    assert_eq!(hs_mf["permissions"], serde_json::json!(["scripting"]));
+    assert_eq!(
+        hs_mf["permissions"],
+        serde_json::json!(["scripting", "management", "alarms"])
+    );
     assert!(!hs_dir.join("dom_ops.js").exists());
 
     let ctrl_mf: Value =
         serde_json::from_str(&std::fs::read_to_string(ctrl_dir.join("manifest.json")).unwrap())
             .unwrap();
-    assert_eq!(ctrl_mf["permissions"].as_array().unwrap().len(), 5);
+    assert_eq!(ctrl_mf["permissions"].as_array().unwrap().len(), 6);
     assert!(ctrl_dir.join("dom_ops.js").exists());
 
     let _ = std::fs::remove_dir_all(&root_ctrl);

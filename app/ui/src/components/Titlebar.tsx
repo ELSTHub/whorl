@@ -140,7 +140,9 @@ export function V01Titlebar({
     setPaletteOpen(false);
   };
 
-  const routeMeta = MODERN_NAV_ITEMS.find((i) => i.id === route);
+  const routeMeta =
+    MODERN_NAV_ITEMS.find((i) => i.id === route) ||
+    (route === 'settings' ? { id: 'settings' as RouteId, label: '设置' } : undefined);
   const currentTheme = V01_THEMES.find((t) => t.id === themeId) ?? V01_THEMES[0];
   const hasUpdate = Boolean(updateVersion && updateVersion.trim());
   const inSettings = route === 'settings';

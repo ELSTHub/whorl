@@ -6,9 +6,9 @@ import { SettingsView, GITHUB_RELEASES_URL } from '../SettingsView';
 import { api } from '../../lib/api';
 import * as host from '../../lib/host';
 
-vi.mock('sonner', () => ({
-  toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn(), info: vi.fn(), loading: vi.fn() }),
-  Toaster: () => null
+vi.mock('../ui/message', () => ({
+  message: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn(), loading: vi.fn(), dismiss: vi.fn() }),
+  messageError: (action: string, reason: unknown) => `${action}：${String(reason)}`
 }));
 
 vi.mock('../../lib/api', () => ({
@@ -196,7 +196,7 @@ describe('SettingsView 真实接线', () => {
   });
 
   it('下载内核成功后提示「内核已就绪」并刷新 kernels / settings / windows', async () => {
-    const { toast } = await import('sonner');
+    const { message: toast } = await import('../ui/message');
     mockedHost.getHostVersions.mockResolvedValue({ app: 'v0.1.0', dev: false, shell: 'tauri' });
     mockedApi.kernelVersions.mockResolvedValue([]);
     mockedApi.getSettings.mockResolvedValue({ headless: false, kernelPath: '' });
@@ -227,7 +227,7 @@ describe('SettingsView 真实接线', () => {
   });
 
   it('内核已就绪且无运行中窗口时：确认弹窗显示「确认移除」，调用 removeKernel 并提示释放空间', async () => {
-    const { toast } = await import('sonner');
+    const { message: toast } = await import('../ui/message');
     mockedHost.getHostVersions.mockResolvedValue({ app: 'v0.1.0', dev: false, shell: 'tauri' });
     mockedApi.listWindows.mockResolvedValue([]);
     mockedApi.removeKernel.mockImplementation(async () => {
@@ -256,7 +256,7 @@ describe('SettingsView 真实接线', () => {
     await waitFor(() => expect(mockedApi.removeKernel).toHaveBeenCalledTimes(1));
     expect(mockedApi.stopAllWindows).not.toHaveBeenCalled();
     await waitFor(() =>
-      expect(toast.success).toHaveBeenCalledWith('已移除浏览器内核', expect.objectContaining({ description: expect.stringContaining('已释放') }))
+      expect(toast.success).toHaveBeenCalledWith(expect.stringContaining('已释放'))
     );
     await waitFor(() => {
       const keys = qcSpy.mock.calls.map((c) => JSON.stringify(c[0]?.queryKey));
@@ -269,7 +269,7 @@ describe('SettingsView 真实接线', () => {
   });
 
   it('有运行中窗口时先调 stopAllWindows 再调 removeKernel，弹窗按钮为「关闭窗口并移除」', async () => {
-    const { toast } = await import('sonner');
+    const { message: toast } = await import('../ui/message');
     mockedHost.getHostVersions.mockResolvedValue({ app: 'v0.1.0', dev: false, shell: 'tauri' });
     mockedApi.listWindows.mockResolvedValue([
       { id: 'w1', name: '运行窗口', status: 'running', running: true }
@@ -294,7 +294,7 @@ describe('SettingsView 真实接线', () => {
   });
 
   it('移除内核失败时显示后端干净错误文案且不显示 [object Object]', async () => {
-    const { toast } = await import('sonner');
+    const { message: toast } = await import('../ui/message');
     mockedHost.getHostVersions.mockResolvedValue({ app: 'v0.1.0', dev: false, shell: 'tauri' });
     mockedApi.removeKernel.mockRejectedValue(
       Object.assign(new Error('存在正在运行的内核进程'), { status: 409, code: 'conflict', body: { error: { code: 'conflict', message: '存在正在运行的内核进程' } } })
@@ -305,7 +305,7 @@ describe('SettingsView 真实接线', () => {
     await screen.findByRole('dialog', { name: '移除浏览器内核' });
     fireEvent.click(screen.getByRole('button', { name: '确定' }));
 
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('移除内核失败', { description: '存在正在运行的内核进程' }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('移除内核失败：存在正在运行的内核进程'));
     const alerts = await screen.findAllByRole('alert');
     expect(alerts.some((a) => a.textContent === '存在正在运行的内核进程')).toBe(true);
     expect(screen.queryByText(/\[object Object\]/)).toBeNull();
@@ -327,7 +327,7 @@ describe('SettingsView 真实接线', () => {
     cleanup();
     mockedHost.installUpdate.mockReset();
     mockedHost.installUpdate.mockResolvedValueOnce({ available: false, reason: 'restarting' });
-    const { toast } = await import('sonner');
+    const { message: toast } = await import('../ui/message');
     (toast.success as ReturnType<typeof vi.fn>).mockClear();
 
     wrap(<SettingsView />);
@@ -335,7 +335,7 @@ describe('SettingsView 真实接线', () => {
     fireEvent.click(await screen.findByRole('button', { name: '下载并更新' }));
 
     await waitFor(() => expect(mockedHost.installUpdate).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('更新流程已启动', expect.anything()));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('正在下载并安装更新'));
     expect(screen.queryByRole('button', { name: /前往 GitHub Releases 手动下载/ })).toBeNull();
     expect(screen.queryByText('下载更新包失败: timeout')).toBeNull();
   });

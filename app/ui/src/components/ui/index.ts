@@ -1,4 +1,6 @@
 export { cn } from './cn';
+export { message, messageError } from './message';
+export { ScrollArea, type ScrollAreaProps } from './ScrollArea';
 export { Button, type ButtonProps, type ButtonVariant, type ButtonSize } from './Button';
 export { Badge, type BadgeProps, type BadgeVariant } from './Badge';
 export { Input, FieldLabel, FieldHint, inputBaseCls, type InputProps } from './Input';

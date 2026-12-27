@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import { MotionConfig, AnimatePresence, motion } from 'motion/react';
-import { Toaster, toast } from 'sonner';
+import { Toaster } from 'sonner';
+import { message } from './components/ui/message';
 import { initHostConnection, state as apiState } from './lib/api';
 import { onUpdateAvailable } from './lib/host';
 import { isDefaultKernelReady } from './lib/kernel-download';
@@ -13,6 +14,7 @@ import { useKernels, useWindows } from './queries/hooks';
 import { AutoHideMagnifyDock, type RouteId } from './components/ModernNavs';
 import { V01Titlebar } from './components/Titlebar';
 import { WindowsWorkbench } from './components/WindowsWorkbench';
+import { ExtensionsView } from './components/ExtensionsView';
 import { SettingsView } from './components/SettingsView';
 import { WindowFormModal } from './components/WindowFormModal';
 import {
@@ -28,7 +30,7 @@ const SESSION_KERNEL_DISMISS = 'whorl.v01.kernelOnboardingDismissed';
 function routeFromHash(hash: string): { route: RouteId; newWindow: boolean } {
   const h = hash.replace(/^#/, '');
   return {
-    route: h.startsWith('/settings') ? 'settings' : 'windows',
+    route: h.startsWith('/settings') ? 'settings' : h.startsWith('/extensions') ? 'extensions' : 'windows',
     newWindow: h === '/windows/new' || h.startsWith('/windows/new?')
   };
 }
@@ -110,10 +112,11 @@ function WorkbenchApp() {
     const handler = (ev: Event) => {
       const detail = (ev as CustomEvent<{ title?: string; desc?: string; type?: string }>).detail;
       if (!detail?.title) return;
-      if (detail.type === 'error') toast.error(detail.title, { description: detail.desc });
-      else if (detail.type === 'ok') toast.success(detail.title, { description: detail.desc });
-      else if (detail.type === 'warning') toast.warning(detail.title, { description: detail.desc });
-      else toast.info(detail.title, { description: detail.desc });
+      const text = detail.desc ? `${detail.title}：${detail.desc}` : detail.title;
+      if (detail.type === 'error') message.error(text);
+      else if (detail.type === 'ok') message.success(text);
+      else if (detail.type === 'warning') message.warning(text);
+      else message.info(text);
     };
     window.addEventListener('whorl:toast', handler);
     return () => window.removeEventListener('whorl:toast', handler);
@@ -147,7 +150,7 @@ function WorkbenchApp() {
 
   const navigate = useCallback((next: RouteId) => {
     setRouteState(next);
-    const targetHash = next === 'settings' ? '#/settings' : '#/windows';
+    const targetHash = next === 'settings' ? '#/settings' : next === 'extensions' ? '#/extensions' : '#/windows';
     if (window.location.hash !== targetHash) {
       window.history.replaceState(null, '', targetHash);
     }
@@ -190,7 +193,13 @@ function WorkbenchApp() {
           onToggleLightDark={toggleLightDark}
         />
 
-        <main className="whorl-scroll flex-1 overflow-y-auto overflow-x-hidden pb-24">
+        <main
+          className={
+            route === 'settings'
+              ? 'whorl-scroll min-h-0 flex-1 overflow-y-auto overflow-x-hidden pb-24'
+              : 'flex min-h-0 flex-1 flex-col overflow-hidden pb-20'
+          }
+        >
           <AnimatePresence mode="wait">
             {route === 'windows' ? (
               <motion.div
@@ -199,6 +208,7 @@ function WorkbenchApp() {
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -4 }}
                 transition={{ duration: 0.16, ease: EASE_OUT }}
+                className="flex min-h-0 flex-1 flex-col"
               >
                 <WindowsWorkbench
                   onNewWindow={openNewWindowModal}
@@ -212,6 +222,17 @@ function WorkbenchApp() {
                   onRequestDelete={(win) => setDeleteTarget(win)}
                   onOpenKernelSetup={handleOpenKernelSetup}
                 />
+              </motion.div>
+            ) : route === 'extensions' ? (
+              <motion.div
+                key="view-extensions"
+                initial={{ opacity: 0, y: 5 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -4 }}
+                transition={{ duration: 0.16, ease: EASE_OUT }}
+                className="flex min-h-0 flex-1 flex-col"
+              >
+                <ExtensionsView />
               </motion.div>
             ) : (
               <motion.div
@@ -245,7 +266,7 @@ function WorkbenchApp() {
             void queryClient.invalidateQueries({ queryKey: queryKeys.kernels.all });
             void queryClient.invalidateQueries({ queryKey: queryKeys.settings.all });
             void queryClient.invalidateQueries({ queryKey: queryKeys.windows.all });
-            toast.success('内核已就绪');
+            message.success('内核已就绪');
           }}
           onClose={() => {
             rememberKernelDismiss();

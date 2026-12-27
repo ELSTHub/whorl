@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, Semaphore, watch};
-use whorl_cdp::{Client, VersionInfo, error_text, http_json_version, ws_url_port};
+use whorl_cdp::{Client, PipeCdp, VersionInfo, error_text, http_json_version, ws_url_port};
 use whorl_model::{Proxy, Window};
-use whorl_proc::{ChildGuard, ChildSpec, PortGuard, alloc_port};
+use whorl_proc::{ChildGuard, ChildSpec, PipeSpawned, PortGuard, alloc_port, spawn_pipe_child};
 
 use crate::selfcheck::InjectionMode;
 use crate::{InjectionLost, LauncherError, RecordOwnership, deps, paths};
@@ -318,6 +318,9 @@ pub struct Session {
     pub warnings: Vec<String>,
     #[serde(skip)]
     pub(crate) cdp: Option<Client>,
+    /// 零端口浏览器级管道 CDP（非 `debug_cdp` 启动持有；不写入 runtime.json 或 JSON 导出）。
+    #[serde(skip)]
+    pub(crate) pipe_cdp: Option<PipeCdp>,
     #[serde(skip)]
     pub(crate) ext_dir: String,
     #[serde(skip)]
@@ -361,6 +364,12 @@ impl Session {
     #[must_use]
     pub fn cdp(&self) -> Option<Client> {
         self.cdp.clone()
+    }
+
+    /// 取浏览器级管道 CDP（非调试启动且未随 serve 重启时存在）。
+    #[must_use]
+    pub fn pipe_cdp(&self) -> Option<PipeCdp> {
+        self.pipe_cdp.clone()
     }
     /// 取零 CDP 本机控制面通道（无扩展/调试 CDP/已 reattach 路径为 None）。
     #[must_use]
@@ -435,12 +444,22 @@ impl Session {
 /// 线程安全的"环境 → 用户扩展目录"钩子。
 type BoundExtensionsHook = Arc<dyn Fn(&str) -> Vec<String> + Send + Sync>;
 
+pub type PipeCdpHook = Arc<dyn Fn(&str, &PipeCdp) + Send + Sync>;
+
+pub use whorl_extctl::ExtensionEvent;
+pub type WindowExtensionHook =
+    Arc<dyn Fn(&str, &str, &str, ExtensionEvent) -> Result<(), String> + Send + Sync>;
+
 struct Inner {
     home: String,
     kernel_path: RwLock<PathBuf>,
     sessions: Mutex<HashMap<String, Session>>,
     profile_locks: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
     bound_extensions: Mutex<Option<BoundExtensionsHook>>,
+    before_spawn_hooks: Mutex<Vec<Arc<dyn Fn(&str, &str) + Send + Sync>>>,
+    after_exit_hooks: Mutex<Vec<Arc<dyn Fn(&str) + Send + Sync>>>,
+    extension_event_hooks: Mutex<Vec<WindowExtensionHook>>,
+    pipe_cdp_hooks: Mutex<Vec<PipeCdpHook>>,
     /// 起核登记：window_id → "已 spawn、所有权还没交到调用方手里"的那一次启动。
     ///
     /// 只在 [`Manager::open`] 里进程 spawn 之后写入；正常交付时由 [`StartTicket::finish`]
@@ -558,6 +577,10 @@ impl Manager {
                 sessions: Mutex::new(HashMap::new()),
                 profile_locks: Mutex::new(HashMap::new()),
                 bound_extensions: Mutex::new(None),
+                before_spawn_hooks: Mutex::new(Vec::new()),
+                after_exit_hooks: Mutex::new(Vec::new()),
+                extension_event_hooks: Mutex::new(Vec::new()),
+                pipe_cdp_hooks: Mutex::new(Vec::new()),
                 starting: Mutex::new(HashMap::new()),
                 ephemeral_profiles: Mutex::new(HashMap::new()),
                 miniblink_host_bin: Mutex::new(None),
@@ -647,6 +670,44 @@ impl Manager {
             *g = None;
         }
     }
+    /// 新内核 spawn 前回调（window_id, profile_dir），用于把共享扩展数据同步进 profile。
+    pub fn add_before_spawn_hook(&self, f: Arc<dyn Fn(&str, &str) + Send + Sync>) {
+        if let Ok(mut g) = self.inner.before_spawn_hooks.lock() {
+            g.push(f);
+        }
+    }
+    /// 内核确认退出且 profile 无其他存活进程时回调（profile_dir）。
+    pub fn add_after_exit_hook(&self, f: Arc<dyn Fn(&str) + Send + Sync>) {
+        if let Ok(mut g) = self.inner.after_exit_hooks.lock() {
+            g.push(f);
+        }
+    }
+    /// 取窗口当前会话的本地控制通道（用于下发卸载扩展指令）。
+    #[must_use]
+    pub fn session_ext_ctl(&self, window_id: &str) -> Option<Arc<whorl_extctl::Server>> {
+        self.session(window_id).and_then(|s| s.ext_ctl.clone())
+    }
+
+    /// 注册窗口内扩展安装和移除事件回调。
+    pub fn add_extension_event_hook(&self, f: WindowExtensionHook) {
+        if let Ok(mut g) = self.inner.extension_event_hooks.lock() {
+            g.push(f);
+        }
+    }
+
+    /// 注册浏览器级管道 CDP 就绪钩子（用于零 TCP 端口的扩展拦截等内部控制）。
+    pub fn add_pipe_cdp_hook(&self, f: PipeCdpHook) {
+        if let Ok(mut g) = self.inner.pipe_cdp_hooks.lock() {
+            g.push(f);
+        }
+    }
+
+    /// 取指定窗口的浏览器级管道 CDP（本进程内存句柄）。
+    #[must_use]
+    pub fn session_pipe_cdp(&self, window_id: &str) -> Option<PipeCdp> {
+        self.session(window_id).and_then(|s| s.pipe_cdp.clone())
+    }
+
     fn bound_snapshot(&self) -> Option<BoundExtensionsHook> {
         self.inner
             .bound_extensions
@@ -1006,6 +1067,11 @@ impl Manager {
             tracing::info!(target: "inject", "[inject] 窗口 {}: 已清理陈旧注入扩展残留", w.id);
         }
 
+        if let Ok(hooks) = self.inner.before_spawn_hooks.lock() {
+            for h in hooks.iter() {
+                h(&w.id, &profile_dir_s);
+            }
+        }
         crate::prefs::sync_profile_prefs(&profile_dir_s, w);
         let clean_res = if cfg.suppress_cleanup {
             crate::cleanup::CleanResult::default()
@@ -1032,6 +1098,26 @@ impl Manager {
             } else {
                 match whorl_extctl::Server::start().await {
                     Ok(ctl) => {
+                        {
+                            let hooks_inner = Arc::downgrade(&self.inner);
+                            let wid = w.id.clone();
+                            ctl.on_extension_event(Arc::new(move |ext_id, ext_type, event| {
+                                let cbs = hooks_inner
+                                    .upgrade()
+                                    .and_then(|inner| {
+                                        inner
+                                            .extension_event_hooks
+                                            .lock()
+                                            .ok()
+                                            .map(|hooks| hooks.clone())
+                                    })
+                                    .unwrap_or_default();
+                                for cb in cbs {
+                                    cb(&wid, ext_id, ext_type, event)?;
+                                }
+                                Ok(())
+                            }));
+                        }
                         let written = if cfg.enable_control {
                             whorl_inject::write_native_control_extension(
                                 &profile_dir_s,
@@ -1190,14 +1276,42 @@ impl Manager {
         .stdout(PathBuf::from(&log_path_s))
         .stderr(PathBuf::from(&log_path_s))
         .detach(cfg.detach);
-        let guard = match ChildGuard::spawn(spec, Duration::from_secs(5)).await {
-            Ok(g) => g,
-            Err(e) => {
-                if let Some(c) = &claim_opt {
-                    c.release();
+        let mut pipe_cdp: Option<PipeCdp> = None;
+        let guard = if cfg.debug_cdp {
+            match ChildGuard::spawn(spec, Duration::from_secs(5)).await {
+                Ok(g) => g,
+                Err(e) => {
+                    if let Some(c) = &claim_opt {
+                        c.release();
+                    }
+                    return Err(LauncherError::Other(format!("启动内核失败: {e}")));
                 }
-                return Err(LauncherError::Other(format!("启动内核失败: {e}")));
             }
+        } else {
+            match spawn_pipe_child(spec.clone(), args.clone(), Duration::from_secs(5)).await {
+                Ok(ps) => {
+                    let PipeSpawned {
+                        to_browser,
+                        from_browser,
+                        guard,
+                    } = ps;
+                    pipe_cdp = Some(PipeCdp::new(from_browser, to_browser));
+                    guard
+                }
+                Err(e) => {
+                    if let Some(c) = &claim_opt {
+                        c.release();
+                    }
+                    return Err(LauncherError::Other(format!("启动内核失败: {e}")));
+                }
+            }
+        };
+        let s_args: Vec<String> = if cfg.debug_cdp {
+            args.clone()
+        } else {
+            let mut a = args.clone();
+            a.push("--remote-debugging-pipe".to_string());
+            a
         };
         let Some(pid) = guard.pid() else {
             if let Some(c) = &claim_opt {
@@ -1231,12 +1345,13 @@ impl Manager {
             browser: String::new(),
             user_data_dir: profile_dir_s.clone(),
             log_path: log_path_s.clone(),
-            args: args.clone(),
+            args: s_args.clone(),
             started_at,
             headless: cfg.headless,
             injection_mode: InjectionMode::None.as_str().to_string(),
             warnings: Vec::new(),
             cdp: None,
+            pipe_cdp: pipe_cdp.clone(),
             ext_dir: ext_dir.clone(),
             ext_active: false,
             inject_mode: InjectionMode::None,
@@ -1448,12 +1563,19 @@ impl Manager {
             log_path: log_path_s.clone(),
             headless: cfg.headless,
             started_at,
-            args: args.clone(),
+            args: s_args.clone(),
             injection_lost: false,
             injection_mode: s.injection_mode.clone(),
         };
         let _ = crate::runtime::put_runtime(&self.inner.home, &rec);
         self.spawn_child_monitor(&s, guard_arc);
+        if let Some(pc) = &s.pipe_cdp
+            && let Ok(hooks) = self.inner.pipe_cdp_hooks.lock()
+        {
+            for h in hooks.iter() {
+                h(&w.id, pc);
+            }
+        }
         if !cfg.headless && cfg.no_activate {
             crate::handover::background_windows_for_pid(pid).await;
         } else if !cfg.headless {
@@ -1644,6 +1766,7 @@ impl Manager {
             injection_mode: InjectionMode::Host.as_str().to_string(),
             warnings: Vec::new(),
             cdp: None,
+            pipe_cdp: None,
             ext_dir: String::new(),
             ext_active: false,
             inject_mode: InjectionMode::Host,
@@ -1774,6 +1897,9 @@ impl Manager {
         }
         if let Some(c) = &s.cdp {
             c.close();
+        }
+        if let Some(pc) = &s.pipe_cdp {
+            pc.close();
         }
         if let Some(guard) = &s.child {
             if host_mode {
@@ -2105,6 +2231,7 @@ impl Manager {
                         ]
                     },
                     cdp: None,
+                    pipe_cdp: None,
                     ext_dir: String::new(),
                     ext_active: false,
                     inject_mode: InjectionMode::Host,
@@ -2161,6 +2288,7 @@ impl Manager {
                 injection_mode: mode.as_str().to_string(),
                 warnings: Vec::new(),
                 cdp: None,
+                pipe_cdp: None,
                 ext_dir: String::new(),
                 ext_active: false,
                 inject_mode: mode,
@@ -2216,6 +2344,7 @@ impl Manager {
             injection_mode: mode.as_str().to_string(),
             warnings: Vec::new(),
             cdp: Some(c),
+            pipe_cdp: None,
             ext_dir: String::new(),
             ext_active: false,
             inject_mode: mode,
@@ -2401,6 +2530,11 @@ impl Manager {
             });
         if !profile_in_use {
             crate::extinject::cleanup_after_close(profile_dir);
+            if let Ok(hooks) = self.inner.after_exit_hooks.lock() {
+                for h in hooks.iter() {
+                    h(profile_dir);
+                }
+            }
         }
     }
 
@@ -3169,6 +3303,7 @@ mod tests {
             injection_mode: "none".to_string(),
             warnings: Vec::new(),
             cdp: None,
+            pipe_cdp: None,
             ext_dir: String::new(),
             ext_active: false,
             inject_mode: InjectionMode::None,
@@ -3203,6 +3338,7 @@ mod tests {
             injection_mode: "none".to_string(),
             warnings: Vec::new(),
             cdp: None,
+            pipe_cdp: None,
             ext_dir: String::new(),
             ext_active: false,
             inject_mode: InjectionMode::None,

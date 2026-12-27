@@ -215,7 +215,13 @@ fn domain_schemas() -> Map<String, Value> {
     add("Group", obj_schema(vec![("name", str_d(""))], &["name"]));
     add(
         "ExtensionWebstore",
-        obj_schema(vec![("id", str_d("32 位商店 id，或整条商店 URL"))], &["id"]),
+        obj_schema(
+            vec![
+                ("id", str_d("32 位商店 id，或整条商店 URL")),
+                ("windowId", str_d("可选：安装后勾选绑定的目标窗口 id")),
+            ],
+            &["id"],
+        ),
     );
     add(
         "BindRef",
@@ -355,6 +361,31 @@ fn body_spec(key: &str) -> Option<(Value, &'static str)> {
             "也接受 multipart/form-data：file（.whorl 文件）+ passphrase + 可选 targetWindowId / newName / includeProxy / restoreConfig。",
         ),
         "post /windows/arrange" => (r("Arrange"), ""),
+        "post /extensions/webstore-open" => (
+            obj_schema(
+                vec![
+                    ("url", str_d("可选商店起始页或扩展 ID")),
+                    ("windowId", str_d("可选：目标窗口 id，安装后自动勾选")),
+                ],
+                &[],
+            ),
+            "拉起真实浏览器打开 Chrome 商店（桌面居中、跟随桌面语言）。",
+        ),
+        "post /extensions/webstore-poll" => (
+            obj_schema(vec![("sessionId", str_d("会话 ID"))], &["sessionId"]),
+            "查询商店浏览器安装进度。",
+        ),
+        "post /extensions/webstore-cancel" => (
+            obj_schema(vec![("sessionId", str_d("会话 ID"))], &["sessionId"]),
+            "取消并关闭商店浏览器。",
+        ),
+        "post /extensions/import-local" => (
+            obj_schema(
+                vec![("path", str_d("本地扩展目录绝对路径，内含 manifest.json"))],
+                &["path"],
+            ),
+            "开发者模式下导入本地未打包扩展目录。",
+        ),
         "post /windows/stop-all" => (
             obj_schema(
                 vec![(

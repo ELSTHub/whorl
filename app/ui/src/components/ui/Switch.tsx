@@ -1,48 +1,53 @@
-import { forwardRef, type ComponentPropsWithoutRef, type ReactNode } from 'react';
-import * as RadixSwitch from '@radix-ui/react-switch';
+import { type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { cn } from './cn';
 
-export interface SwitchProps extends ComponentPropsWithoutRef<typeof RadixSwitch.Root> {
+export interface SwitchProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'onChange'> {
+  checked: boolean;
+  onChange?: (checked: boolean) => void;
   label?: ReactNode;
   description?: ReactNode;
 }
 
-export const Switch = forwardRef<HTMLButtonElement, SwitchProps>(function Switch(
-  { className, label, description, id, ...props },
-  ref
-) {
-  const autoId = id || undefined;
+export function Switch({ checked, onChange, label, description, className, disabled, id, onClick, ...props }: SwitchProps) {
   const control = (
-    <RadixSwitch.Root
-      ref={ref}
-      id={autoId}
+    <button
+      type="button"
+      role="switch"
+      id={id}
+      aria-checked={checked}
+      disabled={disabled}
+      onClick={(e) => {
+        onClick?.(e);
+        if (!e.defaultPrevented && !disabled) onChange?.(!checked);
+      }}
       className={cn(
-        'peer inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-transparent',
-        'transition-colors duration-state-change ease-state',
-        'data-[state=checked]:bg-primary data-[state=unchecked]:bg-surface-highest data-[state=unchecked]:border-outline-variant',
-        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface',
+        'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors',
+        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--w-brand)] focus-visible:ring-offset-2',
         'disabled:cursor-not-allowed disabled:opacity-50',
         className
       )}
+      style={{
+        background: checked ? 'var(--w-brand)' : 'var(--w-border-strong)',
+        border: 'none',
+        padding: 0
+      }}
       {...props}
     >
-      <RadixSwitch.Thumb
-        className={cn(
-          'pointer-events-none block size-4 rounded-full bg-white shadow-sm ring-0',
-          'transition-transform duration-state-change ease-state',
-          'data-[state=checked]:translate-x-4 data-[state=unchecked]:translate-x-0.5'
-        )}
+      <span
+        className="pointer-events-none absolute left-0.5 block size-4 rounded-full bg-white shadow transition-transform"
+        style={{ transform: checked ? 'translateX(16px)' : 'translateX(0px)' }}
       />
-    </RadixSwitch.Root>
+    </button>
   );
+
   if (!label && !description) return control;
   return (
-    <label htmlFor={autoId} className="inline-flex cursor-pointer items-start justify-between gap-3 select-none">
-      <span className="flex flex-col gap-0.5">
-        {label && <span className="text-body-md text-on-surface">{label}</span>}
-        {description && <span className="text-body-sm text-on-surface-variant">{description}</span>}
+    <div className="flex items-center justify-between gap-3 select-none">
+      <span className="flex min-w-0 flex-col gap-0.5">
+        {label && <span className="text-[13px] font-medium" style={{ color: 'var(--w-text)' }}>{label}</span>}
+        {description && <span className="text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>{description}</span>}
       </span>
       {control}
-    </label>
+    </div>
   );
-});
+}

@@ -1,3 +1,9 @@
+/**
+ * 旧版自定义 Toast（仅保留兼容现有单测）。
+ * 【写死规定】业务代码一律使用 './message' 导出的 message()，禁止直接调用 sonner 的 toast 或传 description 拼双行提示。
+ * 提示文案必须是一行短句，格式「动作 + 对象」或「动作：原因」，详情见 ./message.ts 顶部注释。
+ */
+
 import { useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Info, X, XCircle } from 'lucide-react';
 import { TOAST_EVENT, type ToastEventDetail } from '../../lib/format';

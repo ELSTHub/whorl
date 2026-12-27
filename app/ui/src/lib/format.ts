@@ -133,7 +133,7 @@ export async function copyText(text: string): Promise<boolean> {
     notifyToast({ title: '已复制到剪贴板', type: 'ok', ms: 2400, dedupeKey: 'copy-ok' });
     return true;
   } catch {
-    notifyToast({ title: '复制失败', desc: '浏览器未授予剪贴板权限，请手动选择文本', type: 'error', dedupeKey: 'copy-err' });
+    notifyToast({ title: '复制失败：未授予剪贴板权限', type: 'error', dedupeKey: 'copy-err' });
     return false;
   }
 }

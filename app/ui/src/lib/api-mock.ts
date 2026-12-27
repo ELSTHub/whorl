@@ -2,7 +2,7 @@
 
 import * as seed from './mock';
 import type {
-  ExportBundleOptions, ExportBundleResult, ImportBundleOptions, ImportBundleResult, PositionRect, PositionResult, ProxyModel, StopAllResult, WindowModel
+  ExtensionModel, ExportBundleOptions, ExportBundleResult, ImportBundleOptions, ImportBundleResult, PositionRect, PositionResult, ProxyModel, StopAllResult, WindowModel
 } from './types';
 import { EXPORT_TYPES } from './api-core';
 import { mockExt } from './api-mock-ext';
@@ -278,6 +278,26 @@ const mockCore = {
     const g = { id: 'g' + (db.groups.length + 1), name, count: 0 };
     db.groups.push(g);
     return { ...g };
+  },
+  async importLocalExtension(path: string) {
+    await wait(100);
+    const clean = (path || '').trim();
+    const seg = clean.split(/[\\/]/).filter(Boolean).pop() || 'local-ext';
+    const item: Record<string, unknown> = {
+      id: 'local_' + Math.random().toString(16).slice(2, 10),
+      name: seg,
+      version: '1.0.0',
+      description: '',
+      manifestVersion: 3,
+      path: 'mock/extensions/' + seg,
+      originPath: clean,
+      source: 'local',
+      enabled: true,
+      sizeBytes: 102400,
+      createdAt: Date.now()
+    };
+    db.extensions.push(item as unknown as (typeof db.extensions)[number]);
+    return item as unknown as ExtensionModel;
   },
   async bindExtension(id: string, windowId: string) {
     await wait(60);

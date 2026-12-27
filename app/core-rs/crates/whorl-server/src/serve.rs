@@ -44,7 +44,20 @@ pub fn loopback_addr(addr: &str) -> Result<SocketAddr, String> {
 ///
 /// # Errors
 /// 地址被拒、绑定失败或服务异常退出。
+fn wire_window_ext_hook(app: &SharedApp) {
+    let weak = std::sync::Arc::downgrade(app);
+    app.runtime().add_extension_event_hook(std::sync::Arc::new(
+        move |window_id, ext_id, ext_type, event| {
+            let Some(app) = weak.upgrade() else {
+                return Ok(());
+            };
+            crate::extwatch::handle_window_extension(&app, window_id, ext_id, ext_type, event)
+        },
+    ));
+}
+
 pub async fn serve(app: SharedApp) -> Result<(), String> {
+    wire_window_ext_hook(&app);
     let listener = bind_tcp(&app).await?;
     axum::serve(listener, build_router(app))
         .await
@@ -69,6 +82,7 @@ async fn bind_tcp(app: &SharedApp) -> Result<TcpListener, String> {
 /// Run the API over a private stream. An explicitly enabled loopback HTTP
 /// listener uses the same authenticated router and runtime state.
 pub async fn serve_ipc(app: SharedApp, endpoint: &Path, enable_http: bool) -> Result<(), String> {
+    wire_window_ext_hook(&app);
     let listener = local_ipc::Listener::bind(endpoint)
         .map_err(|e| format!("本地 IPC {}: {e}", endpoint.display()))?;
     let http = if enable_http {

@@ -6,9 +6,9 @@ pub mod extmgr;
 
 pub use extmgr::{
     ALLOWED_EXT, BLOCKED_EXT, DIR_NAME, DownloadResult, ERR_BAD_PACKAGE, ErrBadPackage, ExtError,
-    MAX_ENTRIES, MAX_PACKAGE_BYTES, MAX_PATH_LEN, MAX_UNPACKED_BYTES, Manifest, Options, Unpacked,
-    WEBSTORE_DETAIL_URL, WEBSTORE_URL, check_entry_name, dir_for, dir_size, download_url,
-    download_web_store, home as ext_home, home, mime_by_ext, pick_icon, remove, resolve_msg,
-    strip_crx, strip_json_comments, unpack, valid_id, valid_web_store_id, webstore_detail_url,
-    webstore_status_note, webstore_url,
+    LocalImport, MAX_ENTRIES, MAX_PACKAGE_BYTES, MAX_PATH_LEN, MAX_UNPACKED_BYTES, Manifest,
+    Options, Unpacked, WEBSTORE_DETAIL_URL, WEBSTORE_URL, check_entry_name, crx_id_for_dir,
+    dir_for, dir_size, download_url, download_web_store, home as ext_home, home, id_for_path,
+    import_local_dir, mime_by_ext, pick_icon, remove, resolve_msg, strip_crx, strip_json_comments,
+    unpack, valid_id, valid_web_store_id, webstore_detail_url, webstore_status_note, webstore_url,
 };

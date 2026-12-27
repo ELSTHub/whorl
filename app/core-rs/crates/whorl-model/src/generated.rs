@@ -157,6 +157,20 @@ pub struct Extension {
         deserialize_with = "crate::null_as_default"
     )]
     pub icon_url: String,
+    #[serde(
+        default,
+        rename = "originPath",
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "crate::null_as_default"
+    )]
+    pub origin_path: String,
+    #[serde(
+        default,
+        rename = "crxId",
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "crate::null_as_default"
+    )]
+    pub crx_id: String,
 }
 
 impl Extension {
@@ -174,6 +188,8 @@ impl Extension {
         "sizeBytes",
         "createdAt",
         "iconUrl",
+        "originPath",
+        "crxId",
     ];
 }
 
@@ -258,6 +274,13 @@ pub struct Window {
         deserialize_with = "crate::null_to_empty"
     )]
     pub plugin_id: Vec<String>,
+    #[serde(
+        default,
+        rename = "pluginAll",
+        skip_serializing_if = "crate::is_false",
+        deserialize_with = "crate::null_as_default"
+    )]
+    pub plugin_all: bool,
     #[serde(
         default,
         rename = "languageView",
@@ -698,6 +721,7 @@ impl Window {
         "proxyId",
         "platformId",
         "pluginId",
+        "pluginAll",
         "languageView",
         "timezone",
         "timezoneManual",
@@ -991,6 +1015,13 @@ pub struct Settings {
     pub lock_proxy_fingerprint: Option<bool>,
     #[serde(
         default,
+        rename = "developerMode",
+        skip_serializing_if = "crate::is_false",
+        deserialize_with = "crate::null_as_default"
+    )]
+    pub developer_mode: bool,
+    #[serde(
+        default,
         rename = "apiKey",
         deserialize_with = "crate::null_as_default"
     )]
@@ -1132,6 +1163,7 @@ impl Settings {
     /// 本结构体所有 json 键（供入参层做 Go 风格的大小写不敏感归一）。
     pub const JSON_KEYS: &'static [&'static str] = &[
         "lockProxyFingerprint",
+        "developerMode",
         "apiKey",
         "apiAddr",
         "kernelPath",

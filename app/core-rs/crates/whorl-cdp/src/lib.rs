@@ -3,6 +3,7 @@
 pub mod client;
 pub mod error;
 pub mod http;
+pub mod pipe;
 
 pub use client::{
     CdpEvent, Client, HANDSHAKE_TIMEOUT, LoadWaiter, NavigationEntry, NavigationHistory,
@@ -13,3 +14,4 @@ pub use http::{
     HTTP_TIMEOUT, LIST_BODY_LIMIT, VERSION_BODY_LIMIT, VersionInfo, http_json_list,
     http_json_version, ws_url, ws_url_port,
 };
+pub use pipe::PipeCdp;

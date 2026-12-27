@@ -6,9 +6,9 @@ import { WindowFormModal } from '../WindowFormModal';
 import { api } from '../../lib/api';
 import type { WindowModel } from '../../lib/types';
 
-vi.mock('sonner', () => ({
-  toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn(), info: vi.fn(), loading: vi.fn() }),
-  Toaster: () => null
+vi.mock('../ui/message', () => ({
+  message: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn(), loading: vi.fn(), dismiss: vi.fn() }),
+  messageError: (action: string, reason: unknown) => `${action}：${String(reason)}`
 }));
 
 vi.mock('../../lib/api', () => ({

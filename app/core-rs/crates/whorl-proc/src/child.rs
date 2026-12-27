@@ -90,6 +90,8 @@ impl ChildSpec {
 /// 被托管的子进程：持有 tokio Child 与平台级的"整棵树"句柄（Windows Job / Unix 进程组）。
 pub struct ChildGuard {
     child: Option<Child>,
+    /// 非 `Child::spawn` 拉起的进程（如 CreateProcessW 句柄继承）：按 pid 探活与回收。
+    external_pid: Option<u32>,
     pid: Option<u32>,
     #[cfg(windows)]
     job: Option<crate::job_windows::JobHandle>,
@@ -200,12 +202,36 @@ impl ChildGuard {
         };
         Ok(ChildGuard {
             child: Some(child),
+            external_pid: None,
             pid,
             job,
             grace,
             reaped: false,
             detached: spec.detach,
         })
+    }
+
+    /// 包装已通过外部方式（如 CreateProcessW 句柄继承）拉起的进程，复用 Job 托管与回收语义。
+    pub(crate) fn from_external_pid(pid: u32, detach: bool, grace: Duration) -> ChildGuard {
+        let grace = if grace.is_zero() {
+            Duration::from_secs(5)
+        } else {
+            grace
+        };
+        let job = if detach {
+            None
+        } else {
+            attach_job_platform(pid)
+        };
+        ChildGuard {
+            child: None,
+            external_pid: Some(pid),
+            pid: Some(pid),
+            job,
+            grace,
+            reaped: false,
+            detached: detach,
+        }
     }
 
     /// 子进程 pid（尚未 spawn 成功则为 None）。
@@ -235,6 +261,19 @@ impl ChildGuard {
 
     /// 等待子进程退出，最多 `timeout`；返回是否已退出（超时返回 false）。
     pub async fn wait_timeout(&mut self, timeout: Duration) -> bool {
+        if let Some(pid) = self.external_pid {
+            let deadline = tokio::time::Instant::now() + timeout;
+            loop {
+                if !crate::proc_platform::process_alive(pid) {
+                    self.reaped = true;
+                    return true;
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    return false;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
         let Some(child) = self.child.as_mut() else {
             return true;
         };

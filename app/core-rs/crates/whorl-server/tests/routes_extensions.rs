@@ -209,12 +209,32 @@ async fn extension_upload_get_list_update_delete() {
         404
     );
 
-    // 删除：顺带目录。
+    // 删除同时清理关闭窗口里的扩展 - 旧窗口可能直接用路径绑定。
+    let crx_id = s.app.store.get_extension(&id).unwrap().crx_id;
+    assert_eq!(crx_id.len(), 32);
+    let dir_binding = dir.to_string_lossy().into_owned();
+    let w = Window {
+        id: "win_delete_extension".into(),
+        plugin_id: vec![id.clone(), dir_binding, id2.clone()],
+        ..Window::default()
+    };
+    s.app.store.put_window(w.clone()).unwrap();
+    let residual = whorl_launcher::launchargs::profile_dir(s.dir.path(), &w.id)
+        .join("Default")
+        .join("Extensions")
+        .join(crx_id);
+    std::fs::create_dir_all(&residual).unwrap();
+    std::fs::write(residual.join("manifest.json"), b"{}").unwrap();
     let del = call(&s, "DELETE", &format!("/extensions/{id}"), None).await;
     assert_eq!(del.code(), 200);
     assert_eq!(del.json["deleted"], id);
     assert_eq!(del.json["dirRemoved"], true);
     assert!(!dir.exists());
+    assert!(!residual.exists());
+    assert_eq!(
+        s.app.store.get_window(&w.id).unwrap().plugin_id,
+        [id2.clone()]
+    );
     assert_eq!(
         call(&s, "GET", &format!("/extensions/{id}"), None)
             .await
@@ -540,4 +560,141 @@ async fn extension_webstore_live() {
     assert_eq!(got.code(), 200, "{}", got.raw);
     assert_eq!(got.json["extension"]["source"], "webstore");
     let _ = header::CONTENT_TYPE;
+}
+
+#[tokio::test]
+async fn local_import_requires_developer_mode_and_copies_dir() {
+    let s = new_test_server();
+    let home = s.app.home().to_path_buf();
+    let dir = home.join("my-local-ext");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("manifest.json"),
+        r#"{"manifest_version":3,"name":"本地工具","version":"1.0.0","description":"dev"}"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("bg.js"), b"console.log('hi');").unwrap();
+
+    let path_str = dir.to_string_lossy().to_string();
+    let r = call(
+        &s,
+        "POST",
+        "/extensions/import-local",
+        Some(json!({"path": path_str})),
+    )
+    .await;
+    assert_eq!(r.code(), 400, "{}", r.raw);
+
+    let r = call(&s, "PUT", "/settings", Some(json!({"developerMode": true}))).await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    let r = call(&s, "GET", "/settings", None).await;
+    assert_eq!(r.json["developerMode"], true);
+
+    let r = call(
+        &s,
+        "POST",
+        "/extensions/import-local",
+        Some(json!({"path": path_str})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["extension"]["name"], "本地工具");
+    assert_eq!(r.json["extension"]["source"], "local");
+    assert_eq!(r.json["extension"]["manifestVersion"], 3);
+    let ext_id = r.json["extension"]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        ext_id.len(),
+        32,
+        "本地导入 id 应为 32 位 Chromium id: {ext_id}"
+    );
+    let ext_path = std::path::PathBuf::from(r.json["extension"]["path"].as_str().unwrap());
+    assert!(
+        ext_path.starts_with(home.join("extensions")),
+        "扩展应复制到扩展库: {}",
+        ext_path.display()
+    );
+    assert!(ext_path.join("bg.js").is_file());
+
+    let created = call(&s, "POST", "/windows", Some(json!({"name": "ext-win"}))).await;
+    assert_eq!(created.code(), 201, "{}", created.raw);
+    let wid = created.json["id"]
+        .as_str()
+        .or_else(|| created.json["window"]["id"].as_str())
+        .or_else(|| created.json["items"][0]["id"].as_str())
+        .expect("window id")
+        .to_string();
+    let r = call(
+        &s,
+        "PUT",
+        &format!("/windows/{wid}"),
+        Some(json!({"pluginAll": true})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    let r = call(&s, "GET", &format!("/windows/{wid}/args"), None).await;
+    let core: Vec<&str> = r.json["core"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    assert!(
+        core.iter().any(|s| s
+            .replace('\\', "/")
+            .ends_with(&format!("extensions/{ext_id}"))),
+        "pluginAll 应把所有扩展目录传给 --load-extension（期望含 {ext_id}）: {core:?}"
+    );
+
+    let r = call(&s, "DELETE", &format!("/extensions/{ext_id}"), None).await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert!(!ext_path.exists());
+    let r = call(&s, "GET", &format!("/windows/{wid}"), None).await;
+    assert!(
+        r.json["pluginId"]
+            .as_array()
+            .map(|a| a.is_empty())
+            .unwrap_or(true)
+    );
+}
+
+#[tokio::test]
+async fn webstore_reuses_existing_library_extension_and_binds_window() {
+    let s = new_test_server();
+    let mut w = Window {
+        id: "w_ext_reuse".into(),
+        name: "复用窗口".into(),
+        ..Window::default()
+    };
+    w.plugin_id = vec!["other_ext".to_string()];
+    w.plugin_all = false;
+    s.app.store.put_window(w).unwrap();
+
+    let id = "cjpalhdlnbpafiamejdnhcphjbkeiagm";
+    let zip = make_zip("Cached Store Ext", "2.0.0");
+    let home = s.app.home().to_string_lossy().into_owned();
+    let res = whorl_extmgr::unpack(
+        &home,
+        &zip,
+        &whorl_extmgr::Options {
+            source: "webstore".into(),
+            source_url: whorl_extmgr::webstore_detail_url(id),
+            id: id.to_string(),
+        },
+    )
+    .unwrap();
+    s.app.store.put_extension(res.extension).unwrap();
+
+    let r = call(
+        &s,
+        "POST",
+        "/extensions/webstore",
+        Some(json!({"id": id, "windowId": "w_ext_reuse"})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["cached"], json!(true), "{}", r.raw);
+    assert_eq!(r.json["extension"]["id"], json!(id));
+    assert_eq!(s.app.store.list_extensions().len(), 1);
+    let win = s.app.store.get_window("w_ext_reuse").unwrap();
+    assert!(win.plugin_id.contains(&id.to_string()));
+    assert!(win.plugin_id.contains(&"other_ext".to_string()));
+    assert!(!win.plugin_all);
 }

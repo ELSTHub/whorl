@@ -7,7 +7,7 @@
 //! - `manifest.json`：MV3 清单（`scripting`/`tabs`/`cookies`/`downloads`/`alarms` 权限）
 //! - `inject.js`：空操作原生占位（零 JS 指纹 monkey-patch）
 //! - `bridge.js`：零 CDP native 握手校验上报
-//! - `sw.js`：保留握手 + `ws://127.0.0.1:<port>/v1/control/ws` 持久控制通道
+//! - 会话专用 Worker：保留握手和 `ws://127.0.0.1:<port>/v1/control/ws` 持久控制通道
 //! - `dom_ops.js`：供 `chrome.scripting.executeScript` 按需注入的快照与交互助手
 
 use std::io::Write as _;
@@ -15,17 +15,23 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::InjectError;
-use crate::extinject::{DIR_INJECT_EXT, INJECT_BRIDGE_NATIVE_TEMPLATE, NATIVE_INJECT_JS};
+use crate::extinject::{
+    DIR_INJECT_EXT, INJECT_BRIDGE_NATIVE_TEMPLATE, NATIVE_INJECT_JS, session_manifest,
+};
 
-const CONTROL_SW_TEMPLATE: &str = include_str!("../templates/control_sw.js");
+const CONTROL_SW_TEMPLATE: &str = concat!(
+    include_str!("../templates/control_sw.js"),
+    include_str!("../templates/extension_sync.js"),
+    "\nwhorlStartExtensionSync(() => ({ url: activeCtrlUrl, token: activeToken }));\n",
+);
 const CONTROL_DOM_JS: &str = include_str!("../templates/control_dom.js");
 
 /// 增强型控制面 MV3 清单：按需开启 `tabs`/`cookies`/`downloads`/`alarms` 与 `scripting`。
 const CONTROL_EXT_MANIFEST: &str = r#"{
   "manifest_version": 3,
   "name": "WhorlInject",
-  "version": "1.0",
-  "permissions": ["scripting", "tabs", "cookies", "downloads", "alarms"],
+  "version": "1.4",
+  "permissions": ["scripting", "tabs", "cookies", "downloads", "alarms", "management"],
   "host_permissions": ["<all_urls>", "http://127.0.0.1/*"],
   "background": {
     "service_worker": "whorl_control_sw.js"
@@ -197,11 +203,10 @@ pub fn write_native_control_extension(
 
     write_file_atomic(&dir.join("inject.js"), NATIVE_INJECT_JS.as_bytes())?;
     write_file_atomic(&dir.join("bridge.js"), bridge_js.as_bytes())?;
-    write_file_atomic(&dir.join("whorl_control_sw.js"), sw_js.as_bytes())?;
-    // 薄握手扩展使用 sw.js；同名 SW 会被 Chromium Service Worker 脚本缓存复用，切换后仍执行旧代码。
-    let _ = std::fs::remove_file(dir.join("sw.js"));
+    let (manifest, worker) = session_manifest(CONTROL_EXT_MANIFEST);
+    write_file_atomic(&dir.join(worker), sw_js.as_bytes())?;
     write_file_atomic(&dir.join("dom_ops.js"), CONTROL_DOM_JS.as_bytes())?;
-    write_file_atomic(&dir.join("manifest.json"), CONTROL_EXT_MANIFEST.as_bytes())?;
+    write_file_atomic(&dir.join("manifest.json"), manifest.as_bytes())?;
 
     Ok(dir)
 }

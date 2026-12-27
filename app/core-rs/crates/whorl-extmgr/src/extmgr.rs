@@ -176,6 +176,8 @@ pub struct Manifest {
     #[serde(default)]
     pub host_permissions: Vec<String>,
     #[serde(default)]
+    pub key: String,
+    #[serde(default)]
     pub default_locale: String,
     #[serde(default)]
     pub action: serde_json::Value,
@@ -513,6 +515,12 @@ pub fn unpack(home_dir: &str, raw: &[u8], opt: &Options) -> Result<Unpacked, Ext
         size_bytes: size,
         created_at: now_millis(),
         icon_url: icon,
+        origin_path: String::new(),
+        crx_id: if valid_web_store_id(&opt.id) {
+            opt.id.to_ascii_lowercase()
+        } else {
+            crx_id_for_dir(&final_dir, manifest_key_of(&mf))
+        },
     };
     Ok(Unpacked {
         extension: ext,
@@ -1092,4 +1100,232 @@ pub fn resolve_msg(s: &str, loc: &Locale) -> String {
         tok.to_string()
     })
     .into_owned()
+}
+
+fn manifest_key_of(mf: &Manifest) -> Option<&str> {
+    let k = mf.key.trim();
+    if k.is_empty() { None } else { Some(k) }
+}
+
+fn hex_to_crx(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(32);
+    for b in bytes.iter().take(16) {
+        for nib in [b >> 4, b & 0x0f] {
+            out.push(char::from(b'a' + nib));
+        }
+    }
+    out
+}
+
+/// Chromium `GenerateIdForPath`：对规范路径（Windows 盘符大写 + 反斜杠）的 UTF-16LE 字节做 SHA-256，
+/// 前 16 字节每个 nibble 映射到 a-p。命令行 `--load-extension` 无 manifest key 时用此 id。
+#[must_use]
+pub fn id_for_path(dir: &Path) -> String {
+    let abs = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let mut s = abs.to_string_lossy().replace('/', "\\");
+    #[cfg(windows)]
+    {
+        s = s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s);
+        let bytes = s.as_bytes();
+        if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_lowercase() {
+            s.replace_range(0..1, &(bytes[0] as char).to_ascii_uppercase().to_string());
+        }
+    }
+    let wide: Vec<u8> = s.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let sum = Sha256::digest(&wide);
+    hex_to_crx(&sum)
+}
+
+/// Chromium 扩展 id：manifest 带 key 时用公钥 SHA-256，否则用路径哈希。
+#[must_use]
+pub fn crx_id_for_dir(dir: &Path, manifest_key: Option<&str>) -> String {
+    if let Some(k) = manifest_key {
+        let clean: String = k.chars().filter(|c| !c.is_whitespace()).collect();
+        if let Ok(der) = B64.decode(clean.as_bytes())
+            && !der.is_empty()
+        {
+            return hex_to_crx(&Sha256::digest(der));
+        }
+    }
+    id_for_path(dir)
+}
+
+fn copy_local_dir(src: &Path, dst: &Path) -> Result<(usize, i64), ExtError> {
+    fn walk(
+        base: &Path,
+        cur: &Path,
+        dst: &Path,
+        files: &mut usize,
+        bytes: &mut u64,
+    ) -> Result<(), ExtError> {
+        for ent in
+            fs::read_dir(cur).map_err(|e| bad(format!("读目录失败 {}: {e}", cur.display())))?
+        {
+            let ent = ent.map_err(|e| bad(format!("读目录项失败: {e}")))?;
+            let name = ent.file_name().to_string_lossy().into_owned();
+            if name == ".git" || name == ".DS_Store" {
+                continue;
+            }
+            let ft = ent
+                .file_type()
+                .map_err(|e| bad(format!("读文件类型失败: {e}")))?;
+            if ft.is_symlink() {
+                continue;
+            }
+            let src_p = ent.path();
+            let rel = src_p
+                .strip_prefix(base)
+                .map_err(|_| bad("目录遍历越界"))?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let dst_p = dst.join(&rel);
+            if ft.is_dir() {
+                fs::create_dir_all(&dst_p)
+                    .map_err(|e| ExtError::Store(format!("建目录 {rel} 失败: {e}")))?;
+                walk(base, &src_p, dst, files, bytes)?;
+            } else if ft.is_file() {
+                let len = ent.metadata().map(|m| m.len()).unwrap_or(0);
+                *bytes += len;
+                if *bytes > MAX_UNPACKED_BYTES as u64 || *files >= MAX_ENTRIES {
+                    return Err(bad(format!(
+                        "目录文件数或大小超过上限（{} 文件 / {} 字节）",
+                        MAX_ENTRIES, MAX_UNPACKED_BYTES
+                    )));
+                }
+                if let Some(parent) = dst_p.parent() {
+                    fs::create_dir_all(parent)
+                        .map_err(|e| ExtError::Store(format!("建目录失败: {e}")))?;
+                }
+                fs::copy(&src_p, &dst_p)
+                    .map_err(|e| ExtError::Store(format!("复制 {rel} 失败: {e}")))?;
+                *files += 1;
+            }
+        }
+        Ok(())
+    }
+    let mut files = 0usize;
+    let mut bytes = 0u64;
+    fs::create_dir_all(dst).map_err(|e| ExtError::Store(format!("建目录失败: {e}")))?;
+    walk(src, src, dst, &mut files, &mut bytes)?;
+    if files == 0 {
+        return Err(bad("目录为空"));
+    }
+    Ok((files, bytes as i64))
+}
+
+fn load_local_locale(dir: &Path, mf: &Manifest) -> Option<Locale> {
+    let mut cands = Vec::new();
+    if !mf.default_locale.is_empty() {
+        cands.push(mf.default_locale.to_ascii_lowercase());
+    }
+    cands.push("en".into());
+    cands.push("en_us".into());
+    for c in cands {
+        let p = dir.join("_locales").join(&c).join("messages.json");
+        let Ok(b) = fs::read(&p) else { continue };
+        if let Ok(m) = serde_json::from_slice::<Locale>(&b) {
+            return Some(m);
+        }
+    }
+    None
+}
+
+pub struct LocalImport {
+    pub extension: Extension,
+    pub files: usize,
+}
+
+/// 把本地未打包扩展目录复制进 `<home>/extensions/<crxId>/` 并生成元数据。
+/// 目录名直接用 Chromium 扩展 id（32 位 a-p），所有窗口加载同一份目录。
+pub fn import_local_dir(home_dir: &str, raw_path: &str) -> Result<LocalImport, ExtError> {
+    let trimmed = raw_path.trim().trim_matches('"');
+    if trimmed.is_empty() {
+        return Err(bad("目录路径为空"));
+    }
+    if trimmed.starts_with(r"\\") || trimmed.starts_with("//") {
+        return Err(bad("不支持 UNC 网络路径"));
+    }
+    let src_canon =
+        fs::canonicalize(trimmed).map_err(|e| bad(format!("目录不存在或不可读: {e}")))?;
+    let src_display = src_canon
+        .to_string_lossy()
+        .strip_prefix(r"\\?\")
+        .map(str::to_string)
+        .unwrap_or_else(|| src_canon.to_string_lossy().into_owned());
+    let src = PathBuf::from(&src_display);
+    if !src.is_dir() {
+        return Err(bad("路径不是目录"));
+    }
+    let mf_path = src.join("manifest.json");
+    let raw_mf =
+        fs::read(&mf_path).map_err(|e| bad(format!("目录下缺少可读的 manifest.json: {e}")))?;
+    let mf: Manifest = serde_json::from_slice(&raw_mf)
+        .or_else(|_| serde_json::from_slice(&strip_json_comments(&raw_mf)))
+        .map_err(|e| bad(format!("manifest.json 不是合法 JSON: {e}")))?;
+    if mf.manifest_version != 2 && mf.manifest_version != 3 {
+        return Err(bad(format!(
+            "manifest_version={}（只支持 2 或 3）",
+            mf.manifest_version
+        )));
+    }
+    if mf.version.trim().is_empty() {
+        return Err(bad("manifest.json 缺少 version"));
+    }
+    let mut display_name = mf.name.clone();
+    let mut display_desc = mf.description.clone();
+    if let Some(loc) = load_local_locale(&src, &mf) {
+        display_name = resolve_msg(&display_name, &loc);
+        display_desc = resolve_msg(&display_desc, &loc);
+    }
+    if display_name.trim().is_empty() {
+        return Err(bad("manifest.json 缺少 name"));
+    }
+    let crx_id = crx_id_for_dir(&src, manifest_key_of(&mf));
+    let base = home(home_dir)?;
+    let final_dir = base.join(&crx_id);
+    if let Ok(st) = fs::symlink_metadata(&final_dir)
+        && (st.is_symlink() || !st.is_dir())
+    {
+        return Err(bad("目标扩展目录已被占用"));
+    }
+    let tmp_dir = make_temp_dir(&base, ".local-import-")?;
+    let (files, _declared_bytes) = match copy_local_dir(&src, &tmp_dir) {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = fs::remove_dir_all(&tmp_dir);
+            return Err(e);
+        }
+    };
+    let icon = pick_icon(&tmp_dir, &mf.icons);
+    if let Ok(st) = fs::symlink_metadata(&final_dir)
+        && st.is_dir()
+        && fs::remove_dir_all(&final_dir).is_err()
+    {
+        let _ = fs::remove_dir_all(&tmp_dir);
+        return Err(ExtError::Store("清理旧目录失败".into()));
+    }
+    fs::rename(&tmp_dir, &final_dir).map_err(|e| {
+        let _ = fs::remove_dir_all(&tmp_dir);
+        ExtError::Store(format!("落盘失败: {e}"))
+    })?;
+    let ext = Extension {
+        id: crx_id.clone(),
+        name: display_name.trim().to_string(),
+        version: mf.version.trim().to_string(),
+        description: display_desc.trim().to_string(),
+        manifest_version: mf.manifest_version,
+        path: final_dir.to_string_lossy().into_owned(),
+        source: ext_source::LOCAL.to_string(),
+        source_url: String::new(),
+        enabled: true,
+        size_bytes: dir_size(&final_dir),
+        created_at: now_millis(),
+        icon_url: icon,
+        origin_path: src_display,
+        crx_id,
+    };
+    Ok(LocalImport {
+        extension: ext,
+        files,
+    })
 }

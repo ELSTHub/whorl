@@ -5,6 +5,7 @@
 
 #![allow(unsafe_code)]
 
+mod cdp_pipe;
 mod child;
 mod cmdline;
 mod dir_lock;
@@ -42,6 +43,7 @@ use filelock_windows as filelock_platform;
 #[cfg(windows)]
 pub use proc_windows::split_windows_command_line;
 
+pub use cdp_pipe::{PipeSpawned, spawn_pipe_child};
 pub use child::{ChildGuard, ChildSpec};
 pub use cmdline::{cmdline, cmdline_raw_vec, parse_cmdline};
 pub use dir_lock::DirLock;

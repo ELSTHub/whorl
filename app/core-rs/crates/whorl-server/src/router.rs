@@ -1,4 +1,4 @@
-//! 路由表（63 条：核心窗口/代理/分组/网络/扩展/内核/设置/导入导出/更新 + 账号池 CRUD）与分发。
+//! 路由表（67 条：核心窗口/代理/分组/网络/扩展/内核/设置/导入导出/更新 + 账号池 CRUD）与分发。
 //!
 //! axum 0.8 的 `matchit` 对 `{id}` 与 `{*rest}` 在同一层级混用有限制，这里用**单条兜底路由**
 //! `Router::fallback(dispatch)`，按 [`ROUTES`] 的"方法 + 路径形状"匹配后分发到处理器或
@@ -18,8 +18,9 @@ use crate::{
     server,
 };
 
-/// 全部 63 条路由（`METHOD`, 路径形状），按「方法 + 路径」排序。
-pub const ROUTES: [(&str, &str); 63] = [
+/// 全部 67 条路由（`METHOD`, 路径形状），按「方法 + 路径」排序。
+use crate::webstore_browser;
+pub const ROUTES: [(&str, &str); 67] = [
     ("DELETE", "/accounts/{id}"),
     ("DELETE", "/extensions/{id}"),
     ("DELETE", "/groups/{id}"),
@@ -53,8 +54,12 @@ pub const ROUTES: [(&str, &str); 63] = [
     ("POST", "/accounts/{id}/bind"),
     ("POST", "/accounts/{id}/unbind"),
     ("POST", "/apiKey/reset"),
+    ("POST", "/extensions/import-local"),
     ("POST", "/extensions/upload"),
     ("POST", "/extensions/webstore"),
+    ("POST", "/extensions/webstore-cancel"),
+    ("POST", "/extensions/webstore-open"),
+    ("POST", "/extensions/webstore-poll"),
     ("POST", "/extensions/{id}/bind"),
     ("POST", "/extensions/{id}/unbind"),
     ("POST", "/groups"),
@@ -85,8 +90,8 @@ pub const ROUTES: [(&str, &str); 63] = [
     ("PUT", "/windows/{id}"),
 ];
 
-/// 本轮完整实现的 63 条路由（"METHOD /path"）。
-pub const IMPLEMENTED_ROUTES: [&str; 63] = [
+/// 本轮完整实现的 67 条路由（"METHOD /path"）。
+pub const IMPLEMENTED_ROUTES: [&str; 67] = [
     "GET /health",
     "GET /openapi.json",
     "GET /windows",
@@ -115,8 +120,12 @@ pub const IMPLEMENTED_ROUTES: [&str; 63] = [
     "POST /accounts/{id}/unbind",
     "GET /windows/{id}/accounts",
     "GET /extensions",
+    "POST /extensions/import-local",
     "POST /extensions/upload",
     "POST /extensions/webstore",
+    "POST /extensions/webstore-cancel",
+    "POST /extensions/webstore-open",
+    "POST /extensions/webstore-poll",
     "GET /extensions/{id}",
     "PUT /extensions/{id}",
     "DELETE /extensions/{id}",
@@ -318,8 +327,20 @@ pub async fn dispatch(State(app): State<SharedApp>, req: Request) -> Response {
         "POST /accounts/{id}/unbind" => routes_accounts::unbind_account(State(app), req).await,
         "GET /windows/{id}/accounts" => routes_accounts::window_accounts(State(app), req).await,
         "GET /extensions" => routes_extensions::list_extensions(State(app), req).await,
+        "POST /extensions/import-local" => {
+            routes_extensions::import_local_extension(State(app), req).await
+        }
         "POST /extensions/upload" => routes_extensions::upload_extension(State(app), req).await,
         "POST /extensions/webstore" => routes_extensions::webstore_extension(State(app), req).await,
+        "POST /extensions/webstore-open" => {
+            webstore_browser::open_webstore_browser(State(app), req).await
+        }
+        "POST /extensions/webstore-poll" => {
+            webstore_browser::poll_webstore_browser(State(app), req).await
+        }
+        "POST /extensions/webstore-cancel" => {
+            webstore_browser::cancel_webstore_browser(State(app), req).await
+        }
         "GET /extensions/{id}" => routes_extensions::get_extension(State(app), req).await,
         "PUT /extensions/{id}" => routes_extensions::update_extension(State(app), req).await,
         "DELETE /extensions/{id}" => routes_extensions::delete_extension(State(app), req).await,

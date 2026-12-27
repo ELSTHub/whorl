@@ -269,6 +269,8 @@ pub mod ext_source {
     pub const WEBSTORE: &str = "webstore";
     /// 内置。
     pub const BUILTIN: &str = "builtin";
+    /// 开发者本地目录导入。
+    pub const LOCAL: &str = "local";
 }
 
 /// 运行状态（Go `rpa.go:58–71`）。

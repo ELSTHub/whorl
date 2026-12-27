@@ -15,7 +15,7 @@ import {
   X
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { toast } from 'sonner';
+import { message } from './ui/message';
 import { api } from '../lib/api';
 import { formatApiError, fmtRiskTime } from '../lib/format';
 import { DEFAULT_KERNEL_LABEL, downloadDefaultKernel } from '../lib/kernel-download';
@@ -200,15 +200,15 @@ export function RiskCheckModal({ target, onClose, onAlign }: RiskCheckModalProps
       setProbe(r || { checked: false });
       await queryClient.invalidateQueries({ queryKey: queryKeys.windows.all });
       if (align) {
-        if (r?.error) toast.error('一键对齐失败', { description: String(r.error) });
-        else if (r?.restartRequired) toast.info('已对齐配置，重启窗口后生效');
-        else toast.success('已按出口 IP 对齐时区与语言');
+        if (r?.error) message.error(`一键对齐失败：${String(r.error)}`);
+        else if (r?.restartRequired) message.info('已对齐配置，重启窗口后生效');
+        else message.success('已按出口 IP 对齐时区与语言');
       }
     } catch (err) {
       if (seq !== seqRef.current) return;
       const msg = formatApiError(err, '出口探测失败');
       setProbe({ checked: false, error: msg });
-      toast.error(align ? '对齐失败' : '出口探测失败', { description: msg });
+      message.error(`${align ? '对齐失败' : '出口探测失败'}：${msg}`);
     } finally {
       if (seq === seqRef.current) {
         setChecking(false);
@@ -448,10 +448,10 @@ export function BundleModal({ mode, targetWindow = null, targetName, onClose, on
     try {
       const res = await api.exportWindowBundle(targetWindow.id, { passphrase, includeProxy });
       if (res.mock) {
-        toast.info('演示模式没有生成真实加密归档');
+        message.info('演示模式没有生成真实加密归档');
       } else {
         triggerBlobDownload(res.blob, res.filename || `${targetWindow.name}.whorl`);
-        toast.success(`已生成「${targetWindow.name}」加密归档`);
+        message.success(`已生成「${targetWindow.name}」加密归档`);
       }
       onSuccess?.('export');
       onClose();
@@ -472,9 +472,9 @@ export function BundleModal({ mode, targetWindow = null, targetName, onClose, on
         queryClient.invalidateQueries({ queryKey: queryKeys.proxies.all })
       ]);
       if (res.mock) {
-        toast.info('演示模式没有恢复实际浏览器数据');
+        message.info('演示模式没有恢复实际浏览器数据');
       } else {
-        toast.success(res.window?.name ? `已导入窗口「${res.window.name}」` : '已导入加密备份');
+        message.success(res.window?.name ? `已导入窗口「${res.window.name}」` : '已导入加密备份');
       }
       onSuccess?.('import');
       onClose();
@@ -690,10 +690,10 @@ export function DeleteConfirmModal({ target, onClose, onConfirm }: DeleteConfirm
       }
       await api.deleteWindow(target.id);
       await queryClient.invalidateQueries({ queryKey: queryKeys.windows.all });
-      toast.success(`已删除「${target.name}」`);
+      message.success(`已删除「${target.name}」`);
       onClose();
     } catch (err) {
-      toast.error('删除窗口失败', { description: formatApiError(err) });
+      message.error(`删除窗口失败：${formatApiError(err)}`);
     }
   };
 

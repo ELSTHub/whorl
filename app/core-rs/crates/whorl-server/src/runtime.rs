@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
+use whorl_launcher::open::WindowExtensionHook;
 use whorl_launcher::{
     LaunchOpts, LauncherError, Manager, OpenOptions, RecordOwnership, RuntimeRecord, Session,
 };
@@ -362,6 +363,17 @@ pub trait WindowRuntime: Send + Sync {
     /// 实现名（"launcher" / "noop" / 测试替身）。
     fn name(&self) -> &'static str;
 
+    /// 注册窗口内用户添加或移除扩展的事件钩子。
+    fn add_extension_event_hook(&self, _f: WindowExtensionHook) {}
+
+    /// 向本进程管理的窗口请求卸载扩展。
+    fn request_extension_uninstall(&self, _window_id: &str, _ids: &[String]) {}
+
+    /// 取本进程为该窗口持有的浏览器级 CDP（管道或调试 WebSocket；非本进程启动为 None）。
+    fn store_cdp(&self, _window_id: &str) -> Option<whorl_launcher::store_guard::StoreCdp> {
+        None
+    }
+
     /// 本进程内存里的实例快照（Go `Manager.Session(id)`；不验活）。
     fn session(&self, window_id: &str) -> Option<SessionView>;
 
@@ -446,17 +458,30 @@ pub struct LauncherRuntime {
 }
 
 /// Go `wireExtensions` 的钩子体：该窗口绑定的、启用的、带可读 `manifest.json` 的扩展目录。
-fn bound_extension_dirs(store: &Store, window_id: &str) -> Vec<String> {
+fn bound_extension_dirs(home: &Path, store: &Store, window_id: &str) -> Vec<String> {
     let Some(win) = store.get_window(window_id) else {
         return Vec::new();
     };
+    let profile_ext_root = whorl_launcher::launchargs::profile_dir(home, window_id)
+        .join("Default")
+        .join("Extensions");
     let bound: HashSet<&str> = win.plugin_id.iter().map(String::as_str).collect();
     let mut out = Vec::new();
     for e in store.list_extensions() {
         if !e.enabled || e.path.is_empty() {
             continue;
         }
-        if !bound.contains(e.id.as_str()) && !bound.contains(e.path.as_str()) {
+        if !win.plugin_all && !bound.contains(e.id.as_str()) && !bound.contains(e.path.as_str()) {
+            continue;
+        }
+        // 用户在窗口内商店安装并自动入库的扩展已落在该 profile 的 Default/Extensions/<crx_id>，
+        // Chromium 会自己加载；再用 --load-extension 加载一份相同 ID 的目录会造成同 ID 重复挂载。
+        let crx_id = if e.crx_id.is_empty() {
+            e.id.as_str()
+        } else {
+            e.crx_id.as_str()
+        };
+        if !crx_id.is_empty() && profile_ext_root.join(crx_id).is_dir() {
             continue;
         }
         let manifest = Path::new(&e.path).join("manifest.json");
@@ -473,13 +498,82 @@ fn bound_extension_dirs(store: &Store, window_id: &str) -> Vec<String> {
     out
 }
 
+struct WindowBindListener {
+    store: Store,
+    window_id: String,
+}
+impl whorl_launcher::store_guard::StoreInstallListener for WindowBindListener {
+    fn on_store_installed(&self, _window_id: &str, _store_id: &str, ext: &whorl_model::Extension) {
+        whorl_launcher::store_guard::bind_extension_to_window(&self.store, &self.window_id, ext);
+    }
+}
+
+fn spawn_store_hook_on_manager(manager: &Manager, store: Store) {
+    let store_p = store.clone();
+    manager.add_pipe_cdp_hook(Arc::new(move |window_id: &str, pc: &whorl_cdp::PipeCdp| {
+        whorl_launcher::store_guard::spawn_crx_interceptor(
+            pc.clone(),
+            store_p.clone(),
+            window_id.to_string(),
+            Arc::new(WindowBindListener {
+                store: store_p.clone(),
+                window_id: window_id.to_string(),
+            }),
+        );
+    }));
+}
+
+fn spawn_crx_for_ws_session(s: &whorl_launcher::Session, store: &Store) {
+    let Some(cdp) = s.cdp() else { return };
+    whorl_launcher::store_guard::spawn_crx_interceptor(
+        cdp,
+        store.clone(),
+        s.window_id.clone(),
+        Arc::new(WindowBindListener {
+            store: store.clone(),
+            window_id: s.window_id.clone(),
+        }),
+    );
+}
+
 impl LauncherRuntime {
     /// 以数据目录 + 内核路径构造（`kernel_path` 空串 → `resolve_kernel`）。
     #[must_use]
     pub fn new(home: &Path, kernel_path: &str, store: Store) -> Self {
         let manager = Manager::new(home, kernel_path);
         let sc = store.clone();
-        manager.set_bound_extensions(Arc::new(move |id: &str| bound_extension_dirs(&sc, id)));
+        let home_for_bound = Path::new(manager.home()).to_path_buf();
+        manager.set_bound_extensions(Arc::new(move |id: &str| {
+            bound_extension_dirs(&home_for_bound, &sc, id)
+        }));
+        let home_before = Path::new(manager.home()).to_path_buf();
+        let store_before = store.clone();
+        manager.add_before_spawn_hook(Arc::new(move |window_id: &str, profile_dir: &str| {
+            crate::extdata::sync_for_window(
+                &home_before,
+                &store_before,
+                window_id,
+                Path::new(profile_dir),
+                false,
+            );
+        }));
+        let home_after = Path::new(manager.home()).to_path_buf();
+        let store_after = store.clone();
+        manager.add_after_exit_hook(Arc::new(move |profile_dir: &str| {
+            let path = Path::new(profile_dir);
+            let owners: Vec<String> = store_after
+                .list_windows()
+                .into_iter()
+                .filter(|w| {
+                    whorl_launcher::launchargs::profile_dir(&home_after, &w.id).as_path() == path
+                })
+                .map(|w| w.id)
+                .collect();
+            for wid in owners {
+                crate::extdata::sync_for_window(&home_after, &store_after, &wid, path, true);
+            }
+        }));
+        spawn_store_hook_on_manager(&manager, store.clone());
         Self { manager, store }
     }
 
@@ -499,8 +593,28 @@ impl LauncherRuntime {
 }
 
 impl WindowRuntime for LauncherRuntime {
+    fn add_extension_event_hook(&self, f: WindowExtensionHook) {
+        self.manager.add_extension_event_hook(f);
+    }
+
+    fn request_extension_uninstall(&self, window_id: &str, ids: &[String]) {
+        if let Some(ctl) = self.manager.session_ext_ctl(window_id) {
+            ctl.request_uninstall(ids);
+        }
+    }
+
     fn set_kernel_path(&self, path: &str) {
         self.manager.set_kernel_path(path);
+    }
+
+    fn store_cdp(&self, window_id: &str) -> Option<whorl_launcher::store_guard::StoreCdp> {
+        self.manager.session(window_id).and_then(|s| {
+            if let Some(pc) = s.pipe_cdp() {
+                Some(whorl_launcher::store_guard::StoreCdp::Pipe(pc))
+            } else {
+                s.cdp().map(whorl_launcher::store_guard::StoreCdp::Ws)
+            }
+        })
     }
 
     fn name(&self) -> &'static str {
@@ -531,6 +645,7 @@ impl WindowRuntime for LauncherRuntime {
                 .manager
                 .open(&req.window, req.proxy.as_ref(), opts)
                 .await?;
+            spawn_crx_for_ws_session(&s, &self.store);
             Ok(SessionView::from(&s))
         })
     }
@@ -550,6 +665,7 @@ impl WindowRuntime for LauncherRuntime {
                 .manager
                 .adopt_or_open(&req.window, req.proxy.as_ref(), opts)
                 .await?;
+            spawn_crx_for_ws_session(&s, &self.store);
             Ok((SessionView::from(&s), RuntimeOwnership::from(own), warn))
         })
     }
@@ -612,7 +728,8 @@ impl WindowRuntime for LauncherRuntime {
 
     fn plan_launch(&self, req: PlanRequest) -> Result<PlanView, RuntimeError> {
         let sc = self.store.clone();
-        let hook = move |id: &str| bound_extension_dirs(&sc, id);
+        let home_b = Path::new(self.manager.home()).to_path_buf();
+        let hook = move |id: &str| bound_extension_dirs(&home_b, &sc, id);
         let opts = LaunchOpts {
             proxy: req.proxy.as_ref(),
             port: req.port,

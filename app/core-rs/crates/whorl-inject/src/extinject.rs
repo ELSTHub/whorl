@@ -6,6 +6,7 @@
 //! 在请求帧 MAIN world 读取原生形状标志，并经 `bridge.js` 把就绪报告发给本机 `whorl-extctl`。
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
@@ -32,6 +33,7 @@ pub const INJECT_EXT_MANIFEST: &str = r#"{
 "#;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+static LAST_SESSION_VERSION: AtomicU64 = AtomicU64::new(0);
 
 /// 在 `path` 所在目录下写一个唯一临时文件并原子 rename 到 `path`。
 fn write_file_atomic(path: &std::path::Path, data: &[u8]) -> Result<(), InjectError> {
@@ -103,15 +105,15 @@ fn write_file_atomic(path: &std::path::Path, data: &[u8]) -> Result<(), InjectEr
 }
 
 /// 带本地控制面的 MV3 清单（生产零 CDP 路径）：增加 ISOLATED world 的 `bridge.js`
-/// 与 background service worker `sw.js`。`bridge.js` 通过扩展私有 runtime 消息请
+/// 与 background service worker。`bridge.js` 通过扩展私有 runtime 消息请
 /// SW 在 MAIN world 读取补丁后的可观察值，并把就绪报告交给 SW `fetch` 本机控制通道
 /// 上报（SW 的 host permission 不受页面 CORS/混合内容限制）。
 /// `scripting` 权限与 `<all_urls>` 主机权限仅用于 `chrome.scripting.executeScript`。
 pub const INJECT_EXT_CONTROL_MANIFEST: &str = r#"{
   "manifest_version": 3,
   "name": "WhorlInject",
-  "version": "1.0",
-  "permissions": ["scripting"],
+  "version": "1.4",
+  "permissions": ["scripting", "management", "alarms"],
   "host_permissions": ["<all_urls>", "http://127.0.0.1/*"],
   "background": {
     "service_worker": "sw.js"
@@ -135,6 +137,33 @@ pub const INJECT_EXT_CONTROL_MANIFEST: &str = r#"{
   }]
 }
 "#;
+
+/// 给嵌入本次会话地址和凭证的 Worker 分配新版本和脚本 URL，避免 Chromium 复用旧注册。
+pub(crate) fn session_manifest(template: &str) -> (String, String) {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let stamp = if LAST_SESSION_VERSION.fetch_max(millis, Ordering::Relaxed) < millis {
+        millis
+    } else {
+        LAST_SESSION_VERSION.fetch_add(1, Ordering::Relaxed) + 1
+    };
+    let version = format!(
+        "2.{}.{}.{}",
+        (stamp >> 32) & 0xffff,
+        (stamp >> 16) & 0xffff,
+        stamp & 0xffff
+    );
+    let worker = format!("whorl-sw-{version}.js");
+    let mut manifest: Value = serde_json::from_str(template).expect("valid embedded manifest");
+    manifest["version"] = Value::String(version);
+    manifest["background"]["service_worker"] = Value::String(worker.clone());
+    (
+        serde_json::to_string_pretty(&manifest).expect("serializable embedded manifest"),
+        worker,
+    )
+}
 
 fn json_string(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string())
@@ -310,7 +339,8 @@ pub const INJECT_BRIDGE_NATIVE_TEMPLATE: &str = r#"(function () {
 /// 的 MAIN world 读取原生 persona 可观察值 + 原生形状标志，再把就绪报告 POST 到本机 extctl。
 /// 同时在 SW 启动 / 安装 / 标签页更新时主动探测已有标签页，避免首次冷启动 profile 下启动页
 /// 先于扩展内容脚本注册完成而导致 `bridge.js` 未触发的竞态。
-pub const INJECT_SW_NATIVE_JS: &str = r#"'use strict';
+pub const INJECT_SW_NATIVE_JS: &str = concat!(
+    r#"'use strict';
 
 var CTRL_URL = @@NXCTRL@@;
 var TOKEN = @@NXTOKEN@@;
@@ -556,7 +586,11 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
   }
   return true;
 });
-"#;
+
+"#,
+    include_str!("../templates/extension_sync.js"),
+    "\nwhorlStartExtensionSync(() => ({ url: CTRL_URL, token: TOKEN }));\n",
+);
 
 /// 写 AliasModeChromium 的薄扩展（无控制面，debug-cdp 路径用）：只放 no-op inject.js，
 /// 不加载任何 JS monkey-patch。
@@ -576,7 +610,7 @@ pub fn write_native_extension(profile_dir: &str) -> Result<String, InjectError> 
 }
 
 /// 写 AliasModeChromium 的薄控制面扩展（零 CDP 生产路径）：no-op `inject.js` +
-/// native `bridge.js` + native `sw.js` + 控制 manifest。不写入任何 JS 指纹补丁。
+/// native `bridge.js` + 会话专用 Worker + 控制 manifest。不写入任何 JS 指纹补丁。
 pub fn write_native_handshake_extension(
     profile_dir: &str,
     ctrl_url: &str,
@@ -599,11 +633,9 @@ pub fn write_native_handshake_extension(
         .replace("@@NXTOKEN@@", &json_string(token));
     write_file_atomic(&dir.join("inject.js"), NATIVE_INJECT_JS.as_bytes())?;
     write_file_atomic(&dir.join("bridge.js"), bridge.as_bytes())?;
-    write_file_atomic(&dir.join("sw.js"), sw.as_bytes())?;
-    write_file_atomic(
-        &dir.join("manifest.json"),
-        INJECT_EXT_CONTROL_MANIFEST.as_bytes(),
-    )?;
+    let (manifest, worker) = session_manifest(INJECT_EXT_CONTROL_MANIFEST);
+    write_file_atomic(&dir.join(worker), sw.as_bytes())?;
+    write_file_atomic(&dir.join("manifest.json"), manifest.as_bytes())?;
     Ok(dir.to_string_lossy().into_owned())
 }
 
@@ -661,7 +693,13 @@ mod tests {
         assert!(bridge.contains("\"http://127.0.0.1:45678\""));
         assert!(bridge.contains("\"tok-secret\""));
         assert!(!bridge.contains("@@NXCTRL@@") && !bridge.contains("@@NXTOKEN@@"));
-        let sw = std::fs::read_to_string(ext.join("sw.js")).unwrap();
+        let mf = std::fs::read_to_string(ext.join("manifest.json")).unwrap();
+        let mut actual: Value = serde_json::from_str(&mf).unwrap();
+        let initial_worker = actual["background"]["service_worker"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let sw = std::fs::read_to_string(ext.join(&initial_worker)).unwrap();
         assert!(sw.contains("\"http://127.0.0.1:45678\""));
         assert!(sw.contains("\"tok-secret\""));
         assert!(!sw.contains("@@NXCTRL@@") && !sw.contains("@@NXTOKEN@@"));
@@ -671,11 +709,31 @@ mod tests {
         assert!(sw.contains("webdriverGetterNative"));
         assert!(sw.contains("mediaDevicesNative"));
         assert!(!sw.contains("out.provenance = {"));
-        let mf = std::fs::read_to_string(ext.join("manifest.json")).unwrap();
-        assert_eq!(mf, INJECT_EXT_CONTROL_MANIFEST);
+        let original: Value = serde_json::from_str(INJECT_EXT_CONTROL_MANIFEST).unwrap();
+        let initial_version = actual["version"].as_str().unwrap().to_owned();
+        actual["version"] = original["version"].clone();
+        actual["background"]["service_worker"] = original["background"]["service_worker"].clone();
+        assert_eq!(actual, original);
         assert!(mf.contains("bridge.js"));
-        assert!(mf.contains("sw.js"));
         assert!(inject_ext_ready(&dir));
+
+        write_native_handshake_extension(p, "http://127.0.0.1:45679", "next-session").unwrap();
+        let next: Value =
+            serde_json::from_slice(&std::fs::read(ext.join("manifest.json")).unwrap()).unwrap();
+        let parts = |version: &str| {
+            version
+                .split('.')
+                .map(|part| part.parse::<u16>().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert!(parts(next["version"].as_str().unwrap()) > parts(&initial_version));
+        let next_worker = next["background"]["service_worker"].as_str().unwrap();
+        assert_ne!(next_worker, initial_worker);
+        assert!(
+            std::fs::read_to_string(ext.join(next_worker))
+                .unwrap()
+                .contains("next-session")
+        );
 
         write_native_handshake_extension(p, "", "tok").unwrap();
         assert!(!ext.join("bridge.js").exists());

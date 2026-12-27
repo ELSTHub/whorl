@@ -226,7 +226,7 @@ export const extOps = {
     }
     const fd = new FormData();
     fd.append('file', file, file && file.name ? file.name : 'extension.zip');
-    return mutateJson('/extensions/upload', { method: 'POST', headers: authHeaders(), body: fd },
+    return mutateJson<{ ok: boolean; extension: ExtensionModel }>('/extensions/upload', { method: 'POST', headers: authHeaders(), body: fd },
       () => mock.uploadExtension(file).then((extension) => ({ ok: true, extension })));
   },
   async bind(id: string, windowId: string) {
@@ -239,9 +239,38 @@ export const extOps = {
     return mutateJson('/extensions/' + encodeURIComponent(id) + '/unbind',
       jsonOpts('POST', { windowId }), () => mock.unbindExtension(id, windowId));
   },
+  async importLocal(path: string) {
+    if (state.mockMode === 'on') return Object.assign({ ok: true, mock: true }, await mock.importLocalExtension(path));
+    const d = await mutateJson<{ ok?: boolean; extension: ExtensionModel }>('/extensions/import-local', jsonOpts('POST', { path }),
+      () => mock.importLocalExtension(path).then((extension) => ({ ok: true, extension })));
+    return d as { ok?: boolean; extension: ExtensionModel };
+  },
+  async openStoreBrowser(url?: string, windowId?: string) {
+    if (state.mockMode === 'on') {
+      return windowId
+        ? Object.assign({ ok: true, mode: 'window', windowId, mock: true })
+        : Object.assign({ ok: true, sessionId: 'mock-store', mock: true });
+    }
+    return mutateJson<{ ok: boolean; sessionId?: string; mode?: string; windowId?: string }>(
+      '/extensions/webstore-open', jsonOpts('POST', { url: url || '', windowId: windowId || '' }),
+      () => Promise.resolve({ ok: true, sessionId: 'mock-store' }));
+  },
+  async pollStoreBrowser(sessionId: string): Promise<{ status: string; extension?: ExtensionModel; storeId?: string; error?: string }> {
+    if (state.mockMode === 'on') {
+      const r = await mock.installExtension('cjpalhdlnbpafiamejdnhcphjbkeiagm');
+      return { status: 'installed', extension: (r as { extension?: ExtensionModel }).extension, storeId: 'cjpalhdlnbpafiamejdnhcphjbkeiagm' };
+    }
+    return realJson<{ status: 'running' | 'installed' | 'closed'; extension?: ExtensionModel; storeId?: string; error?: string }>(
+      '/extensions/webstore-poll', { method: 'POST', ...jsonOpts('POST', { sessionId }), body: JSON.stringify({ sessionId }) }
+    );
+  },
+  async cancelStoreBrowser(sessionId: string) {
+    if (state.mockMode === 'on') return { ok: true };
+    return realJson<{ ok: boolean }>('/extensions/webstore-cancel', jsonOpts('POST', { sessionId }));
+  },
   async installFromWebstore(storeId: string) {
     if (state.mockMode === 'on') return Object.assign({ ok: true, mock: true }, await mock.installExtension(storeId));
-    return mutateJson('/extensions/webstore', jsonOpts('POST', { id: storeId }),
+    return mutateJson<{ ok: boolean; extension: ExtensionModel }>('/extensions/webstore', jsonOpts('POST', { id: storeId }),
       () => mock.installExtension(storeId).then((r) => Object.assign({ ok: true }, r)));
   },
   async get(id: string) {
@@ -285,6 +314,10 @@ export const extensionsApi = Object.assign({}, extOps, {
   updateExtension: extOps.update,
   deleteExtension: extOps.remove,
   bindExtension: extOps.bind,
+  importLocalExtension: extOps.importLocal,
+  openStoreBrowser: extOps.openStoreBrowser,
+  pollStoreBrowser: extOps.pollStoreBrowser,
+  cancelStoreBrowser: extOps.cancelStoreBrowser,
   unbindExtension: extOps.unbind
 });
 

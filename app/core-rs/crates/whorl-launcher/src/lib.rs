@@ -33,6 +33,7 @@ pub mod proxyauth;
 pub(crate) mod proxybridge;
 pub mod runtime;
 pub mod selfcheck;
+pub mod store_guard;
 pub mod targetlock;
 pub mod verify;
 pub mod zerocdp;

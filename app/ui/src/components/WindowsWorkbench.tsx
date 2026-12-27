@@ -1,5 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import NumberFlow from '@number-flow/react';
 import {
   AlertTriangle,
@@ -11,6 +12,7 @@ import {
   MoreHorizontal,
   Pencil,
   Plus,
+  Puzzle,
   RefreshCw,
   Search,
   Trash2,
@@ -18,7 +20,8 @@ import {
   X
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { toast } from 'sonner';
+import { ScrollArea } from './ui';
+import { message } from './ui/message';
 import { api, initHostConnection } from '../lib/api';
 import { formatApiError, isKernelMissingError } from '../lib/format';
 import { restartBackend } from '../lib/host';
@@ -28,6 +31,8 @@ import { useProxies, useSettings, useWindows } from '../queries/hooks';
 import { queryKeys } from '../queries/keys';
 import { EASE_OUT, SPRING_GLIDE, SPRING_POP, staggerDelay } from './motion';
 import { WindowFormModal } from './WindowFormModal';
+import { WindowExtensionsModal, normalizeDemoPluginIds } from './WindowExtensionsModal';
+import { useExtensionLibrary } from '../lib/extension-store';
 import { BundleModal, DeleteConfirmModal, RiskCheckModal } from './SecondaryModals';
 
 type StatusFilter = 'all' | 'running';
@@ -69,20 +74,35 @@ export function WindowsWorkbench({
   const [filter, setFilter] = useState<StatusFilter>('all');
   const [query, setQuery] = useState('');
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [openMenuWin, setOpenMenuWin] = useState<WindowModel | null>(null);
+  const openMenuAnchorRef = useRef<HTMLElement | null>(null);
   const [pendingIds, setPendingIds] = useState<Set<string>>(() => new Set());
   const [pulseId, setPulseId] = useState<string | null>(null);
   const [aligningId, setAligningId] = useState<string | null>(null);
   const [restartingBackend, setRestartingBackend] = useState(false);
-  const [remarkEdit, setRemarkEdit] = useState<{ id: string; value: string } | null>(null);
+  const [remarkEdit, setRemarkEdit] = useState<{
+    id: string;
+    value: string;
+  } | null>(null);
 
   // 独立渲染时的本地弹窗兜底（App 传入回调时由 App 统一托管）
-  const [localForm, setLocalForm] = useState<{ open: boolean; editing: WindowModel | null }>({ open: false, editing: null });
+  const [localForm, setLocalForm] = useState<{
+    open: boolean;
+    editing: WindowModel | null;
+  }>({ open: false, editing: null });
   const [localRisk, setLocalRisk] = useState<WindowModel | null>(null);
-  const [localBundle, setLocalBundle] = useState<{ mode: 'import' | 'export' | null; win: WindowModel | null }>({ mode: null, win: null });
+  const [localBundle, setLocalBundle] = useState<{
+    mode: 'import' | 'export' | null;
+    win: WindowModel | null;
+  }>({ mode: null, win: null });
   const [localDelete, setLocalDelete] = useState<WindowModel | null>(null);
+  const [extTarget, setExtTarget] = useState<WindowModel | null>(null);
+  const { extensions: demoExtensions } = useExtensionLibrary();
 
   const searchRef = useRef<HTMLInputElement>(null);
   const openMenuRef = useRef<HTMLDivElement>(null);
+  const menuPortalRef = useRef<HTMLDivElement | null>(null);
+  const [menuStyle, setMenuStyle] = useState<{ top: number; left: number } | null>(null);
 
   const windows = useMemo(() => windowsQuery.data ?? [], [windowsQuery.data]);
   const backendDown = windowsQuery.isError;
@@ -91,9 +111,9 @@ export function WindowsWorkbench({
   useEffect(() => {
     if (!openMenuId) return;
     const onPointerDown = (e: PointerEvent) => {
-      if (openMenuRef.current && !openMenuRef.current.contains(e.target as Node)) {
-        setOpenMenuId(null);
-      }
+      const t = e.target as Node;
+      if ((t instanceof Element && t.closest('[aria-label^="更多操作 "]')) || menuPortalRef.current?.contains(t)) return;
+      setOpenMenuId(null);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOpenMenuId(null);
@@ -103,6 +123,33 @@ export function WindowsWorkbench({
     return () => {
       document.removeEventListener('pointerdown', onPointerDown, true);
       document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [openMenuId]);
+
+  useLayoutEffect(() => {
+    const trigger = openMenuAnchorRef.current;
+    if (!openMenuId || !trigger || !menuPortalRef.current) {
+      setMenuStyle(null);
+      return;
+    }
+    const rect = trigger.getBoundingClientRect();
+    const menuEl = menuPortalRef.current;
+    const mw = menuEl.offsetWidth || 176;
+    const mh = menuEl.offsetHeight || 150;
+    let top = rect.bottom + 4;
+    if (top + mh > window.innerHeight - 76) top = Math.max(8, rect.top - mh - 4);
+    const left = Math.min(Math.max(8, rect.right - mw), window.innerWidth - mw - 8);
+    setMenuStyle({ top, left });
+  }, [openMenuId]);
+
+  useEffect(() => {
+    if (!openMenuId) return;
+    const close = () => setOpenMenuId(null);
+    window.addEventListener('resize', close);
+    document.addEventListener('scroll', close, true);
+    return () => {
+      window.removeEventListener('resize', close);
+      document.removeEventListener('scroll', close, true);
     };
   }, [openMenuId]);
 
@@ -127,10 +174,7 @@ export function WindowsWorkbench({
   const proxyOf = (w: WindowModel): ProxyModel | null =>
     w.proxy || (w.proxyId ? proxiesById.get(w.proxyId) || null : null);
 
-  const runningCount = useMemo(
-    () => windows.filter((w) => isWindowRunning(w)).length,
-    [windows]
-  );
+  const runningCount = useMemo(() => windows.filter((w) => isWindowRunning(w)).length, [windows]);
 
   const visibleRows = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -140,7 +184,9 @@ export function WindowsWorkbench({
         if (filter === 'running' && !running) return false;
         if (!q) return true;
         const p = proxyOf(w);
-        return `${w.name} ${w.remark || ''} ${p?.host || ''} ${p?.city || ''} ${p?.timezone || w.timezone || ''}`.toLowerCase().includes(q);
+        return `${w.name} ${w.remark || ''} ${p?.host || ''} ${p?.city || ''} ${p?.timezone || w.timezone || ''}`
+          .toLowerCase()
+          .includes(q);
       })
       .sort((a, b) => Number(isWindowRunning(b)) - Number(isWindowRunning(a)));
   }, [windows, filter, query, proxiesById]);
@@ -155,7 +201,7 @@ export function WindowsWorkbench({
     if (pendingIds.has(win.id)) return;
     const wasRunning = isWindowRunning(win);
     setPendingIds((prev) => new Set(prev).add(win.id));
-    const toastId = toast.loading(wasRunning ? `正在关闭「${win.name}」…` : `正在打开「${win.name}」…`);
+    const toastId = message.loading(wasRunning ? `正在关闭「${win.name}」…` : `正在打开「${win.name}」…`);
     const confirmOpened = async (): Promise<boolean> => {
       for (let i = 0; i < 6; i += 1) {
         try {
@@ -177,11 +223,13 @@ export function WindowsWorkbench({
         try {
           await api.openWindow(win.id);
         } catch (openErr) {
-          const e = openErr as { code?: string; name?: string; message?: string };
+          const e = openErr as {
+            code?: string;
+            name?: string;
+            message?: string;
+          };
           const uncertain =
-            e?.code === 'already_running' ||
-            e?.name === 'AbortError' ||
-            String(e?.message || '').includes('请求超时');
+            e?.code === 'already_running' || e?.name === 'AbortError' || String(e?.message || '').includes('请求超时');
           if (!uncertain || !(await confirmOpened())) throw openErr;
           recovered = true;
         }
@@ -191,12 +239,12 @@ export function WindowsWorkbench({
         window.setTimeout(() => setPulseId((cur) => (cur === win.id ? null : cur)), 700);
       }
       if (recovered) {
-        toast.info(`窗口「${win.name}」已在运行（启动前的网络检查曾超时或未完成）`, {
+        message.info(`窗口「${win.name}」已在运行，本次操作未完成`, {
           id: toastId,
           duration: 6000
         });
       } else {
-        toast.success(
+        message.success(
           wasRunning
             ? `已关闭「${win.name}」`
             : `已打开「${win.name}」 · ${win.windowWidth || 1280}×${win.windowHeight || 800}`,
@@ -205,18 +253,18 @@ export function WindowsWorkbench({
       }
     } catch (err) {
       if (isKernelMissingError(err)) {
-        toast.error(`打开「${win.name}」失败`, {
+        message.error(`打开「${win.name}」失败：尚未安装浏览器内核`, {
           id: toastId,
-          description: '尚未安装浏览器内核',
           duration: 6000,
           ...(onOpenKernelSetup
-            ? { action: { label: '去下载', onClick: () => onOpenKernelSetup() } }
+            ? {
+                action: { label: '去下载', onClick: () => onOpenKernelSetup() }
+              }
             : {})
         });
       } else {
-        toast.error(`${wasRunning ? '关闭' : '打开'}「${win.name}」失败`, {
+        message.error(`${wasRunning ? '关闭' : '打开'}「${win.name}」失败：${formatApiError(err)}`, {
           id: toastId,
-          description: formatApiError(err),
           duration: 5000
         });
       }
@@ -233,26 +281,41 @@ export function WindowsWorkbench({
   const handleAlignExit = async (win: WindowModel) => {
     if (aligningId === win.id) return;
     setAligningId(win.id);
-    const toastId = toast.loading(`正在按出口 IP 对齐「${win.name}」的时区与语言…`);
+    const toastId = message.loading(`正在按出口 IP 对齐「${win.name}」的时区与语言…`);
     try {
-      const r = await api.riskCheck(win.id, { force: true, align: true, overrideManual: true });
+      const r = await api.riskCheck(win.id, {
+        force: true,
+        align: true,
+        overrideManual: true
+      });
       if (r?.error) {
-        toast.error('对齐失败', { id: toastId, description: String(r.error), duration: 6000 });
+        message.error(`对齐失败：${String(r.error)}`, {
+          id: toastId,
+          duration: 6000
+        });
       } else {
         const parts: string[] = [];
         if (r.declaredTimezone) parts.push(r.declaredTimezone);
         if (r.declaredLocale) parts.push(r.declaredLocale);
         const suffix = parts.length ? `（${parts.join(' · ')}）` : '';
         if (r.restartRequired || (isWindowRunning(win) && (r.aligned || r.localeRepaired))) {
-          toast.info(`已对齐「${win.name}」${suffix}，重启窗口后生效`, { id: toastId, duration: 5000 });
+          message.info(`已对齐「${win.name}」${suffix}，重启窗口后生效`, {
+            id: toastId,
+            duration: 5000
+          });
         } else {
-          toast.success(`已按出口 IP 对齐「${win.name}」${suffix}`, { id: toastId });
+          message.success(`已按出口 IP 对齐「${win.name}」${suffix}`, {
+            id: toastId
+          });
         }
       }
       await refreshWindows();
       await queryClient.invalidateQueries({ queryKey: queryKeys.settings.all });
     } catch (err) {
-      toast.error('对齐失败', { id: toastId, description: formatApiError(err), duration: 6000 });
+      message.error(`对齐失败：${formatApiError(err)}`, {
+        id: toastId,
+        duration: 6000
+      });
     } finally {
       setAligningId((cur) => (cur === win.id ? null : cur));
     }
@@ -267,9 +330,9 @@ export function WindowsWorkbench({
       await queryClient.invalidateQueries({ queryKey: queryKeys.windows.all });
       await queryClient.invalidateQueries({ queryKey: queryKeys.settings.all });
       await windowsQuery.refetch();
-      toast.success('本地服务重启指令已执行');
+      message.success('本地服务重启指令已执行');
     } catch (err) {
-      toast.error('重启后端失败', { description: formatApiError(err) });
+      message.error(`重启后端失败：${formatApiError(err)}`);
     } finally {
       setRestartingBackend(false);
     }
@@ -283,9 +346,9 @@ export function WindowsWorkbench({
     try {
       await api.updateWindow(win.id, { ...win, remark: next });
       await queryClient.invalidateQueries({ queryKey: queryKeys.windows.all });
-      toast.success('备注已更新');
+      message.success('备注已更新');
     } catch (err) {
-      toast.error('备注保存失败', { description: formatApiError(err) });
+      message.error(`备注保存失败：${formatApiError(err)}`);
     }
   };
 
@@ -315,7 +378,7 @@ export function WindowsWorkbench({
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-[1120px] flex-col gap-4 px-5 py-5">
+    <div className="mx-auto flex min-h-0 w-full max-w-[1120px] flex-1 flex-col gap-4 px-5 pt-5 pb-5">
       <AnimatePresence>
         {backendDown && (
           <motion.div
@@ -357,7 +420,11 @@ export function WindowsWorkbench({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="relative flex w-72 items-center">
-            <Search className="pointer-events-none absolute left-3 size-3.5" style={{ color: 'var(--w-text-faint)' }} aria-hidden="true" />
+            <Search
+              className="pointer-events-none absolute left-3 size-3.5"
+              style={{ color: 'var(--w-text-faint)' }}
+              aria-hidden="true"
+            />
             <input
               ref={searchRef}
               type="search"
@@ -368,7 +435,11 @@ export function WindowsWorkbench({
               placeholder="搜索窗口、备注或代理…"
               aria-label="搜索窗口"
               className={`w-full rounded-[9px] py-1.5 pl-8 text-[13px] outline-none transition-colors ${query ? 'pr-8' : 'pr-12'}`}
-              style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
+              style={{
+                background: 'var(--w-surface)',
+                color: 'var(--w-text)',
+                border: '1px solid var(--w-border)'
+              }}
             />
             {query ? (
               <button
@@ -383,7 +454,10 @@ export function WindowsWorkbench({
             ) : (
               <kbd
                 className="t-mono pointer-events-none absolute right-2 rounded px-1.5 py-0.5 text-[10.5px]"
-                style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text-faint)' }}
+                style={{
+                  background: 'var(--w-surface-subtle)',
+                  color: 'var(--w-text-faint)'
+                }}
               >
                 ⌘K
               </kbd>
@@ -394,7 +468,10 @@ export function WindowsWorkbench({
             role="tablist"
             aria-label="窗口状态筛选"
             className="inline-flex items-center gap-0.5 rounded-[9px] p-0.5"
-            style={{ background: 'var(--w-surface-subtle)', border: '1px solid var(--w-border)' }}
+            style={{
+              background: 'var(--w-surface-subtle)',
+              border: '1px solid var(--w-border)'
+            }}
           >
             {(
               [
@@ -411,20 +488,27 @@ export function WindowsWorkbench({
                   aria-selected={active}
                   onClick={() => setFilter(item.id)}
                   className="relative inline-flex items-center gap-1.5 rounded-[7px] px-3 py-1 text-[12.5px] font-medium transition-colors"
-                  style={{ color: active ? 'var(--w-text)' : 'var(--w-text-muted)' }}
+                  style={{
+                    color: active ? 'var(--w-text)' : 'var(--w-text-muted)'
+                  }}
                 >
                   {active && (
                     <motion.span
                       layoutId="v01-status-filter-pill"
                       transition={SPRING_GLIDE}
                       className="absolute inset-0 rounded-[7px]"
-                      style={{ background: 'var(--w-surface)', boxShadow: '0 1px 2px rgba(0,0,0,0.06)' }}
+                      style={{
+                        background: 'var(--w-surface)',
+                        boxShadow: '0 1px 2px rgba(0,0,0,0.06)'
+                      }}
                     />
                   )}
                   <span className="relative z-10">{item.label}</span>
                   <span
                     className="t-nums relative z-10 text-[11.5px]"
-                    style={{ color: item.id === 'running' && item.count > 0 ? 'var(--w-running)' : 'var(--w-text-faint)' }}
+                    style={{
+                      color: item.id === 'running' && item.count > 0 ? 'var(--w-running)' : 'var(--w-text-faint)'
+                    }}
                   >
                     (<NumberFlow value={item.count} />)
                   </span>
@@ -440,7 +524,11 @@ export function WindowsWorkbench({
             whileTap={{ scale: 0.97 }}
             onClick={openImport}
             className="inline-flex items-center gap-1.5 rounded-[9px] px-3.5 py-1.5 text-[13px] font-medium transition-colors hover:bg-[var(--w-surface-hover)]"
-            style={{ background: 'var(--w-surface)', color: 'var(--w-text-secondary)', border: '1px solid var(--w-border)' }}
+            style={{
+              background: 'var(--w-surface)',
+              color: 'var(--w-text-secondary)',
+              border: '1px solid var(--w-border)'
+            }}
           >
             <Upload className="size-3.5" />
             <span>导入备份</span>
@@ -453,7 +541,10 @@ export function WindowsWorkbench({
             transition={SPRING_POP}
             onClick={openNew}
             className="inline-flex items-center gap-1.5 rounded-[9px] px-4 py-1.5 text-[13px] font-medium"
-            style={{ background: 'var(--w-accent)', color: 'var(--w-accent-fg)' }}
+            style={{
+              background: 'var(--w-accent)',
+              color: 'var(--w-accent-fg)'
+            }}
           >
             <Plus className="size-4" />
             <span>新建窗口</span>
@@ -468,7 +559,13 @@ export function WindowsWorkbench({
           transition={{ duration: 0.24, ease: EASE_OUT }}
           className="v01-card flex flex-col items-center justify-center px-6 py-20 text-center"
         >
-          <div className="flex size-12 items-center justify-center rounded-[14px]" style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text-muted)' }}>
+          <div
+            className="flex size-12 items-center justify-center rounded-[14px]"
+            style={{
+              background: 'var(--w-surface-subtle)',
+              color: 'var(--w-text-muted)'
+            }}
+          >
             <Monitor className="size-6" />
           </div>
           <h2 className="mt-4 text-[16px] font-semibold">还没有隔离浏览器窗口</h2>
@@ -481,17 +578,23 @@ export function WindowsWorkbench({
             whileTap={{ scale: 0.97 }}
             onClick={openNew}
             className="mt-6 inline-flex items-center gap-2 rounded-[10px] px-5 py-2.5 text-[13.5px] font-medium"
-            style={{ background: 'var(--w-accent)', color: 'var(--w-accent-fg)' }}
+            style={{
+              background: 'var(--w-accent)',
+              color: 'var(--w-accent-fg)'
+            }}
           >
             <Plus className="size-4" />
             <span>创建第一个窗口</span>
           </motion.button>
         </motion.div>
       ) : (
-        <section className="v01-card overflow-visible">
+        <section className="v01-card flex min-h-0 flex-1 flex-col overflow-hidden">
           <div
-            className="hidden grid-cols-12 items-center gap-3 px-4 py-2.5 text-[11.5px] font-medium md:grid"
-            style={{ color: 'var(--w-text-faint)', borderBottom: '1px solid var(--w-border)' }}
+            className="hidden shrink-0 grid-cols-12 items-center gap-3 px-4 py-2.5 text-[11.5px] font-medium md:grid"
+            style={{
+              color: 'var(--w-text-faint)',
+              borderBottom: '1px solid var(--w-border)'
+            }}
           >
             <div className="col-span-4">状态与名称</div>
             <div className="col-span-3">网络与出口</div>
@@ -499,7 +602,7 @@ export function WindowsWorkbench({
             <div className="col-span-2 text-right">操作</div>
           </div>
 
-          <div className="divide-y" style={{ borderColor: 'var(--w-border)' }}>
+          <ScrollArea className="divide-y" style={{ borderColor: 'var(--w-border)' }}>
             <AnimatePresence initial={false} mode="popLayout">
               {visibleRows.length === 0 ? (
                 <motion.div
@@ -520,10 +623,22 @@ export function WindowsWorkbench({
                   const menuOpen = openMenuId === w.id;
                   const proxy = proxyOf(w);
                   const screenLabel = formatScreenLabel(
-                    (w as WindowModel & { expectedScreen?: { width?: number; height?: number; devicePixelRatio?: number; physicalWidth?: number; physicalHeight?: number; dpr?: number } }).expectedScreen
+                    (
+                      w as WindowModel & {
+                        expectedScreen?: {
+                          width?: number;
+                          height?: number;
+                          devicePixelRatio?: number;
+                          physicalWidth?: number;
+                          physicalHeight?: number;
+                          dpr?: number;
+                        };
+                      }
+                    ).expectedScreen
                   );
                   const tz = proxy?.timezone || w.timezone || '';
-                  const city = proxy ? (proxy.city || proxy.region || proxy.country || proxy.exitIp || '') : '';
+                  const city = proxy ? proxy.city || proxy.region || proxy.country || proxy.exitIp || '' : '';
+                  const boundExtCount = w.pluginAll ? demoExtensions.length : normalizeDemoPluginIds(w.pluginId).filter((id) => demoExtensions.some((e) => e.id === id)).length;
 
                   return (
                     <motion.div
@@ -531,8 +646,17 @@ export function WindowsWorkbench({
                       layout="position"
                       initial={{ opacity: 0, y: 6 }}
                       animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, height: 0, overflow: 'hidden', transition: { duration: 0.2, ease: EASE_OUT } }}
-                      transition={{ duration: 0.2, delay: staggerDelay(idx), ease: EASE_OUT }}
+                      exit={{
+                        opacity: 0,
+                        height: 0,
+                        overflow: 'hidden',
+                        transition: { duration: 0.2, ease: EASE_OUT }
+                      }}
+                      transition={{
+                        duration: 0.2,
+                        delay: staggerDelay(idx),
+                        ease: EASE_OUT
+                      }}
                       className="grid min-h-[58px] grid-cols-1 items-center gap-3 px-4 py-2.5 transition-colors hover:bg-[var(--w-surface-hover)] md:grid-cols-12"
                       style={{ borderColor: 'var(--w-border)' }}
                     >
@@ -540,7 +664,9 @@ export function WindowsWorkbench({
                         <span
                           aria-label={isRunning ? '运行中' : '已停止'}
                           className={`size-2 shrink-0 rounded-full ${isRunning ? 'dot-running' : ''} ${isPulsing ? 'animate-pulse-confirm' : ''}`}
-                          style={{ background: isRunning ? 'var(--w-running)' : 'var(--w-stopped)' }}
+                          style={{
+                            background: isRunning ? 'var(--w-running)' : 'var(--w-stopped)'
+                          }}
                         />
                         <div
                           className="min-w-0 flex-1"
@@ -550,7 +676,10 @@ export function WindowsWorkbench({
                             setRemarkEdit({ id: w.id, value: w.remark || '' });
                           }}
                         >
-                          <p className="truncate text-[13.5px] font-medium leading-snug" style={{ color: 'var(--w-text)' }}>
+                          <p
+                            className="truncate text-[13.5px] font-medium leading-snug"
+                            style={{ color: 'var(--w-text)' }}
+                          >
                             {w.name}
                           </p>
                           {remarkEdit?.id === w.id ? (
@@ -559,14 +688,20 @@ export function WindowsWorkbench({
                               autoComplete="off"
                               aria-label={`编辑备注 ${w.name}`}
                               value={remarkEdit.value}
-                              onChange={(e) => setRemarkEdit((prev) => (prev ? { ...prev, value: e.target.value } : prev))}
+                              onChange={(e) =>
+                                setRemarkEdit((prev) => (prev ? { ...prev, value: e.target.value } : prev))
+                              }
                               onBlur={() => void commitRemark(w)}
                               onKeyDown={(e) => {
                                 if (e.key === 'Enter') void commitRemark(w);
                                 if (e.key === 'Escape') setRemarkEdit(null);
                               }}
                               className="mt-0.5 w-full rounded border px-1 py-0.5 text-[11.5px] outline-none"
-                              style={{ background: 'var(--w-surface)', borderColor: 'var(--w-brand)', color: 'var(--w-text)' }}
+                              style={{
+                                background: 'var(--w-surface)',
+                                borderColor: 'var(--w-brand)',
+                                color: 'var(--w-text)'
+                              }}
                             />
                           ) : (
                             <p className="truncate text-[11.5px] leading-snug" style={{ color: 'var(--w-text-faint)' }}>
@@ -578,7 +713,10 @@ export function WindowsWorkbench({
 
                       <div className="col-span-3 flex min-w-0 flex-col gap-0.5">
                         <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="t-mono truncate text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>
+                          <span
+                            className="t-mono truncate text-[12px] font-medium"
+                            style={{ color: 'var(--w-text-secondary)' }}
+                          >
                             {formatProxyLine(proxy)}
                           </span>
                           {(w.risk?.changed ?? (w.risk?.count ?? 0) > 0) && (
@@ -590,7 +728,10 @@ export function WindowsWorkbench({
                                 openRisk(w);
                               }}
                               className="shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium"
-                              style={{ background: 'var(--w-warning-soft)', color: 'var(--w-warning)' }}
+                              style={{
+                                background: 'var(--w-warning-soft)',
+                                color: 'var(--w-warning)'
+                              }}
                             >
                               出口变化
                             </motion.button>
@@ -598,7 +739,9 @@ export function WindowsWorkbench({
                         </div>
                         <div className="flex min-w-0 items-center gap-1">
                           <span className="t-mono truncate text-[11.5px]" style={{ color: 'var(--w-text-faint)' }}>
-                            {proxy ? [city, tz].filter(Boolean).join(' · ') || '出口待探测' : `直连${tz ? ` · ${tz}` : ''}`}
+                            {proxy
+                              ? [city, tz].filter(Boolean).join(' · ') || '出口待探测'
+                              : `直连${tz ? ` · ${tz}` : ''}`}
                           </span>
                           <button
                             type="button"
@@ -627,8 +770,29 @@ export function WindowsWorkbench({
                           style={{ color: 'var(--w-text-faint)' }}
                         >
                           <AppWindow className="size-3 shrink-0 opacity-80" aria-hidden="true" />
-                          <span>窗 {w.windowWidth || 1280}×{w.windowHeight || 800}</span>
+                          <span>
+                            窗 {w.windowWidth || 1280}×{w.windowHeight || 800}
+                          </span>
                         </span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setExtTarget(w);
+                          }}
+                          title="扩展管理"
+                          aria-label={`扩展管理 ${w.name}`}
+                          className="group inline-flex w-fit items-center gap-1 whitespace-nowrap py-0.5 text-left text-[11.5px] leading-4 transition-colors"
+                          style={{
+                            background: 'transparent',
+                            color: w.pluginAll || boundExtCount > 0 ? 'var(--w-brand)' : 'var(--w-text-faint)'
+                          }}
+                        >
+                          <Puzzle className="size-3 shrink-0 opacity-80" aria-hidden="true" />
+                          <span className="group-hover:underline group-hover:underline-offset-2">
+                            {w.pluginAll ? '扩展 全部' : `扩展 ${boundExtCount}`}
+                          </span>
+                        </button>
                       </div>
 
                       <div className="col-span-2 flex items-center justify-end gap-1.5">
@@ -670,67 +834,14 @@ export function WindowsWorkbench({
                             onClick={(e) => {
                               e.stopPropagation();
                               setOpenMenuId(menuOpen ? null : w.id);
+                              setOpenMenuWin(menuOpen ? null : w);
+                              openMenuAnchorRef.current = e.currentTarget;
                             }}
                             className="inline-flex size-8 items-center justify-center rounded-[8px] transition-colors hover:bg-[var(--w-surface-subtle)]"
                             style={{ color: 'var(--w-text-muted)' }}
                           >
                             <MoreHorizontal className="size-4" />
                           </motion.button>
-
-                          <AnimatePresence>
-                            {menuOpen && (
-                              <motion.div
-                                role="menu"
-                                initial={{ opacity: 0, scale: 0.94, y: -4 }}
-                                animate={{ opacity: 1, scale: 1, y: 0 }}
-                                exit={{ opacity: 0, scale: 0.95, y: -4 }}
-                                transition={{ duration: 0.14, ease: EASE_OUT }}
-                                style={{ transformOrigin: 'top right' }}
-                                className="v01-popover absolute right-0 top-9 z-50 w-[176px] p-1"
-                              >
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  onClick={() => { setOpenMenuId(null); openEdit(w); }}
-                                  className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--w-surface-subtle)]"
-                                >
-                                  <Pencil className="size-3.5" style={{ color: 'var(--w-text-muted)' }} />
-                                  <span>编辑窗口</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  onClick={() => { setOpenMenuId(null); openRisk(w); }}
-                                  className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--w-surface-subtle)]"
-                                >
-                                  <Globe className="size-3.5" style={{ color: 'var(--w-text-muted)' }} />
-                                  <span>核验出口 IP</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  onClick={() => { setOpenMenuId(null); openExport(w); }}
-                                  className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--w-surface-subtle)]"
-                                >
-                                  <Archive className="size-3.5" style={{ color: 'var(--w-text-muted)' }} />
-                                  <span>导出备份 (.whorl)</span>
-                                </button>
-
-                                <div className="my-1 h-px" style={{ background: 'var(--w-border)' }} />
-
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  onClick={() => { setOpenMenuId(null); openDelete(w); }}
-                                  className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--w-danger-soft)]"
-                                  style={{ color: 'var(--w-danger)' }}
-                                >
-                                  <Trash2 className="size-3.5" />
-                                  <span>删除窗口</span>
-                                </button>
-                              </motion.div>
-                            )}
-                          </AnimatePresence>
                         </div>
                       </div>
                     </motion.div>
@@ -738,7 +849,7 @@ export function WindowsWorkbench({
                 })
               )}
             </AnimatePresence>
-          </div>
+          </ScrollArea>
         </section>
       )}
 
@@ -760,6 +871,90 @@ export function WindowsWorkbench({
         />
       )}
       {!onRequestDelete && <DeleteConfirmModal target={localDelete} onClose={() => setLocalDelete(null)} />}
+      {openMenuId &&
+        openMenuWin &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <motion.div
+            key={openMenuId}
+            ref={menuPortalRef}
+            role="menu"
+                  initial={{ opacity: 0, scale: 0.94, y: -4 }}
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.95, y: -4 }}
+                  transition={{ duration: 0.14, ease: EASE_OUT }}
+                  style={{
+                    transformOrigin: 'top right',
+                    position: 'fixed',
+                    top: menuStyle?.top ?? -9999,
+                    left: menuStyle?.left ?? -9999,
+                    zIndex: 120,
+                    visibility: menuStyle ? 'visible' : 'hidden'
+                  }}
+                  className="v01-popover w-[176px] p-1"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setOpenMenuId(null);
+                      openEdit(openMenuWin);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--w-surface-subtle)]"
+                  >
+                    <Pencil className="size-3.5" style={{ color: 'var(--w-text-muted)' }} />
+                    <span>编辑窗口</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setOpenMenuId(null);
+                      openRisk(openMenuWin);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--w-surface-subtle)]"
+                  >
+                    <Globe className="size-3.5" style={{ color: 'var(--w-text-muted)' }} />
+                    <span>核验出口 IP</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setOpenMenuId(null);
+                      openExport(openMenuWin);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--w-surface-subtle)]"
+                  >
+                    <Archive className="size-3.5" style={{ color: 'var(--w-text-muted)' }} />
+                    <span>导出备份 (.whorl)</span>
+                  </button>
+
+                  <div className="my-1 h-px" style={{ background: 'var(--w-border)' }} />
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setOpenMenuId(null);
+                      openDelete(openMenuWin);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--w-danger-soft)]"
+                    style={{ color: 'var(--w-danger)' }}
+                  >
+                    <Trash2 className="size-3.5" />
+                    <span>删除窗口</span>
+                  </button>
+          </motion.div>,
+          document.body
+        )}
+      <WindowExtensionsModal
+        window={extTarget ? windows.find((item) => item.id === extTarget.id) ?? extTarget : null}
+        onClose={() => setExtTarget(null)}
+        onSaved={async () => {
+          await windowsQuery.refetch();
+        }}
+      />
     </div>
   );
 }

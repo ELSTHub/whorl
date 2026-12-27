@@ -2,6 +2,7 @@ import * as RadixDialog from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
 import { forwardRef, type ComponentPropsWithoutRef, type HTMLAttributes, type ReactNode } from 'react';
 import { cn } from './cn';
+import { ScrollArea } from './ScrollArea';
 
 export const Dialog = RadixDialog.Root;
 export const DialogTrigger = RadixDialog.Trigger;
@@ -86,7 +87,7 @@ export function DialogDescription({ className, ...props }: ComponentPropsWithout
 }
 
 export function DialogBody({ className, children }: { className?: string; children?: ReactNode }) {
-  return <div className={cn('flex-1 overflow-y-auto px-6 py-4 text-body-sm text-on-surface', className)}>{children}</div>;
+  return <ScrollArea className={cn('px-6 py-4 text-body-sm text-on-surface', className)}>{children}</ScrollArea>;
 }
 
 export function DialogFooter({ className, children, ...props }: HTMLAttributes<HTMLDivElement>) {

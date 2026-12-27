@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Monitor, Plus, Settings } from 'lucide-react';
+import { Monitor, Plus, Puzzle } from 'lucide-react';
 import {
   AnimatePresence,
   motion,
@@ -10,7 +10,7 @@ import {
 } from 'motion/react';
 import { EASE_OUT } from './motion';
 
-export type RouteId = 'windows' | 'settings';
+export type RouteId = 'windows' | 'extensions' | 'settings';
 export type DemoRouteId = RouteId;
 
 export interface NavItemDef {
@@ -21,7 +21,7 @@ export interface NavItemDef {
 
 export const MODERN_NAV_ITEMS: NavItemDef[] = [
   { id: 'windows', label: '窗口', Icon: Monitor },
-  { id: 'settings', label: '设置', Icon: Settings }
+  { id: 'extensions', label: '扩展', Icon: Puzzle }
 ];
 
 const LEAVE_CLOSE_DELAY_MS = 380;

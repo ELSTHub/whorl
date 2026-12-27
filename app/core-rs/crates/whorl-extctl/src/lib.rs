@@ -23,7 +23,33 @@ pub use protocol::{
 };
 
 const READ_REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
+const EXTENSION_SYNC_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_CONNS: usize = 64;
+
+#[derive(Deserialize)]
+struct ExtensionReq {
+    id: String,
+    #[serde(default = "default_ext_type", rename = "type")]
+    ext_type: String,
+    at: Option<i64>,
+}
+
+#[derive(Clone, Copy)]
+pub enum ExtensionEvent {
+    Installed { at: Option<i64> },
+    Removed { at: Option<i64> },
+}
+
+fn default_ext_type() -> String {
+    "extension".to_string()
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct SyncReq {
+    acknowledged: Vec<String>,
+    wait: bool,
+}
 
 /// 扩展上报的就绪信息（字段名与 Go `extctl.Report` 对齐）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -56,6 +82,9 @@ pub struct Server {
     applied_rx: watch::Receiver<bool>,
     shutdown: watch::Sender<bool>,
     ws_hub: Arc<ws::WsHub>,
+    extension_cb:
+        Mutex<Option<Arc<dyn Fn(&str, &str, ExtensionEvent) -> Result<(), String> + Send + Sync>>>,
+    pending_uninstall: watch::Sender<Vec<String>>,
 }
 
 const PROBE_HTML: &str =
@@ -106,6 +135,8 @@ impl Server {
             applied_rx,
             shutdown,
             ws_hub: Arc::new(ws::WsHub::new()),
+            extension_cb: Mutex::new(None),
+            pending_uninstall: watch::channel(Vec::new()).0,
         });
         let inner = Arc::clone(&srv);
         let permits = Arc::new(Semaphore::new(MAX_CONNS));
@@ -153,6 +184,49 @@ impl Server {
     #[must_use]
     pub fn token(&self) -> &str {
         &self.token
+    }
+
+    /// 注册窗口内扩展事件回调。回调在阻塞线程执行。
+    pub fn on_extension_event(
+        &self,
+        f: Arc<dyn Fn(&str, &str, ExtensionEvent) -> Result<(), String> + Send + Sync>,
+    ) {
+        if let Ok(mut g) = self.extension_cb.lock() {
+            *g = Some(f);
+        }
+    }
+
+    /// 通知注入扩展卸载指定 ID 的扩展，收到卸载确认前保留请求。
+    pub fn request_uninstall(&self, ids: &[String]) {
+        self.pending_uninstall.send_if_modified(|pending| {
+            let before = pending.len();
+            for id in ids {
+                if !pending.contains(id) {
+                    pending.push(id.clone());
+                }
+            }
+            pending.len() != before
+        });
+    }
+
+    async fn sync_uninstall(&self, acknowledged: &[String], wait: bool) -> Vec<String> {
+        self.pending_uninstall.send_if_modified(|pending| {
+            let before = pending.len();
+            pending.retain(|id| !acknowledged.contains(id));
+            pending.len() != before
+        });
+        let mut updates = self.pending_uninstall.subscribe();
+        let pending = updates.borrow_and_update().clone();
+        let mut shutdown = self.shutdown.subscribe();
+        if !pending.is_empty() || !wait || *shutdown.borrow() {
+            return pending;
+        }
+        tokio::select! {
+            _ = updates.wait_for(|ids| !ids.is_empty()) => {}
+            _ = shutdown.changed() => {}
+            _ = tokio::time::sleep(EXTENSION_SYNC_TIMEOUT) => {}
+        }
+        updates.borrow().clone()
     }
 
     /// 关闭监听并唤醒等待者。
@@ -294,6 +368,86 @@ impl Server {
                 Arc::clone(&self.ws_hub),
             )
             .await;
+            return;
+        }
+        if matches!(
+            path,
+            "/v1/extensions/installed" | "/v1/extensions/removed" | "/v1/extensions/sync"
+        ) {
+            if method != "POST" {
+                let _ = write_response(
+                    &mut stream,
+                    405,
+                    "text/plain",
+                    "method not allowed",
+                    &[("Allow", "POST")],
+                )
+                .await;
+                return;
+            }
+            let got = headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("x-whorl-session"))
+                .map(|(_, v)| v.as_str())
+                .unwrap_or("");
+            if !constant_time_eq(got.as_bytes(), self.token.as_bytes()) {
+                let _ = write_response(&mut stream, 403, "text/plain", "forbidden", &[]).await;
+                return;
+            }
+            if body.len() > 4096 {
+                let _ =
+                    write_response(&mut stream, 413, "text/plain", "payload too large", &[]).await;
+                return;
+            }
+            let uninstall = if path != "/v1/extensions/sync" {
+                let Ok(req) = serde_json::from_slice::<ExtensionReq>(&body) else {
+                    let _ =
+                        write_response(&mut stream, 400, "text/plain", "bad request", &[]).await;
+                    return;
+                };
+                if req.id.is_empty() {
+                    let _ =
+                        write_response(&mut stream, 400, "text/plain", "bad request", &[]).await;
+                    return;
+                }
+                let event = if path == "/v1/extensions/removed" {
+                    ExtensionEvent::Removed { at: req.at }
+                } else {
+                    ExtensionEvent::Installed { at: req.at }
+                };
+                let cb = self.extension_cb.lock().ok().and_then(|g| g.clone());
+                if let Some(cb) = cb
+                    && !matches!(
+                        tokio::task::spawn_blocking(move || cb(&req.id, &req.ext_type, event))
+                            .await,
+                        Ok(Ok(()))
+                    )
+                {
+                    let _ = write_response(
+                        &mut stream,
+                        503,
+                        "text/plain",
+                        "extension event not saved",
+                        &[],
+                    )
+                    .await;
+                    return;
+                }
+                self.pending_uninstall.borrow().clone()
+            } else {
+                let input = if body.is_empty() {
+                    SyncReq::default()
+                } else if let Ok(req) = serde_json::from_slice(&body) {
+                    req
+                } else {
+                    let _ =
+                        write_response(&mut stream, 400, "text/plain", "bad request", &[]).await;
+                    return;
+                };
+                self.sync_uninstall(&input.acknowledged, input.wait).await
+            };
+            let body_str = serde_json::json!({ "ok": true, "uninstall": uninstall }).to_string();
+            let _ = write_response(&mut stream, 200, "application/json", &body_str, &[]).await;
             return;
         }
         if path != "/v1/injection/ready" {
@@ -490,18 +644,87 @@ mod tests {
     use std::time::Duration;
 
     async fn post(port: u16, token: Option<&str>, body: &str) -> String {
+        post_to(port, "/v1/injection/ready", token, body).await
+    }
+
+    async fn post_to(port: u16, path: &str, token: Option<&str>, body: &str) -> String {
         let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         let auth = token
             .map(|t| format!("X-Whorl-Session: {t}\r\n"))
             .unwrap_or_default();
         let req = format!(
-            "POST /v1/injection/ready HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n{auth}Content-Length: {}\r\n\r\n{body}",
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n{auth}Content-Length: {}\r\n\r\n{body}",
             body.len()
         );
         s.write_all(req.as_bytes()).await.unwrap();
         let mut out = Vec::new();
         s.read_to_end(&mut out).await.unwrap();
         String::from_utf8_lossy(&out).into_owned()
+    }
+
+    #[tokio::test]
+    async fn uninstall_wakes_waiting_worker_and_is_retried_until_acknowledged() {
+        let srv = Server::start().await.unwrap();
+        let port = srv.port();
+        let token = srv.token();
+        let path = "/v1/extensions/sync";
+        let id = "abcdefghijklmnopabcdefghijklmnop";
+        let waiting = post_to(port, path, Some(token), r#"{"wait":true}"#);
+        let queue = async {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            srv.request_uninstall(&[id.to_owned()]);
+        };
+        let (first, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(waiting, queue)
+        })
+        .await
+        .unwrap();
+        assert!(first.starts_with("HTTP/1.1 200"));
+        assert!(first.contains(id));
+        assert!(post_to(port, path, Some(token), "{}").await.contains(id));
+        let ack = format!(r#"{{"acknowledged":["{id}"]}}"#);
+        assert!(
+            post_to(port, path, None, &ack)
+                .await
+                .starts_with("HTTP/1.1 403")
+        );
+        assert!(
+            post_to(port, path, Some(token), &ack)
+                .await
+                .ends_with(r#"{"ok":true,"uninstall":[]}"#)
+        );
+        srv.close();
+    }
+
+    #[tokio::test]
+    async fn window_removal_requires_a_token_and_dispatches_removal_event() {
+        let srv = Server::start().await.unwrap();
+        let removed = Arc::new(Mutex::new(Vec::new()));
+        let events = Arc::clone(&removed);
+        srv.on_extension_event(Arc::new(move |id, kind, event| {
+            assert_eq!(kind, "extension");
+            assert!(matches!(event, ExtensionEvent::Removed { at: None }));
+            events.lock().unwrap().push(id.to_owned());
+            Ok(())
+        }));
+        let path = "/v1/extensions/removed";
+        let body = r#"{"id":"abcdefghijklmnopabcdefghijklmnop"}"#;
+        assert!(
+            post_to(srv.port(), path, None, body)
+                .await
+                .starts_with("HTTP/1.1 403")
+        );
+        assert!(removed.lock().unwrap().is_empty());
+        assert!(
+            post_to(srv.port(), path, Some(srv.token()), body)
+                .await
+                .starts_with("HTTP/1.1 200")
+        );
+        assert_eq!(
+            *removed.lock().unwrap(),
+            ["abcdefghijklmnopabcdefghijklmnop"]
+        );
+        srv.close();
     }
 
     #[tokio::test]

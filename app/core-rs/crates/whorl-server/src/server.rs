@@ -248,6 +248,11 @@ pub fn apply_patch(w: &mut Window, in_map: &Map<String, Value>) {
     {
         w.plugin_id = v.unwrap_or_default();
     }
+    if let Some(raw) = in_map.get("pluginAll")
+        && let Some(v) = raw.as_bool()
+    {
+        w.plugin_all = v;
+    }
     set_str(in_map, "startupUrl", &mut w.startup_url);
     set_str(in_map, "linkEngine", &mut w.link_engine);
     set_str(in_map, "searchEngine", &mut w.search_engine);
@@ -872,6 +877,7 @@ pub fn settings_view(app: &SharedApp) -> Value {
     };
     json!({
         "lockProxyFingerprint": st.lock_proxy_fingerprint(),
+        "developerMode": st.developer_mode,
         "apiAddr": api_addr,
         "kernelPath": kernel_path,
         "defaultOsType": default_os,
@@ -907,6 +913,8 @@ pub async fn get_settings(State(app): State<SharedApp>) -> Response {
 pub struct SettingsPatch {
     #[serde(rename = "lockProxyFingerprint")]
     pub lock_proxy_fingerprint: Option<bool>,
+    #[serde(rename = "developerMode")]
+    pub developer_mode: Option<bool>,
     #[serde(rename = "apiAddr")]
     pub api_addr: Option<String>,
     #[serde(rename = "kernelPath")]
@@ -942,6 +950,7 @@ impl SettingsPatch {
     /// 全部 json 键（供大小写不敏感归一 / 未知字段拒绝）。
     pub const JSON_KEYS: &'static [&'static str] = &[
         "lockProxyFingerprint",
+        "developerMode",
         "apiAddr",
         "kernelPath",
         "defaultOsType",
@@ -996,6 +1005,9 @@ pub async fn put_settings(State(app): State<SharedApp>, req: Request) -> Respons
     let result = app.store.patch_settings(|st| {
         if let Some(v) = input.lock_proxy_fingerprint {
             st.lock_proxy_fingerprint = Some(v);
+        }
+        if let Some(v) = input.developer_mode {
+            st.developer_mode = v;
         }
         if let Some(v) = &input.api_addr {
             st.api_addr = v.clone();

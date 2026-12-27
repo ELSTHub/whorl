@@ -101,6 +101,7 @@ export interface WindowModel {
   proxyId?: string;
   platformId?: string;
   pluginId?: string[];
+  pluginAll?: boolean;
   headless?: boolean | null;
   screenPreset?: string | null;
   languageView?: string;

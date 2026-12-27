@@ -5,6 +5,9 @@ import App from './App';
 import { initHostConnection } from './lib/api';
 import { getV01Theme, persistV01Theme } from './lib/v01';
 import { queryClient } from './queries/client';
+import { initAutoScrollbar } from './lib/auto-scrollbar';
+
+initAutoScrollbar();
 
 declare global {
   interface Window {

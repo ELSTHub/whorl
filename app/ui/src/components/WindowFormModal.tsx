@@ -2,7 +2,8 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { CheckCircle2, ChevronDown, Eye, EyeOff, Loader2, X, XCircle } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { toast } from 'sonner';
+import { message } from './ui/message';
+import { ScrollArea } from './ui';
 import { api } from '../lib/api';
 import { formatApiError } from '../lib/format';
 import type { ProxyModel, WindowModel } from '../lib/types';
@@ -161,7 +162,7 @@ export function WindowFormModal({
   const handleUnlockConfirm = () => {
     setProxyUnlocked(true);
     setUnlockConfirmOpen(false);
-    toast.success('已临时解锁当前窗口代理');
+    message.success('已临时解锁当前窗口代理');
   };
   const [name, setName] = useState('');
   const [remark, setRemark] = useState('');
@@ -365,7 +366,7 @@ export function WindowFormModal({
 
       if (!proxyUnlocked) {
         await api.updateWindow(editing.id, keepProxyBody);
-        toast.success(`已保存「${draft.name}」`);
+        message.success(`已保存「${draft.name}」`);
         return;
       }
 
@@ -403,7 +404,7 @@ export function WindowFormModal({
       keepProxyBody.proxyId = proxyId;
       keepProxyBody.allowProxyChange = true;
       await api.updateWindow(editing.id, keepProxyBody);
-      toast.success(`已保存「${draft.name}」的新代理（全局锁定仍开启）`);
+      message.success(`已保存「${draft.name}」的新代理`);
       return;
     }
     const isDirect = draft.proxyMode === 'direct' || draft.proxyMode === 'system';
@@ -452,7 +453,7 @@ export function WindowFormModal({
         headless: null
       };
       await api.createWindow(body);
-      toast.success(`已创建「${draft.name}」`);
+      message.success(`已创建「${draft.name}」`);
     } else {
       const curProxy = editing.proxy || null;
       const curMode = proxyModeFromModel(curProxy);
@@ -501,7 +502,7 @@ export function WindowFormModal({
         startupUrl: draft.startUrl
       });
       await api.updateWindow(editing.id, body);
-      toast.success(`已保存「${draft.name}」`);
+      message.success(`已保存「${draft.name}」`);
     }
   };
 
@@ -563,7 +564,7 @@ export function WindowFormModal({
       ]);
       onClose();
     } catch (err) {
-      toast.error('保存窗口失败', { description: formatApiError(err) });
+      message.error(`保存窗口失败：${formatApiError(err)}`);
       setSaving(false);
     }
   };
@@ -610,7 +611,7 @@ export function WindowFormModal({
               </button>
             </div>
 
-            <div className="whorl-scroll flex flex-1 flex-col gap-5 overflow-y-auto px-5 py-4">
+            <ScrollArea className="flex flex-col gap-5 px-5 py-4">
               <div className="flex flex-col gap-3">
                 <div className="flex flex-col gap-1.5">
                   <label htmlFor="v01-name" className="text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>
@@ -1100,7 +1101,7 @@ export function WindowFormModal({
                   )}
                 </AnimatePresence>
               </div>
-            </div>
+            </ScrollArea>
 
             <div className="flex items-center justify-end gap-2 px-5 py-3.5" style={{ borderTop: '1px solid var(--w-border)' }}>
               <button

@@ -2827,6 +2827,7 @@ mod tests {
             injection_mode: "native".to_string(),
             warnings: Vec::new(),
             cdp: None,
+            pipe_cdp: None,
             ext_dir: String::new(),
             ext_active: false,
             inject_mode: crate::InjectionMode::Native,

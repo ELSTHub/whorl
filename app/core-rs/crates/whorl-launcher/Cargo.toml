@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 whorl-model = { workspace = true }
+whorl-store = { workspace = true }
 whorl-fpgen = { workspace = true }
 whorl-kernel = { workspace = true }
 whorl-inject = { workspace = true }

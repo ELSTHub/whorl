@@ -1,5 +1,8 @@
 //! 扩展市场（Go `extensions.go`）：列表 / 上传（multipart 或裸 body）/ 商店下载 / 启停改名 / 删除 / 绑定。
 
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -263,7 +266,11 @@ pub async fn upload_extension(State(app): State<SharedApp>, req: Request) -> Res
     } else if let Err(e) = app.store.add_extension(ext.clone()) {
         return store_err(e).into_response();
     }
-    let saved = app.store.get_extension(&ext.id).unwrap_or(ext);
+    let mut saved = app.store.get_extension(&ext.id).unwrap_or(ext);
+    if saved.crx_id.is_empty() {
+        saved.crx_id = extmgr::crx_id_for_dir(std::path::Path::new(&saved.path), None);
+        let _ = app.store.put_extension(saved.clone());
+    }
     ok(&json!({
         "ok": true,
         "extension": ext_view(&saved),
@@ -273,18 +280,64 @@ pub async fn upload_extension(State(app): State<SharedApp>, req: Request) -> Res
     }))
 }
 
+/// 本地目录导入（开发者模式）：`{ path }` → 复制进 `<home>/extensions/<crxId>` 并登记扩展。
+pub async fn import_local_extension(State(app): State<SharedApp>, req: Request) -> Response {
+    if !app.store.settings().developer_mode {
+        return AppError::bad_request("请先开启开发者模式").into_response();
+    }
+    let body = match crate::util::read_body(req).await {
+        Ok(b) => b,
+        Err(e) => return AppError::bad_request(format!("JSON 解析失败: {e}")).into_response(),
+    };
+    #[derive(Default, serde::Deserialize)]
+    #[serde(default)]
+    struct In {
+        path: String,
+    }
+    let input: In = match decode_struct(&body, &["path"]) {
+        Ok(v) => v,
+        Err(e) => return AppError::bad_request(format!("JSON 解析失败: {e}")).into_response(),
+    };
+    let home = app.home().to_string_lossy().into_owned();
+    let res = match extmgr::import_local_dir(&home, &input.path) {
+        Ok(v) => v,
+        Err(e) => {
+            return AppError::new(
+                StatusCode::BAD_REQUEST,
+                codes::INVALID_EXTENSION,
+                e.to_string(),
+            )
+            .into_response();
+        }
+    };
+    let mut ext = res.extension;
+    if let Some(old) = app.store.get_extension(&ext.id) {
+        ext.created_at = old.created_at;
+    }
+    if let Err(e) = app.store.put_extension(ext.clone()) {
+        return store_err(e).into_response();
+    }
+    ok(&json!({
+        "ok": true,
+        "extension": ext_view(&ext),
+        "files": res.files,
+    }))
+}
+
 /// Go `handleWebstoreExtension`。
 pub async fn webstore_extension(State(app): State<SharedApp>, req: Request) -> Response {
     #[derive(Default, serde::Deserialize)]
     #[serde(default)]
     struct In {
         id: String,
+        #[serde(rename = "windowId")]
+        window_id: String,
     }
     let body = match crate::util::read_body(req).await {
         Ok(b) => b,
         Err(e) => return AppError::bad_request(format!("JSON 解析失败: {e}")).into_response(),
     };
-    let input: In = match decode_struct(&body, &["id"]) {
+    let input: In = match decode_struct(&body, &["id", "windowId"]) {
         Ok(v) => v,
         Err(e) => return AppError::bad_request(format!("JSON 解析失败: {e}")).into_response(),
     };
@@ -303,6 +356,33 @@ pub async fn webstore_extension(State(app): State<SharedApp>, req: Request) -> R
             "扩展 id 不合法（应为 32 位 a-p 小写字母，例如 cjpalhdlnbpafiamejdnhcphjbkeiagm）: {id}"
         ))
         .into_response();
+    }
+    let window_id = input.window_id.trim().to_string();
+    if !window_id.is_empty() && app.store.get_window(&window_id).is_none() {
+        return AppError::not_found(format!("环境不存在: {window_id}")).into_response();
+    }
+    // 扩展管理库已有对应商店扩展时直接复用，不重新下载 CRX。
+    if let Some(existing) = app.store.get_extension(&id).or_else(|| {
+        app.store
+            .list_extensions()
+            .into_iter()
+            .find(|e| e.crx_id.eq_ignore_ascii_case(&id) && !e.path.is_empty())
+    }) {
+        let mut saved = existing;
+        if saved.crx_id.is_empty() {
+            saved.crx_id = id.clone();
+            let _ = app.store.put_extension(saved.clone());
+        }
+        if !window_id.is_empty() {
+            crate::webstore_browser::bind_and_load_live(&app, &window_id, &saved).await;
+        }
+        tracing::info!("[ext] 商店扩展 {id} 已在扩展管理库，直接复用不重新下载");
+        return ok(&json!({
+            "ok": true,
+            "cached": true,
+            "extension": ext_view(&saved),
+            "webstoreId": id,
+        }));
     }
     let dl = match extmgr::download_web_store(&id).await {
         Ok(v) => v,
@@ -359,13 +439,20 @@ pub async fn webstore_extension(State(app): State<SharedApp>, req: Request) -> R
     } else if let Err(e) = app.store.add_extension(ext.clone()) {
         return store_err(e).into_response();
     }
-    let saved = app.store.get_extension(&ext.id).unwrap_or(ext);
+    let mut saved = app.store.get_extension(&ext.id).unwrap_or(ext);
+    if saved.crx_id.is_empty() {
+        saved.crx_id = extmgr::crx_id_for_dir(std::path::Path::new(&saved.path), None);
+        let _ = app.store.put_extension(saved.clone());
+    }
     tracing::info!(
         "[ext] 商店安装 {id}（{} {}，crx {} 字节）",
         res.extension.name,
         res.extension.version,
         dl.bytes.len()
     );
+    if !window_id.is_empty() {
+        crate::webstore_browser::bind_and_load_live(&app, &window_id, &saved).await;
+    }
     ok(&json!({
         "ok": true,
         "extension": ext_view(&saved),
@@ -423,6 +510,17 @@ pub async fn update_extension(State(app): State<SharedApp>, req: Request) -> Res
 /// Go `handleDeleteExtension`：删记录 + 删目录。
 pub async fn delete_extension(State(app): State<SharedApp>, req: Request) -> Response {
     let id = path_segment(req.uri().path(), 1);
+    match tokio::task::spawn_blocking(move || delete_extension_files(&app, id)).await {
+        Ok(response) => response,
+        Err(e) => store_err(e).into_response(),
+    }
+}
+
+fn delete_extension_files(app: &SharedApp, id: String) -> Response {
+    let mut changes = app
+        .extension_changes
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
     let (old, found) = match app.store.delete_extension(&id) {
         Ok(v) => v,
         Err(e) => return store_err(e).into_response(),
@@ -430,8 +528,67 @@ pub async fn delete_extension(State(app): State<SharedApp>, req: Request) -> Res
     if !found {
         return AppError::not_found(format!("扩展不存在: {id}")).into_response();
     }
+    let windows = app.store.list_windows();
     let mut resp = Map::new();
     resp.insert("deleted".into(), json!(id));
+    let mut binding_errors = Vec::new();
+    for w in &windows {
+        let matches = |p: &String| crate::extwatch::matches_binding(p, &old);
+        if w.plugin_id.iter().any(matches)
+            && let Err(e) = app
+                .store
+                .patch_window(&w.id, |w| w.plugin_id.retain(|p| !matches(p)))
+        {
+            tracing::warn!(window_id = w.id, extension_id = id, %e, "扩展绑定清理失败");
+            binding_errors.push(json!({"windowId": w.id, "error": e.to_string()}));
+        }
+    }
+    if !binding_errors.is_empty() {
+        resp.insert("bindingErrors".into(), json!(binding_errors));
+    }
+
+    let crx_id = if old.crx_id.is_empty() && !crate::extwatch::is_valid_crx_id(&id) {
+        let path = Path::new(&old.path);
+        let manifest = std::fs::read(path.join("manifest.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        manifest.map_or_else(String::new, |manifest| {
+            extmgr::crx_id_for_dir(path, manifest.get("key").and_then(Value::as_str))
+        })
+    } else if old.crx_id.is_empty() {
+        id.clone()
+    } else {
+        old.crx_id.to_ascii_lowercase()
+    };
+    if crate::extwatch::is_valid_crx_id(&crx_id) {
+        changes
+            .deleted
+            .insert(crx_id.clone(), whorl_model::now_millis());
+        let mut profiles: HashSet<_> = windows
+            .iter()
+            .map(|w| crate::runtime::profile_dir(app, &w.id))
+            .collect();
+        for session in app.runtime().list() {
+            app.runtime()
+                .request_extension_uninstall(&session.window_id, std::slice::from_ref(&crx_id));
+            if !session.user_data_dir.is_empty() {
+                profiles.insert(PathBuf::from(session.user_data_dir));
+            }
+        }
+        let mut profile_errors = Vec::new();
+        for profile in profiles {
+            let path = profile.join("Default").join("Extensions").join(&crx_id);
+            if let Err(e) = std::fs::remove_dir_all(&path)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(path = %path.display(), %e, "扩展残留文件清理失败");
+                profile_errors.push(json!({"path": path, "error": e.to_string()}));
+            }
+        }
+        if !profile_errors.is_empty() {
+            resp.insert("profileErrors".into(), json!(profile_errors));
+        }
+    }
     if !old.path.is_empty() {
         let home = app.home().to_string_lossy().into_owned();
         match extmgr::remove(&home, &old.id) {
@@ -478,12 +635,16 @@ pub async fn bind_extension(State(app): State<SharedApp>, req: Request) -> Respo
         return AppError::not_found(format!("环境不存在: {window_id}")).into_response();
     };
     if !win.plugin_id.contains(&id) {
-        win.plugin_id.push(id);
+        win.plugin_id.push(id.clone());
     }
     let plugin_ids = win.plugin_id.clone();
     let wid = win.id.clone();
-    if let Err(e) = app.store.put_window(win) {
+    let plugin_all = win.plugin_all;
+    if let Err(e) = app.store.put_window(win.clone()) {
         return store_err(e).into_response();
+    }
+    if let Some(ext) = app.store.get_extension(&id) {
+        crate::webstore_browser::live_load_if_running(&app, &wid, &ext, plugin_all).await;
     }
     ok(&json!({"ok": true, "windowId": wid, "pluginId": plugin_ids}))
 }

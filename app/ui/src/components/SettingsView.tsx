@@ -13,7 +13,7 @@ import {
   Trash2
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { toast } from 'sonner';
+import { message } from './ui/message';
 import { api } from '../lib/api';
 import { formatTagVersion, isDevMode } from '../lib/appVersion';
 import { formatApiError, formatUpdateError, fmtBytes, isKernelMissingError } from '../lib/format';
@@ -85,7 +85,7 @@ export function SettingsView({
       });
       setKernelError(null);
       setVerifyState('idle');
-      toast.success('内核已就绪');
+      message.success('内核已就绪');
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.kernels.all }),
         queryClient.invalidateQueries({ queryKey: queryKeys.settings.all }),
@@ -94,7 +94,7 @@ export function SettingsView({
     } catch (err) {
       const msg = formatApiError(err, '内核下载失败');
       setKernelError(msg);
-      toast.error('内核下载失败', { description: msg });
+      message.error(`内核下载失败：${msg}`);
     } finally {
       setKernelBusy(null);
     }
@@ -121,7 +121,7 @@ export function SettingsView({
         }
       } else {
         setVerifyState('ok');
-        toast.success('内核完整性校验通过');
+        message.success('内核完整性校验通过');
       }
     } catch (err) {
       setVerifyState('fail');
@@ -154,15 +154,15 @@ export function SettingsView({
       ]);
       const freed = Number(res?.freedBytes || 0);
       if (freed > 0) {
-        toast.success('已移除浏览器内核', { description: `已释放 ${fmtBytes(freed)}` });
+        message.success(`已释放内核空间 ${fmtBytes(freed)}`);
       } else {
-        toast.success('已移除浏览器内核');
+        message.success('已移除浏览器内核');
       }
     } catch (err) {
       const msg = formatApiError(err, '移除内核失败');
       setRemoveKernelOpen(false);
       setKernelError(msg);
-      toast.error('移除内核失败', { description: msg });
+      message.error(`移除内核失败：${msg}`);
     } finally {
       setKernelBusy(null);
     }
@@ -250,7 +250,7 @@ export function SettingsView({
   const handleCopyVersion = () => {
     void navigator.clipboard?.writeText(curVer.full).catch(() => {});
     setCopiedVer(true);
-    toast.success('已复制完整版本号');
+    message.success('已复制完整版本号');
     setTimeout(() => setCopiedVer(false), 1500);
   };
 
@@ -260,7 +260,7 @@ export function SettingsView({
     const res = await setUiConfig({ autoUpdate: next });
     if (res && (res.ok === false || res.error)) {
       setAutoCheckUpdate(!next);
-      toast.error('更新偏好保存失败', { description: String(res.error || '桌面配置写入失败') });
+      message.error(`更新偏好保存失败：${String(res.error || '桌面配置写入失败')}`);
     }
   };
 
@@ -278,7 +278,7 @@ export function SettingsView({
       if (res && 'updaterProxy' in res) {
         setUpdaterProxy(String(res.updaterProxy || ''));
       }
-      toast.success(val ? '已保存更新代理地址' : '已清空更新代理，恢复直连');
+      message.success(val ? '已保存更新代理地址' : '已清空更新代理，恢复直连');
     } catch (err) {
       setProxyError(formatApiError(err, '保存更新代理失败'));
     } finally {
@@ -306,17 +306,17 @@ export function SettingsView({
         return;
       }
       if (reason === 'dev_mode' || res?.dev) {
-        toast.info('开发模式下已跳过版本对比');
+        message.info('开发模式下已跳过版本对比');
         return;
       }
       if (res?.available && res.version) {
         setUpdateVersion(res.version);
         setUpdateBody(res.body || '');
-        toast.info(`发现新版本 ${splitVersionTag(res.version).short}`);
+        message.info(`发现新版本 ${splitVersionTag(res.version).short}`);
         return;
       }
       if (reason === 'up_to_date' || !reason) {
-        toast.info('当前已是最新版本');
+        message.info('当前已是最新版本');
       } else {
         setUpdateError(`检查更新未完成（${reason}），可前往 GitHub Releases 手动下载`);
       }
@@ -354,9 +354,9 @@ export function SettingsView({
           setUpdateError(reason);
         }
       } else if (reason === 'up_to_date') {
-        toast.info('当前已是最新版本');
+        message.info('当前已是最新版本');
       } else {
-        toast.success('更新流程已启动', { description: '正在下载、校验并重启应用，请稍候' });
+        message.success('正在下载并安装更新');
       }
     } catch (err) {
       setUpdateError(formatApiError(err, '下载并安装更新失败'));
@@ -381,7 +381,7 @@ export function SettingsView({
     const res = await setUiConfig({ minimizeToTray: val });
     if (res && (res.ok === false || res.error)) {
       setMinimizeToTray(prev);
-      toast.error('关闭行为保存失败', { description: String(res.error || '写入失败') });
+      message.error(`关闭行为保存失败：${String(res.error || '写入失败')}`);
     }
   };
 
@@ -389,9 +389,9 @@ export function SettingsView({
     try {
       await api.saveSettings({ headless });
       await queryClient.invalidateQueries({ queryKey: queryKeys.settings.all });
-      toast.success(headless ? '已切换默认无头模式' : '已切换默认有头窗口模式');
+      message.success(headless ? '已切换默认无头模式' : '已切换默认有头窗口模式');
     } catch (err) {
-      toast.error('显示模式保存失败', { description: formatApiError(err) });
+      message.error(`显示模式保存失败：${formatApiError(err)}`);
     }
   };
 
@@ -406,9 +406,9 @@ export function SettingsView({
     try {
       await api.saveSettings({ lockProxyFingerprint: next });
       await queryClient.invalidateQueries({ queryKey: queryKeys.settings.all });
-      toast.success(next ? '已开启禁止切换代理与指纹' : '已关闭禁止切换代理与指纹');
+      message.success(next ? '已开启禁止切换代理与指纹' : '已关闭禁止切换代理与指纹');
     } catch (err) {
-      toast.error('保护设置保存失败', { description: formatApiError(err) });
+      message.error(`保护设置保存失败：${formatApiError(err)}`);
     } finally {
       setLockSaving(false);
     }
@@ -530,8 +530,8 @@ export function SettingsView({
             whileTap={{ scale: 0.97 }}
             onClick={() => {
               void openDataDir().then((ok) => {
-                if (ok) toast.success('已打开本地数据目录');
-                else toast.info('当前环境不支持直接打开系统目录');
+                if (ok) message.success('已打开本地数据目录');
+                else message.info('当前环境不支持直接打开系统目录');
               });
             }}
             className="inline-flex items-center gap-1.5 rounded-[9px] px-3.5 py-1.5 text-[12.5px] font-medium"

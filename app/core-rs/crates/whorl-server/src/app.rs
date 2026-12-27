@@ -1,6 +1,6 @@
 //! 服务状态、配置与中间件（CORS → Bearer 鉴权）。
 
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use axum::extract::{Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
@@ -69,6 +69,8 @@ impl Config {
 /// 进程内共享状态。
 pub struct App {
     pub store: Store,
+    /// 也用于串行化自动入库和删除，避免已在途的上报恢复刚删掉的扩展。
+    pub(crate) extension_changes: Mutex<crate::extwatch::ExtensionChanges>,
     pub kernel_path: RwLock<String>,
     pub addr: String,
     /// 当前生效的 key（reset 会改写）。
@@ -104,6 +106,7 @@ impl App {
             inject_lost: InjectionLostList::new(cfg.injection_lost),
             verify_locks: VerifyLocks::default(),
             store: cfg.store,
+            extension_changes: Mutex::default(),
             kernel_path: RwLock::new(cfg.kernel_path),
             addr: cfg.addr,
             api_key: RwLock::new(cfg.api_key),

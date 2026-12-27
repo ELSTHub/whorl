@@ -25,8 +25,8 @@ import { ConfirmModal } from './ConfirmModal';
 
 const KERNEL_OPTION_CONFIRM = {
   hideMediaDevices: {
-    title: '确认开启「隐藏媒体设备」？',
-    description: '网页将无法枚举常规摄像头、麦克风和音频输出设备，可能影响网页通话和录音。窗口会改用本机硬件（包括显卡），同时关闭指纹噪声并清除屏幕预设。'
+    title: '确认开启「本机硬件模式」？',
+    description: '显卡、CPU、内存和分辨率将改用本机真实值，不再使用原随机指纹，同时关闭指纹噪声并清除屏幕预设，网页也无法看到摄像头和麦克风。取消勾选并重启窗口后恢复原指纹。'
   },
   hostGpu: {
     title: '确认开启「使用宿主 GPU」？',
@@ -1047,14 +1047,14 @@ export function WindowFormModal({
                                 <legend className="sr-only">内核能力</legend>
                                 <label className="flex items-start justify-between gap-3 text-[12.5px]">
                                   <span>
-                                    <span className="block font-medium">隐藏媒体设备</span>
+                                    <span className="block font-medium">本机硬件模式</span>
                                     <span className="block text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>
-                                      隐藏网页的常规麦克风、摄像头和音频输出设备。
+                                      隐藏摄像头和麦克风，同时改用本机显卡、CPU、内存和分辨率。
                                     </span>
                                   </span>
                                   <input
                                     type="checkbox"
-                                    aria-label="隐藏媒体设备"
+                                    aria-label="本机硬件模式"
                                     checked={hideMediaDevices}
                                     onChange={(e) => {
                                       if (e.target.checked) setPendingKernelOption('hideMediaDevices');
@@ -1082,8 +1082,8 @@ export function WindowFormModal({
                                   />
                                 </label>
                                 {hideMediaDevices && (
-                                  <p className="text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>
-                                    隐藏媒体设备期间，窗口会使用本机显卡。
+                                  <p className="text-[11.5px]" style={{ color: 'var(--w-warning)' }}>
+                                    开启期间不使用原随机指纹，频繁切换硬件可能触发网站风控。
                                   </p>
                                 )}
                                 {editing && (

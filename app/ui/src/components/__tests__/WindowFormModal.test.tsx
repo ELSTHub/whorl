@@ -122,11 +122,11 @@ describe('WindowFormModal 极简表单', () => {
     wrap(<WindowFormModal open onClose={() => {}} />);
     expect(screen.queryByRole('button', { name: '内核能力' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /高级选项/ }));
-    expect(screen.queryByRole('checkbox', { name: '隐藏媒体设备' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: '本机硬件模式' })).not.toBeInTheDocument();
     expect(screen.queryByRole('checkbox', { name: '使用宿主 GPU' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '内核能力' }));
 
-    for (const title of ['使用宿主 GPU', '隐藏媒体设备']) {
+    for (const title of ['使用宿主 GPU', '本机硬件模式']) {
       const checkbox = screen.getByRole('checkbox', { name: title });
       expect(checkbox).not.toBeChecked();
       fireEvent.click(checkbox);
@@ -147,7 +147,7 @@ describe('WindowFormModal 极简表单', () => {
     })));
   });
 
-  it('编辑时显示现有设置，启用隐藏媒体设备会清除冲突配置', async () => {
+  it('编辑时显示现有设置，启用本机硬件模式会清除冲突配置', async () => {
     const editing: WindowModel = {
       id: 'w-edit', name: '已有窗口', status: 'stopped', hostGpu: true,
       fingerprintNoise: true, screenPreset: '1920x1080'
@@ -155,14 +155,14 @@ describe('WindowFormModal 极简表单', () => {
     wrap(<WindowFormModal open editing={editing} onClose={() => {}} />);
     openKernelOptions();
     const gpu = screen.getByRole('checkbox', { name: '使用宿主 GPU' });
-    const media = screen.getByRole('checkbox', { name: '隐藏媒体设备' });
+    const media = screen.getByRole('checkbox', { name: '本机硬件模式' });
     await waitFor(() => expect(gpu).not.toBeDisabled());
     expect(gpu).toBeChecked();
     expect(media).not.toBeChecked();
     fireEvent.click(gpu);
     expect(gpu).not.toBeChecked();
     fireEvent.click(media);
-    const dialog = await screen.findByRole('dialog', { name: '确认开启「隐藏媒体设备」？' });
+    const dialog = await screen.findByRole('dialog', { name: '确认开启「本机硬件模式」？' });
     expect(dialog).toHaveTextContent('关闭指纹噪声并清除屏幕预设');
     fireEvent.click(within(dialog).getByRole('button', { name: '确定' }));
     fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
@@ -179,7 +179,7 @@ describe('WindowFormModal 极简表单', () => {
     };
     wrap(<WindowFormModal open editing={editing} onClose={() => {}} />);
     openKernelOptions();
-    for (const title of ['使用宿主 GPU', '隐藏媒体设备']) {
+    for (const title of ['使用宿主 GPU', '本机硬件模式']) {
       const control = screen.getByRole('checkbox', { name: title });
       expect(control).not.toBeDisabled();
       expect(control).toBeChecked();
@@ -348,7 +348,7 @@ describe('WindowFormModal 禁止切换代理与指纹', () => {
     openKernelOptions();
     expect(screen.getByLabelText('WebRTC 策略')).toBeDisabled();
     expect(screen.getByRole('checkbox', { name: '使用宿主 GPU' })).not.toBeDisabled();
-    expect(screen.getByRole('checkbox', { name: '隐藏媒体设备' })).not.toBeDisabled();
+    expect(screen.getByRole('checkbox', { name: '本机硬件模式' })).not.toBeDisabled();
   });
 
   it('锁定下编辑保存不调用 createProxy/updateProxy，且不改代理与指纹字段', async () => {

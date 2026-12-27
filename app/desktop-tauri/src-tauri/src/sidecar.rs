@@ -67,6 +67,10 @@ pub fn triple_binary_name(triple: &str, target_os: &str) -> String {
 ///
 /// Order: `WHORL_BIN` → next to the shell executable (`whorl`, `whorl-<triple>`,
 /// `binaries/whorl-<triple>`) → dev repo `app/core-rs/target/{release,debug}`.
+///
+/// A candidate can name the shell executable itself on case-insensitive file systems
+/// (`<exe_dir>/whorl.exe` is `<exe_dir>/Whorl.exe` on Windows), so callers must pair
+/// this list with [`usable_binary_predicate`] instead of a plain `is_file` check.
 #[must_use]
 pub fn binary_candidates(
     env_override: Option<&Path>,
@@ -114,6 +118,35 @@ pub fn resolve_binary<F: Fn(&Path) -> bool>(
     binary_candidates(env_override, exe_dir, triple, target_os, repo_dev_dir)
         .into_iter()
         .find(|p| exists(p))
+}
+
+/// `exists` predicate for [`resolve_binary`]: a regular file that is not the shell itself.
+///
+/// The shell executable must never be spawned as its own backend. A shell named
+/// `Whorl.exe` answers to the first candidate `<exe_dir>/whorl.exe` on Windows (and on
+/// any other case-insensitive volume); the resulting second shell instance is ended by
+/// the single-instance lock with exit code 0 before any backend is listening.
+#[must_use = "the predicate must be passed to resolve_binary"]
+pub fn usable_binary_predicate(self_exe: Option<PathBuf>) -> impl Fn(&Path) -> bool {
+    move |candidate| {
+        candidate.is_file()
+            && !self_exe
+                .as_deref()
+                .is_some_and(|shell| is_same_file(candidate, shell))
+    }
+}
+
+/// True when both paths name the same existing file.
+///
+/// Both sides are canonicalized first, so Windows casing, 8.3 short names and symlinks
+/// fold into one comparable path. A path that cannot be canonicalized (missing file,
+/// denied access) never matches.
+#[must_use]
+pub fn is_same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
 }
 
 /// Locates the dev workspace `app/core-rs` relative to the shell executable.
@@ -674,6 +707,18 @@ mod tests {
         move |p: &Path| allowed.iter().any(|a| a == p)
     }
 
+    fn make_temp_dir(prefix: &str) -> PathBuf {
+        let base = std::env::temp_dir().join(format!(
+            "{prefix}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&base).expect("create temp dir");
+        base
+    }
+
     #[test]
     fn binary_name_and_triple_follow_os_suffix() {
         assert_eq!(binary_name("windows"), "whorl.exe");
@@ -788,6 +833,68 @@ mod tests {
             |_| false,
         );
         assert_eq!(got, None);
+    }
+
+    #[test]
+    fn same_file_matches_only_identical_existing_files() {
+        let base = make_temp_dir("whorl-same-file");
+        let shell = base.join("Whorl.exe");
+        let backend = base.join("whorl-x86_64-pc-windows-msvc.exe");
+        std::fs::write(&shell, b"shell").expect("write shell stub");
+        std::fs::write(&backend, b"backend").expect("write backend stub");
+
+        assert!(is_same_file(&shell, &shell));
+        assert!(!is_same_file(&shell, &backend));
+        assert!(!is_same_file(&base.join("missing.exe"), &shell));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn same_file_ignores_windows_path_casing() {
+        let base = make_temp_dir("whorl-same-file-case");
+        let shell = base.join("Whorl.exe");
+        let backend = base.join("whorl-x86_64-pc-windows-msvc.exe");
+        std::fs::write(&shell, b"shell").expect("write shell stub");
+        std::fs::write(&backend, b"backend").expect("write backend stub");
+
+        assert!(is_same_file(&base.join("whorl.exe"), &shell));
+        assert!(is_same_file(&base.join("WHORL.EXE"), &shell));
+        assert!(!is_same_file(&base.join("whorl.exe"), &backend));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn usable_binary_predicate_skips_the_shell_executable() {
+        let base = make_temp_dir("whorl-sidecar-self");
+        let shell = base.join("Whorl.exe");
+        let backend = base.join(triple_binary_name("x86_64-pc-windows-msvc", "windows"));
+        std::fs::write(&shell, b"shell").expect("write shell stub");
+        std::fs::write(&backend, b"backend").expect("write backend stub");
+
+        let predicate = usable_binary_predicate(Some(shell.clone()));
+        assert!(!predicate(&shell));
+        assert!(!predicate(&base.join("missing.exe")));
+        assert!(predicate(&backend));
+        #[cfg(windows)]
+        assert!(!predicate(&base.join("whorl.exe")));
+        assert!(usable_binary_predicate(None)(&shell));
+
+        // The plain `whorl.exe` candidate is the shell itself on Windows; resolution
+        // must land on the triple-named backend instead of spawning the shell.
+        let resolved = resolve_binary(
+            None,
+            &base,
+            "x86_64-pc-windows-msvc",
+            "windows",
+            None,
+            usable_binary_predicate(Some(shell)),
+        );
+        assert_eq!(resolved, Some(backend));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

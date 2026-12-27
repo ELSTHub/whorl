@@ -52,7 +52,7 @@ already running on port 5173; otherwise start Vite via `npm run dev` or use
 
 Point at a custom binary with `WHORL_BIN=/path/to/whorl`.
 
-Binary resolution order, first existing file wins:
+Binary resolution order, first existing file that is not the shell executable itself wins:
 
 1. `WHORL_BIN`
 2. `<exe_dir>/whorl(.exe)`
@@ -60,6 +60,13 @@ Binary resolution order, first existing file wins:
 4. `<exe_dir>/binaries/whorl-<target-triple>(.exe)`
 5. `<repo>/app/core-rs/target/release/whorl(.exe)`
 6. `<repo>/app/core-rs/target/debug/whorl(.exe)`
+
+The shell executable is never accepted as its own sidecar. Candidates are compared by
+canonical path, so on a case-insensitive volume (Windows, default macOS) a shell named
+`Whorl.exe` is not mistaken for the `<exe_dir>/whorl.exe` candidate: spawning it would
+start a second shell instance, which the single-instance lock ends with exit code 0
+before any backend is listening. A `WHORL_BIN` that names the shell executable is
+ignored with a warning.
 
 The sidecar receives `WHORL_ALLOW_ORIGINS=tauri://localhost,http://tauri.localhost,https://tauri.localhost`,
 which matches the webview origins Tauri uses on Windows, macOS, and Linux.

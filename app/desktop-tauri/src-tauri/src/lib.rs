@@ -19,7 +19,7 @@ use tauri::{AppHandle, Manager, RunEvent, Runtime, WebviewUrl, WebviewWindowBuil
 
 use crate::commands::build_ui_entry_path;
 use crate::config::config_path;
-use crate::sidecar::{Sidecar, dev_core_rs_dir, resolve_binary};
+use crate::sidecar::{Sidecar, dev_core_rs_dir, resolve_binary, usable_binary_predicate};
 use crate::state::AppState;
 
 const MAIN_WINDOW_LABEL: &str = "main";
@@ -27,21 +27,35 @@ const TARGET_TRIPLE: &str = env!("WHORL_TARGET_TRIPLE");
 pub(crate) const BACKGROUND: tauri::window::Color = tauri::window::Color(248, 249, 255, 255);
 
 /// Resolves the sidecar binary from the environment and executable location.
+///
+/// The shell executable is never accepted as its own sidecar: see
+/// [`usable_binary_predicate`].
 #[must_use]
 pub fn locate_sidecar_binary() -> Option<PathBuf> {
     let env_bin = std::env::var_os("WHORL_BIN").map(PathBuf::from);
-    let exe_dir = std::env::current_exe()
-        .ok()
+    let self_exe = std::env::current_exe().ok();
+    let exe_dir = self_exe
+        .as_deref()
         .and_then(|p| p.parent().map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from("."));
     let dev_dir = dev_core_rs_dir(&exe_dir);
+    if let Some(env) = env_bin.as_deref()
+        && self_exe
+            .as_deref()
+            .is_some_and(|shell| sidecar::is_same_file(env, shell))
+    {
+        tracing::warn!(
+            path = %env.display(),
+            "WHORL_BIN names the shell executable itself; ignoring it"
+        );
+    }
     resolve_binary(
         env_bin.as_deref(),
         &exe_dir,
         TARGET_TRIPLE,
         std::env::consts::OS,
         dev_dir.as_deref(),
-        |p| p.is_file(),
+        usable_binary_predicate(self_exe),
     )
 }
 

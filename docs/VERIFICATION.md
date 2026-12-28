@@ -113,7 +113,7 @@ pwsh -NoProfile -File .\scripts\detectprobe-baseline.ps1 -Auto -Sites creepjs,sa
 - 原始输出原样存到 `app/evidence/detectprobe/<KernelVersion>/<UTC>.json`（目录已 Git 忽略）。
 - 判定规则：`NEW RED`（原来绿或新增的项变红）判失败；`KNOWN RED` 只打印不拦截；`errors > 0`（站点超时/解析失败）判失败。
 - 可传 `-HostBaseline <裸Chrome报告.json>` 区分宿主机本身的红项（仅供参考，历史回归规则仍生效）。裸 Chrome 报告不要放进历史基线目录。
-- CI 里的 `l2-sites-baseline` 和本地 `pre-push` 走 `verify-fingerprint-gate.ps1` 判定：恒豁免 `pixelscan.proxy`（出口 IP 信誉，代理 IP 恒报 Proxy）。若 `creepjs.fonts` 或 `pixelscan.fingerprint` 变红，脚本会现场起一个无指纹裸核测同一台机器的对照：`creepjs.fonts` 加载数不低于裸核时豁免，`pixelscan.fingerprint` 在裸核自身也报 Masking 时豁免（说明是宿主 GPU/环境问题）；`pixelscan.verdict` 只看其余非豁免红项。除此之外任何红项或 `errors > 0` 都判失败。CI runner 无物理 GPU，设了 `WHORL_SWIFTSHADER=1` 保持 WebGL 后端一致；可选 secret `WHORL_TEST_PROXY` 用于走代理采集。
+- CI 里的 `l2-sites-baseline` 和本地 `pre-push` 走 `verify-fingerprint-gate.ps1` 判定：恒豁免 `pixelscan.proxy`（出口 IP 信誉，代理 IP 恒报 Proxy）。若 `creepjs.fonts`（静态下限 9/51）或 `pixelscan.fingerprint` 变红，脚本会现场起一个无指纹裸核测同一台机器的对照：`creepjs.fonts` 加载数不低于裸核时豁免（裸核自身因 Windows DirectWrite 冷僻字体偶发 `NetworkError` 在 11~13/51 波动），`pixelscan.fingerprint` 在裸核自身也报 Masking 时豁免（说明是宿主 GPU/环境问题）；`pixelscan.verdict` 只看其余非豁免红项。除此之外任何红项或 `errors > 0` 都判失败。CI runner 无物理 GPU，设了 `WHORL_SWIFTSHADER=1` 保持 WebGL 后端一致；可选 secret `WHORL_TEST_PROXY` 用于走代理采集。
 
 ### 上游规则漂移检查（每周一次）
 

@@ -226,20 +226,37 @@ fn creepjs_fonts_below_windows_baseline_is_red() {
         "totalLies": 0,
         "headless": {"headlessRating": 0, "likeHeadlessRating": 0, "stealthRating": 0, "trueFlags": [], "likeHeadlessTrue": []},
         "liedFlags": {"screen": false, "canvas2d": false, "canvasWebgl": false, "timezone": false, "offlineAudioContext": false},
-        "fonts": {"loaded": 12, "reportedLoaded": 12, "reportedTotal": 51},
+        "fonts": {"loaded": 8, "reportedLoaded": 8, "reportedTotal": 51},
         "resistance": {}
     });
     let items = eval("creepjs", payload);
     let fonts = items.iter().find(|i| i.id == "creepjs.fonts").unwrap();
+    assert!(!fonts.ok, "8/51 is below the 9/51 native Windows baseline");
     assert!(
-        !fonts.ok,
-        "12/51 is below the 13/51 native Windows baseline"
-    );
-    assert!(
-        fonts.detail.contains("低于本机裸核 Windows 基线 13/51"),
+        fonts.detail.contains("低于本机裸核 Windows 基线 9/51"),
         "{}",
         fonts.detail
     );
+}
+
+#[test]
+fn creepjs_fonts_directwrite_jitter_within_baseline_is_green() {
+    for n in [11, 12] {
+        let payload = json!({
+            "ready": true,
+            "totalLies": 0,
+            "headless": {"headlessRating": 0, "likeHeadlessRating": 0, "stealthRating": 0, "trueFlags": [], "likeHeadlessTrue": []},
+            "liedFlags": {"screen": false, "canvas2d": false, "canvasWebgl": false, "timezone": false, "offlineAudioContext": false},
+            "fonts": {"loaded": n, "reportedLoaded": n, "reportedTotal": 51},
+            "resistance": {}
+        });
+        let items = eval("creepjs", payload);
+        let fonts = items.iter().find(|i| i.id == "creepjs.fonts").unwrap();
+        assert!(
+            fonts.ok,
+            "{n}/51 must pass static baseline given DirectWrite jitter"
+        );
+    }
 }
 
 #[test]

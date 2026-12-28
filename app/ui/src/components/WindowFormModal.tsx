@@ -404,7 +404,7 @@ export function WindowFormModal({
         coreType: 'chrome',
         coreVersion: '159.0.8154.113',
         profileMode: 'stealth',
-        fingerprintNoise: false,
+        fingerprintNoise: !draft.hideMediaDevices,
         hostGpu: draft.hostGpu,
         hideMediaDevices: draft.hideMediaDevices,
         screenPreset: null,

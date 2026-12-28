@@ -93,7 +93,7 @@ describe('WindowFormModal 极简表单', () => {
     expect(body.coreType).toBe('chrome');
     expect(body.hostGpu).toBe(false);
     expect(body.hideMediaDevices).toBe(false);
-    expect(body.fingerprintNoise).toBe(false);
+    expect(body.fingerprintNoise).toBe(true);
     expect(body.screenPreset).toBeNull();
     expect(body.windowWidth).toBe(1280);
     expect(body.windowHeight).toBe(800);

@@ -28,4 +28,26 @@ if [ -n "$STAGED_PS1" ] && command -v pwsh >/dev/null 2>&1; then
   done
 fi
 
+STAGED_FP="$(git diff --cached --name-only --diff-filter=ACM -- \
+  'app/core-rs/crates/whorl-kernel/*' \
+  'app/core-rs/crates/whorl-launcher/*' \
+  'app/core-rs/crates/whorl-fpgen/*' \
+  'app/core-rs/crates/whorl-model/*' \
+  'app/ui/src/components/WindowFormModal.tsx' \
+  'scripts/verify-benchmark-gate.mjs' || true)"
+if [ -n "$STAGED_FP" ]; then
+  echo "[pre-commit] Running offline fingerprint benchmark gate..."
+  if printf '%s\n' "$STAGED_FP" | grep -q '^app/core-rs/'; then
+    echo "[pre-commit] Fingerprint Rust crates changed; rebuilding debug whorl..."
+    cargo build --manifest-path app/core-rs/Cargo.toml -p whorl-cli
+    WHORL_BIN="$REPO_ROOT/app/core-rs/target/debug/whorl.exe"
+    if [ ! -f "$WHORL_BIN" ]; then
+      WHORL_BIN="$REPO_ROOT/app/core-rs/target/debug/whorl"
+    fi
+    node scripts/verify-benchmark-gate.mjs --whorl "$WHORL_BIN"
+  else
+    node scripts/verify-benchmark-gate.mjs
+  fi
+fi
+
 echo "[pre-commit] All gates passed."

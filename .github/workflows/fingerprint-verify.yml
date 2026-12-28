@@ -137,6 +137,16 @@ jobs:
           $kernelExe = Join-Path (Join-Path 'vendor' $env:WHORL_KERNEL_DIRNAME) 'chrome.exe'
           pwsh -NoProfile -File .\scripts\verify-fingerprint-e2e.ps1 -Kernel $kernelExe -Mode full
 
+      - name: Run benchmark score & known-answer gate
+        shell: pwsh
+        env:
+          WHORL_WINDOWS_HEADFUL: '0'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $kernelExe = Join-Path (Join-Path 'vendor' $env:WHORL_KERNEL_DIRNAME) 'chrome.exe'
+          node scripts/verify-benchmark-gate.mjs --whorl app/core-rs/target/release/whorl.exe --kernel $kernelExe
+          if ($LASTEXITCODE -ne 0) { throw "Benchmark gate failed with exit $LASTEXITCODE" }
+
       - name: Upload L1 evidence artifact
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

@@ -99,11 +99,17 @@ pub fn check_window_patch(
         .get("allowProxyChange")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let allow_fingerprint_noise_change = in_map
+        .get("allowFingerprintNoiseChange")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     if !allow_proxy_change && in_map.contains_key("proxyId") && candidate.proxy_id != cur.proxy_id {
         return Err(locked_response(PROXY_LOCK_MESSAGE));
     }
     // 内核能力（隐藏媒体设备 / 宿主 GPU）前端已做二次确认，全局锁定下始终放开；
     // 开启隐藏媒体设备连带的 fingerprint_noise=false 与 screen_preset=None 同步放行。
+    // allowFingerprintNoiseChange=true（前端二次确认后携带）只放行 fingerprint_noise 单字段变化，
+    // 不影响其他受锁指纹字段；hide_media_devices 与 fingerprint_noise 的互斥仍由 candidate.validate() 拦截。
     let mut candidate_fp = candidate.clone();
     candidate_fp.host_gpu = cur.host_gpu;
     candidate_fp.hide_media_devices = cur.hide_media_devices;
@@ -114,6 +120,9 @@ pub fn check_window_patch(
         if candidate.screen_preset.is_none() {
             candidate_fp.screen_preset = cur.screen_preset.clone();
         }
+    }
+    if allow_fingerprint_noise_change {
+        candidate_fp.fingerprint_noise = cur.fingerprint_noise;
     }
     if fingerprint_changed(cur, &candidate_fp) {
         return Err(locked_response(FINGERPRINT_LOCK_MESSAGE));

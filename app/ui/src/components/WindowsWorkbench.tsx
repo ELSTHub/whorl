@@ -803,6 +803,11 @@ export function WindowsWorkbench({
                     ).expectedScreen
                   );
                   const tz = proxy?.timezone || w.timezone || '';
+                  const noiseOffLegacy =
+                    w.coreType !== 'miniblink' &&
+                    w.fingerprintNoise === false &&
+                    !w.hideMediaDevices &&
+                    !(Array.isArray(w.allowedLocalFonts) && w.allowedLocalFonts.length > 0);
                   const city = proxy ? proxy.city || proxy.region || proxy.country || proxy.exitIp || '' : '';
                   const boundExtCount = w.pluginAll ? demoExtensions.length : normalizeDemoPluginIds(w.pluginId).filter((id) => demoExtensions.some((e) => e.id === id)).length;
 
@@ -947,16 +952,35 @@ export function WindowsWorkbench({
                         <span className="t-mono text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>
                           {[osLabelOf(w.osType), screenLabel].filter(Boolean).join(' · ')}
                         </span>
-                        <span
-                          title={`启动窗口大小：${w.windowWidth || 1280} × ${w.windowHeight || 800}${settings?.headless ? '（默认无头模式）' : ''}`}
-                          className="t-mono inline-flex items-center gap-1 text-[11.5px]"
-                          style={{ color: 'var(--w-text-faint)' }}
-                        >
-                          <AppWindow className="size-3 shrink-0 opacity-80" aria-hidden="true" />
-                          <span>
-                            窗 {w.windowWidth || 1280}×{w.windowHeight || 800}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            title={`启动窗口大小：${w.windowWidth || 1280} × ${w.windowHeight || 800}${settings?.headless ? '（默认无头模式）' : ''}`}
+                            className="t-mono inline-flex items-center gap-1 text-[11.5px]"
+                            style={{ color: 'var(--w-text-faint)' }}
+                          >
+                            <AppWindow className="size-3 shrink-0 opacity-80" aria-hidden="true" />
+                            <span>
+                              窗 {w.windowWidth || 1280}×{w.windowHeight || 800}
+                            </span>
                           </span>
-                        </span>
+                          {noiseOffLegacy && (
+                            <button
+                              type="button"
+                              title="旧版创建的窗口未开启指纹噪声，多窗并发易关联；已登录重要账号建议保持原样，其他窗口可在「编辑窗口 → 高级选项 → 内核能力」中手动开启"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openEdit(w);
+                              }}
+                              className="shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+                              style={{
+                                background: 'var(--w-warning-soft)',
+                                color: 'var(--w-warning)'
+                              }}
+                            >
+                              未开噪声
+                            </button>
+                          )}
+                        </div>
                         <button
                           type="button"
                           onClick={(e) => {

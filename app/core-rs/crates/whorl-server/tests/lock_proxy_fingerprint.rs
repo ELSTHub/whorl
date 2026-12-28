@@ -314,3 +314,127 @@ async fn per_window_proxy_unlock_allows_only_target_proxy_and_keeps_global_lock(
     assert_eq!(r.code(), 409, "{}", r.raw);
     assert_eq!(s.app.store.get_window(&wid).unwrap().proxy_id, pid2);
 }
+
+#[tokio::test]
+async fn per_window_fingerprint_noise_unlock_allows_only_noise_and_keeps_global_lock() {
+    let s = new_test_server();
+    // 模拟老窗口：默认 fingerprint_noise = true，显式关掉模拟存量环境。
+    let created = call(
+        &s,
+        "POST",
+        "/windows",
+        Some(json!({"name": "legacy-noise", "seed": 123456, "fingerprintNoise": false})),
+    )
+    .await;
+    assert_eq!(created.code(), 201, "{}", created.raw);
+    let id = created.json["id"].as_str().unwrap().to_string();
+    let path = format!("/windows/{id}");
+    assert!(s.app.store.settings().lock_proxy_fingerprint());
+    assert!(!s.app.store.get_window(&id).unwrap().fingerprint_noise);
+
+    // 1. 不带 allowFingerprintNoiseChange（或显式 false）改 fingerprintNoise → 409 且不落盘。
+    for body in [
+        json!({"fingerprintNoise": true}),
+        json!({"fingerprintNoise": true, "allowFingerprintNoiseChange": false}),
+    ] {
+        let r = call(&s, "PUT", &path, Some(body)).await;
+        assert_eq!(r.code(), 409, "{}", r.raw);
+        assert_eq!(r.err_code(), codes::PROXY_FINGERPRINT_LOCKED);
+        assert!(!s.app.store.get_window(&id).unwrap().fingerprint_noise);
+    }
+
+    // 2. 带 allowFingerprintNoiseChange: true 把 false 改为 true → 200 落盘且全局锁仍开启。
+    let r = call(
+        &s,
+        "PUT",
+        &path,
+        Some(json!({"fingerprintNoise": true, "allowFingerprintNoiseChange": true})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert!(s.app.store.get_window(&id).unwrap().fingerprint_noise);
+    assert_eq!(r.json["fingerprintNoise"], true);
+    assert!(
+        s.app.store.settings().lock_proxy_fingerprint(),
+        "全局锁定仍开启"
+    );
+
+    // 2.5 不带 allowFingerprintNoiseChange（或显式 false）把 true 改回 false → 409 且保持 true。
+    for body in [
+        json!({"fingerprintNoise": false}),
+        json!({"fingerprintNoise": false, "allowFingerprintNoiseChange": false}),
+    ] {
+        let r = call(&s, "PUT", &path, Some(body)).await;
+        assert_eq!(r.code(), 409, "{}", r.raw);
+        assert_eq!(r.err_code(), codes::PROXY_FINGERPRINT_LOCKED);
+        assert!(s.app.store.get_window(&id).unwrap().fingerprint_noise);
+    }
+
+    // 3. 带 allowFingerprintNoiseChange: true 把 true 改为 false → 200 落盘。
+    let r = call(
+        &s,
+        "PUT",
+        &path,
+        Some(json!({"fingerprintNoise": false, "allowFingerprintNoiseChange": true})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert!(!s.app.store.get_window(&id).unwrap().fingerprint_noise);
+    assert!(s.app.store.settings().lock_proxy_fingerprint());
+
+    // 4. 同时改其他受锁字段（seed / webRtc / proxyId 等）仍 → 409 且 fingerprintNoise 不落盘。
+    for extra in [
+        json!({"seed": 999999}),
+        json!({"webRtc": "webRtcDisabled"}),
+        json!({"userAgent": "Custom/1.0"}),
+        json!({"screenPreset": "1920x1080"}),
+    ] {
+        let mut body = json!({"fingerprintNoise": true, "allowFingerprintNoiseChange": true});
+        for (k, v) in extra.as_object().unwrap() {
+            body[k] = v.clone();
+        }
+        let r = call(&s, "PUT", &path, Some(body)).await;
+        assert_eq!(r.code(), 409, "{}", r.raw);
+        assert_eq!(r.err_code(), codes::PROXY_FINGERPRINT_LOCKED);
+        assert!(!s.app.store.get_window(&id).unwrap().fingerprint_noise);
+        assert_eq!(s.app.store.get_window(&id).unwrap().seed, 123456);
+    }
+
+    // 5. hideMediaDevices: true 与 fingerprintNoise: true 互斥 → 400；同时关掉 hideMediaDevices 则 200。
+    s.app
+        .store
+        .patch_window(&id, |w| {
+            w.hide_media_devices = true;
+            w.fingerprint_noise = false;
+            w.screen_preset = None;
+        })
+        .unwrap();
+
+    let r = call(
+        &s,
+        "PUT",
+        &path,
+        Some(json!({"fingerprintNoise": true, "allowFingerprintNoiseChange": true})),
+    )
+    .await;
+    assert_eq!(r.code(), 400, "{}", r.raw);
+    assert!(!s.app.store.get_window(&id).unwrap().fingerprint_noise);
+    assert!(s.app.store.get_window(&id).unwrap().hide_media_devices);
+
+    let r = call(
+        &s,
+        "PUT",
+        &path,
+        Some(json!({
+            "hideMediaDevices": false,
+            "fingerprintNoise": true,
+            "allowFingerprintNoiseChange": true
+        })),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    let saved = s.app.store.get_window(&id).unwrap();
+    assert!(!saved.hide_media_devices);
+    assert!(saved.fingerprint_noise);
+    assert!(s.app.store.settings().lock_proxy_fingerprint());
+}

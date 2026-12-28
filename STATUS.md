@@ -79,5 +79,5 @@
 1. **生产零 CDP 真代理人工复核（L3）**：L1 离线 E2E、基准门禁和历史五站数据都有过通过记录，但长期稳定结论仍依赖真代理出口下的生产零 CDP 人工对照和持续 Diff（站点规则随时会变，`upstream-drift` 只盯基准规则变动）。
 2. **Linux 实机表现**：流水线能编出 Linux 包，但编解码（H.264/AAC 等）、无头 Canvas 和多屏行为还没在真 Linux 桌面做完整验收。macOS 只保留部分源码兼容，不提供安装包和 CI 保证。
 3. **OS 级代码签名**：桌面自动更新包已有 minisign 签名，但 Windows Authenticode 证书没配，用户首次运行安装包仍会遇到 SmartScreen 提示。
-4. **部分内核能力边界**：上游预编译内核在部分媒体设备配额、动态电池事件、WebGPU 逐项限额上有限制（见 [VERIFICATION.md](docs/VERIFICATION.md#aliasmode-159-预编译内核的三项边界)）；Windows 多屏下 `screen.isExtended` 和 DPI 缩放菜单偏移属于上游已知项。
+4. **部分内核能力边界**：上游预编译内核 `159.0.8154.113` 在部分媒体设备配额、动态电池事件、WebGPU 逐项限额上有限制；另外开启 `--fingerprint-noise` 会同时给 `measureText()` 加非 `1/256 px` 对齐的微缩放（上游无独立子开关），触发 AliasMode 检测站「文字宽度增长不均匀」（`-30`）及 FingerprintJS Pro `fp-tampering` 告警——当前通过 UI「内核能力 → 指纹噪声」受控开关按窗口用途分流，并持续跟踪上游修复或后续第二内核方案（详见 [VERIFICATION.md](docs/VERIFICATION.md#4-上游内核的已知边界)）；Windows 多屏下 `screen.isExtended` 和 DPI 缩放菜单偏移属于上游已知项。
 5. **超大源文件拆分**：`whorl-launcher/src/{open,verify}.rs`、`whorl-server/src/routes_misc.rs` 仍然偏大，维护性重构排在后面。

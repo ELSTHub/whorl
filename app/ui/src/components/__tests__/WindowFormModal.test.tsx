@@ -548,3 +548,206 @@ describe('WindowFormModal 单窗口代理临时解锁', () => {
     expect(body.hideMediaDevices).toBe(false);
   });
 });
+
+describe('WindowFormModal 指纹噪声开关', () => {
+  beforeEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    mockedApi.getSettings.mockResolvedValue({ lockProxyFingerprint: true });
+    mockedApi.updateWindow.mockResolvedValue({ id: 'w-edit' });
+    mockedApi.createWindow.mockResolvedValue({ id: 'w-new' });
+    mockedApi.createProxy.mockResolvedValue({ id: 'p-new' });
+    mockedApi.deleteProxy.mockResolvedValue({ ok: true });
+  });
+
+  it('锁定模式下老窗口开启指纹噪声需二次确认，提交 fingerprintNoise 与 allowFingerprintNoiseChange 且不动代理与 seed', async () => {
+    const legacy: WindowModel = {
+      id: 'w-legacy', name: '老窗口', status: 'stopped', seed: 424242, proxyId: 'px-1',
+      coreType: 'chrome', fingerprintNoise: false, hideMediaDevices: false,
+      proxy: { id: 'px-1', protocol: 'socks5', host: '203.0.113.88', port: 1080 }
+    };
+    wrap(<WindowFormModal open editing={legacy} onClose={() => {}} />);
+    openKernelOptions();
+    const checkbox = screen.getByRole('checkbox', { name: '指纹噪声' });
+    expect(checkbox).not.toBeDisabled();
+    expect(checkbox).not.toBeChecked();
+
+    fireEvent.click(checkbox);
+    const firstDialog = await screen.findByRole('dialog', { name: '确认开启「指纹噪声」？' });
+    expect(checkbox).not.toBeChecked();
+    fireEvent.click(within(firstDialog).getByRole('button', { name: '取消' }));
+    expect(checkbox).not.toBeChecked();
+
+    fireEvent.click(checkbox);
+    const confirmDialog = await screen.findByRole('dialog', { name: '确认开启「指纹噪声」？' });
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: '确定' }));
+    expect(checkbox).toBeChecked();
+
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
+    await waitFor(() => expect(mockedApi.updateWindow).toHaveBeenCalledTimes(1));
+    const [id, body] = mockedApi.updateWindow.mock.calls[0] as [string, Record<string, unknown>];
+    expect(id).toBe('w-legacy');
+    expect(body.fingerprintNoise).toBe(true);
+    expect(body.allowFingerprintNoiseChange).toBe(true);
+    expect(body.seed).toBeUndefined();
+    expect(body.proxyId).toBeUndefined();
+    expect(body.newProxy).toBeUndefined();
+    expect(body.allowProxyChange).toBeUndefined();
+    expect(mockedApi.createProxy).not.toHaveBeenCalled();
+  });
+
+  it('锁定模式下关闭已开启的指纹噪声需二次确认后提交 false', async () => {
+    const win: WindowModel = {
+      id: 'w-noise', name: '已开噪声窗口', status: 'stopped', seed: 777, proxyId: 'px-1',
+      coreType: 'chrome', fingerprintNoise: true
+    };
+    wrap(<WindowFormModal open editing={win} onClose={() => {}} />);
+    openKernelOptions();
+    const checkbox = screen.getByRole('checkbox', { name: '指纹噪声' });
+    expect(checkbox).toBeChecked();
+
+    fireEvent.click(checkbox);
+    const firstDialog = await screen.findByRole('dialog', { name: '确认关闭「指纹噪声」？' });
+    expect(checkbox).toBeChecked();
+    fireEvent.click(within(firstDialog).getByRole('button', { name: '取消' }));
+    expect(checkbox).toBeChecked();
+
+    fireEvent.click(checkbox);
+    const confirmDialog = await screen.findByRole('dialog', { name: '确认关闭「指纹噪声」？' });
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: '确定' }));
+    expect(checkbox).not.toBeChecked();
+
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
+    await waitFor(() => expect(mockedApi.updateWindow).toHaveBeenCalledTimes(1));
+    const [, body] = mockedApi.updateWindow.mock.calls[0] as [string, Record<string, unknown>];
+    expect(body.fingerprintNoise).toBe(false);
+    expect(body.allowFingerprintNoiseChange).toBe(true);
+  });
+
+  it('未修改指纹噪声时保存不附带 fingerprintNoise 或 allowFingerprintNoiseChange', async () => {
+    const win: WindowModel = {
+      id: 'w-keep', name: '保持原样', status: 'stopped', seed: 888,
+      fingerprintNoise: false, hideMediaDevices: false
+    };
+    wrap(<WindowFormModal open editing={win} onClose={() => {}} />);
+    await waitFor(() => expect(screen.getByRole('radio', { name: '跟随全局网络设置' })).toBeDisabled());
+    openKernelOptions();
+    expect(screen.getByRole('checkbox', { name: '指纹噪声' })).not.toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
+    await waitFor(() => expect(mockedApi.updateWindow).toHaveBeenCalledTimes(1));
+    const [, body] = mockedApi.updateWindow.mock.calls[0] as [string, Record<string, unknown>];
+    expect(body).not.toHaveProperty('fingerprintNoise');
+    expect(body).not.toHaveProperty('allowFingerprintNoiseChange');
+  });
+
+  it('非锁定模式下修改指纹噪声同样附带 allowFingerprintNoiseChange', async () => {
+    mockedApi.getSettings.mockResolvedValue({ lockProxyFingerprint: false });
+    const win: WindowModel = {
+      id: 'w-unlocked', name: '非锁定窗口', status: 'stopped', seed: 999,
+      fingerprintNoise: false, hideMediaDevices: false
+    };
+    wrap(<WindowFormModal open editing={win} onClose={() => {}} />);
+    await waitFor(() => expect(screen.getByRole('radio', { name: '跟随全局网络设置' })).not.toBeDisabled());
+    openKernelOptions();
+    fireEvent.click(screen.getByRole('checkbox', { name: '指纹噪声' }));
+    const dialog = await screen.findByRole('dialog', { name: '确认开启「指纹噪声」？' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '确定' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
+    await waitFor(() => expect(mockedApi.updateWindow).toHaveBeenCalledTimes(1));
+    const [, body] = mockedApi.updateWindow.mock.calls[0] as [string, Record<string, unknown>];
+    expect(body.fingerprintNoise).toBe(true);
+    expect(body.allowFingerprintNoiseChange).toBe(true);
+    expect(body.seed).toBe(999);
+  });
+
+  it('存在 allowedLocalFonts 或启用本机硬件模式时指纹噪声禁用且未勾选', async () => {
+    const winFonts: WindowModel = {
+      id: 'w-fonts', name: '字体白名单窗口', status: 'stopped',
+      fingerprintNoise: true, allowedLocalFonts: ['Arial']
+    };
+    const view = wrap(<WindowFormModal open editing={winFonts} onClose={() => {}} />);
+    openKernelOptions();
+    const fontNoise = screen.getByRole('checkbox', { name: '指纹噪声' });
+    expect(fontNoise).toBeDisabled();
+    expect(fontNoise).not.toBeChecked();
+    expect(screen.getByText('已启用本机硬件模式或本地字体白名单，无法同时开启指纹噪声。')).toBeInTheDocument();
+
+    view.unmount();
+    const winMedia: WindowModel = {
+      id: 'w-media', name: '普通窗口', status: 'stopped',
+      fingerprintNoise: true, hideMediaDevices: false
+    };
+    wrap(<WindowFormModal open editing={winMedia} onClose={() => {}} />);
+    openKernelOptions();
+    const noiseBefore = screen.getByRole('checkbox', { name: '指纹噪声' });
+    expect(noiseBefore).toBeChecked();
+    expect(noiseBefore).not.toBeDisabled();
+
+    fireEvent.click(screen.getByRole('checkbox', { name: '本机硬件模式' }));
+    const dialog = await screen.findByRole('dialog', { name: '确认开启「本机硬件模式」？' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '确定' }));
+
+    const noiseAfter = screen.getByRole('checkbox', { name: '指纹噪声' });
+    expect(noiseAfter).toBeDisabled();
+    expect(noiseAfter).not.toBeChecked();
+  });
+
+  it('原本已开噪声的窗口误勾再取消本机硬件模式时恢复指纹噪声为 true', async () => {
+    const win: WindowModel = {
+      id: 'w-restore', name: '原已开噪声', status: 'stopped',
+      fingerprintNoise: true, hideMediaDevices: false
+    };
+    wrap(<WindowFormModal open editing={win} onClose={() => {}} />);
+    openKernelOptions();
+    expect(screen.getByRole('checkbox', { name: '指纹噪声' })).toBeChecked();
+
+    fireEvent.click(screen.getByRole('checkbox', { name: '本机硬件模式' }));
+    const dialog = await screen.findByRole('dialog', { name: '确认开启「本机硬件模式」？' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '确定' }));
+    expect(screen.getByRole('checkbox', { name: '指纹噪声' })).not.toBeChecked();
+
+    fireEvent.click(screen.getByRole('checkbox', { name: '本机硬件模式' }));
+    expect(screen.getByRole('checkbox', { name: '指纹噪声' })).toBeChecked();
+  });
+
+  it('原本本机硬件模式且未开噪声的老窗口取消本机硬件模式仍保持噪声关闭', async () => {
+    const win: WindowModel = {
+      id: 'w-keep-off', name: '原硬件模式', status: 'stopped',
+      fingerprintNoise: false, hideMediaDevices: true
+    };
+    wrap(<WindowFormModal open editing={win} onClose={() => {}} />);
+    openKernelOptions();
+    expect(screen.getByRole('checkbox', { name: '指纹噪声' })).toBeDisabled();
+    expect(screen.getByRole('checkbox', { name: '指纹噪声' })).not.toBeChecked();
+
+    fireEvent.click(screen.getByRole('checkbox', { name: '本机硬件模式' }));
+    const noise = screen.getByRole('checkbox', { name: '指纹噪声' });
+    expect(noise).not.toBeDisabled();
+    expect(noise).not.toBeChecked();
+
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
+    await waitFor(() => expect(mockedApi.updateWindow).toHaveBeenCalledTimes(1));
+    const [, body] = mockedApi.updateWindow.mock.calls[0] as [string, Record<string, unknown>];
+    expect(body.fingerprintNoise).not.toBe(true);
+    expect(body).not.toHaveProperty('allowFingerprintNoiseChange');
+  });
+
+  it('新建窗口默认勾选指纹噪声，取消勾选经确认后创建提交 fingerprintNoise: false', async () => {
+    wrap(<WindowFormModal open onClose={() => {}} />);
+    openKernelOptions();
+    const checkbox = screen.getByRole('checkbox', { name: '指纹噪声' });
+    expect(checkbox).toBeChecked();
+    expect(checkbox).not.toBeDisabled();
+
+    fireEvent.click(checkbox);
+    const dialog = await screen.findByRole('dialog', { name: '确认关闭「指纹噪声」？' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '确定' }));
+    expect(checkbox).not.toBeChecked();
+
+    fireEvent.click(screen.getByRole('button', { name: '创建窗口' }));
+    await waitFor(() => expect(mockedApi.createWindow).toHaveBeenCalledTimes(1));
+    const body = mockedApi.createWindow.mock.calls[0][0] as Record<string, unknown>;
+    expect(body.fingerprintNoise).toBe(false);
+    expect(body.hideMediaDevices).toBe(false);
+  });
+});

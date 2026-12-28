@@ -159,6 +159,7 @@ export interface WindowModel {
   fingerprintNoise?: boolean;
   hostGpu?: boolean;
   hideMediaDevices?: boolean;
+  allowedLocalFonts?: string[];
   deviceTlsErrorIgnoreSwitch?: boolean;
   seed?: number | string;
   canvasSeed?: number | string;

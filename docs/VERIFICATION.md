@@ -82,13 +82,20 @@ node scripts/verify-benchmark-gate.mjs --whorl <whorl.exe> --kernel <chrome.exe>
 
 ## 4. 上游内核的已知边界
 
-以下结论来自 `v159.0.8154.34-aliasmode.1` 实测（新内核 `159.0.8154.113` 重点修了字宽和已知答案绘图，这三项边界未逐一推翻）：
+以下前 3 项来自 `v159.0.8154.34-aliasmode.1` 实测（`159.0.8154.113` 重点修了字宽相对原版偏差与已知答案绘图，这三项边界未逐一推翻），第 4 项为 `159.0.8154.113`（Windows x64）实测确认的新边界：
 
 | 项目 | 上游现状 | 当前用法 |
 |---|---|---|
 | 部分媒体设备限制 | 上游设备列表可以映射到宿主设备，部分场景会用合成设备。常规全隐藏验证过，部分设备配额和真实摄像头没验完 | 需要音视频就走 Chromium 站点权限；完全不需要网页看到摄像头麦克风时开 `--hide-media-devices` |
 | 动态电池事件 | 配了自定义电池后只给一次静态快照，不监听系统电池变化（上游补丁设计如此） | 需要真实电量变化时保持默认宿主电池路径 |
 | WebGPU 逐项限制 | 实测配了移除 `timestamp-query` 和限制纹理上限后，页面仍能拿到该特性和更高限额，疑似上游缺陷 | 需要真实 GPU 能力时用 `hostGpu`，不开逐项限制 |
+| `--fingerprint-noise` 字宽线性度与 `fp-tampering` | 开启裸开关 `--fingerprint-noise` 后，Canvas 已知图（`PNG/blob/read/fill/put = 0`）与 Audio 已知音调（`1000.000 Hz, 0`）均通过，但上游内核同时给 `CanvasRenderingContext2D.measureText()` 施加了非 `1/256 px` 对齐的微缩放；且 `chrome.dll` 无拆分子开关（只有单一 `--fingerprint-noise`）。实测 `Arial` 文本 `"mmMwWLliI0fiflO&1"` 在 `16px×4.5`、`72px`、`720px÷10` 处：关噪声三者均为 `648.03515625`（`spread=0, frac256=0`）；开噪声变为 `646.825836 / 646.826416 / 646.8265625`（`spread≈7.26e-4 > 1e-6, frac256=0.4375 > 0.001`），触发 AliasMode 在线检测站 `forensics`「文字宽度增长不均匀」（`-30`），且 2026-12 基准中同款内核 `fp-tampering=0`、`overpoweredjs=0.5`（Cloudflare/Turnstile/HUMAN/AWS WAF/CreepJS/BrowserScan/Iphey/PixelScan Bot/FPScan 全通过） | **按窗口用途分流（严禁 JS hook `measureText`，会触发原生函数篡改检测）**：① 新建窗口默认开噪声保证同机多号防关联；② 高价值单号主力窗（如已登录 Google/Claude）或强校验 FingerprintJS Pro `tampering` 的站点，可在「编辑窗口 → 高级选项 → 内核能力 → 指纹噪声」经二次确认关闭；③ 存量老窗口不静默开启噪声，避免登录态内指纹突变 |
+
+### `--fingerprint-noise` 后续跟踪方向
+
+1. **跟踪上游修复**：持续关注 `aliasmode-chromium` / `apostate` 新版本是否将 `measureText` 缩放改为保持 `1/256 px` 线性对齐，或提供独立拆分 Canvas / Audio / TextMetrics 噪声的子开关（配合每周 `upstream-drift` 任务跟踪基准变化）。
+2. **门禁观测补齐**：当前 `verify-benchmark-gate.mjs` 的 `15b` 只校对相对原版字宽偏差 `<= 2%`，后续可补充 `16px×4.5 / 72px / 720px÷10` 的 `spread` 与 `frac256` 观测指标（上游修复前仅作诊断输出，修复后升格为硬门禁）。
+3. **备选兜底**：若上游长期不拆分且高风控业务强要求同时满足「同机多号防关联 + 通过 `fp-tampering`」，再评估接入 Camoufox/Firefox 第二内核（2026-12 基准 `fp-tampering=1`）或最小化定向补丁。
 
 ## 5. L2：第三方 5 站 Diff
 

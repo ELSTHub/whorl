@@ -24,7 +24,7 @@ Whorl 是**本地优先的个人指纹浏览器工作台**，没有自有云端�
 - **指纹表现**：Windows x64 上 Canvas / WebGL 读回正常不卡死，同种子跨启动哈希稳定（开启噪声后也一样）、不同种子互异，`subRectDiffs = 0`，Worker 和 iframe 读数与主线程一致。
 - **UA 与语言**：UA-CH 输出真实 Chrome 版本；`--fingerprint-locale` 要传 `ja-JP,ja` 这种逗号分隔列表，单传 `ja-JP` 会被内核裁成 `ja`。
 - **WebRTC 三策略**：`webRtcProxy`（默认，交内核 `automatic` 处理）/ `webRtcDisabled`（`block` + UDP 守卫，0 候选）/ `webRtcReal`（直连放开，走代理回落阻断）。
-- **指纹噪声**：裸参数 `--fingerprint-noise` 按存在性生效，代码只输出裸参数或不输出。新建普通窗口默认开（`fingerprintNoise: true`），`WHORL_KERNEL_NOISE` 环境变量可覆盖。
+- **指纹噪声**：裸参数 `--fingerprint-noise` 按存在性生效，代码只输出裸参数或不输出。新建普通窗口默认开（`fingerprintNoise: true`），存量老窗口不静默变更，列表标「未开噪声」并在编辑弹窗「内核能力」提供二次确认开关（`WHORL_KERNEL_NOISE` 环境变量可覆盖）。**已知上游边界**：`159.0.8154.113` 开启 `--fingerprint-noise` 会顺带给 `measureText()` 施加非 `1/256 px` 对齐缩放（上游无独立子开关），会导致 AliasMode 在线检测站扣 `-30`（文字宽度增长不均匀）以及 FingerprintJS Pro `fp-tampering` 告警，详见 [VERIFICATION.md](VERIFICATION.md#4-上游内核的已知边界)。
 - **屏幕与几何**：`screenPreset` 有 5 档（含 `2048x1152` 与两种 `3840x2160` 物理档位），未选预设时也显式下发配对的屏幕宽高和 DPR，避免窗口位置超出屏幕边界。
 - **扩展**：只传 `--load-extension` 加载握手扩展和绑定扩展，不用参数禁掉其它扩展，可以直接在窗口里逛 Chrome 商店安装。
 - **边界与注意**：
@@ -55,6 +55,7 @@ Whorl 是**本地优先的个人指纹浏览器工作台**，没有自有云端�
 
 - [ ] **Linux 实机验收**：编解码（H.264/AAC）、Canvas、无头 Xvfb 和桌面壳在真实 Linux 桌面上的完整表现。
 - [ ] **生产零 CDP + 真代理复核（L3）**：补齐长期养号和五站基线持续 Diff，配合每周上游规则漂移提醒及时跟进基准变化。
+- [ ] **解决 `--fingerprint-noise` 字宽线性度与 `fp-tampering` 冲突**：跟踪上游 `aliasmode-chromium` / `apostate` 修复 `measureText` 线性度或提供分维度噪声子开关；若上游长期不解决且高风控业务强依赖双达标，再评估第二内核（Camoufox/Firefox 系）或最小定向补丁（详情与实测数据见 [VERIFICATION.md](VERIFICATION.md#4-上游内核的已知边界)）。
 - [ ] **Profile 便利功能**：按需补 Profile 定期快照、Chrome 书签导入等个人日常功能（做之前先确认确实需要，不盲目加功能）。
 
 ### 阶段 2：AI Agent 与自动化能力（按需推进）

@@ -405,4 +405,49 @@ describe('WindowsWorkbench 真实数据接线', () => {
     await waitFor(() => expect(mockedApi.openWindow).toHaveBeenLastCalledWith('w2', { confirmExitChange: true }));
     await waitFor(() => expect(findRowBtn('美西店铺', '关闭')).toBeTruthy());
   });
+
+  it('老窗口未开噪声时展示「未开噪声」胶囊并在点击时打开该窗口编辑', async () => {
+    currentWindows = [
+      { ...fixtureWindows()[0], id: 'w-legacy', name: '老窗口', fingerprintNoise: false },
+      { ...fixtureWindows()[1], id: 'w-new', name: '新窗口', fingerprintNoise: true }
+    ];
+    const onEditWindow = vi.fn();
+    wrap(<WindowsWorkbench onEditWindow={onEditWindow} />);
+    await screen.findByText('老窗口');
+
+    const pill = screen.getByRole('button', { name: '未开噪声' });
+    expect(pill).toHaveAttribute(
+      'title',
+      '旧版创建的窗口未开启指纹噪声，多窗并发易关联；已登录重要账号建议保持原样，其他窗口可在「编辑窗口 → 高级选项 → 内核能力」中手动开启'
+    );
+    expect(pill.closest('.col-span-3')?.textContent).toContain('窗 1440×900');
+
+    fireEvent.click(pill);
+    expect(onEditWindow).toHaveBeenCalledTimes(1);
+    expect(onEditWindow.mock.calls[0][0]).toMatchObject({ id: 'w-legacy', fingerprintNoise: false });
+  });
+
+  it('未传 onEditWindow 时点击「未开噪声」直接打开本地编辑弹窗', async () => {
+    currentWindows = [{ ...fixtureWindows()[0], id: 'w-legacy', fingerprintNoise: false }];
+    wrap(<WindowsWorkbench />);
+    await screen.findByText('东京主号');
+    fireEvent.click(screen.getByRole('button', { name: '未开噪声' }));
+    const dialog = await screen.findByRole('dialog', { name: '编辑窗口' });
+    expect(dialog).toBeInTheDocument();
+  });
+
+  it('已开噪声、本机硬件模式、本地字体白名单、miniblink 或未填 fingerprintNoise 时不展示「未开噪声」', async () => {
+    const base = fixtureWindows()[0];
+    currentWindows = [
+      { ...base, id: 'w1', name: '已开噪声', fingerprintNoise: true },
+      { ...base, id: 'w2', name: '本机硬件', fingerprintNoise: false, hideMediaDevices: true },
+      { ...base, id: 'w3', name: '字体白名单', fingerprintNoise: false, allowedLocalFonts: ['Arial'] },
+      { ...base, id: 'w4', name: 'MiniBlink', fingerprintNoise: false, coreType: 'miniblink' },
+      { ...base, id: 'w5', name: '未填字段', fingerprintNoise: undefined }
+    ];
+    wrap(<WindowsWorkbench />);
+    await screen.findByText('MiniBlink');
+    expect(screen.getByText('已开噪声')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '未开噪声' })).not.toBeInTheDocument();
+  });
 });

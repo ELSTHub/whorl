@@ -32,6 +32,14 @@ const KERNEL_OPTION_CONFIRM = {
   hostGpu: {
     title: '确认开启「使用宿主 GPU」？',
     description: '网页可通过 WebGL 和 WebGPU 读取本机显卡信息。多个窗口使用此选项时，可能报告同一张显卡。'
+  },
+  enableFingerprintNoise: {
+    title: '确认开启「指纹噪声」？',
+    description: '开启后将为 Canvas、WebGL 与 Audio 注入按窗口固定的轻微噪声，防止多窗口关联。但会改变当前窗口的设备指纹哈希；已登录 Google、Claude 等重要账号的老窗口不建议中途开启，建议改用新建窗口重新登录。保存并重启窗口后生效。'
+  },
+  disableFingerprintNoise: {
+    title: '确认关闭「指纹噪声」？',
+    description: '关闭后 Canvas、WebGL 与 Audio 将回退为本机原始输出，容易与其他未开噪声的窗口产生关联，且会改变当前窗口的设备指纹哈希。保存并重启窗口后生效。'
   }
 };
 
@@ -51,6 +59,7 @@ export interface WindowFormDraft {
   webrtc: WebRtcPolicy;
   hostGpu: boolean;
   hideMediaDevices: boolean;
+  fingerprintNoise: boolean;
   startUrl: string;
 }
 
@@ -88,6 +97,16 @@ function proxyUserOf(p: ProxyModel | null | undefined): string {
   return String(p.username || p.account || '');
 }
 
+function initialFingerprintNoiseFromWin(win: WindowModel | null | undefined): boolean {
+  if (win) {
+    const hostDevice =
+      win.hideMediaDevices === true ||
+      (Array.isArray(win.allowedLocalFonts) && win.allowedLocalFonts.length > 0);
+    return win.fingerprintNoise === undefined ? !hostDevice : win.fingerprintNoise === true;
+  }
+  return true;
+}
+
 function initialFormFromWin(win: WindowModel | null | undefined): Omit<WindowFormDraft, 'name' | 'nextAutoNumber'> & { name: string } {
   if (win) {
     const p = win.proxy || null;
@@ -111,6 +130,7 @@ function initialFormFromWin(win: WindowModel | null | undefined): Omit<WindowFor
       webrtc: (win.webRtc as WebRtcPolicy) || 'webRtcProxy',
       hostGpu: win.hostGpu === true,
       hideMediaDevices: win.hideMediaDevices === true,
+      fingerprintNoise: initialFingerprintNoiseFromWin(win),
       startUrl: win.startupUrl || ''
     };
   }
@@ -130,6 +150,7 @@ function initialFormFromWin(win: WindowModel | null | undefined): Omit<WindowFor
     webrtc: 'webRtcProxy',
     hostGpu: false,
     hideMediaDevices: false,
+    fingerprintNoise: true,
     startUrl: ''
   };
 }
@@ -186,6 +207,9 @@ export function WindowFormModal({
   const [webrtc, setWebrtc] = useState<WebRtcPolicy>('webRtcProxy');
   const [hostGpu, setHostGpu] = useState(false);
   const [hideMediaDevices, setHideMediaDevices] = useState(false);
+  const [fingerprintNoise, setFingerprintNoise] = useState(true);
+  const [initialFingerprintNoise, setInitialFingerprintNoise] = useState(true);
+  const [noiseTouched, setNoiseTouched] = useState(false);
   const [startUrl, setStartUrl] = useState('');
 
   const [testing, setTesting] = useState(false);
@@ -227,6 +251,9 @@ export function WindowFormModal({
     setWebrtc(init.webrtc);
     setHostGpu(init.hostGpu);
     setHideMediaDevices(init.hideMediaDevices);
+    setFingerprintNoise(init.fingerprintNoise);
+    setInitialFingerprintNoise(initialFingerprintNoiseFromWin(editing));
+    setNoiseTouched(false);
     setStartUrl(init.startUrl);
     setAdvOpen(false);
     setKernelOptionsOpen(false);
@@ -254,9 +281,40 @@ export function WindowFormModal({
 
   const confirmKernelOption = () => {
     if (pendingKernelOption === 'hostGpu') setHostGpu(true);
-    if (pendingKernelOption === 'hideMediaDevices') setHideMediaDevices(true);
+    if (pendingKernelOption === 'hideMediaDevices') {
+      setHideMediaDevices(true);
+      setFingerprintNoise(false);
+    }
+    if (pendingKernelOption === 'enableFingerprintNoise') {
+      setFingerprintNoise(true);
+      setNoiseTouched(true);
+    }
+    if (pendingKernelOption === 'disableFingerprintNoise') {
+      setFingerprintNoise(false);
+      setNoiseTouched(true);
+    }
     setPendingKernelOption(null);
   };
+
+  const handleToggleFingerprintNoise = () => {
+    if (noiseBlockedByHostMode) return;
+    const next = !fingerprintNoise;
+    if (editing) {
+      setPendingKernelOption(next ? 'enableFingerprintNoise' : 'disableFingerprintNoise');
+      return;
+    }
+    if (!next) {
+      setPendingKernelOption('disableFingerprintNoise');
+      return;
+    }
+    setFingerprintNoise(true);
+    setNoiseTouched(true);
+  };
+
+  const hasAllowedLocalFonts = Boolean(
+    editing && Array.isArray(editing.allowedLocalFonts) && editing.allowedLocalFonts.length > 0
+  );
+  const noiseBlockedByHostMode = hideMediaDevices || hasAllowedLocalFonts;
 
   const needsProxyFields = proxyMode === 'socks5' || proxyMode === 'http' || proxyMode === 'https';
   const editingProxy: ProxyModel | null = editing?.proxy || null;
@@ -351,6 +409,7 @@ export function WindowFormModal({
   };
 
   const persistWindow = async (draft: WindowFormDraft, editingId?: string) => {
+    const noiseChanged = noiseTouched && draft.fingerprintNoise !== initialFingerprintNoise;
     if (lockProxyFingerprint && editing) {
       const keepProxyBody: Record<string, unknown> = {
         name: draft.name,
@@ -360,7 +419,11 @@ export function WindowFormModal({
         startupUrl: draft.startUrl,
         hostGpu: draft.hostGpu,
         hideMediaDevices: draft.hideMediaDevices,
-        ...(draft.hideMediaDevices && !editing.hideMediaDevices ? { fingerprintNoise: false, screenPreset: null } : {})
+        ...(draft.hideMediaDevices && !editing.hideMediaDevices
+          ? { fingerprintNoise: false, screenPreset: null }
+          : noiseChanged
+            ? { fingerprintNoise: draft.fingerprintNoise, allowFingerprintNoiseChange: true }
+            : {})
       };
       // 时区/语言与指纹不受单次代理解锁影响：保持原值或跟随出口对齐
       if (draft.autoFollowExit) {
@@ -404,7 +467,7 @@ export function WindowFormModal({
         coreType: 'chrome',
         coreVersion: '159.0.8154.113',
         profileMode: 'stealth',
-        fingerprintNoise: !draft.hideMediaDevices,
+        fingerprintNoise: draft.hideMediaDevices ? false : draft.fingerprintNoise,
         hostGpu: draft.hostGpu,
         hideMediaDevices: draft.hideMediaDevices,
         screenPreset: null,
@@ -443,7 +506,11 @@ export function WindowFormModal({
         webRtc: draft.webrtc,
         hostGpu: draft.hostGpu,
         hideMediaDevices: draft.hideMediaDevices,
-        ...(draft.hideMediaDevices && !editing.hideMediaDevices ? { fingerprintNoise: false, screenPreset: null } : {}),
+        ...(draft.hideMediaDevices && !editing.hideMediaDevices
+          ? { fingerprintNoise: false, screenPreset: null }
+          : noiseChanged
+            ? { fingerprintNoise: draft.fingerprintNoise, allowFingerprintNoiseChange: true }
+            : {}),
         startupUrl: draft.startUrl
       });
       await api.updateWindow(editing.id, body);
@@ -497,6 +564,7 @@ export function WindowFormModal({
       webrtc,
       hostGpu,
       hideMediaDevices,
+      fingerprintNoise,
       startUrl: startUrl.trim()
     };
 
@@ -996,6 +1064,24 @@ export function WindowFormModal({
                                 <legend className="sr-only">内核能力</legend>
                                 <label className="flex items-start justify-between gap-3 text-[12.5px]">
                                   <span>
+                                    <span className="block font-medium">指纹噪声</span>
+                                    <span className="block text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>
+                                      {noiseBlockedByHostMode
+                                        ? '已启用本机硬件模式或本地字体白名单，无法同时开启指纹噪声。'
+                                        : '为 Canvas、WebGL 与 Audio 注入固定轻微噪声以防多窗关联（已登录重要账号的老窗口不建议中途切换）。'}
+                                    </span>
+                                  </span>
+                                  <input
+                                    type="checkbox"
+                                    aria-label="指纹噪声"
+                                    checked={!noiseBlockedByHostMode && fingerprintNoise}
+                                    disabled={noiseBlockedByHostMode}
+                                    onChange={handleToggleFingerprintNoise}
+                                    className="mt-0.5 size-4 shrink-0 accent-[var(--w-accent)] disabled:opacity-60"
+                                  />
+                                </label>
+                                <label className="flex items-start justify-between gap-3 text-[12.5px]">
+                                  <span>
                                     <span className="block font-medium">本机硬件模式</span>
                                     <span className="block text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>
                                       隐藏摄像头和麦克风，同时改用本机显卡、CPU、内存和分辨率。
@@ -1007,7 +1093,10 @@ export function WindowFormModal({
                                     checked={hideMediaDevices}
                                     onChange={(e) => {
                                       if (e.target.checked) setPendingKernelOption('hideMediaDevices');
-                                      else setHideMediaDevices(false);
+                                      else {
+                                        setHideMediaDevices(false);
+                                        if (!noiseTouched) setFingerprintNoise(initialFingerprintNoise);
+                                      }
                                     }}
                                     className="mt-0.5 size-4 shrink-0 accent-[var(--w-accent)] disabled:opacity-60"
                                   />

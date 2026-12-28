@@ -1,4 +1,7 @@
 //! Unified `Whorl` executable entry point.
+
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 //!
 //! * `Whorl` with no arguments starts the desktop application (default).
 //! * `Whorl CLI <command> [args...]` runs the backend CLI (`Whorl CLI list`,

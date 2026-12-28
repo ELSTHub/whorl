@@ -84,9 +84,13 @@ pub(crate) fn kill_pid(pid: u32, grace: Duration) {
     // SAFETY: pid 非 0 且刚由 OpenProcess + alive_handle 校验过存活；只向该进程组广播控制台事件。
     let _ = unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid) };
     if !wait_handle_exit(h, grace) {
-        let _ = std::process::Command::new(taskkill_bin())
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .output();
+        let mut cmd = std::process::Command::new(taskkill_bin());
+        cmd.args(["/PID", &pid.to_string(), "/T", "/F"]);
+        {
+            use std::os::windows::process::CommandExt as _;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let _ = cmd.output();
         // SAFETY: h 有效且带 PROCESS_TERMINATE。
         let _ = unsafe { TerminateProcess(h, 1) };
         let _ = wait_handle_exit(h, Duration::from_secs(2));

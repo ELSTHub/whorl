@@ -14,6 +14,17 @@ pub const SHELL_CONFIG_FILE: &str = "shell-config.json";
 /// Default port for standalone HTTP clients and legacy shell configuration.
 pub const DEFAULT_PORT: u16 = 52_800;
 
+/// Last main window geometry in physical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub maximized: bool,
+}
+
 /// Shell-owned preferences; never contains backend data or secrets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -30,6 +41,9 @@ pub struct ShellConfig {
     /// Optional HTTP/HTTPS/SOCKS5 proxy URL for updater checks and downloads.
     #[serde(default)]
     pub updater_proxy: Option<String>,
+    /// Last persisted main window geometry, restored on launch.
+    #[serde(default)]
+    pub main_window_bounds: Option<WindowBounds>,
 }
 
 impl Default for ShellConfig {
@@ -40,6 +54,7 @@ impl Default for ShellConfig {
             stop_backend_on_exit: true,
             auto_update: false,
             updater_proxy: None,
+            main_window_bounds: None,
         }
     }
 }
@@ -134,6 +149,13 @@ mod tests {
             stop_backend_on_exit: false,
             auto_update: true,
             updater_proxy: Some("http://127.0.0.1:7890".to_string()),
+            main_window_bounds: Some(WindowBounds {
+                x: 100,
+                y: 80,
+                width: 1280,
+                height: 820,
+                maximized: false,
+            }),
         };
         save_to(&path, &cfg).expect("save");
         let raw = fs::read_to_string(&path).expect("read");

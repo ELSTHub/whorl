@@ -1,4 +1,4 @@
-//! Whorl unified executable: Tauri v2 desktop host + embedded backend/CLI.
+﻿//! Whorl unified executable: Tauri v2 desktop host + embedded backend/CLI.
 //!
 //! Default mode is desktop: the shell starts its own image in CLI mode
 //! (`Whorl CLI serve --ipc <endpoint>`) as the backend process. Passing `CLI` as
@@ -37,9 +37,9 @@ pub(crate) const BACKGROUND: tauri::window::Color = tauri::window::Color(248, 24
 #[must_use]
 pub fn run_unified(args: &[String]) -> i32 {
     if whorl_cli::wants_cli(args) {
+        attach_console_for_cli();
         return whorl_cli::run_main_blocking(args);
     }
-    detach_console_for_desktop();
     match run() {
         Ok(()) => 0,
         Err(err) => {
@@ -49,23 +49,81 @@ pub fn run_unified(args: &[String]) -> i32 {
     }
 }
 
-/// Desktop mode detaches from any console so the GUI owns no console window.
-///
-/// The unified binary is a console-subsystem image so `Whorl CLI ...` behaves
-/// like a native CLI when invoked from cmd/PowerShell (the shell waits, pipes
-/// capture output, exit codes propagate). When started as a desktop app the
-/// console created by Explorer (or shared with the launching terminal) is
-/// released immediately and the Tauri window is the only UI.
+/// The unified binary is a Windows GUI-subsystem image so Explorer launches
+/// never flash a console window. CLI mode attaches to the parent terminal on
+/// demand and only fills std handles that are not already redirected pipes/files.
 #[cfg(windows)]
-fn detach_console_for_desktop() {
-    // SAFETY: FreeConsole only detaches this process from its console.
+fn attach_console_for_cli() {
+    use std::ptr;
+    use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_UNKNOWN,
+        GetFileType, OPEN_EXISTING,
+    };
+    use windows_sys::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, GetConsoleWindow, GetStdHandle, STD_ERROR_HANDLE,
+        STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
+    };
+
+    fn is_redirected(h: windows_sys::Win32::Foundation::HANDLE) -> bool {
+        !h.is_null() && h != INVALID_HANDLE_VALUE && unsafe { GetFileType(h) } != FILE_TYPE_UNKNOWN
+    }
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    let redirected_in = is_redirected(unsafe { GetStdHandle(STD_INPUT_HANDLE) });
+    let redirected_out = is_redirected(unsafe { GetStdHandle(STD_OUTPUT_HANDLE) });
+    let redirected_err = is_redirected(unsafe { GetStdHandle(STD_ERROR_HANDLE) });
+
+    if unsafe { GetConsoleWindow() }.is_null()
+        && unsafe { AttachConsole(ATTACH_PARENT_PROCESS) } == 0
+    {
+        return;
+    }
+
     unsafe {
-        windows_sys::Win32::System::Console::FreeConsole();
+        if !redirected_in {
+            let h = CreateFileW(
+                wide("CONIN$").as_ptr(),
+                GENERIC_READ,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                ptr::null(),
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                ptr::null_mut(),
+            );
+            if h != INVALID_HANDLE_VALUE {
+                SetStdHandle(STD_INPUT_HANDLE, h);
+            }
+        }
+        let conout = || {
+            CreateFileW(
+                wide("CONOUT$").as_ptr(),
+                GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                ptr::null(),
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                ptr::null_mut(),
+            )
+        };
+        for (need, handle_id) in [
+            (!redirected_out, STD_OUTPUT_HANDLE),
+            (!redirected_err, STD_ERROR_HANDLE),
+        ] {
+            if need {
+                let h = conout();
+                if h != INVALID_HANDLE_VALUE {
+                    SetStdHandle(handle_id, h);
+                }
+            }
+        }
     }
 }
 
 #[cfg(not(windows))]
-fn detach_console_for_desktop() {}
+fn attach_console_for_cli() {}
 
 /// Best-effort startup error output for the desktop app: reattach to the
 /// launching terminal console (if any) and write the message there.
@@ -291,14 +349,117 @@ pub(crate) fn with_platform_webview_data_dir<'a, R: Runtime, M: Manager<R>>(
     }
 }
 
+static WINDOW_BORN_AT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+fn window_started_over_secs(secs: u64) -> bool {
+    WINDOW_BORN_AT.get_or_init(std::time::Instant::now).elapsed().as_secs() >= secs
+}
+
+fn bounds_visible_on_any_monitor<R: Runtime>(app: &AppHandle<R>, b: crate::config::WindowBounds) -> bool {
+    if b.width < 400 || b.height < 300 || b.width > 16_384 || b.height > 16_384 {
+        return false;
+    }
+    let Ok(monitors) = app.available_monitors() else {
+        return false;
+    };
+    monitors.iter().any(|m| {
+        let mp = m.position();
+        let ms = m.size();
+        let left = b.x.max(mp.x);
+        let top = b.y.max(mp.y);
+        let right = (b.x + b.width as i32).min(mp.x + ms.width as i32);
+        let bottom = (b.y + b.height as i32).min(mp.y + ms.height as i32);
+        right - left >= 120 && bottom - top >= 120
+    })
+}
+
+fn persist_main_window_geometry<R: Runtime>(window: &tauri::WebviewWindow<R>) {
+    if window.label() != MAIN_WINDOW_LABEL {
+        return;
+    }
+    let Some(state) = window.try_state::<AppState>() else {
+        return;
+    };
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, WINDOWPLACEMENT};
+        if let Ok(hwnd) = window.hwnd() {
+            let mut wp = WINDOWPLACEMENT {
+                length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+                ..Default::default()
+            };
+            if unsafe { GetWindowPlacement(hwnd.0 as _, &mut wp) } != 0 {
+                // rcNormalPosition stays valid even when the window is maximized.
+                let r = wp.rcNormalPosition;
+                let (x, y, w, h) = (r.left, r.top, (r.right - r.left).max(1), (r.bottom - r.top).max(1));
+                let maximized = wp.showCmd == 3;
+                if let Err(e) = state.save_window_bounds(crate::config::WindowBounds {
+                    x, y, width: w as u32, height: h as u32, maximized,
+                }) {
+                    tracing::warn!("save window bounds failed: {e}");
+                }
+                return;
+            }
+        }
+    }
+    let maximized = window.is_maximized().unwrap_or(false);
+    if let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) {
+        if let Err(e) = state.save_window_bounds(crate::config::WindowBounds {
+            x: pos.x, y: pos.y, width: size.width, height: size.height, maximized,
+        }) {
+            tracing::warn!("save window bounds failed: {e}");
+        }
+    }
+}
+
+#[cfg(windows)]
+fn apply_saved_window_placement<R: Runtime>(window: &tauri::WebviewWindow<R>, b: crate::config::WindowBounds) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SetWindowPlacement, WINDOWPLACEMENT, SW_SHOWMAXIMIZED, SW_SHOWNORMAL,
+    };
+    if let Ok(hwnd) = window.hwnd() {
+        let wp = WINDOWPLACEMENT {
+            length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+            showCmd: if b.maximized { SW_SHOWMAXIMIZED as u32 } else { SW_SHOWNORMAL as u32 },
+            ptMinPosition: windows_sys::Win32::Foundation::POINT { x: -1, y: -1 },
+            ptMaxPosition: windows_sys::Win32::Foundation::POINT { x: -1, y: -1 },
+            rcNormalPosition: windows_sys::Win32::Foundation::RECT {
+                left: b.x, top: b.y, right: b.x + b.width as i32, bottom: b.y + b.height as i32,
+            },
+            ..Default::default()
+        };
+        unsafe {
+            SetWindowPlacement(hwnd.0 as _, &wp);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn apply_saved_window_placement<R: Runtime>(window: &tauri::WebviewWindow<R>, b: crate::config::WindowBounds) {
+    if b.maximized { let _ = window.maximize(); }
+}
+
 fn spawn_main_window<R: Runtime>(app: &AppHandle<R>, entry: &str) -> tauri::Result<()> {
+    let saved = app
+        .state::<AppState>()
+        .shell_config()
+        .main_window_bounds
+        .filter(|b| bounds_visible_on_any_monitor(app, *b));
     let builder = WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App(entry.into()))
         .title("Whorl")
         .inner_size(1280.0, 820.0)
-        .min_inner_size(1024.0, 640.0);
+        .min_inner_size(1024.0, 640.0)
+        .visible(false);
     let builder = with_platform_webview_data_dir(configure_webview_window(builder), app);
     let window = builder.build()?;
+    WINDOW_BORN_AT.set(std::time::Instant::now()).ok();
+    if let Some(b) = saved {
+        apply_saved_window_placement(&window, b);
+    } else {
+        let _ = window.center();
+    }
     apply_platform_window_chrome(&window);
+    let _ = window.show();
     let _ = window.set_focus();
     Ok(())
 }
@@ -337,7 +498,7 @@ pub fn handle_close_request<R: Runtime>(
 }
 
 /// Starts the sidecar in the background, then opens the main window on the UI thread.
-fn start_backend_and_open_main<R: Runtime>(app: AppHandle<R>, sidecar: Arc<Sidecar>) {
+fn start_backend_and_open_main(app: AppHandle, sidecar: Arc<Sidecar>) {
     tauri::async_runtime::spawn(async move {
         let base_url = match sidecar.start().await {
             Ok(info) => info.base_url,
@@ -419,7 +580,7 @@ fn run_windows_legacy_migration<R: Runtime>(
     if report.block_startup {
         return Err(std::io::Error::other(format!(
             "用户数据迁移失败，已停止启动：{}",
-            report.warnings.join("；")
+            report.warnings.join("；"),
         )));
     }
     Ok(())
@@ -468,13 +629,30 @@ pub fn run() -> tauri::Result<()> {
         ])
         .setup(|app| setup_desktop(app))
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                let _ = handle_close_request(window, api);
+            match event {
+                WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                    if let Some(wv) = window.app_handle().get_webview_window(window.label())
+                        && window.label() == MAIN_WINDOW_LABEL
+                        && window_started_over_secs(3)
+                    {
+                        persist_main_window_geometry(&wv);
+                    }
+                }
+                WindowEvent::CloseRequested { api, .. } => {
+                    if let Some(wv) = window.app_handle().get_webview_window(window.label()) {
+                        persist_main_window_geometry(&wv);
+                    }
+                    let _ = handle_close_request(window, api);
+                }
+                _ => {}
             }
         })
         .build(tauri::generate_context!())?
         .run(|app, event| match event {
             RunEvent::ExitRequested { .. } | RunEvent::Exit => {
+                if let Some(main) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+                    persist_main_window_geometry(&main);
+                }
                 commands::shutdown_sidecar_on_exit(app);
             }
             _ => {}
@@ -484,7 +662,7 @@ pub fn run() -> tauri::Result<()> {
 
 /// Loads shell preferences, wires state, installs the tray, starts the embedded
 /// backend child and opens the main window.
-fn setup_desktop<R: Runtime>(app: &mut tauri::App<R>) -> Result<(), Box<dyn std::error::Error>> {
+fn setup_desktop(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle().clone();
     let data_dir = locate_data_dir();
     let kernel_dir = locate_kernel_dir(&data_dir);

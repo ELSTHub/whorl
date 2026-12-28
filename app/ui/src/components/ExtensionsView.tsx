@@ -65,6 +65,15 @@ function ImportExtensionModal({
     onClose();
   };
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') resetAndClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, busy]);
+
   const handlePickDirectory = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const list = Array.from(e.target.files || []);
     e.target.value = '';
@@ -161,6 +170,7 @@ function ImportExtensionModal({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
+            onClick={resetAndClose}
             className="fixed inset-0 bg-black/35 backdrop-blur-[2px]"
           />
           <motion.div
@@ -186,7 +196,9 @@ function ImportExtensionModal({
               <button
                 type="button"
                 aria-label="关闭"
-                    className="rounded-[8px] p-1.5 hover:bg-[var(--w-surface-subtle)]"
+                disabled={busy}
+                onClick={resetAndClose}
+                className="rounded-[8px] p-1.5 transition-colors hover:bg-[var(--w-surface-subtle)] disabled:opacity-50"
                 style={{ color: 'var(--w-text-muted)' }}
               >
                 <X className="size-4" />
@@ -310,7 +322,8 @@ function ImportExtensionModal({
               <button
                 type="button"
                 disabled={busy}
-                    className="rounded-[9px] px-4 py-1.5 text-[13px] font-medium hover:bg-[var(--w-surface-subtle)]"
+                onClick={resetAndClose}
+                className="rounded-[9px] px-4 py-1.5 text-[13px] font-medium transition-colors hover:bg-[var(--w-surface-subtle)] disabled:opacity-50"
                 style={{ color: 'var(--w-text-secondary)' }}
               >
                 取消

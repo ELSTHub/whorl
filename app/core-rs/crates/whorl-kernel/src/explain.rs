@@ -315,6 +315,7 @@ pub fn query_native_persona(bin: &Path, args: &[String]) -> Result<NativePersona
     if !cfg!(windows) {
         cmd.env("DISPLAY", "");
     }
+    crate::version::hide_console(&mut cmd);
     let label = format!("{} --fingerprint-explain", bin.display());
     let (code, out, err) = crate::version::run_capture(&mut cmd, EXPLAIN_TIMEOUT, &label)?;
     if code != Some(0) {

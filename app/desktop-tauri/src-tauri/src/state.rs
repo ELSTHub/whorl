@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::config::{ShellConfig, load_from, save_to};
+use crate::config::{ShellConfig, WindowBounds, load_from, save_to};
 use crate::sidecar::Sidecar;
 
 /// State managed by the Tauri app and read by commands and tray handlers.
@@ -46,6 +46,18 @@ impl AppState {
         save_to(&self.config_path, next)?;
         if let Ok(mut guard) = self.config.lock() {
             *guard = next.clone();
+        }
+        Ok(())
+    }
+
+    /// Persists main window geometry only when it actually changed.
+    pub fn save_window_bounds(&self, bounds: WindowBounds) -> std::io::Result<()> {
+        if let Ok(mut guard) = self.config.lock() {
+            if guard.main_window_bounds == Some(bounds) {
+                return Ok(());
+            }
+            guard.main_window_bounds = Some(bounds);
+            save_to(&self.config_path, &guard)?;
         }
         Ok(())
     }

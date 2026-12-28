@@ -660,6 +660,7 @@ fn extract_tar_with(
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        crate::version::hide_console(&mut cmd);
         let mut child = cmd
             .spawn()
             .map_err(|e| KernelError::Other(format!("tar 解压失败: {e}: ")))?;
@@ -714,11 +715,12 @@ fn check_tar_members(archive: &Path, compress_flag: &str) -> Result<(), KernelEr
             cmd.arg(format!("-{compress_flag}"));
         }
         cmd.arg(flag).arg(archive);
-        let out = cmd
-            .env("LC_ALL", "C")
+        cmd.env("LC_ALL", "C")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::piped());
+        crate::version::hide_console(&mut cmd);
+        let out = cmd
             .output()
             .map_err(|e| KernelError::Other(format!("tar 解压失败: {e}: ")))?;
         if !out.status.success() {

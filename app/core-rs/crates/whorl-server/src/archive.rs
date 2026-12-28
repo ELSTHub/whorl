@@ -145,9 +145,8 @@ pub fn archive_window_profile(home: &Path, profile_dir: &Path) -> Result<String,
                 h.set_mode(mode);
                 h.set_mtime(mtime);
                 let name = format!("{}/", tar_name(&base, rel_display));
-                h.set_path(&name)?;
                 h.set_cksum();
-                tw.append(&h, io::empty())?;
+                tw.append_data(&mut h, &name, io::empty())?;
                 // 以排好的顺序压栈（pop 时按字典序）。
                 let mut children: Vec<(PathBuf, PathBuf)> = Vec::new();
                 for ent in fs::read_dir(&abs)? {
@@ -184,10 +183,9 @@ pub fn archive_window_profile(home: &Path, profile_dir: &Path) -> Result<String,
             h.set_size(size);
             h.set_mode(mode);
             h.set_mtime(mtime);
-            h.set_path(tar_name(&base, rel_display))?;
             h.set_cksum();
             let mut src = File::open(&abs)?;
-            tw.append(&h, &mut src)?;
+            tw.append_data(&mut h, tar_name(&base, rel_display), &mut src)?;
         }
         Ok(())
     })();

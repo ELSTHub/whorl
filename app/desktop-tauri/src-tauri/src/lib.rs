@@ -616,6 +616,7 @@ pub fn run() -> tauri::Result<()> {
             commands::backend_info,
             commands::backend_restart,
             commands::open_data_dir,
+            commands::pick_folder,
             commands::host_versions,
             commands::open_aux_window,
             commands::check_update,

@@ -928,6 +928,46 @@ async fn dto_json_keys_case_insensitive_raw_map_exact() {
 }
 
 #[tokio::test]
+async fn delete_archives_profile_long_paths() {
+    // 超过 100 字节单段文件名和深层 Service Worker 缓存路径都必须能归档（GNU 长名扩展）。
+    let s = new_test_server();
+    let r = do_req(
+        &s,
+        "POST",
+        "/windows",
+        &s.key,
+        Some(json!({"name": "arch-long"})),
+    )
+    .await;
+    let id = r.json["id"].as_str().unwrap().to_string();
+    let profile = s.dir.path().join("profiles").join(&id);
+    let deep = profile.join("Default/Service Worker/CacheStorage/5a9eff27f61490e3364186409f123dfe2a5540720123456789abcdef");
+    std::fs::create_dir_all(&deep).unwrap();
+    let long_name = format!("{}-LICENSE", "a".repeat(110));
+    std::fs::write(deep.join(&long_name), b"license text").unwrap();
+
+    let r = do_req(&s, "DELETE", &format!("/windows/{id}"), &s.key, None).await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["archiveError"], Value::Null, "{}", r.raw);
+    let archived = r.json["archived"].as_str().unwrap();
+    let f = std::fs::File::open(archived).unwrap();
+    let mut ar = tar::Archive::new(flate2::read::GzDecoder::new(f));
+    let mut found = false;
+    for e in ar.entries().unwrap() {
+        let mut e = e.unwrap();
+        let path = e.path().unwrap().to_string_lossy().into_owned();
+        if path.ends_with(&format!("Service Worker/CacheStorage/5a9eff27f61490e3364186409f123dfe2a5540720123456789abcdef/{long_name}")) {
+            assert!(path.starts_with(&format!("{id}/Default/")));
+            let mut body = String::new();
+            std::io::Read::read_to_string(&mut e, &mut body).unwrap();
+            assert_eq!(body, "license text");
+            found = true;
+        }
+    }
+    assert!(found, "长路径文件应写入归档");
+}
+
+#[tokio::test]
 async fn delete_archives_profile_before_removing() {
     // Go handleDeleteWindow：归档 profile → 删记录 → 删目录；profileRemoved 只在确实删掉目录时 true。
     let s = new_test_server();

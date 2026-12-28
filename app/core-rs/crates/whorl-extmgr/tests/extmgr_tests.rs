@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use whorl_extmgr::extmgr::{
     ALLOWED_EXT, BLOCKED_EXT, DIR_NAME, ExtError, MAX_ENTRIES, MAX_PACKAGE_BYTES, MAX_PATH_LEN,
     MAX_UNPACKED_BYTES, Manifest, Options, check_entry_name, dir_for, dir_size, download_url,
-    download_web_store, mime_by_ext, pick_icon, remove, resolve_msg, strip_crx,
+    download_web_store, import_local_dir, mime_by_ext, pick_icon, remove, resolve_msg, strip_crx,
     strip_json_comments, unpack, valid_id, valid_web_store_id, webstore_detail_url,
     webstore_status_note, webstore_url,
 };
@@ -1084,6 +1084,38 @@ fn unpack_allows_data_assets() {
             .unwrap_or_else(|e| panic!("{name} 应被放行，实际被拒: {e}"));
         assert_eq!(res.files, 2, "{name}");
     }
+}
+
+/// 无扩展名的 LICENSE / NOTICE 等文本文件是第三方开源包常态，zip 与本地目录两种导入都应放行。
+#[test]
+fn unpack_allows_extensionless_license_files() {
+    let home = tempfile::tempdir().expect("t");
+    let raw = build_zip(&[
+        ("manifest.json", GOOD_MANIFEST),
+        ("licenses/collapse-white-space-LICENSE", "MIT"),
+        ("LICENSE", "MIT"),
+    ]);
+    let res = unpack(&home_str(&home), &raw, &Options::default()).expect("无扩展名文件应放行");
+    assert_eq!(res.files, 3);
+
+    let src = tempfile::tempdir().expect("src");
+    std::fs::write(src.path().join("manifest.json"), GOOD_MANIFEST).unwrap();
+    std::fs::create_dir_all(src.path().join("licenses")).unwrap();
+    std::fs::write(
+        src.path().join("licenses/collapse-white-space-LICENSE"),
+        "MIT",
+    )
+    .unwrap();
+    let dst = tempfile::tempdir().expect("dst");
+    let imported = import_local_dir(&home_str(&dst), &src.path().to_string_lossy())
+        .expect("本地目录导入无扩展名文件应放行");
+    assert_eq!(imported.files, 2);
+
+    std::fs::write(src.path().join("evil.exe"), "MZ").unwrap();
+    let dst2 = tempfile::tempdir().expect("dst2");
+    let err = import_local_dir(&home_str(&dst2), &src.path().to_string_lossy())
+        .expect_err("本地目录里的可执行文件仍应拒绝");
+    assert!(err.to_string().contains("可执行/原生库"), "{err}");
 }
 
 /// TestUnpackAllowsRealWebstoreAssets 是 ACC-ALL P1 的回归钉子。

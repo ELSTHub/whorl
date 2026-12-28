@@ -5711,6 +5711,7 @@ dependencies = [
  "tracing-subscriber",
  "whorl-cli",
  "whorl-proc",
+ "windows 0.61.3",
  "windows-sys 0.60.2",
 ]
 

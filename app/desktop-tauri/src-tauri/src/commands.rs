@@ -264,6 +264,86 @@ pub async fn backend_restart(
     }
 }
 
+/// `pick_folder` command: opens the native OS directory picker (no Chromium upload prompt).
+#[tauri::command]
+pub fn pick_folder(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
+    #[cfg(target_os = "windows")]
+    {
+        pick_folder_windows(&window)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+        Ok(None)
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn pick_folder_windows(window: &tauri::WebviewWindow) -> Result<Option<String>, String> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+        CoTaskMemFree, CoUninitialize,
+    };
+    use windows::Win32::UI::Shell::{
+        FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem,
+        SIGDN_FILESYSPATH,
+    };
+    use windows::core::PCWSTR;
+
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    unsafe {
+        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let guard = ComGuard(hr.is_ok());
+        let _ = hr;
+        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
+            .map_err(|e| format!("create folder dialog: {e}"))?;
+        let opts = dialog
+            .GetOptions()
+            .map_err(|e| format!("get dialog options: {e}"))?;
+        dialog
+            .SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)
+            .map_err(|e| format!("set dialog options: {e}"))?;
+        let title: Vec<u16> = "选择扩展目录".encode_utf16().chain(Some(0)).collect();
+        dialog
+            .SetTitle(PCWSTR(title.as_ptr()))
+            .map_err(|e| format!("set dialog title: {e}"))?;
+        let hwnd = window
+            .hwnd()
+            .map(|h| HWND(h.0 as *mut _))
+            .map_err(|e| format!("get window hwnd: {e}"))?;
+        let shown = dialog.Show(Some(hwnd));
+        if let Err(e) = shown {
+            if e.code().0 as u32 == 0x800704C7 {
+                return Ok(None);
+            }
+            return Err(format!("show folder dialog: {e}"));
+        }
+        let item: IShellItem = dialog
+            .GetResult()
+            .map_err(|e| format!("get dialog result: {e}"))?;
+        let raw = item
+            .GetDisplayName(SIGDN_FILESYSPATH)
+            .map_err(|e| format!("get folder path: {e}"))?;
+        if raw.is_null() {
+            return Ok(None);
+        }
+        let len = (0..).take_while(|&i| *raw.0.offset(i) != 0).count();
+        let path = String::from_utf16_lossy(std::slice::from_raw_parts(raw.0, len));
+        CoTaskMemFree(Some(raw.0 as *const _));
+        let _ = guard;
+        Ok(Some(path))
+    }
+}
+
 /// `open_data_dir` command: opens the data directory in the OS file manager.
 #[tauri::command]
 pub fn open_data_dir(state: tauri::State<'_, AppState>) -> Result<(), String> {

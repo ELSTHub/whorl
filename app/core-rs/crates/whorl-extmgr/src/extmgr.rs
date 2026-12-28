@@ -343,7 +343,7 @@ pub fn unpack(home_dir: &str, raw: &[u8], opt: &Options) -> Result<Unpacked, Ext
                     "条目 {name:?} 的扩展名 {ext:?} 是可执行/原生库，拒绝解包"
                 )));
             }
-            if !is_allowed(&ext) {
+            if !ext.is_empty() && !is_allowed(&ext) {
                 return Err(bad(format!("条目 {name:?} 的扩展名 {ext:?} 不在白名单内")));
             }
             total += declared;
@@ -1184,6 +1184,12 @@ fn copy_local_dir(src: &Path, dst: &Path) -> Result<(usize, i64), ExtError> {
                     .map_err(|e| ExtError::Store(format!("建目录 {rel} 失败: {e}")))?;
                 walk(base, &src_p, dst, files, bytes)?;
             } else if ft.is_file() {
+                let ext = ext_of(&rel);
+                if is_blocked(&ext) {
+                    return Err(bad(format!(
+                        "条目 {rel:?} 的扩展名 {ext:?} 是可执行/原生库，拒绝导入"
+                    )));
+                }
                 let len = ent.metadata().map(|m| m.len()).unwrap_or(0);
                 *bytes += len;
                 if *bytes > MAX_UNPACKED_BYTES as u64 || *files >= MAX_ENTRIES {

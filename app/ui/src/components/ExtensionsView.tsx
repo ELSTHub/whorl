@@ -17,6 +17,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { message } from './ui/message';
 import { ScrollArea } from './ui';
 import { api } from '../lib/api';
+import { pickFolder } from '../lib/host';
 import { formatApiError, fmtBytes } from '../lib/format';
 import { useExtensionLibrary } from '../lib/extension-store';
 import { filesToZipBlob } from '../lib/zip-store';
@@ -73,6 +74,24 @@ function ImportExtensionModal({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [open, busy]);
+
+  const handlePickLocalFolder = async () => {
+    if (busy) return;
+    try {
+      const dir = await pickFolder();
+      if (typeof dir === 'string') {
+        setPicked(null);
+        pickedFilesRef.current = [];
+        setPath(dir);
+        return;
+      }
+      if (dir === null) return;
+    } catch (err) {
+      message.error(`选择目录失败：${err instanceof Error ? err.message : String(err)}`);
+      return;
+    }
+    dirInputRef.current?.click();
+  };
 
   const handlePickDirectory = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const list = Array.from(e.target.files || []);
@@ -270,7 +289,7 @@ function ImportExtensionModal({
                 <>
                   <button
                     type="button"
-                    onClick={() => dirInputRef.current?.click()}
+                    onClick={() => void handlePickLocalFolder()}
                     className="flex w-full flex-col items-center justify-center gap-1.5 rounded-[12px] border border-dashed px-4 py-5 transition-colors hover:bg-[var(--w-surface-subtle)]"
                     style={{ borderColor: 'var(--w-border-strong)', background: 'var(--w-surface-subtle)' }}
                   >
@@ -309,7 +328,7 @@ function ImportExtensionModal({
                     <input
                       value={path}
                       onChange={(e) => setPath(e.target.value)}
-                      placeholder="F:\\Extensions\\my-extension"
+                      placeholder="输入绝对路径，如 F:\Extensions\my-extension"
                       className="t-mono w-full rounded-[8px] border bg-transparent px-3 py-2 text-[12px] outline-none focus:border-[var(--w-brand)]"
                       style={{ borderColor: 'var(--w-border)', color: 'var(--w-text)' }}
                     />

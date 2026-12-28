@@ -138,6 +138,14 @@ export async function openDataDir(): Promise<{ ok: boolean; error?: string }> {
   }
 }
 
+/** 原生选择本地目录：桌面壳返回选中的绝对路径（取消返回 null）；Web 环境返回 undefined 表示走 <input> 兜底。 */
+export async function pickFolder(): Promise<string | null | undefined> {
+  const invoke = readTauriInvoke();
+  if (!invoke) return undefined;
+  const res = await invoke('pick_folder');
+  return typeof res === 'string' && res.trim() ? res : null;
+}
+
 export async function getHostVersions(): Promise<HostVersions> {
   const whorl = readWhorl();
   if (whorl) {

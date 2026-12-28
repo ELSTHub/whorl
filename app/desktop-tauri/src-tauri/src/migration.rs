@@ -1068,15 +1068,19 @@ mod tests {
 
     impl TestDir {
         fn new(label: &str) -> Self {
+            Self::new_in(&std::env::temp_dir(), label)
+        }
+
+        fn new_in(parent: &Path, label: &str) -> Self {
             let nanos = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos());
             let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!(
+            let dir = parent.join(format!(
                 "whorl-migration-{label}-{}-{nanos}-{id}",
                 std::process::id()
             ));
-            fs::create_dir_all(&dir).expect("create test root");
+            fs::create_dir(&dir).expect("create fresh test root");
             Self(dir)
         }
 
@@ -1612,6 +1616,78 @@ mod tests {
             assert!(!second.migrated);
             assert!(second.warnings.is_empty(), "{:?}", second.warnings);
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "set WHORL_TEST_OTHER_VOLUME to a writable directory on another volume than TEMP"]
+    fn layout_upgrade_across_real_windows_volumes() {
+        let other = std::env::var_os("WHORL_TEST_OTHER_VOLUME").expect("second volume required");
+        let user = TestDir::new("user");
+        let install = TestDir::new_in(Path::new(&other), "install");
+        // A distinct drive letter alone does not rule out aliases of the same volume.
+        let probe = user.path().join("probe");
+        fs::create_dir(&probe).unwrap();
+        let err = fs::rename(&probe, install.path().join("probe")).unwrap_err();
+        assert_eq!(
+            err.raw_os_error(),
+            Some(17),
+            "expected ERROR_NOT_SAME_DEVICE"
+        );
+
+        let src = install.path().join("data");
+        let dst = user.path().join("Whorl");
+        let kernel = install.path().join("kernel");
+        let profile = "profiles/p1/Default/Preferences";
+        let binary = "v159/chrome.exe";
+        let prefs = vec![0x5a; 131_073];
+        write_file(&src.join("main-store.json"), b"install-store");
+        write_file(&src.join("main-store.key.dpapi"), b"test-key");
+        write_file(&src.join(profile), &prefs);
+        write_file(&dst.join("main-store.json"), b"previous-store");
+        write_file(&dst.join("kernel").join(binary), b"test-kernel");
+        write_file(&install.path().join("Whorl.exe"), b"keep");
+
+        let upgrade = || migrate_to_user_data_and_install_kernel(&src, &dst, &kernel, None, None);
+        let report = upgrade();
+        assert!(report.migrated && !report.block_startup, "{report:?}");
+        assert_eq!(
+            fs::read(dst.join("main-store.json")).unwrap(),
+            b"install-store"
+        );
+        assert_eq!(
+            fs::read(dst.join("main-store.key.dpapi")).unwrap(),
+            b"test-key"
+        );
+        assert_eq!(fs::read(dst.join(profile)).unwrap(), prefs);
+        assert_eq!(fs::read(kernel.join(binary)).unwrap(), b"test-kernel");
+        assert_eq!(fs::read(install.path().join("Whorl.exe")).unwrap(), b"keep");
+        assert!(!src.join("main-store.json").exists());
+        assert!(!src.join("main-store.key.dpapi").exists());
+        assert!(!src.join(profile).exists());
+        assert!(!dst.join("kernel").exists());
+        assert!(dst.join(FILE_LAYOUT_MIGRATION_DONE).is_file());
+        assert_eq!(
+            fs::read_to_string(dst.join(FILE_MIGRATED_FROM))
+                .unwrap()
+                .trim(),
+            src.to_string_lossy()
+        );
+        let backup = fs::read_dir(&dst)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(".pre-layout-backup-")
+            })
+            .expect("backup of conflicting user data");
+        assert_eq!(
+            fs::read(backup.join("main-store.json")).unwrap(),
+            b"previous-store"
+        );
+        assert_eq!(upgrade(), MigrationReport::default());
     }
 
     #[test]

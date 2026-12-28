@@ -1232,6 +1232,9 @@ pub fn spawn_auto_open(app: &crate::app::SharedApp, id: String) {
 }
 
 async fn auto_open_inner(app: &App, id: &str) {
+    let _profile_guard = crate::bundle_routes::window_lock(app.home(), id)
+        .lock_owned()
+        .await;
     let Some(mut win) = app.store.get_window(id) else {
         return;
     };
@@ -1303,6 +1306,26 @@ async fn auto_open_inner(app: &App, id: &str) {
             tracing::warn!("[whorl] autoOpen {id} 失败: {e}");
         }
     }
+}
+
+#[tokio::test]
+async fn auto_open_waits_for_bundle_lock_before_reading_the_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = whorl_store::Store::open(dir.path()).unwrap();
+    let app = App::new(crate::Config::new(store, "test-key"));
+    let guard = crate::bundle_routes::window_lock(app.home(), "missing")
+        .lock_owned()
+        .await;
+    // 缺失的窗口在拿锁后会立刻返回，不会实际启动内核。
+    let open = auto_open_inner(&app, "missing");
+    tokio::pin!(open);
+    tokio::select! {
+        biased;
+        () = &mut open => panic!("autoOpen 未等待导出释放 Profile 锁"),
+        () = std::future::ready(()) => {}
+    }
+    drop(guard);
+    open.await;
 }
 
 // ---- 网络链路：netroute.Ensure 的 Send 包装 ----

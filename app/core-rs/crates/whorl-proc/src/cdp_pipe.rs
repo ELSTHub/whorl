@@ -84,7 +84,7 @@ async fn spawn_pipe_windows(
                     windows::Win32::Foundation::HANDLE_FLAGS(0),
                 )
             }
-            .map_err(|e| io::Error::from_raw_os_error(e.code().0 as i32))
+            .map_err(|e| io::Error::from_raw_os_error(e.code().0))
         }
         fn into_file(self) -> std::fs::File {
             let h = self.0.0 as RawHandle;
@@ -103,7 +103,7 @@ async fn spawn_pipe_windows(
     }
 
     fn make_pipe() -> io::Result<(RawH, RawH)> {
-        let mut sa = SECURITY_ATTRIBUTES {
+        let sa = SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: std::ptr::null_mut(),
             bInheritHandle: true.into(),
@@ -112,8 +112,8 @@ async fn spawn_pipe_windows(
         let mut w = HANDLE::default();
         // SAFETY: sa 有效，r/w 为可写输出。
         unsafe {
-            CreatePipe(&mut r, &mut w, Some(&mut sa), 0)
-                .map_err(|e| io::Error::from_raw_os_error(e.code().0 as i32))?;
+            CreatePipe(&mut r, &mut w, Some(&sa), 0)
+                .map_err(|e| io::Error::from_raw_os_error(e.code().0))?;
         }
         Ok((RawH(r), RawH(w)))
     }
@@ -130,7 +130,7 @@ async fn spawn_pipe_windows(
                 .truncate(true)
                 .open(path),
             None => {
-                let mut sa = SECURITY_ATTRIBUTES {
+                let sa = SECURITY_ATTRIBUTES {
                     nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
                     lpSecurityDescriptor: std::ptr::null_mut(),
                     bInheritHandle: true.into(),
@@ -143,13 +143,13 @@ async fn spawn_pipe_windows(
                         0x4000_0000,
                         windows::Win32::Storage::FileSystem::FILE_SHARE_READ
                             | windows::Win32::Storage::FileSystem::FILE_SHARE_WRITE,
-                        Some(&mut sa),
+                        Some(&sa),
                         windows::Win32::Storage::FileSystem::OPEN_EXISTING,
                         windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL,
                         None,
                     )
                 }
-                .map_err(|e| io::Error::from_raw_os_error(e.code().0 as i32))?;
+                .map_err(|e| io::Error::from_raw_os_error(e.code().0))?;
                 // SAFETY: CreateFileW 返回有效句柄，所有权归 File。
                 Ok(unsafe {
                     <std::fs::File as std::os::windows::io::FromRawHandle>::from_raw_handle(
@@ -160,7 +160,7 @@ async fn spawn_pipe_windows(
         }
     };
     let null_in = {
-        let mut sa = SECURITY_ATTRIBUTES {
+        let sa = SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: std::ptr::null_mut(),
             bInheritHandle: true.into(),
@@ -172,7 +172,7 @@ async fn spawn_pipe_windows(
                 0x8000_0000,
                 windows::Win32::Storage::FileSystem::FILE_SHARE_READ
                     | windows::Win32::Storage::FileSystem::FILE_SHARE_WRITE,
-                Some(&mut sa),
+                Some(&sa),
                 windows::Win32::Storage::FileSystem::OPEN_EXISTING,
                 windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL,
                 None,

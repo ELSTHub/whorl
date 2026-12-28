@@ -164,6 +164,12 @@ pub fn post_close_windows_for_pid(root_pid: u32) -> usize {
     imp::post_close_windows_for_pid(root_pid)
 }
 
+/// 光标所在显示器的工作区矩形（排除任务栏）；坐标系与 `SetWindowPos`/`GetWindowRect` 一致。
+#[must_use]
+pub fn cursor_monitor_work_area() -> Option<WindowRect> {
+    imp::cursor_monitor_work_area()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,10 +260,4 @@ mod tests {
         };
         assert!(set_window_bounds(h, r).is_err());
     }
-}
-
-/// 光标所在显示器的工作区矩形（排除任务栏）；坐标系与 `SetWindowPos`/`GetWindowRect` 一致。
-#[must_use]
-pub fn cursor_monitor_work_area() -> Option<WindowRect> {
-    imp::cursor_monitor_work_area()
 }

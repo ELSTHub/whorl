@@ -233,7 +233,7 @@ async fn extension_upload_get_list_update_delete() {
     assert!(!residual.exists());
     assert_eq!(
         s.app.store.get_window(&w.id).unwrap().plugin_id,
-        [id2.clone()]
+        std::slice::from_ref(&id2)
     );
     assert_eq!(
         call(&s, "GET", &format!("/extensions/{id}"), None)

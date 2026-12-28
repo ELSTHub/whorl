@@ -40,6 +40,9 @@ pub enum ExtensionEvent {
     Removed { at: Option<i64> },
 }
 
+pub type ExtensionCallback =
+    Arc<dyn Fn(&str, &str, ExtensionEvent) -> Result<(), String> + Send + Sync>;
+
 fn default_ext_type() -> String {
     "extension".to_string()
 }
@@ -82,8 +85,7 @@ pub struct Server {
     applied_rx: watch::Receiver<bool>,
     shutdown: watch::Sender<bool>,
     ws_hub: Arc<ws::WsHub>,
-    extension_cb:
-        Mutex<Option<Arc<dyn Fn(&str, &str, ExtensionEvent) -> Result<(), String> + Send + Sync>>>,
+    extension_cb: Mutex<Option<ExtensionCallback>>,
     pending_uninstall: watch::Sender<Vec<String>>,
 }
 
@@ -187,10 +189,7 @@ impl Server {
     }
 
     /// 注册窗口内扩展事件回调。回调在阻塞线程执行。
-    pub fn on_extension_event(
-        &self,
-        f: Arc<dyn Fn(&str, &str, ExtensionEvent) -> Result<(), String> + Send + Sync>,
-    ) {
+    pub fn on_extension_event(&self, f: ExtensionCallback) {
         if let Ok(mut g) = self.extension_cb.lock() {
             *g = Some(f);
         }

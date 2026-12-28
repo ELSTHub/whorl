@@ -29,7 +29,7 @@ const STORE_WINDOW_MAX_RATIO: f32 = 0.78;
 #[derive(Clone)]
 enum SessionState {
     Running,
-    Installed(Extension),
+    Installed(Box<Extension>),
     Failed(String),
 }
 
@@ -172,10 +172,10 @@ impl Drop for WebstoreBrowserSession {
         if let Some(tx) = self.cancel_tx.get_mut().ok().and_then(|g| g.take()) {
             let _ = tx.send(());
         }
-        if let Some(g) = self.child.get_mut().ok().and_then(|g| g.take()) {
-            if let Ok(mut guard) = g.try_lock() {
-                guard.kill();
-            }
+        if let Some(g) = self.child.get_mut().ok().and_then(|g| g.take())
+            && let Ok(mut guard) = g.try_lock()
+        {
+            guard.kill();
         }
         if let Some(b) = self.proxy_bridge.get_mut().ok().and_then(|g| g.take()) {
             let _ = tokio::runtime::Handle::try_current()
@@ -383,7 +383,7 @@ impl whorl_launcher::store_guard::StoreInstallListener for BrowserInstallListene
             });
         }
         if let Some(s) = self.session.upgrade() {
-            set_state(&s, SessionState::Installed(ext.clone()));
+            set_state(&s, SessionState::Installed(Box::new(ext.clone())));
         }
         tracing::info!("[ext] 商店临时窗口复用扩展库 {store_id}（{}）", ext.name);
     }
@@ -631,7 +631,7 @@ pub async fn start_session(
                             &session_bg.target_window_id,
                             &ext,
                         );
-                        set_state(&session_bg, SessionState::Installed(ext));
+                        set_state(&session_bg, SessionState::Installed(Box::new(ext)));
                         break;
                     }
                     Err(e) => {
@@ -888,8 +888,8 @@ mod tests {
             width: 1280,
             height: 680,
         });
-        assert!(r3.width <= (1280 as f32 * STORE_WINDOW_MAX_RATIO) as i32);
-        assert!(r3.height <= (680 as f32 * STORE_WINDOW_MAX_RATIO) as i32);
+        assert!(r3.width <= (1280_f32 * STORE_WINDOW_MAX_RATIO) as i32);
+        assert!(r3.height <= (680_f32 * STORE_WINDOW_MAX_RATIO) as i32);
         assert!(r3.left >= 0 && r3.top >= 0);
         assert!(r3.left + r3.width <= 1280);
         assert!(r3.top + r3.height <= 680);

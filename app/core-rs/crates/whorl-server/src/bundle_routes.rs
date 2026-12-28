@@ -257,6 +257,27 @@ pub async fn export_window_bundle(State(app): State<SharedApp>, req: Request) ->
         .await
         .unwrap_or_else(IntoResponse::into_response)
 }
+fn recorded_browser_alive(app: &App, id: &str) -> bool {
+    whorl_launcher::record_of(&app.home().to_string_lossy(), id)
+        .is_some_and(|rec| whorl_launcher::runtime::pid_alive(rec.pid))
+}
+
+fn require_offline_profile(app: &App, id: &str) -> Result<(), AppError> {
+    if app
+        .runtime()
+        .session(id)
+        .is_some_and(|s| crate::runtime::pid_alive(s.pid))
+        || recorded_browser_alive(app, id)
+    {
+        return Err(AppError::new(
+            StatusCode::CONFLICT,
+            codes::ALREADY_RUNNING,
+            "离线数据需要在窗口关闭后导出，请关闭该窗口后重试。运行中可单独导出 Cookie 或配置。",
+        ));
+    }
+    Ok(())
+}
+
 async fn export_cookies(
     app: &App,
     win: &Window,
@@ -275,6 +296,13 @@ async fn export_cookies(
         })?;
         return read_cookies_with_timeout(app, &win.id).await.map(Some);
     }
+    if recorded_browser_alive(app, &win.id) {
+        return Err(AppError::new(
+            StatusCode::CONFLICT,
+            codes::ALREADY_RUNNING,
+            "窗口仍在运行，当前服务无法读取它的 Cookie，请先关闭该窗口后重试",
+        ));
+    }
     open_silent_and_wait(app, win).await?;
     let res = read_cookies_with_timeout(app, &win.id).await;
     // 先关闭临时会话（优雅退出落盘 SQLite/leveldb WAL）再收集离线文件。
@@ -283,13 +311,14 @@ async fn export_cookies(
 }
 async fn export_inner(app: &SharedApp, req: Request) -> Result<Response, AppError> {
     let id = path_segment(req.uri().path(), 1);
+    let body = to_bytes(req.into_body(), crate::util::BODY_LIMIT)
+        .await
+        .map_err(|e| AppError::bad_request(format!("读请求体失败: {e}")))?;
+    let _guard = window_lock(app.home(), &id).lock_owned().await;
     let win = app
         .store
         .get_window(&id)
         .ok_or_else(|| AppError::not_found(format!("窗口不存在: {id}")))?;
-    let body = to_bytes(req.into_body(), crate::util::BODY_LIMIT)
-        .await
-        .map_err(|e| AppError::bad_request(format!("读请求体失败: {e}")))?;
     let input: ExportInput = decode_struct(&body, EXPORT_KEYS)
         .map_err(|e| AppError::invalid(format!("JSON 解析失败: {e}")))?;
     let passphrase = Zeroizing::new(input.passphrase);
@@ -303,11 +332,23 @@ async fn export_inner(app: &SharedApp, req: Request) -> Result<Response, AppErro
         )));
     }
     let include_proxy = input.include_proxy.unwrap_or(true);
-    let lock = window_lock(app.home(), &win.id);
-    let _guard = lock.lock().await;
-
+    // 窗口锁阻止服务内并发打开，但已经启动的浏览器仍会自行写入 SQLite 和 LevelDB。
+    let need_offline = included.iter().any(|t| !t.virtual_entry);
+    if need_offline {
+        require_offline_profile(app, &win.id)?;
+    }
     let need_cookies = included.iter().any(|t| t.virtual_entry);
     let cookies = export_cookies(app, &win, need_cookies).await?;
+    // 静默 Cookie 会话也走 launcher，必须等它退出再加跨进程锁。
+    let _io_guard = if need_offline {
+        let guard = whorl_launcher::open::lock_profile_io(app.home(), &win.id)
+            .await
+            .map_err(|e| server_err(codes::FS_ERROR, e.to_string()))?;
+        require_offline_profile(app, &win.id)?;
+        Some(guard)
+    } else {
+        None
+    };
     let profile_dir = crate::runtime::profile_dir(app, &win.id);
     let types_offline: Vec<&'static BundleType> = included.clone();
     let (entries, links_skipped) = tokio::task::spawn_blocking(move || {
@@ -369,6 +410,10 @@ async fn export_inner(app: &SharedApp, req: Request) -> Result<Response, AppErro
     })
     .await
     .map_err(|e| server_err(codes::FS_ERROR, format!("加密打包任务失败: {e}")))??;
+    // 兼容未使用跨进程锁的旧版 CLI。
+    if need_offline {
+        require_offline_profile(app, &win.id)?;
+    }
 
     let mut headers = HeaderMap::new();
     put_header(&mut headers, "content-type", "application/octet-stream");
@@ -1008,6 +1053,7 @@ async fn import_inner(app: &SharedApp, req: Request) -> Result<Response, AppErro
         } else {
             let (win, created_proxy_id) =
                 prepare_create_target(app, &data, &m_win, manifest_proxy).await?;
+            let _guard = window_lock(app.home(), &win.id).lock_owned().await;
             let rollback = RollbackCtx {
                 created_window_id: win.id.clone(),
                 created_proxy_id: created_proxy_id.clone(),

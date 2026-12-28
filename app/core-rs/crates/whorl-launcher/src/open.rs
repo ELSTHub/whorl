@@ -444,6 +444,8 @@ impl Session {
 /// 线程安全的"环境 → 用户扩展目录"钩子。
 type BoundExtensionsHook = Arc<dyn Fn(&str) -> Vec<String> + Send + Sync>;
 
+pub type BeforeSpawnHook = Arc<dyn Fn(&str, &str) + Send + Sync>;
+pub type AfterExitHook = Arc<dyn Fn(&str) + Send + Sync>;
 pub type PipeCdpHook = Arc<dyn Fn(&str, &PipeCdp) + Send + Sync>;
 
 pub use whorl_extctl::ExtensionEvent;
@@ -456,8 +458,8 @@ struct Inner {
     sessions: Mutex<HashMap<String, Session>>,
     profile_locks: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
     bound_extensions: Mutex<Option<BoundExtensionsHook>>,
-    before_spawn_hooks: Mutex<Vec<Arc<dyn Fn(&str, &str) + Send + Sync>>>,
-    after_exit_hooks: Mutex<Vec<Arc<dyn Fn(&str) + Send + Sync>>>,
+    before_spawn_hooks: Mutex<Vec<BeforeSpawnHook>>,
+    after_exit_hooks: Mutex<Vec<AfterExitHook>>,
     extension_event_hooks: Mutex<Vec<WindowExtensionHook>>,
     pipe_cdp_hooks: Mutex<Vec<PipeCdpHook>>,
     /// 起核登记：window_id → "已 spawn、所有权还没交到调用方手里"的那一次启动。
@@ -553,6 +555,17 @@ enum AdoptState {
     Adopted(Box<Session>),
     NoRecord,
     DeadRecord { pid: i64 },
+}
+
+/// 串行化同一窗口的跨进程启动和离线备份。锁文件放在 Profile 外，避免随备份迁移。
+pub async fn lock_profile_io(home: &Path, id: &str) -> Result<whorl_proc::FileLock, LauncherError> {
+    let path = home
+        .join("profile-locks")
+        .join(format!("{}.lock", crate::safe_name(id)));
+    tokio::task::spawn_blocking(move || whorl_proc::FileLock::acquire(path))
+        .await
+        .map_err(|e| LauncherError::Other(e.to_string()))?
+        .map_err(|e| LauncherError::Other(format!("锁定窗口数据失败: {e}")))
 }
 
 impl Manager {
@@ -671,13 +684,13 @@ impl Manager {
         }
     }
     /// 新内核 spawn 前回调（window_id, profile_dir），用于把共享扩展数据同步进 profile。
-    pub fn add_before_spawn_hook(&self, f: Arc<dyn Fn(&str, &str) + Send + Sync>) {
+    pub fn add_before_spawn_hook(&self, f: BeforeSpawnHook) {
         if let Ok(mut g) = self.inner.before_spawn_hooks.lock() {
             g.push(f);
         }
     }
     /// 内核确认退出且 profile 无其他存活进程时回调（profile_dir）。
-    pub fn add_after_exit_hook(&self, f: Arc<dyn Fn(&str) + Send + Sync>) {
+    pub fn add_after_exit_hook(&self, f: AfterExitHook) {
         if let Ok(mut g) = self.inner.after_exit_hooks.lock() {
             g.push(f);
         }
@@ -1007,6 +1020,7 @@ impl Manager {
         let log_path_s = paths::join(&[&log_dir, &format!("{}.log", crate::safe_name(&w.id))]);
 
         let profile_guard = self.lock_profile(&profile_dir_s).await;
+        let _io_guard = lock_profile_io(Path::new(&self.inner.home), &w.id).await?;
 
         if let Some(existing) = self.session_snapshot(&w.id)
             && existing.pid_alive()
@@ -1604,6 +1618,7 @@ impl Manager {
         }
         let log_path_s = paths::join(&[&log_dir, &format!("{}.log", crate::safe_name(&w.id))]);
         let _profile_guard = self.lock_profile(&profile_dir_s).await;
+        let _io_guard = lock_profile_io(Path::new(home), &w.id).await?;
         if let Some(existing) = self.session_snapshot(&w.id)
             && existing.pid_alive()
         {

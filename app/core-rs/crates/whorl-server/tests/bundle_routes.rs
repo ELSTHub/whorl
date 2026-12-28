@@ -684,6 +684,90 @@ async fn export_stopped_skips_launch_without_cookies_and_launches_silently_with_
 }
 
 #[tokio::test]
+async fn export_waits_for_cli_startup_then_rechecks_the_runtime_record() {
+    let h = harness();
+    let w = h
+        .app
+        .store
+        .add_window(sample_window("", "starting"))
+        .unwrap();
+    let guard = whorl_launcher::open::lock_profile_io(h.app.home(), &w.id)
+        .await
+        .unwrap();
+    let pending = export(&h, &w.id, json!({"passphrase": PASS, "types": ["history"]}));
+    tokio::pin!(pending);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(100), &mut pending)
+            .await
+            .is_err()
+    );
+    whorl_launcher::runtime::put_runtime(
+        &h.app.home().to_string_lossy(),
+        &whorl_launcher::RuntimeRecord {
+            window_id: w.id.clone(),
+            pid: i64::from(std::process::id()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    drop(guard);
+    let response = pending.await;
+    assert_eq!(response.code(), 409, "{}", response.json);
+    assert_eq!(response.err_code(), "already_running");
+}
+
+#[tokio::test]
+async fn export_live_window_rejects_offline_types_but_allows_config() {
+    let h = harness();
+    let w = h.app.store.add_window(sample_window("", "live")).unwrap();
+    h.runtime
+        .state()
+        .sessions
+        .insert(w.id.clone(), view_for(&w.id, std::process::id(), false));
+    for body in [
+        json!({"passphrase": PASS}),
+        json!({"passphrase": PASS, "types": ["history"]}),
+        json!({"passphrase": PASS, "types": ["indexeddb", "cookies"]}),
+    ] {
+        let r = export(&h, &w.id, body).await;
+        assert_eq!(r.code(), 409, "{}", r.json);
+        assert_eq!(r.err_code(), "already_running");
+    }
+    let r = export(&h, &w.id, json!({"passphrase": PASS, "types": []})).await;
+    assert_eq!(r.code(), 200, "{}", r.json);
+    assert_eq!(r.header("x-whorl-has-browser-data"), "false");
+    let st = h.runtime.state();
+    assert!(st.opens.is_empty() && st.closes.is_empty());
+    assert!(st.sessions.contains_key(&w.id));
+}
+
+#[tokio::test]
+async fn export_detached_browser_does_not_read_files_or_launch_cookie_session() {
+    let h = harness();
+    let w = h
+        .app
+        .store
+        .add_window(sample_window("", "detached"))
+        .unwrap();
+    whorl_launcher::runtime::put_runtime(
+        &h.app.home().to_string_lossy(),
+        &whorl_launcher::RuntimeRecord {
+            window_id: w.id.clone(),
+            pid: i64::from(std::process::id()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for kind in ["storage", "cookies"] {
+        let r = export(&h, &w.id, json!({"passphrase": PASS, "types": [kind]})).await;
+        assert_eq!(r.code(), 409, "{}", r.json);
+        assert_eq!(r.err_code(), "already_running");
+    }
+    let st = h.runtime.state();
+    assert!(st.opens.is_empty() && st.closes.is_empty());
+}
+
+#[tokio::test]
 async fn export_running_with_control_reads_live_cookies_without_closing() {
     let h = harness();
     let w = h

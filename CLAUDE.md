@@ -21,6 +21,7 @@ Changelog: 修复创建窗口失败时遗留孤立代理记录的问题
 ## 发版（GitHub 发包）
 
 - 用户明确说「发包 / 发版 / release」时才打 tag 和触发 Release；平时只提交代码，绝不主动打 tag。
+- 跨平台发版统一走脚本 `node scripts/release.mjs`（流程见 [AGENTS.md](AGENTS.md)）：`--prepare` 生成中文日志 → 人工/AI 润色 `CHANGELOG.md` → `--resume --watch` 提交、打 tag、单次 `git push` 推送分支与 tag 并盯构建；预览用 `--dry-run`。
 - 每次 Release 必须先在 `CHANGELOG.md` 顶部写好对应基础版本号的中文段落（如 `## 0.1.7`）：`node scripts/changelog.mjs --version 0.1.7 --write` 自动生成后人工通读润色；`.githooks/pre-push` 会在推送任何 `refs/tags/v*` 前按基础版本号执行 `changelog.mjs --check`，缺失会在本地秒拒（不进入指纹门禁），按报错步骤补写并重新提交 tag 后再推。
 - tag 命名：`vX.Y.Z-YYYYMMDD.<shortsha>`（如 `v0.1.7-20261228.abcdef0`），推送到 `origin` 触发 `.github/workflows/release.yml` 构建 Windows + Linux 包并发布 GitHub Release。
 - 提交信息不写 `Claude` / `Co-Authored-By: Claude` 尾注。

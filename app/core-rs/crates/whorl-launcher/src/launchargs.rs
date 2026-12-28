@@ -298,6 +298,11 @@ pub fn plan_launch(
         extctl_port: opts.extctl_port,
         host_cpu_cores: opts.host_cpu_cores,
         host_memory_bytes: opts.host_memory_bytes,
+        host_screen: if !w.allowed_local_fonts.is_empty() || w.hide_media_devices {
+            Some(whorl_proc::host_screen_css_geometry())
+        } else {
+            None
+        },
         ..kernel::Opts::default()
     };
     kopts.flavor = flavor;

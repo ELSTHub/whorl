@@ -398,6 +398,65 @@ pub fn primary_display_geometry() -> Option<(i64, i64)> {
     Some((i64::from(dm.dmPelsWidth), i64::from(dm.dmPelsHeight)))
 }
 
+/// 读取主显示器的逻辑（CSS 像素）几何与 DPR：`（宽, 高, 可用宽, 可用高, DPR）`。
+#[must_use]
+pub fn host_screen_css_geometry() -> (i64, i64, i64, i64, f64) {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{HMONITOR, MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
+    use windows::Win32::UI::HiDpi::{
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
+        SetThreadDpiAwarenessContext,
+    };
+
+    // SAFETY: 临时切换当前线程 DPI 感知上下文并立即恢复，避免系统虚拟化分辨率/DPI。
+    unsafe {
+        let old_ctx = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let hmon: HMONITOR = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let mut dx = 0u32;
+        let mut dy = 0u32;
+        let dpr = if !hmon.is_invalid()
+            && GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &raw mut dx, &raw mut dy).is_ok()
+            && dx > 0
+        {
+            f64::from(dx) / 96.0
+        } else {
+            1.0
+        };
+        let out = match primary_display_geometry() {
+            Some((pw, ph)) => {
+                use windows::Win32::Foundation::RECT;
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    SPI_GETWORKAREA, SystemParametersInfoW,
+                };
+                let mut rc = RECT::default();
+                let has_wa = SystemParametersInfoW(
+                    SPI_GETWORKAREA,
+                    0,
+                    Some((&raw mut rc).cast()),
+                    Default::default(),
+                )
+                .is_ok();
+                let sw = (pw as f64 / dpr).round() as i64;
+                let sh = (ph as f64 / dpr).round() as i64;
+                let aw = if has_wa {
+                    ((rc.right - rc.left) as f64 / dpr).round() as i64
+                } else {
+                    sw
+                };
+                let ah = if has_wa {
+                    ((rc.bottom - rc.top) as f64 / dpr).round() as i64
+                } else {
+                    sh
+                };
+                (sw, sh, aw.max(1), ah.clamp(1, sh), dpr)
+            }
+            None => (1920, 1080, 1920, 1040, dpr),
+        };
+        SetThreadDpiAwarenessContext(old_ctx);
+        out
+    }
+}
+
 /// 读取宿主机物理内存总字节数（`GlobalMemoryStatusEx`）；失败返回 0。
 #[must_use]
 pub fn host_memory_bytes() -> u64 {

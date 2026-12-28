@@ -111,6 +111,8 @@
       "--fingerprint-timezone=Europe/Berlin",
       "--fingerprint-hardware-concurrency=12",
       "--fingerprint-device-memory=8",
+      "--fingerprint-screen-width=1920",
+      "--fingerprint-screen-height=1080",
       "--fingerprint-webrtc-udp=block",
       "--fingerprint-noise",
       "--no-first-run",

@@ -33,6 +33,9 @@ STAGED_FP="$(git diff --cached --name-only --diff-filter=ACM -- \
   'app/core-rs/crates/whorl-launcher/*' \
   'app/core-rs/crates/whorl-fpgen/*' \
   'app/core-rs/crates/whorl-model/*' \
+  'app/core-rs/crates/whorl-proc/*' \
+  'app/core-rs/Cargo.toml' \
+  'app/core-rs/Cargo.lock' \
   'app/ui/src/components/WindowFormModal.tsx' \
   'scripts/verify-benchmark-gate.mjs' || true)"
 if [ -n "$STAGED_FP" ]; then

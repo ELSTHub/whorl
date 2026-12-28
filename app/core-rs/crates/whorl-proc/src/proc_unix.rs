@@ -382,6 +382,12 @@ pub fn primary_display_geometry() -> Option<(i64, i64)> {
     None
 }
 
+/// Unix 无固定系统级 CSS DPR 查询，使用默认 1920×1080@1 占位。
+#[must_use]
+pub fn host_screen_css_geometry() -> (i64, i64, i64, i64, f64) {
+    (1920, 1080, 1920, 1040, 1.0)
+}
+
 /// 解析 Linux `/proc/meminfo` 的 `MemTotal` 行，换算为字节数。
 #[cfg(any(not(target_os = "macos"), test))]
 fn parse_meminfo_total_bytes(text: &str) -> u64 {

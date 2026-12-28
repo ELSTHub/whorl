@@ -247,6 +247,10 @@ const PROBE_SRC = String.raw`
     },
     repeatSame: { canvas: cPix1 === cPix2, webgl: webglRepeat, audio: a1 === a2 },
     fontWidths,
+    geometry: {
+      scrW: screen.width, scrH: screen.height, aw: screen.availWidth, ah: screen.availHeight,
+      dpr: devicePixelRatio, sx: screenX, sy: screenY, ow: outerWidth, oh: outerHeight,
+    },
     fontsMissing: fontCandidates.filter((f) => !fontsFound.includes(f)),
     gfxKnownAnswerPass,
     knownAnswer: ka,
@@ -396,11 +400,11 @@ async function sampleBareKernel(exe, extraArgs, udd, url) {
     '--window-size=1280,800', '--force-device-scale-factor=1',
     ...(process.platform === 'win32' ? ['--disable-gpu-sandbox'] : []),
     `--remote-debugging-port=${port}`, ...extraArgs, url,
-  ], { stdio: ['ignore', outFd, outFd], windowsHide: false });
+  ], { stdio: ['ignore', outFd, outFd], windowsHide: true });
   try {
     return await probeOnCdp(port, url);
   } finally {
-    try { spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); } catch {}
+    try { spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); } catch {}
   }
 }
 
@@ -502,7 +506,7 @@ async function main() {
     if (process.platform === 'win32') {
       const safeHome = home.replace(/'/g, "''");
       try {
-        spawnSync('powershell', ['-NoProfile', '-Command', `Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -like '*${safeHome}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`], { stdio: 'ignore' });
+        spawnSync('powershell', ['-NoProfile', '-Command', `Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -like '*${safeHome}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`], { stdio: 'ignore', windowsHide: true });
       } catch {}
     }
     await new Promise((r) => setTimeout(r, 1200));
@@ -547,7 +551,7 @@ async function main() {
       if (!port) await new Promise((r) => setTimeout(r, 200));
     }
     if (!port && process.platform === 'win32') {
-      const ps = spawnSync('powershell', ['-NoProfile', '-Command', `(Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -like '*${wid}*' -and $_.CommandLine -notlike '*--type=*' }).CommandLine`], { encoding: 'utf8' });
+      const ps = spawnSync('powershell', ['-NoProfile', '-Command', `(Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -like '*${wid}*' -and $_.CommandLine -notlike '*--type=*' }).CommandLine`], { encoding: 'utf8', windowsHide: true });
       const m = String(ps.stdout || '').match(/remote-debugging-port=(\d+)/);
       if (m) port = Number(m[1]);
     }
@@ -640,6 +644,14 @@ async function main() {
     }
     addCheck('15b.font-widths-match-stock-2pct', maxRelDiff <= 0.02, { maxRelDiffPct: Number((maxRelDiff * 100).toFixed(3)), samples: sampleDetails.slice(0, 3) });
     addCheck('14.native-code-and-webdriver-clean', windows.every((w) => w.native.allOk && !w.native.webdriver), windows.map((w) => w.native));
+
+    const geoOk = windows.every((w) => {
+      const g = w.geometry;
+      if (!g) return false;
+      return g.ow <= g.aw && g.oh <= g.ah && g.sx >= 0 && g.sy >= 0 &&
+        g.sx + g.ow <= g.scrW && g.sy + g.oh <= g.scrH && g.ah <= g.scrH && g.ah > 0;
+    });
+    addCheck('geo.window-fits-inside-screen', geoOk, windows.map((w) => w.geometry));
 
     await api(apiKey, 'POST', `/windows/${encodeURIComponent(ids[0])}/close`, {});
     await new Promise((r) => setTimeout(r, 1500));

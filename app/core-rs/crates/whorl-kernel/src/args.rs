@@ -263,6 +263,14 @@ fn proxy_bypass_list(o: &Opts) -> String {
     }
 }
 
+fn use_explicit_screen(p: &Window) -> bool {
+    !host_device_profile(p)
+}
+
+fn host_device_profile(p: &Window) -> bool {
+    !p.allowed_local_fonts.is_empty() || p.hide_media_devices
+}
+
 /// 两种 flavor 共用的启动基线。
 fn common_args(p: &Window, proxy: Option<&Proxy>, o: &Opts, use_proxy: bool) -> Vec<String> {
     // 生产默认不输出 --no-sandbox / --enable-automation / --enable-unsafe-swiftshader：
@@ -301,8 +309,10 @@ fn common_args(p: &Window, proxy: Option<&Proxy>, o: &Opts, use_proxy: bool) -> 
                 &format_pair(go_round(sw as f64 * dpr), go_round(sh as f64 * dpr)),
             ));
         }
-        a.extend(kw("force-device-scale-factor", &go_format_float(dpr)));
-    } else {
+        if use_explicit_screen(p) {
+            a.extend(kw("force-device-scale-factor", &go_format_float(dpr)));
+        }
+    } else if use_explicit_screen(p) {
         let (_, _, dpr) = screen_for_launch(p, &fp);
         a.extend(kw("force-device-scale-factor", &go_format_float(dpr)));
     }
@@ -477,7 +487,7 @@ fn args_aliasmode(p: &Window, proxy: Option<&Proxy>, o: &Opts) -> Vec<String> {
     }
 
     let lang = &exp.locale;
-    if !p.allowed_local_fonts.is_empty() || p.hide_media_devices {
+    if host_device_profile(p) {
         use base64::Engine as _;
         let mut profile = serde_json::json!({});
         if !p.allowed_local_fonts.is_empty() {
@@ -499,6 +509,15 @@ fn args_aliasmode(p: &Window, proxy: Option<&Proxy>, o: &Opts) -> Vec<String> {
         if !exp.timezone.is_empty() {
             profile["locale"]["timezone"] = serde_json::json!(exp.timezone);
         }
+        let (sw, sh, aw, ah, dpr) = o.host_screen.unwrap_or((1920, 1080, 1920, 1040, 1.0));
+        profile["screen"] = serde_json::json!({
+            "width": sw,
+            "height": sh,
+            "avail_width": aw,
+            "avail_height": ah,
+            "device_pixel_ratio": dpr,
+            "color_depth": 24,
+        });
         let encoded = base64::engine::general_purpose::STANDARD.encode(profile.to_string());
         a.extend(kw("apostate-profile", &encoded));
         if webrtc_blocks_udp(p, proxy, o) {
@@ -529,8 +548,8 @@ fn args_aliasmode(p: &Window, proxy: Option<&Proxy>, o: &Opts) -> Vec<String> {
         a.extend(kw("fingerprint-device-memory", &mem.to_string()));
     }
 
-    // 屏幕尺寸：显式选择 screenPreset 时固定下发（与 DPR 配对）；未选预设时保留 Opts 显式覆盖入口，
-    // 两者都不满足则让内核按 seed 从自带 catalogue 抽取。
+    // 屏幕尺寸与 DPR 必须来自同一对 (sw, sh, dpr)：window_position / window_size / availHeight
+    // 都按 fpgen 的屏幕计算，若让内核单独抽面板会出现 window-position 超出实际屏幕边界。
     let fp = whorl_fpgen::from_window(p);
     let (ww, wh) = window_size(p, &fp);
     if let Some(preset) = p.screen_preset.as_deref() {
@@ -538,11 +557,14 @@ fn args_aliasmode(p: &Window, proxy: Option<&Proxy>, o: &Opts) -> Vec<String> {
             a.extend(kw("fingerprint-screen-width", &sw.to_string()));
             a.extend(kw("fingerprint-screen-height", &sh.to_string()));
         }
-    } else {
-        if o.screen_width > 0 && o.screen_width >= ww {
+    } else if !host_device_profile(p) {
+        let (sw, sh, _) = screen_for_launch(p, &fp);
+        a.extend(kw("fingerprint-screen-width", &sw.to_string()));
+        a.extend(kw("fingerprint-screen-height", &sh.to_string()));
+        if o.screen_width >= ww && o.screen_width > 0 {
             a.extend(kw("fingerprint-screen-width", &o.screen_width.to_string()));
         }
-        if o.screen_height > 0 && o.screen_height >= wh {
+        if o.screen_height >= wh && o.screen_height > 0 {
             a.extend(kw(
                 "fingerprint-screen-height",
                 &o.screen_height.to_string(),
@@ -1004,6 +1026,42 @@ pub fn is_abs_path(d: &str) -> bool {
 
 #[cfg(test)]
 #[test]
+fn aliasmode_screen_size_and_dpr_stay_paired() {
+    let mut window = whorl_model::defaults::default_window_fingerprint("windows");
+    window.screen_preset = None;
+    for headless in [false, true] {
+        let opts = Opts {
+            headless,
+            ..Opts::default()
+        };
+        let a = args(&window, None, &opts);
+        let fp = whorl_fpgen::from_window(&window);
+        assert!(
+            a.iter()
+                .any(|x| x == &format!("--fingerprint-screen-width={}", fp.screen_width)),
+            "{a:?}"
+        );
+        assert!(
+            a.iter()
+                .any(|x| x == &format!("--fingerprint-screen-height={}", fp.screen_height)),
+            "{a:?}"
+        );
+        assert!(
+            a.iter()
+                .any(|x| x == &format!("--force-device-scale-factor={}", fp.device_pixel_ratio)),
+            "屏幕宽高与 DPR 必须同对下发: {a:?}"
+        );
+    }
+
+    window.screen_preset = Some("2048x1152".into());
+    let a = args(&window, None, &Opts::default());
+    assert!(a.iter().any(|x| x == "--fingerprint-screen-width=2048"));
+    assert!(a.iter().any(|x| x == "--fingerprint-screen-height=1152"));
+    assert!(a.iter().any(|x| x == "--force-device-scale-factor=1.25"));
+}
+
+#[cfg(test)]
+#[test]
 fn host_device_profile_keeps_locale_and_network_policy() {
     use base64::Engine as _;
 
@@ -1039,6 +1097,14 @@ fn host_device_profile_keeps_locale_and_network_policy() {
     assert_eq!(profile["media"]["audiooutput_count"], 0);
     assert_eq!(profile["locale"]["timezone"], "Asia/Shanghai");
     assert_eq!(profile["locale"]["application"], "en-US");
+    assert_eq!(profile["screen"]["width"], 1920);
+    assert_eq!(profile["screen"]["color_depth"], 24);
+    assert!(
+        configured
+            .iter()
+            .all(|arg| !arg.starts_with("--force-device-scale-factor=")),
+        "本机硬件模式不能同时强推 fpgen DPR 覆盖 profile.screen.device_pixel_ratio: {configured:?}"
+    );
     assert!(
         !configured
             .iter()

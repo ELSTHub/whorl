@@ -94,6 +94,8 @@
       "--fingerprint-timezone=America/New_York",
       "--fingerprint-hardware-concurrency=8",
       "--fingerprint-device-memory=8",
+      "--fingerprint-screen-width=2560",
+      "--fingerprint-screen-height=1440",
       "--fingerprint-noise",
       "--no-first-run",
       "--no-default-browser-check",

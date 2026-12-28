@@ -101,6 +101,8 @@
       "--fingerprint-timezone=Asia/Tokyo",
       "--fingerprint-hardware-concurrency=8",
       "--fingerprint-device-memory=8",
+      "--fingerprint-screen-width=1920",
+      "--fingerprint-screen-height=1080",
       "--no-first-run",
       "--no-default-browser-check",
       "--user-data-dir=<HOME>\\profiles\\win_plan_ext",

@@ -238,6 +238,8 @@ pub struct Opts {
     pub host_cpu_cores: i64,
     /// 宿主机物理内存总字节数（`0` 表示不做上限校验；超限时省略 `--fingerprint-device-memory`）。
     pub host_memory_bytes: u64,
+    /// 本机硬件模式写入 `profile.screen` 的宿主机屏幕几何 `(w, h, aw, ah, dpr)`；None 用兜底值。
+    pub host_screen: Option<(i64, i64, i64, i64, f64)>,
     /// 有头模式下无焦点后台启动（`no_activate && !headless` 时追加 `--start-minimized`）。默认 false。
     pub no_activate: bool,
     /// 本机 `whorl-extctl` 回调端口（>0 且走代理时仅将该回环端口加入 `--proxy-bypass-list`，

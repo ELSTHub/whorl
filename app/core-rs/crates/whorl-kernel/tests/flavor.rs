@@ -159,8 +159,16 @@ fn aliasmode_args_match_contract() {
     }
     // 绝不出现 =false / =true 形式的 noise。
     assert!(!a.iter().any(|x| x.starts_with("--fingerprint-noise=")));
-    // 屏幕尺寸默认不下发。
-    assert!(!a.iter().any(|x| x.starts_with("--fingerprint-screen-")));
+    // 屏幕尺寸默认按 fpgen 配对下发（与 window-position 同源）。
+    let fp = whorl_fpgen::from_window(&win);
+    assert!(has(
+        &a,
+        &format!("--fingerprint-screen-width={}", fp.screen_width)
+    ));
+    assert!(has(
+        &a,
+        &format!("--fingerprint-screen-height={}", fp.screen_height)
+    ));
 
     // noise opt-in 只输出裸开关。
     let noisy = args(
@@ -228,7 +236,16 @@ fn aliasmode_screen_only_when_explicit_and_valid() {
             ..Opts::default()
         },
     );
-    assert!(!small.iter().any(|x| x.starts_with("--fingerprint-screen-")));
+    // 过小的 Opts 覆盖会被忽略，回落到 fpgen 配对尺寸，绝不回推出超出窗口的屏幕。
+    let fp = whorl_fpgen::from_window(&win);
+    assert!(has(
+        &small,
+        &format!("--fingerprint-screen-width={}", fp.screen_width)
+    ));
+    assert!(has(
+        &small,
+        &format!("--fingerprint-screen-height={}", fp.screen_height)
+    ));
 
     let valid = args(
         &win,
@@ -403,11 +420,29 @@ fn aliasmode_screen_preset_overrides_seed_and_window_size() {
     let exp = whorl_kernel::expected_for(&win);
     assert!((exp.screen_width, exp.screen_height) != (1536, 864));
 
-    // None = 跟随 seed，不额外下发屏幕宽高（内核按自身 catalogue 抽取）。
+    // None = 按 fpgen 配对下发屏幕宽高与 DPR，避免窗口位置按一套屏幕计算、内核屏幕按另一套抽取而越界。
     win.screen_preset = None;
     let a = args(&win, None, &o);
+    let fp = whorl_fpgen::from_window(&win);
     assert!(
-        !a.iter().any(|x| x.starts_with("--fingerprint-screen-")),
+        has(
+            &a,
+            &format!("--fingerprint-screen-width={}", fp.screen_width)
+        ),
+        "{a:?}"
+    );
+    assert!(
+        has(
+            &a,
+            &format!("--fingerprint-screen-height={}", fp.screen_height)
+        ),
+        "{a:?}"
+    );
+    assert!(
+        has(
+            &a,
+            &format!("--force-device-scale-factor={}", fp.device_pixel_ratio)
+        ),
         "{a:?}"
     );
 }

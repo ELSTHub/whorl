@@ -149,6 +149,63 @@ impl PipeCdp {
         }
     }
 
+    /// 只把命令写入管道，不等待回包（用于 `Target.setAutoAttach(waitForDebuggerOnStart=true)`
+    /// 场景下按序发送 `Network.enable` / `Page.enable` 后紧接着 `Runtime.runIfWaitingForDebugger` 放行）。
+    pub async fn send_nowait(
+        &self,
+        method: &str,
+        params: Value,
+        session_id: Option<&str>,
+    ) -> Result<(), CdpError> {
+        if self.is_closed() {
+            return Err(CdpError::Closed);
+        }
+        let id = self
+            .inner
+            .next_id
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        let (tx, rx) = oneshot::channel();
+        self.inner
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, tx);
+        let mut msg = json!({"id": id, "method": method, "params": params});
+        if let Some(sid) = session_id {
+            msg["sessionId"] = Value::String(sid.to_string());
+        }
+        let mut bytes = serde_json::to_vec(&msg).map_err(|e| CdpError::Json(e.to_string()))?;
+        bytes.push(0);
+        {
+            let mut w = self.inner.writer.lock().await;
+            if w.write_all(&bytes).await.is_err() {
+                self.inner
+                    .pending
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&id);
+                return Err(CdpError::Closed);
+            }
+        }
+        // 后台收掉迟到回包（若对端永不回复则超时摘除，避免 pending 表泄漏）。
+        let inner = Arc::downgrade(&self.inner);
+        tokio::spawn(async move {
+            match tokio::time::timeout(Duration::from_secs(30), rx).await {
+                Ok(_) => {}
+                Err(_) => {
+                    if let Some(s) = inner.upgrade() {
+                        s.pending
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&id);
+                    }
+                }
+            }
+        });
+        Ok(())
+    }
+
     #[must_use]
     pub fn events(&self) -> broadcast::Receiver<CdpEvent> {
         self.inner.events_tx.subscribe()

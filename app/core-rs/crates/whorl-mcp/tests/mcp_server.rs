@@ -53,6 +53,9 @@ const EXPECTED_TOOLS: &[&str] = &[
     "open_window",
     "close_window",
     "verify_window",
+    // 网络抓包工具（CDP Network 域，不启用 Fetch 拦截）。
+    "network_capture",
+    "network_requests",
 ];
 
 struct TestFixture {
@@ -298,7 +301,7 @@ async fn protocol_lifecycle_tools_resources_and_errors() {
     .await;
     assert_eq!(ping["result"], json!({}));
 
-    // 4. tools/list 覆盖全部 18 个核心工具
+    // 4. tools/list 覆盖全部核心工具与指纹工具、抓包工具
     let tools = rpc_call(
         &fx.service,
         json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/list" }),

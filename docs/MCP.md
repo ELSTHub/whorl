@@ -5,10 +5,11 @@ Whorl 在 `whorl-mcp` crate 中原生内置了 MCP 服务器，不依赖外部 M
 - **内嵌 HTTP 端点（推荐，零额外进程）**：`whorl serve` / 桌面端（开启 `WHORL_DESKTOP_HTTP_ADDR` 或统一 `Whorl CLI serve`）的主 HTTP 服务直接挂载 `/mcp` 路由（Streamable HTTP，`POST /mcp` + `DELETE /mcp`）。本地 AI Agent 只需把 MCP 服务器地址填成 `http://127.0.0.1:52800/mcp` 并携带与主 API 相同的 `Authorization: Bearer <api-key>`，即可用 MCP 协议操作浏览器，**无需单独启动 `whorl mcp` 服务**。内嵌端点直接复用主服务的 Store、Launcher 运行时和按需初始化的爬虫会话池，窗口/代理/会话与 HTTP API、桌面端完全一致。详见下文「二、内嵌 `/mcp` 路由接入（无需额外 MCP 服务）」。
 - **独立 `mcp` 子命令**：`Whorl CLI mcp`（独立 `whorl mcp`）默认 stdio，`--http <ADDR>` 开独立 Streamable HTTP 端口；适合 Claude Desktop / Cursor 等仅支持 stdio 的客户端，或需要隔离爬虫池参数的场景。
 
-同一个服务提供 **32 个工具**：
+同一个服务提供 **37 个工具**：
 
-1. **Agent 控制面（18 个，`browser_*` / `proxy_*`）**：零 CDP 控制扩展驱动的浏览器操作——会话租约、导航、A11y/DOM 快照、ref 点击/输入/按键、截图、Cookie/下载、代理健康与轮换、人机协同（HITL）在无头/有头之间交接。
+1. **Agent 控制面（21 个，`browser_*` / `proxy_*`）**：零 CDP 控制扩展驱动的浏览器操作——会话租约、导航、A11y/DOM 快照、ref 点击/输入/按键/悬停/滚动/鼠标移动、截图、Cookie/下载、代理健康与轮换、人机协同（HITL）在无头/有头之间交接。
 2. **指纹参数定义与验收（14 个，`get_capabilities` / `preview_fingerprint` / `create_window` 等）**：用语义化参数定义、预览、校验、保存、修改、启动与验收指纹环境；写库前统一经 `whorl_fpgen` 派生、`whorl_consistency` 对齐与 `Window::validate` 校验，并返回真实下发内核的 `launchArgs`。
+3. **网络抓包（2 个，`network_capture` / `network_requests`）**：基于 CDP `Network` 域采集浏览器网络请求/响应元数据与响应体，支持过滤、分页、按需读取正文、WebSocket 帧查看与 HAR 1.2 导出（不启用 `Fetch` 拦截，不额外暴露调试端口）。
 
 无需先手动运行 `whorl serve`：MCP 直接读写同一个本地加密存储（`main-store.json`），与 HTTP 服务、桌面端和 Web UI 共享环境数据。需要 HTTP 端接入时加 `--http 127.0.0.1:52801`（端点 `/mcp`）。注意别在桌面端正在使用同一数据目录时让 MCP 并发执行大量写操作，加密库本身有跨进程文件锁保护。
 
@@ -100,7 +101,7 @@ MCP 服务器通过 **标准输入/输出** 与客户端通信（stdout 只输�
 }
 ```
 
-如果用单独编译的 `whorl.exe`，把 `command` 指向它并把 `args` 首项改成 `"mcp"` 即可。保存后重启客户端，工具列表里会出现 32 个工具。
+如果用单独编译的 `whorl.exe`，把 `command` 指向它并把 `args` 首项改成 `"mcp"` 即可。保存后重启客户端，工具列表里会出现 37 个工具。
 
 ### 2. Cursor / Windsurf / 其它兼容 stdio 的 MCP 客户端
 
@@ -113,7 +114,7 @@ MCP 服务器通过 **标准输入/输出** 与客户端通信（stdout 只输�
 
 ---
 
-## 四、工具一览（32 个）
+## 四、工具一览（37 个）
 
 ### A. 指纹参数定义与管理（14 个）
 
@@ -148,7 +149,7 @@ MCP 服务器通过 **标准输入/输出** 与客户端通信（stdout 只输�
 | `close_window` | 关闭环境并清理运行记录（幂等）。 |
 | `verify_window` | **仅 `chrome` 内核**：临时拉起 → CDP 读回真实指纹 → 与期望比对硬指标 → 关闭临时实例，返回 `pass`/`hardPass`/`hardFail` 与失败项。MiniBlink 会明确返回不支持（无 CDP）。 |
 
-### B. Agent 控制面（18 个）
+### B. Agent 控制面（21 个）
 
 基于 `whorl-pool` 和 `whorl-extctl` 零 CDP 扩展通道操作浏览器，不需要 CDP 调试端口：
 
@@ -156,7 +157,7 @@ MCP 服务器通过 **标准输入/输出** 与客户端通信（stdout 只输�
 |---|---|
 | 会话池 | `browser_open`、`browser_close`、`browser_pool_stats`、`browser_list_windows` |
 | 导航与页面感知 | `browser_navigate`、`browser_tabs`、`browser_wait`、`browser_snapshot` |
-| 页面交互 | `browser_click`、`browser_type`、`browser_press_key`、`browser_screenshot` |
+| 页面交互 | `browser_click`、`browser_type`、`browser_press_key`、`browser_hover`、`browser_scroll`、`browser_mouse_move`、`browser_screenshot` |
 | Cookie / 下载 | `browser_cookies`、`browser_downloads` |
 | 代理风控 | `proxy_list_health`、`proxy_rotate` |
 | 人机协同 | `browser_handover_human`、`browser_handover_resume` |
@@ -165,11 +166,42 @@ MCP 服务器通过 **标准输入/输出** 与客户端通信（stdout 只输�
 
 Windows 已使用 AliasMode Chromium 159 实测 `open_window` 后台启动和 `browser_handover_human` 后台移交。两条路径中窗口均处于最小化状态，采样期间前台进程保持不变，CDP 端口为 0。
 
+### C. 网络抓包（2 个）
+
+抓包工具使用会话已有的 CDP 通道（池化会话的零端口 `--remote-debugging-pipe` 或显式 `debugCdp` 的调试端口），订阅 **`Network` 域只读事件**：
+
+- **不调用 `Fetch.enable`**：不暂停任何页面请求，不改动请求/响应内容，不会与代理认证桥或商店 CRX 拦截冲突，也不额外打开 `--remote-debugging-port` TCP 端口。
+- **新标签与跨进程导航自动覆盖**：通过 `Target.setAutoAttach`（`flatten: true`）自动附加标签页并在放行渲染进程前开启 `Network.enable`，因此新开标签和跨站跳转的请求都能被采集。停止抓包时会关闭自动附加并 detach 抓包自己的会话（不影响 `HumanInput` 等其他模块各自的会话）。
+- **内存环形缓冲**：抓包数据保存在 MCP 服务进程内存中，按 `maxEntries`（默认 500，上限 5000）与 `maxBodyBytes`（默认 256 KiB）限制容量；停止抓包后已缓存的数据仍可查询、导出，`clear` 可手动清空。
+- **凭据脱敏**：所有返回结果统一经过凭据过滤——`Authorization` / `Cookie` / `Set-Cookie` / `Proxy-Authorization` 等请求响应头、URL 中的账号密码与 `token`/`password`/`secret` 等敏感查询参数、JSON / 表单正文里的密码与 token 字段都会替换为 `[REDACTED]`，不会把会话凭据泄露给 AI 客户端。
+
+| 工具 | 作用 |
+|---|---|
+| `network_capture` | 控制抓包生命周期与状态查询：`action` 支持 `start`（默认，需 `leaseId` 或 `windowId`）/ `stop` / `clear` / `status`（不带会话参数时汇总当前所有抓包）。`start` 支持 `urlPattern`（子串或 `*`/`?` 通配）、`method`、`resourceType`（如 `XHR`、`Fetch`、`Document`）、`statusMin`/`statusMax`、`includeBodies`（是否在请求完成时自动抓取响应体，默认 false，可随时按需获取）、`maxEntries`、`maxBodyBytes`、`excludeExtensions`、`tabId`（只抓指定 CDP targetId 的标签，缺省抓全部页面标签并自动跟随新标签）。返回 `captureId`、抓包配置与 `targets`（已附加的 `targetId`/`sessionId` 列表）。 |
+| `network_requests` | 查询与导出抓包数据：`leaseId` / `windowId` / `captureId` 指定抓包来源（支持跨参数查找；窗口关闭后仍可用 `captureId` 读取已缓存结果）。`action` 支持：`list`（默认，按时间倒序返回摘要列表，支持 `urlPattern`/`method`/`resourceType`/`statusMin`/`statusMax`/`excludeExtensions` 过滤与 `limit`/`offset` 分页，可选 `includeBody`）；`get`（按 `networkId` 如 `req_3` 或 `requestId` 获取完整请求/响应头、POST 数据、正文与 WebSocket 帧）；`getBody`（只取响应正文，未自动缓存时会调用 `Network.getResponseBody` 实时拉取，支持 `maxBodyChars` 截断控制）；`har`（导出标准 **HAR 1.2** JSON，`includeBody` 默认 true）；`clear`（清空全部或按过滤条件/指定 `networkId` 清理缓冲，传 `all: true` 可清理当前服务全部抓包缓冲）。 |
+
+支持的会话范围：
+
+1. **`browser_open` 打开的池化会话（最推荐）**：直接用返回的 `leaseId`（或 `windowId`）抓包，零额外端口。 MiniBlink 内核无 CDP，不支持抓包。
+2. **本进程或外部通过 `open_window` 启动的窗口**：若窗口以 `debugCdp: true` 且 `detach: true` 启动（`runtime.json` 记录了调试端口且端口监听 PID 与记录严格匹配），抓包会自动连接该窗口的本机调试端口；若窗口是通过 `browser_open(windowId=...)` 托管启动，则直接走零端口 `pipe_cdp`。
+3. **外部进程已开调试端口的窗口**：代码层也可调用 `McpService::attach_external_cdp(windowId, wsUrl)`（仅允许 `127.0.0.1` / `localhost` / `::1` 回环 WebSocket）绑定后抓包。
+
+典型抓包流程：
+
+```text
+1. browser_open({ windowId: "<id>" })               → 得到 leaseId
+2. network_capture({ leaseId, action: "start", urlPattern: "*/api/*" })
+3. browser_navigate({ leaseId, url: "https://example.com/page" })
+4. network_requests({ leaseId, action: "list" })    → 查看命中的接口摘要（取 networkId）
+5. network_requests({ leaseId, action: "getBody", networkId: "req_1" })  → 查看接口响应 JSON
+6. network_capture({ leaseId, action: "stop" })     → 停止抓包（可选 action: "clear" 清空缓冲）
+```
+
 MCP Resources：`whorl://guide/agent`（Agent 控制面指南）、`whorl://guide/profile`、`whorl://fingerprint-schema`、`whorl://capabilities`。所有工具输出与错误在返回前统一经凭据脱敏过滤（代理密码、API Key、主密钥路径等不会回传给 AI 客户端）。
 
 ---
 
-## 四、AI 可用的指纹参数（高层语义字段）
+## 五、AI 可用的指纹参数（高层语义字段）
 
 `preview_fingerprint` / `create_window` / `update_window.patch` 共享同一套 camelCase 字段：
 
@@ -203,7 +235,7 @@ MCP Resources：`whorl://guide/agent`（Agent 控制面指南）、`whorl://guid
 
 ---
 
-## 五、重要边界：哪些参数真正改变页面读到的指纹？
+## 六、重要边界：哪些参数真正改变页面读到的指纹？
 
 MCP 工具**不会把「写进了数据库」误报成「改变了浏览器指纹」**。以当前主线内核 `aliasmode-chromium 159` 为准：
 
@@ -221,7 +253,7 @@ MCP 工具**不会把「写进了数据库」误报成「改变了浏览器指�
 
 ---
 
-## 六、推荐对话示例
+## 七、推荐对话示例
 
 - 「帮我在 Whorl 里新建 3 个 Windows 指纹环境，种子分别用 1001 起递增，屏幕都用 1920x1080，语言德语、时区欧洲/柏林，WebRTC 走代理策略，并绑定这个 SOCKS5 代理：`socks5://user:pass@198.51.100.8:1080`。」
   - AI 会依次调用 `get_capabilities` → `preview_fingerprint` / `create_window(proxy=...)`。
@@ -231,10 +263,12 @@ MCP 工具**不会把「写进了数据库」误报成「改变了浏览器指�
   - 前提是本机有 `mb132_x64.dll`；AI 会设 `coreType: "miniblink"`，用 `open_window` 启动。MiniBlink 不支持 `verify_window`（无 CDP）。
 - Agent 自动化（需要装好 Chromium 内核）：「打开这个页面，截图并点登录按钮；遇到验证码转人工。」
   - AI 调用 `browser_open` → `browser_navigate` → `browser_snapshot` → `browser_click` → `browser_screenshot`；遇验证码用 `browser_handover_human`。
+- 网络抓包与接口分析：「帮我打开这个窗口，抓一下它登录后调用了哪些接口，看看返回了什么数据，导出 HAR 给我。」
+  - AI 调用 `browser_open` → `network_capture(action: "start", urlPattern: "*/api/*")` → `browser_navigate` → `network_requests(action: "list")` → `network_requests(action: "getBody", networkId: ...)` → `network_requests(action: "har")` → `network_capture(action: "stop")`。敏感 token、Cookie 会自动打码。
 
 ---
 
-## 七、命令行手动验证协议（排障用）
+## 八、命令行手动验证协议（排障用）
 
 可以直接用任意 JSON 行请求测试（请求与响应均为单行 JSON；通知与服务端协商协议版本为 `2025-03-26`，兼容 `2024-11-05`）：
 

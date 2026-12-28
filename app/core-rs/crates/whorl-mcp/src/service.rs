@@ -38,6 +38,12 @@ const AGENT_GUIDE_MD: &str = "\
 - `browser_mouse_move` (`x`, `y` in CSS pixels) moves the cursor smoothly to coordinates and also requires a `pipe_cdp` session.
 - Sessions without `pipe_cdp` fall back to the humanized MV3 control extension (`ext_ctl`) where available and report `trusted: false`.
 
+## Network Packet Capture (network_capture / network_requests)
+- Call `network_capture` with `action: 'start'` and a running session's `leaseId` or `windowId` to start capturing HTTP/HTTPS/WebSocket network metadata via the CDP `Network` domain (read-only events, no `Fetch` interception, works on both `pipe_cdp` and `debug_cdp` sessions).
+- Optional filters: `urlPattern` (substring or `*`/`?` wildcard), `method`, `resourceType` (e.g. `XHR`, `Fetch`), `statusMin`/`statusMax`, `includeBodies` (auto-fetch response bodies on load finish), `maxEntries`, `maxBodyBytes`, `tabId` (capture only one specific CDP targetId).
+- Query captured traffic with `network_requests`: `action: 'list'` (summary list, newest first, with `limit`/`offset` pagination), `action: 'get'` (`networkId` like `req_1` or CDP `requestId` for full headers/body), `action: 'getBody'` (fetch response body on demand even when `includeBodies` was false), `action: 'har'` (HAR 1.2 export), `action: 'clear'`.
+- Stop or clear capture via `network_capture` (`stop` / `clear` actions). Credentials (Authorization/Cookie headers, URL userinfo/query secrets, passwords in JSON/form bodies) are automatically redacted.
+
 ## Human-in-the-Loop (HITL) Handover
 - When encountering CAPTCHA or manual login, call `browser_handover_human` to reopen the exact same profile and tabs in a foreground headful window.
 - For a local handover that should leave the current desktop app in focus, set `noActivate: true` to open the browser minimized.
@@ -98,6 +104,11 @@ pub struct McpService {
     pub(crate) manager: Arc<Manager>,
     pub(crate) pool: Arc<CrawlerPool>,
     pub(crate) leases: Arc<Mutex<HashMap<String, ActiveLeaseEntry>>>,
+    pub(crate) captures: Arc<crate::capture::NetworkCaptureManager>,
+    /// 抓包直接绑定的外部 CDP 会话（window_id -> Client），供 `attach_cdp` / 测试注入使用；
+    /// 不改变 `Manager` 会话表的所有权语义。
+    pub(crate) external_cdp: Arc<Mutex<HashMap<String, whorl_cdp::Client>>>,
+    pub(crate) external_pipes: Arc<Mutex<HashMap<String, whorl_cdp::PipeCdp>>>,
 }
 
 impl std::fmt::Debug for McpService {
@@ -124,11 +135,62 @@ impl McpService {
             manager,
             pool,
             leases: Arc::new(Mutex::new(HashMap::new())),
+            captures: Arc::new(crate::capture::NetworkCaptureManager::new()),
+            external_cdp: Arc::new(Mutex::new(HashMap::new())),
+            external_pipes: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
     pub(crate) fn lock_leases(&self) -> MutexGuard<'_, HashMap<String, ActiveLeaseEntry>> {
         self.leases.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// 为已建立的零端口 `PipeCdp` 连接绑定 `windowId`（供外部托管的 `--remote-debugging-pipe` 实例使用）。
+    pub fn attach_external_pipe_cdp(
+        &self,
+        window_id: &str,
+        pipe: whorl_cdp::PipeCdp,
+    ) -> Result<(), String> {
+        let wid = window_id.trim();
+        if wid.is_empty() {
+            return Err("windowId 不能为空".to_string());
+        }
+        if pipe.is_closed() {
+            return Err("pipe CDP 连接已关闭".to_string());
+        }
+        // 转成本模块统一的 transport：存入专用映射时以 Pipe 保存。
+        self.external_pipes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(wid.to_string(), pipe);
+        Ok(())
+    }
+
+    /// 为一个已存在的 CDP WebSocket 端点绑定 `windowId`（不启动新浏览器、不写 `Manager` 会话表），
+    /// 供外部进程启动但开放了 `--remote-debugging-port` 的窗口做网络抓包使用。
+    /// 传入的 `ws_url` 必须指向本机回环（`ws://127.0.0.1:<port>/...` 或 `ws://localhost:<port>/...`）。
+    pub async fn attach_external_cdp(&self, window_id: &str, ws_url: &str) -> Result<(), String> {
+        let wid = window_id.trim();
+        if wid.is_empty() {
+            return Err("windowId 不能为空".to_string());
+        }
+        let lower = ws_url.trim().to_ascii_lowercase();
+        let rest = lower
+            .strip_prefix("ws://")
+            .ok_or_else(|| "ws_url 仅支持 ws://127.0.0.1:<port>/... 本机回环地址".to_string())?;
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let host = authority.split(':').next().unwrap_or("");
+        if host != "127.0.0.1" && host != "localhost" && host != "[::1]" {
+            return Err("ws_url 主机必须是本机回环地址（127.0.0.1 / localhost / ::1）".to_string());
+        }
+        let client = whorl_cdp::Client::connect(ws_url.trim())
+            .await
+            .map_err(|e| format!("连接外部 CDP 失败: {e}"))?;
+        self.external_cdp
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(wid.to_string(), client);
+        Ok(())
     }
 
     pub(crate) fn collect_secrets(&self) -> Vec<String> {
@@ -220,6 +282,7 @@ impl McpService {
                         tools.push(t);
                     }
                 }
+                tools.extend(crate::capture::capture_tool_definitions());
                 // 工具定义为静态元数据，password 等字段的值是 JSON Schema。
                 return Some(JsonRpcResponse::ok(
                     req.id.clone(),
@@ -293,6 +356,11 @@ impl McpService {
             .unwrap_or_else(|| json!({}));
         if crate::profile_tools::is_profile_tool(name) {
             return Ok(crate::profile_tools::execute(self, name, &args, secrets).await);
+        }
+        if crate::capture::is_capture_tool(name) {
+            let call_res = crate::capture::call_capture_tool(self, name, &args, secrets).await?;
+            return serde_json::to_value(call_res)
+                .map_err(|e| JsonRpcError::internal_error(e.to_string()));
         }
         let call_res = crate::tools::call_tool(self, name, &args, secrets).await?;
         serde_json::to_value(call_res).map_err(|e| JsonRpcError::internal_error(e.to_string()))

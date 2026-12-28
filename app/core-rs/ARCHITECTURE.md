@@ -34,7 +34,7 @@
 | `whorl-kernel` | `KernelFlavor`（`AliasModeChromium` 和 `MiniBlink`）参数翻译、环境变量、窗口布局、内置内核清单（`159.0.8154.113` 默认，`159.0.8154.34` 兼容）与流式下载 |
 | `whorl-miniblink` | MiniBlink 132 宿主（仅 Windows x64）：加载 `mb132_x64.dll`、开窗、设代理/profile、`document-ready` 后注入并回读确认；其它平台报错 |
 | `whorl-pool` | 零 CDP 会话池：并发租约、代理健康调度与轮换、临时 profile 生命周期 |
-| `whorl-mcp` | 原生 MCP Server（stdio + Streamable HTTP；提供可嵌入宿主的 `StreamableHttpEndpoint`，`whorl-server` 的 `/mcp` 路由与独立 `whorl mcp` 共用）：Agent 控制面 18 个工具 + 指纹参数定义 14 个工具，共 32 个，输出统一脱敏；不依赖 `whorl-server` |
+| `whorl-mcp` | 原生 MCP Server（stdio + Streamable HTTP；提供可嵌入宿主的 `StreamableHttpEndpoint`，`whorl-server` 的 `/mcp` 路由与独立 `whorl mcp` 共用）：Agent 控制面 21 个工具 + 指纹参数定义 14 个工具 + 网络抓包 2 个工具（`network_capture` / `network_requests`），共 37 个，输出统一脱敏；不依赖 `whorl-server` |
 | `whorl-inject` | 极薄 native 零 CDP 握手扩展生成、Linux `fcshield` 字体屏蔽（无 JS monkey-patch） |
 | `whorl-cdp` | CDP WebSocket 客户端、`/json` 与 `LoadWaiter`（仅用于 `--debug-cdp`、`verify` 和优雅关闭） |
 | `whorl-proc` | 跨平台进程与 FFI 封装（Win32 Job Object、`LockFileEx`/`flock`、主屏物理几何、`StdInheritGuard`、无头进程创建属性） |

@@ -241,8 +241,8 @@ pub(crate) fn redact_json_with_secrets(value: &mut Value, secrets: &[String]) {
     }
 }
 
-/// 精确键名敏感判定：覆盖 `password` / `apiKey` / `api_key` / `secret` / `token`，
-/// 同时避免误杀 `hasPassword`、`maxTokens`、`passwordSyncSwitch` 等元数据键。
+/// 精确键名敏感判定：覆盖 `password` / `apiKey` / `api_key` / `secret` / `token` 等，
+/// 同时避免误杀 `hasPassword`、`maxTokens`、`tokenCount`、`networkId`、`tabId` 等元数据键。
 fn is_sensitive_key(key: &str) -> bool {
     let lower = key.to_ascii_lowercase();
     let compact: String = lower.chars().filter(|c| *c != '_' && *c != '-').collect();
@@ -250,6 +250,7 @@ fn is_sensitive_key(key: &str) -> bool {
         || compact.starts_with("max")
         || compact.starts_with("min")
         || compact.starts_with("is")
+        || compact.starts_with("total")
         || compact.ends_with("switch")
         || compact.ends_with("count")
         || compact.ends_with("createdat")

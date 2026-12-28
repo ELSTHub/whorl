@@ -108,10 +108,10 @@ async fn rpc_handshake_and_tool_list() {
 
     let list = rpc(&srv, json!({"jsonrpc":"2.0","id":11,"method":"tools/list"})).await;
     let tools = list["result"]["tools"].as_array().unwrap();
-    // 21 个 Agent 控制面工具 + 14 个指纹参数定义工具共存在同一个 whorl mcp 服务。
+    // 21 个 Agent 控制面工具 + 14 个指纹参数定义工具 + 2 个网络抓包工具共存于同一个 whorl mcp 服务。
     assert_eq!(
         tools.len(),
-        35,
+        37,
         "tools: {:?}",
         tools
             .iter()
@@ -134,6 +134,8 @@ async fn rpc_handshake_and_tool_list() {
         "open_window",
         "close_window",
         "verify_window",
+        "network_capture",
+        "network_requests",
     ] {
         assert!(
             names.contains(&expected),

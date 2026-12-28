@@ -2305,12 +2305,18 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "base64 0.22.1",
+ "chrono",
+ "futures-util",
  "getrandom 0.4.4",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-tungstenite",
+ "tracing",
  "whorl-cdp",
  "whorl-consistency",
  "whorl-extctl",
@@ -2321,6 +2327,7 @@ dependencies = [
  "whorl-model",
  "whorl-net",
  "whorl-pool",
+ "whorl-proc",
  "whorl-store",
 ]
 

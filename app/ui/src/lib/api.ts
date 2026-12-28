@@ -10,7 +10,7 @@ import { batchCreateBody } from './window-defaults';
 import { mock, toProxyText } from './api-mock';
 import type {
   ExportBundleOptions, ExportBundleResult, ExtensionFilter, ExtensionModel, ImportBundleOptions, ImportBundleResult,
-  PositionRect, RiskCheckResult, RiskEventsResult, WindowFilter
+  KernelDownloadJob, PositionRect, RiskCheckResult, RiskEventsResult, WindowFilter
 } from './types';
 
 export {
@@ -155,15 +155,23 @@ export const windowArchive = {
 };
 
 export const kernelOps = {
-  async download(version: string, force?: boolean, signal?: AbortSignal | null) {
+  async download(version: string, force?: boolean, signal?: AbortSignal | null, activate?: boolean) {
     if (state.mockMode === 'on') return mock.kernelDownload(version, force);
     const res = await bareFetch('/kernel/download', {
       method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ version, force: Boolean(force) }), signal: signal || undefined
+      body: JSON.stringify({ version, force: Boolean(force), ...(activate === undefined ? {} : { activate }) }), signal: signal || undefined
     });
     if (!res.ok) throw await kernelHttpError(res, `POST /kernel/download`);
     const ct = res.headers.get('content-type') || '';
     return ct.includes('json') ? res.json().catch(() => ({})) : {};
+  },
+  async cancel(jobId: string) {
+    if (state.mockMode === 'on') throw makeHttpError('mock 模式没有真实下载任务', 400, { jobId });
+    const res = await bareFetch('/kernel/download/' + encodeURIComponent(jobId) + '/cancel', {
+      method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }), body: '{}'
+    });
+    if (!res.ok) throw await kernelHttpError(res, `POST /kernel/download/${jobId}/cancel`);
+    return (await res.json().catch(() => ({}))) as KernelDownloadJob;
   },
   async status(jobId: string, signal?: AbortSignal | null) {
     if (state.mockMode === 'on') return mock.kernelDownloadStatus(jobId);
@@ -324,7 +332,8 @@ export const api = {
   updateWindow: (id: string, p: Record<string, unknown>) => call('/windows/' + id + (p.newProxy ? '/with-proxy' : ''), { method: 'PUT', body: bodyFor('window', p) },
     () => mock.updateWindow(id, p), 'window'),
   deleteWindow: (id: string) => call('/windows/' + id, { method: 'DELETE' }, () => mock.deleteWindow(id)),
-  openWindow: (id: string) => call('/windows/' + id + '/open', { method: 'POST', timeoutMs: 50_000 }, () => mock.openWindow(id)),
+  openWindow: (id: string, opts?: { ignoreRisk?: boolean; confirmExitChange?: boolean }) =>
+    call('/windows/' + id + '/open', { method: 'POST', timeoutMs: 50_000, body: opts || {} }, () => mock.openWindow(id)),
   closeWindow: (id: string) => call('/windows/' + id + '/close', { method: 'POST', timeoutMs: 20_000 }, () => mock.closeWindow(id)),
   positionWindow: (id: string, rect?: PositionRect) => mutateJson('/windows/' + encodeURIComponent(id) + '/position',
     jsonOpts('POST', rect || {}), () => mock.positionWindow(id, rect)),
@@ -379,8 +388,16 @@ export const api = {
   defaultExportTypes: windowArchive.defaultTypes.bind(windowArchive),
   EXPORT_TYPES,
 
-  kernelDownload: (version: string, force?: boolean, signal?: AbortSignal | null) => kernelOps.download(version, force, signal),
+  kernelDownload: (version: string, force?: boolean, signal?: AbortSignal | null, activate?: boolean) => kernelOps.download(version, force, signal, activate),
   kernelDownloadStatus: (jobId: string, signal?: AbortSignal | null) => kernelOps.status(jobId, signal),
+  kernelDownloadCancel: (jobId: string) => kernelOps.cancel(jobId),
+  openDataDirOnServer: () => bareFetch('/system/open-data-dir', {
+    method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }), body: '{}'
+  }).then(async (res) => {
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw makeHttpError(extractJsonError(data) || `HTTP ${res.status} 打开数据目录失败`, res.status, data);
+    return data;
+  }),
   startKernelDownload: (version: string, force?: boolean, signal?: AbortSignal | null) => kernelOps.download(version, force, signal),
   getKernelDownload: (jobId: string, signal?: AbortSignal | null) => kernelOps.status(jobId, signal),
   kernelIntegrity: (signal?: AbortSignal | null) => kernelOps.integrity(signal),

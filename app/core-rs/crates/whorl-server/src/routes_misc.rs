@@ -1153,9 +1153,16 @@ pub async fn kernel_remove(State(app): State<SharedApp>, _req: Request) -> Respo
 struct KernelDownloadInput {
     version: String,
     force: bool,
+    /// 默认 true 保持旧行为；升级传 false 只落位目录、不改当前 kernelPath。
+    #[serde(default = "default_activate")]
+    activate: bool,
 }
 
-const KERNEL_DOWNLOAD_KEYS: &[&str] = &["version", "force"];
+fn default_activate() -> bool {
+    true
+}
+
+const KERNEL_DOWNLOAD_KEYS: &[&str] = &["version", "force", "activate"];
 
 /// `POST /kernel/download`：校验清单版本 → 建 job（同版本运行中去重）→ 202 返回 job 摘要。
 pub async fn kernel_download(State(app): State<SharedApp>, req: Request) -> Response {
@@ -1173,7 +1180,8 @@ pub async fn kernel_download(State(app): State<SharedApp>, req: Request) -> Resp
         ))
         .into_response();
     };
-    let Some((job, created)) = crate::kernel_jobs::start_download(&app, &version, input.force)
+    let Some((job, created)) =
+        crate::kernel_jobs::start_download(&app, &version, input.force, input.activate)
     else {
         return AppError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1209,7 +1217,66 @@ pub async fn kernel_download_status(State(_app): State<SharedApp>, req: Request)
     ok(&view)
 }
 
-// ---- proxies：批量导入 / 检测 ----
+/// `POST /kernel/download/{jobId}/cancel`：取消下载；已进入最终落位则回 409。
+pub async fn kernel_download_cancel(State(_app): State<SharedApp>, req: Request) -> Response {
+    let id = path_segment(req.uri().path(), 2);
+    if id.is_empty() {
+        return AppError::invalid("缺 jobId").into_response();
+    }
+    match crate::kernel_jobs::request_cancel(&id) {
+        Some(crate::kernel_jobs::CancelOutcome::Cancelled) => {
+            let mut view = crate::kernel_jobs::get_job(&id)
+                .map(|j| j.view())
+                .unwrap_or_else(|| json!({ "jobId": id }));
+            go_numbers(&mut view);
+            ok(&view)
+        }
+        Some(crate::kernel_jobs::CancelOutcome::Committing) => AppError::new(
+            StatusCode::CONFLICT,
+            codes::INVALID,
+            "内核已下载完成，正在替换与切换，无法取消",
+        )
+        .with("state", json!("installing"))
+        .into_response(),
+        Some(crate::kernel_jobs::CancelOutcome::AlreadyFinished) => {
+            let mut view = crate::kernel_jobs::get_job(&id)
+                .map(|j| j.view())
+                .unwrap_or_else(|| json!({ "jobId": id }));
+            go_numbers(&mut view);
+            ok(&view)
+        }
+        None => AppError::not_found(format!("没有这个下载任务: {id}（只保留最近 8 个）"))
+            .into_response(),
+    }
+}
+
+/// `POST /system/open-data-dir`：在本机文件管理器中打开数据目录（浏览器模式下的兜底路径）。
+pub async fn open_data_dir_in_system(State(app): State<SharedApp>, _req: Request) -> Response {
+    let home = app.home();
+    if std::env::var_os("WHORL_TEST_NO_SYSTEM_OPEN").is_some() {
+        return ok(&json!({ "ok": true, "path": home.to_string_lossy() }));
+    }
+    if let Err(e) = std::fs::create_dir_all(home) {
+        return AppError::store(format!("创建数据目录失败: {e}")).into_response();
+    }
+    let mut cmd = system_open_command(home);
+    match cmd.spawn() {
+        Ok(_) => ok(&json!({ "ok": true, "path": home.to_string_lossy() })),
+        Err(e) => AppError::store(format!("打开系统目录失败: {e}")).into_response(),
+    }
+}
+
+fn system_open_command(path: &std::path::Path) -> std::process::Command {
+    let mut cmd = std::process::Command::new(if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    });
+    cmd.arg(path);
+    cmd
+}
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]

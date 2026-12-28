@@ -188,6 +188,10 @@
       },
       "KernelDownload": {
         "properties": {
+          "activate": {
+            "description": "装完是否立即切换为当前内核；升级传 false 延迟切换",
+            "type": "boolean"
+          },
           "force": {
             "description": "已存在也重下",
             "type": "boolean"
@@ -1806,7 +1810,7 @@
             "description": "版本不在内置清单"
           }
         },
-        "summary": "下载并安装内核（202 + jobId，后台执行；body {version, force}）"
+        "summary": "下载并安装内核（202 + jobId，后台执行；body {version, force, activate}）"
       }
     },
     "/kernel/download/{jobId}": {
@@ -1837,6 +1841,35 @@
           }
         },
         "summary": "查询下载任务状态（percent 来自真实字节数；state ∈ running|verifying|extracting|installing|done|failed）"
+      }
+    },
+    "/kernel/download/{jobId}/cancel": {
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JSONObject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "已取消或已结束"
+          },
+          "401": {
+            "description": "鉴权失败"
+          },
+          "404": {
+            "description": "下载任务不存在"
+          },
+          "409": {
+            "description": "内核已进入最终替换阶段，不可取消"
+          }
+        },
+        "summary": "取消进行中的内核下载任务"
       }
     },
     "/kernel/integrity": {
@@ -2476,6 +2509,32 @@
           }
         },
         "summary": "写设置（apiKey 不可改）"
+      }
+    },
+    "/system/open-data-dir": {
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JSONObject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "已打开"
+          },
+          "401": {
+            "description": "鉴权失败"
+          },
+          "500": {
+            "description": "打开失败"
+          }
+        },
+        "summary": "在系统文件管理器中打开数据目录"
       }
     },
     "/updates": {
@@ -3332,6 +3391,7 @@
     },
     "/windows/{id}/open": {
       "post": {
+        "description": "出口与上次不一致时返回 409 exit_change_confirm 和 exitChange；确认后传 confirmExitChange=true（会先按当前出口更新时区与语言再启动），忽略闸门传 ignoreRisk=true。",
         "requestBody": {
           "content": {
             "application/json": {

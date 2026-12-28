@@ -11,6 +11,25 @@ export const DEFAULT_KERNEL_LABEL = `aliasmode-chromium ${DEFAULT_KERNEL_VERSION
 const POLL_MS = 500;
 const POLL_MAX_MS = 15 * 60 * 1000;
 
+export class KernelUpgradeCanceledError extends Error {
+  constructor(message = '已取消内核升级') {
+    super(message);
+    this.name = 'KernelUpgradeCanceledError';
+  }
+}
+
+export function isKernelUpgradeCanceled(err: unknown): boolean {
+  return err instanceof KernelUpgradeCanceledError || (err as { name?: string } | null)?.name === 'KernelUpgradeCanceledError';
+}
+
+export interface DownloadCallbacks {
+  signal?: AbortSignal;
+  activate?: boolean;
+  onProgress?: (percent: number, note: string) => void;
+  onJobCreated?: (jobId: string) => void;
+  onDownloadDone?: (chromePath: string) => void;
+}
+
 export function isKernelRowInstalled(k: Partial<KernelVersion> | null | undefined): boolean {
   if (!k || !(k.installed || k.status === 'installed')) return false;
   if (k.path !== undefined && !k.path) return false;
@@ -43,41 +62,84 @@ export function jobPercent(job: Partial<KernelDownloadJob>): number {
   return 0;
 }
 
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new KernelUpgradeCanceledError();
+}
+
+function isCanceledErrorMessage(msg: string): boolean {
+  return /context canceled|context cancelled|canceled|已取消/i.test(msg);
+}
+
 export async function downloadDefaultKernel(
   force: boolean,
-  opts: {
-    signal?: AbortSignal;
-    onProgress?: (percent: number, note: string) => void;
-  } = {}
-): Promise<void> {
-  const { signal, onProgress } = opts;
+  opts: DownloadCallbacks = {}
+): Promise<string> {
+  const { signal, onProgress, onJobCreated, onDownloadDone } = opts;
+  const activate = opts.activate ?? true;
   const startedAt = Date.now();
+  let activeJobId = '';
+  let cancelRequested = false;
+
+  const requestServerCancel = async (jobId: string) => {
+    if (!jobId) return;
+    try {
+      await api.kernelDownloadCancel(jobId);
+    } catch {
+      // 后端已开始落位（409）或任务已结束时无需重试，服务端仍保证不破坏旧内核。
+    }
+  };
+
   const sleep = (ms: number) =>
     new Promise<void>((resolve, reject) => {
+      const onAbort = () => {
+        clearTimeout(t);
+        cancelRequested = true;
+        void requestServerCancel(activeJobId);
+        reject(new KernelUpgradeCanceledError());
+      };
       const t = setTimeout(() => {
         signal?.removeEventListener('abort', onAbort);
         resolve();
       }, ms);
-      const onAbort = () => {
-        clearTimeout(t);
-        reject(new DOMException('Aborted', 'AbortError'));
-      };
       if (signal?.aborted) { onAbort(); return; }
       signal?.addEventListener('abort', onAbort, { once: true });
     });
 
-  const pollJob = async (jobId: string): Promise<void> => {
+  const finishDone = (st: Partial<KernelDownloadJob>) => {
+    onProgress?.(100, '安装完成');
+    const path = String(st.chromePath || '');
+    onDownloadDone?.(path);
+    return path;
+  };
+
+  const pollJob = async (jobId: string): Promise<string> => {
+    activeJobId = jobId;
     for (;;) {
-      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-      if (Date.now() - startedAt > POLL_MAX_MS) throw new Error('内核下载超时（15 分钟未完成）');
-      const st = (await api.kernelDownloadStatus(jobId, signal || null)) as KernelDownloadJob;
+      if (signal?.aborted || cancelRequested) {
+        await requestServerCancel(jobId);
+        throw new KernelUpgradeCanceledError();
+      }
+      if (Date.now() - startedAt > POLL_MAX_MS) {
+        await requestServerCancel(jobId);
+        throw new Error('内核下载超时（15 分钟未完成），已取消下载任务，旧内核未受影响');
+      }
+      const st = (await api.kernelDownloadStatus(jobId, null).catch(async (err) => {
+        if (signal?.aborted || cancelRequested) {
+          await requestServerCancel(jobId);
+          throw new KernelUpgradeCanceledError();
+        }
+        throw err;
+      })) as KernelDownloadJob;
       const pct = jobPercent(st);
       if (st.state === 'done') {
-        onProgress?.(100, '安装完成');
-        return;
+        return finishDone(st);
       }
       if (st.state === 'failed' || st.state === 'error') {
-        throw new Error(st.error || '内核下载失败');
+        const msg = st.error || '内核下载失败';
+        if (cancelRequested || signal?.aborted || isCanceledErrorMessage(msg)) {
+          throw new KernelUpgradeCanceledError('已取消内核升级，临时下载文件已清理，旧内核未改动');
+        }
+        throw new Error(msg);
       }
       const phaseText = st.state === 'verifying' || st.state === 'verify' ? '校验中'
         : st.state === 'extracting' || st.state === 'extract' || st.state === 'installing' ? '安装中'
@@ -87,25 +149,33 @@ export async function downloadDefaultKernel(
     }
   };
 
+  throwIfAborted(signal);
   onProgress?.(0, '下载中 · 0%');
   let initial: KernelDownloadJob;
   try {
-    initial = (await api.kernelDownload(defaultKernelVersion(), force, signal || null)) as KernelDownloadJob;
+    initial = (await api.kernelDownload(defaultKernelVersion(), force, null, activate)) as KernelDownloadJob;
   } catch (err) {
+    if (signal?.aborted) throw new KernelUpgradeCanceledError();
     const jobId = (err as { jobId?: string } | null)?.jobId;
     if (jobId) {
-      await pollJob(jobId);
-      return;
+      activeJobId = jobId;
+      onJobCreated?.(jobId);
+      return pollJob(jobId);
     }
     throw err;
   }
 
+  activeJobId = String(initial?.jobId || '');
+  if (activeJobId) onJobCreated?.(activeJobId);
+  if (signal?.aborted) {
+    await requestServerCancel(activeJobId);
+    throw new KernelUpgradeCanceledError();
+  }
   if (initial?.state === 'done') {
-    onProgress?.(100, '安装完成');
-    return;
+    return finishDone(initial);
   }
   if (!initial?.jobId) throw new Error('后端未返回下载任务 jobId');
-  await pollJob(initial.jobId);
+  return pollJob(initial.jobId);
 }
 
 export interface KernelUpdateInfo {
@@ -140,13 +210,11 @@ export function getKernelUpdateInfo(
       downloaded: Boolean(ku.downloaded)
     };
   }
-  // 兜底（mock 或旧后端无 kernelUpdate 字段）：当前版本低于默认版本且有可下载的新版
-  const currentRow = kernelRows?.[0];
+  const rows = Array.isArray(kernelRows) ? kernelRows : [];
+  const currentRow = rows[0];
   const curVer = String(currentRow?.version || '');
-  const hit = kernelRows?.some(
-    (k) => k && k.version === DEFAULT_KERNEL_VERSION && isKernelRowInstalled(k)
-  );
-  const available = Boolean(isKernelUpgrade(curVer, DEFAULT_KERNEL_VERSION) && (hit || kernelRows?.some((k) => k.version === DEFAULT_KERNEL_VERSION && k.available)));
+  const hit = rows.find((k) => k && k.version === DEFAULT_KERNEL_VERSION && isKernelRowInstalled(k));
+  const available = Boolean(isKernelUpgrade(curVer, DEFAULT_KERNEL_VERSION) && (hit || rows.some((k) => k.version === DEFAULT_KERNEL_VERSION && k.available)));
   return {
     currentVersion: curVer,
     targetVersion: DEFAULT_KERNEL_VERSION,
@@ -155,23 +223,12 @@ export function getKernelUpdateInfo(
   };
 }
 
-/** 用户同意后：本地已有新版直接切换 kernelPath，否则下载后由后端自动切换。 */
-export async function upgradeDefaultKernel(opts: {
-  onProgress?: (percent: number, note: string) => void;
-} = {}): Promise<void> {
-  opts.onProgress?.(10, '检查本地内核…');
-  const rows = await api.kernelVersions();
+function targetPathFromRows(rows: unknown): string {
   const list = (Array.isArray(rows) ? rows : ((rows as { items?: Array<Record<string, unknown>> })?.items || [])) as Array<Record<string, unknown>>;
   const target = list.find(
-    (r) => r && r.version === DEFAULT_KERNEL_VERSION && r.path && (isKernelRowInstalled(r as Partial<KernelVersion>) || r.status === 'installed')
+    (r) => r && r.version === DEFAULT_KERNEL_VERSION && r.path && isKernelRowInstalled(r as Partial<KernelVersion>)
   );
-  if (target && typeof target.path === 'string') {
-    opts.onProgress?.(50, '正在启用新版内核…');
-    await api.saveSettings({ kernelPath: target.path });
-    opts.onProgress?.(100, '内核已切换');
-    return;
-  }
-  await downloadDefaultKernel(false, { onProgress: opts.onProgress });
+  return target && typeof target.path === 'string' ? target.path : '';
 }
 
 export interface KernelUpgradeResult {
@@ -180,12 +237,45 @@ export interface KernelUpgradeResult {
   reopenFailed: number;
 }
 
-/** 优雅关闭全部运行中窗口 → 升级并切换内核 → 用新内核重开原窗口。 */
-export async function upgradeKernelWithRestart(opts: {
+export interface UpgradeCallbacks {
+  signal?: AbortSignal;
   onProgress?: (percent: number, note: string) => void;
-} = {}): Promise<KernelUpgradeResult> {
+  onJobCreated?: (jobId: string) => void;
+  /** 新内核已下载完成并准备切换/关窗，此后不可再取消。 */
+  onDownloadDone?: () => void;
+}
+
+/** 先把新内核完整下载到暂存目录（不动当前内核、不关窗口）；下载完成后才关窗、切换内核并重开。 */
+export async function upgradeKernelWithRestart(opts: UpgradeCallbacks = {}): Promise<KernelUpgradeResult> {
   const report = opts.onProgress ?? (() => {});
-  report(2, '检查运行中的窗口…');
+  const signal = opts.signal;
+
+  // 1. 下载阶段：不关闭任何运行中的窗口，后端只写入独立 .staging 目录，不改 kernelPath。
+  report(1, '检查本地是否已有新版内核…');
+  const rows = await api.kernelVersions();
+  throwIfAborted(signal);
+  const existingPath = targetPathFromRows(rows);
+
+  let targetPath = existingPath;
+  if (!existingPath) {
+    targetPath = await downloadDefaultKernel(true, {
+      signal,
+      activate: false,
+      onJobCreated: opts.onJobCreated,
+      onDownloadDone: (p) => {
+        opts.onDownloadDone?.();
+        report(80, '新内核下载完成，准备切换…');
+        targetPath = p;
+      },
+      onProgress: (pct, note) => report(Math.round(pct * 0.8), note)
+    });
+  } else {
+    opts.onDownloadDone?.();
+    report(80, '新版内核已在本地，准备切换…');
+  }
+
+  // 下载完成后进入替换阶段，不再接受取消。
+  report(82, '检查运行中的窗口…');
   const all = await api.listWindows();
   const runningIds = (Array.isArray(all) ? all : [])
     .filter((w) => w && (w.status === 'running' || w.running === true))
@@ -195,7 +285,7 @@ export async function upgradeKernelWithRestart(opts: {
   const reopenAll = async () => {
     const failed: string[] = [];
     for (const [i, id] of closed.entries()) {
-      report(90 + Math.round(((i + 1) / closed.length) * 10), `正在重开窗口 ${i + 1}/${closed.length}…`);
+      report(92 + Math.round(((i + 1) / Math.max(1, closed.length)) * 7), `正在重开窗口 ${i + 1}/${closed.length}…`);
       try {
         await api.openWindow(id);
       } catch {
@@ -207,7 +297,7 @@ export async function upgradeKernelWithRestart(opts: {
 
   try {
     if (runningIds.length > 0) {
-      report(5, `正在关闭 ${runningIds.length} 个运行中的窗口…`);
+      report(84, `正在关闭 ${runningIds.length} 个运行中的窗口…`);
       let result: StopAllResult;
       try {
         result = await api.stopAllWindows(runningIds);
@@ -215,30 +305,36 @@ export async function upgradeKernelWithRestart(opts: {
           throw new Error('未收到完整的窗口关闭结果');
         }
       } catch (err) {
-        // 请求中断时服务端可能已关闭部分窗口，不能盲目重开全部实例。
         const latest: WindowModel[] | null = await api.listWindows().catch(() => null);
         if (!latest) {
           throw new Error(`${err instanceof Error ? err.message : String(err)}，无法确认关闭结果，请检查窗口状态`);
         }
-        const stopped = new Set(latest.filter(w => w.status === 'stopped' && !w.running).map(w => w.id));
-        closed = runningIds.filter(id => stopped.has(id));
+        const stopped = new Set(latest.filter((w) => w.status === 'stopped' && !w.running).map((w) => w.id));
+        closed = runningIds.filter((id) => stopped.has(id));
         throw err;
       }
       const stopped = new Set(result.closed);
-      closed = runningIds.filter(id => stopped.has(id));
+      closed = runningIds.filter((id) => stopped.has(id));
       if (result.failed.length > 0) {
         throw new Error(`${result.failed.length} 个窗口未能正常关闭，已取消升级`);
       }
     }
-    await upgradeDefaultKernel({
-      onProgress: (pct, note) => report(10 + Math.round(pct * 0.8), note)
-    });
+
+    report(89, '正在启用新版内核…');
+    let finalPath = targetPath || '';
+    if (!finalPath) {
+      const latestRows = await api.kernelVersions();
+      finalPath = targetPathFromRows(latestRows);
+    }
+    if (!finalPath) throw new Error('新内核路径无效，已保持原内核');
+    await api.saveSettings({ kernelPath: finalPath });
   } catch (err) {
     const failed = await reopenAll();
+    const base = err instanceof Error ? err.message : String(err);
     if (failed.length) {
-      throw new Error(`${err instanceof Error ? err.message : String(err)}，请手动重开窗口：${failed.join('、')}`);
+      throw new Error(`${base}，请手动重开窗口：${failed.join('、')}`);
     }
-    throw err;
+    throw new Error(`${base}（已恢复原窗口）`);
   }
 
   const failed = await reopenAll();

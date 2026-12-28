@@ -28,7 +28,7 @@ import {
   openExternalUrl,
   setUiConfig
 } from '../lib/host';
-import { DEFAULT_KERNEL_LABEL, DEFAULT_KERNEL_VERSION, downloadDefaultKernel, getKernelUpdateInfo, isDefaultKernelReady } from '../lib/kernel-download';
+import { DEFAULT_KERNEL_LABEL, DEFAULT_KERNEL_VERSION, getKernelUpdateInfo, isDefaultKernelReady } from '../lib/kernel-download';
 import { splitVersionTag } from '../lib/v01';
 import { queryKeys } from '../queries/keys';
 import { useKernels, useSettings, useWindows } from '../queries/hooks';
@@ -63,44 +63,22 @@ export function SettingsView({
 
   // Card 1: Kernel state
   const [kernelBusy, setKernelBusy] = useState<'download' | 'verify' | 'remove' | null>(null);
-  const [kernelProgress, setKernelProgress] = useState(100);
-  const [kernelNote, setKernelNote] = useState('');
   const [kernelError, setKernelError] = useState<string | null>(null);
   const [verifyState, setVerifyState] = useState<'idle' | 'ok' | 'fail'>('idle');
   const [removeKernelOpen, setRemoveKernelOpen] = useState(false);
   const [kernelUpgradeOpen, setKernelUpgradeOpen] = useState(false);
+  const [kernelUpgradeLabel, setKernelUpgradeLabel] = useState('');
 
   const kernelReady = isDefaultKernelReady(kernelsQuery.data, settingsQuery.data);
   const kernelUpdateInfo = getKernelUpdateInfo(kernelsQuery.data, settingsQuery.data);
 
-  const handleKernelDownload = async () => {
-    if (kernelBusy) return;
-    setKernelBusy('download');
-    setKernelError(null);
-    setKernelProgress(0);
-    setKernelNote('下载中 · 0%');
-    try {
-      await downloadDefaultKernel(true, {
-        onProgress: (pct, note) => {
-          setKernelProgress(pct);
-          setKernelNote(note);
-        }
-      });
-      setKernelError(null);
-      setVerifyState('idle');
-      message.success('内核已就绪');
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: queryKeys.kernels.all }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.settings.all }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.windows.all })
-      ]);
-    } catch (err) {
-      const msg = formatApiError(err, '内核下载失败');
-      setKernelError(msg);
-      message.error(`内核下载失败：${msg}`);
-    } finally {
-      setKernelBusy(null);
-    }
+  const openKernelUpgradeModal = (label: string) => {
+    setKernelUpgradeLabel(label);
+    setKernelUpgradeOpen(true);
+  };
+
+  const handleKernelDownload = () => {
+    openKernelUpgradeModal(kernelReady ? '下载 / 修复内核' : '下载内核');
   };
 
   const handleKernelIntegrity = async () => {
@@ -604,62 +582,22 @@ export function SettingsView({
           <span
             className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11.5px] font-medium"
             style={
-              kernelBusy === 'download' || kernelBusy === 'remove'
+              kernelBusy === 'remove'
                 ? { background: 'var(--w-brand-soft)', color: 'var(--w-brand)' }
-                : kernelReady
-                  ? { background: 'var(--w-running-soft)', color: 'var(--w-running)' }
-                  : { background: 'var(--w-warning-soft)', color: 'var(--w-warning)' }
+                : kernelUpdateInfo.available
+                  ? { background: 'var(--w-brand-soft)', color: 'var(--w-brand)' }
+                  : kernelReady
+                    ? { background: 'var(--w-running-soft)', color: 'var(--w-running)' }
+                    : { background: 'var(--w-warning-soft)', color: 'var(--w-warning)' }
             }
           >
-            {kernelReady && kernelBusy !== 'download' && kernelBusy !== 'remove' && <AnimatedCheckDraw className="size-3.5" />}
-            <span>{kernelBusy === 'download' ? '安装中' : kernelBusy === 'remove' ? '移除中' : kernelReady ? '已就绪' : '未安装'}</span>
+            {kernelReady && !kernelUpdateInfo.available && kernelBusy !== 'remove' && <AnimatedCheckDraw className="size-3.5" />}
+            <span>{kernelBusy === 'remove' ? '移除中' : kernelUpdateInfo.available ? '可升级' : kernelReady ? '已就绪' : '未安装'}</span>
           </span>
         </div>
 
-        <AnimatePresence>
-          {kernelBusy === 'download' && (
-            <motion.div
-              initial={{ opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: 'auto' }}
-              exit={{ opacity: 0, height: 0 }}
-              className="mt-4 overflow-hidden"
-            >
-              <div className="flex items-center justify-between text-[12px]">
-                <span style={{ color: 'var(--w-text-secondary)' }}>{kernelNote || '正在下载…'}</span>
-                <span className="t-mono font-semibold">
-                  <NumberFlow value={kernelProgress} />%
-                </span>
-              </div>
-              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full" style={{ background: 'var(--w-surface-subtle)' }}>
-                <motion.div
-                  className="h-full rounded-full"
-                  style={{ background: 'var(--w-brand)' }}
-                  animate={{ width: `${kernelProgress}%` }}
-                  transition={SPRING_GLIDE}
-                />
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-
         {kernelError && (
           <p role="alert" className="mt-3 text-[12px]" style={{ color: 'var(--w-danger)' }}>{kernelError}</p>
-        )}
-
-        {kernelUpdateInfo.available && (
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-[10px] px-3 py-2" style={{ background: 'var(--w-brand-soft)', color: 'var(--w-text)' }}>
-            <span className="text-[12.5px]">发现新版本内核 {kernelUpdateInfo.targetVersion}</span>
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.97 }}
-              disabled={kernelBusy !== null}
-              onClick={() => setKernelUpgradeOpen(true)}
-              className="rounded-[8px] px-3 py-1 text-[12px] font-medium"
-              style={{ background: 'var(--w-brand)', color: 'var(--w-on-brand, #fff)' }}
-            >
-              升级
-            </motion.button>
-          </div>
         )}
 
         <div className="mt-4 flex flex-wrap items-center gap-2">
@@ -667,12 +605,14 @@ export function SettingsView({
             type="button"
             whileTap={{ scale: 0.97 }}
             disabled={kernelBusy !== null}
-            onClick={() => void handleKernelDownload()}
+            onClick={handleKernelDownload}
             className="inline-flex items-center gap-1.5 rounded-[9px] px-3.5 py-1.5 text-[12.5px] font-medium disabled:opacity-50"
-            style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
+            style={kernelUpdateInfo.available
+              ? { background: 'var(--w-brand)', color: 'var(--w-on-brand, #fff)', border: '1px solid transparent' }
+              : { background: 'var(--w-surface-subtle)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
           >
-            {kernelBusy === 'download' ? <Loader2 className="size-3.5 animate-spin" /> : <ArrowDownToLine className="size-3.5" />}
-            <span>{kernelReady ? '下载 / 修复内核' : '下载内核'}</span>
+            <ArrowDownToLine className="size-3.5" />
+            <span>{kernelUpdateInfo.available ? '升级到 ' + kernelUpdateInfo.targetVersion : kernelReady ? '下载 / 修复内核' : '下载内核'}</span>
           </motion.button>
 
           <motion.button
@@ -691,9 +631,9 @@ export function SettingsView({
             type="button"
             whileTap={{ scale: 0.97 }}
             onClick={() => {
-              void openDataDir().then((ok) => {
-                if (ok) message.success('已打开本地数据目录');
-                else message.info('当前环境不支持直接打开系统目录');
+              void openDataDir().then((res) => {
+                if (res.ok) message.success('已打开本地数据目录');
+                else message.error(`打开数据目录失败：${res.error || '请检查目录权限'}`);
               });
             }}
             className="inline-flex items-center gap-1.5 rounded-[9px] px-3.5 py-1.5 text-[12.5px] font-medium"
@@ -1208,6 +1148,7 @@ export function SettingsView({
       <KernelUpgradeModal
         open={kernelUpgradeOpen}
         targetVersion={kernelUpdateInfo.targetVersion}
+        actionLabel={kernelUpgradeLabel || '升级'}
         onClose={() => setKernelUpgradeOpen(false)}
       />
 

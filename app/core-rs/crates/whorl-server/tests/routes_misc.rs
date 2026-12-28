@@ -759,6 +759,7 @@ async fn kernel_jobs_dedup_view_and_eviction() {
         100,
         false,
         "dir-a",
+        true,
     );
     assert!(created1);
     assert!(j1.id.starts_with("kd"));
@@ -772,6 +773,7 @@ async fn kernel_jobs_dedup_view_and_eviction() {
         100,
         false,
         "dir-a",
+        true,
     );
     assert!(!created2, "同版本运行中 → 去重");
     assert_eq!(j2.id, j1.id);

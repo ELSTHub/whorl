@@ -286,6 +286,10 @@ fn domain_schemas() -> Map<String, Value> {
             vec![
                 ("version", str_d("内置清单里的版本号")),
                 ("force", bool_d("已存在也重下")),
+                (
+                    "activate",
+                    bool_d("装完是否立即切换为当前内核；升级传 false 延迟切换"),
+                ),
                 ("sha256", str_d("可选，给定时下载后校验")),
                 ("installDir", str_d("可选，装到哪")),
             ],

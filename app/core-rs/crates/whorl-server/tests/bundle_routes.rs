@@ -449,10 +449,10 @@ async fn legacy_routes_return_404_and_bundle_routes_registered() {
     assert_eq!(r.code(), 404, "旧 POST import 应已移除");
 
     let table = whorl_server::route_table();
-    assert_eq!(table.len(), 69);
+    assert_eq!(table.len(), 71);
     assert!(table.contains(&"POST /windows/{id}/bundle/export".to_string()));
     assert!(table.contains(&"POST /windows/bundle/import".to_string()));
-    assert_eq!(whorl_server::IMPLEMENTED_ROUTES.len(), 69);
+    assert_eq!(whorl_server::IMPLEMENTED_ROUTES.len(), 71);
 }
 
 #[tokio::test]

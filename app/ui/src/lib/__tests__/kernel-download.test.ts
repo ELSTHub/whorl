@@ -92,52 +92,59 @@ describe('getKernelUpdateInfo', () => {
 });
 
 describe('upgradeKernelWithRestart', () => {
-  it('部分关闭失败时仅恢复已关闭窗口，跳过并发退出的窗口', async () => {
-    vi.spyOn(api, 'listWindows').mockResolvedValue(['a', 'b', 'c'].map(id => ({ id, status: 'running' })) as never);
-    vi.spyOn(api, 'stopAllWindows').mockResolvedValue({
-      ok: true, closed: ['a'], failed: [{ id: 'b', error: 'busy' }], total: 2
-    });
-    const open = vi.spyOn(api, 'openWindow').mockResolvedValue({} as never);
-    const versions = vi.spyOn(api, 'kernelVersions');
-    await expect(upgradeKernelWithRestart()).rejects.toThrow('未能正常关闭');
-    expect(open.mock.calls).toEqual([['a']]);
-    expect(versions).not.toHaveBeenCalled();
-  });
+  it('下载阶段失败时不关闭任何窗口、不改 kernelPath', async () => {
+    const list = vi.spyOn(api, 'listWindows').mockResolvedValue([{ id: 'a', status: 'running' }] as never);
+    vi.spyOn(api, 'kernelVersions').mockResolvedValue([] as never);
+    const stop = vi.spyOn(api, 'stopAllWindows');
+    const save = vi.spyOn(api, 'saveSettings');
+    vi.spyOn(api, 'kernelDownload').mockRejectedValue(new Error('offline'));
 
-  it('关闭请求超时后重新查询，仅恢复确认停止的窗口并报告恢复失败 ID', async () => {
-    vi.spyOn(api, 'listWindows')
-      .mockResolvedValueOnce(['a', 'b'].map(id => ({ id, status: 'running' })) as never)
-      .mockResolvedValueOnce([{ id: 'a', status: 'stopped' }, { id: 'b', status: 'running' }, { id: 'c', status: 'stopped' }] as never);
-    vi.spyOn(api, 'stopAllWindows').mockRejectedValue(new Error('timeout'));
-    const open = vi.spyOn(api, 'openWindow').mockRejectedValue(new Error('busy'));
-    await expect(upgradeKernelWithRestart()).rejects.toThrow(/timeout.*手动重开.*a/);
-    expect(open.mock.calls).toEqual([['a']]);
-  });
-
-  it('切换失败时恢复已关闭窗口并保留原始错误', async () => {
-    vi.spyOn(api, 'listWindows').mockResolvedValue([{ id: 'a', status: 'running' }] as never);
-    vi.spyOn(api, 'stopAllWindows').mockResolvedValue({ ok: true, closed: ['a'], failed: [], total: 1 });
-    vi.spyOn(api, 'kernelVersions').mockRejectedValue(new Error('offline'));
-    const open = vi.spyOn(api, 'openWindow').mockResolvedValue({} as never);
     await expect(upgradeKernelWithRestart()).rejects.toThrow('offline');
-    expect(open.mock.calls).toEqual([['a']]);
+    expect(stop).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+    expect(list).not.toHaveBeenCalled();
   });
 
-  it('先优雅停止全部运行窗口，切换已下载的新内核后重开这些窗口', async () => {
+  it('下载中途取消：调用后端取消接口、清理并抛取消错误，不关窗口不切内核', async () => {
+    vi.spyOn(api, 'kernelVersions').mockResolvedValue([] as never);
+    const stop = vi.spyOn(api, 'stopAllWindows');
+    const save = vi.spyOn(api, 'saveSettings');
+    vi.spyOn(api, 'kernelDownload').mockResolvedValue({ jobId: 'job-cancel', state: 'running' } as never);
+    vi.spyOn(api, 'kernelDownloadStatus').mockResolvedValue({ state: 'running', percent: 20 } as never);
+    const cancel = vi.spyOn(api, 'kernelDownloadCancel').mockResolvedValue({} as never);
+    const ctrl = new AbortController();
+
+    const pending = upgradeKernelWithRestart({ signal: ctrl.signal });
+    setTimeout(() => ctrl.abort(), 50);
+    await expect(pending).rejects.toThrow(/已取消/);
+    expect(cancel).toHaveBeenCalledWith('job-cancel');
+    expect(stop).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('先完整下载新版内核到暂存目录，下载完成后才关闭窗口、切换 kernelPath 并重开窗口', async () => {
     const calls: string[] = [];
+    vi.spyOn(api, 'kernelVersions')
+      .mockResolvedValueOnce([] as never)
+      .mockResolvedValue([
+        { id: 'k2', version: DEFAULT_KERNEL_VERSION, installed: true, status: 'installed', path: '/k/113/chrome', sizeBytes: 100 }
+      ] as never);
+    vi.spyOn(api, 'kernelDownload').mockImplementation(async () => {
+      calls.push('download');
+      return { jobId: 'job-1', state: 'running' } as never;
+    });
+    vi.spyOn(api, 'kernelDownloadStatus').mockImplementation(async () => {
+      calls.push('poll');
+      return { state: 'done', percent: 100, chromePath: '/k/113/chrome' } as never;
+    });
     vi.spyOn(api, 'listWindows').mockResolvedValue([
       { id: 'w1', status: 'running' },
-      { id: 'w2', status: 'idle' },
-      { id: 'w3', status: 'running' }
+      { id: 'w2', status: 'idle' }
     ] as never);
     vi.spyOn(api, 'stopAllWindows').mockImplementation(async (ids) => {
       calls.push(`stop:${(ids || []).join(',')}`);
       return { ok: true, closed: ids || [], failed: [], total: (ids || []).length } as never;
     });
-    vi.spyOn(api, 'kernelVersions').mockResolvedValue([
-      { id: 'k1', version: '159.0.8154.34', installed: true, status: 'installed', path: '/k/34/chrome', sizeBytes: 100 },
-      { id: 'k2', version: DEFAULT_KERNEL_VERSION, installed: true, status: 'installed', path: '/k/113/chrome', sizeBytes: 100 }
-    ] as never);
     vi.spyOn(api, 'saveSettings').mockImplementation(async (p) => {
       calls.push(`save:${String(p.kernelPath)}`);
       return {} as never;
@@ -149,20 +156,45 @@ describe('upgradeKernelWithRestart', () => {
 
     const res = await upgradeKernelWithRestart();
 
-    expect(calls[0]).toBe('stop:w1,w3');
-    expect(calls[1]).toBe('save:/k/113/chrome');
-    expect(calls.slice(2).sort()).toEqual(['open:w1', 'open:w3']);
-    expect(res).toEqual({ closed: 2, reopened: 2, reopenFailed: 0 });
+    expect(calls[0]).toBe('download');
+    expect(calls).toContain('poll');
+    const stopIdx = calls.indexOf('stop:w1');
+    const saveIdx = calls.indexOf('save:/k/113/chrome');
+    expect(stopIdx).toBeGreaterThan(calls.indexOf('poll'));
+    expect(saveIdx).toBeGreaterThan(stopIdx);
+    expect(calls.slice(saveIdx + 1).sort()).toEqual(['open:w1']);
+    expect(res).toEqual({ closed: 1, reopened: 1, reopenFailed: 0 });
   });
 
-  it('关闭失败时不切内核也不重开', async () => {
-    vi.spyOn(api, 'listWindows').mockResolvedValue([{ id: 'w1', status: 'running' }] as never);
-    vi.spyOn(api, 'stopAllWindows').mockResolvedValue({ ok: true, closed: [], failed: [{ id: 'w1', error: 'timeout' }], total: 1 } as never);
-    const kv = vi.spyOn(api, 'kernelVersions');
-    const open = vi.spyOn(api, 'openWindow');
+  it('下载完成后 signal abort 不会中断内核替换，会正常切换并重开窗口', async () => {
+    vi.spyOn(api, 'kernelVersions')
+      .mockResolvedValueOnce([] as never)
+      .mockResolvedValue([{ version: DEFAULT_KERNEL_VERSION, installed: true, status: 'installed', path: '/k/113/chrome', sizeBytes: 100 }] as never);
+    const ctrl = new AbortController();
+    vi.spyOn(api, 'kernelDownload').mockResolvedValue({ jobId: 'j', state: 'running' } as never);
+    vi.spyOn(api, 'kernelDownloadStatus').mockImplementation(async () => {
+      return { state: 'done', percent: 100, chromePath: '/k/113/chrome' } as never;
+    });
+    const onDone = vi.fn(() => ctrl.abort());
+    vi.spyOn(api, 'listWindows').mockResolvedValue([{ id: 'a', status: 'running' }] as never);
+    vi.spyOn(api, 'stopAllWindows').mockResolvedValue({ ok: true, closed: ['a'], failed: [], total: 1 });
+    const open = vi.spyOn(api, 'openWindow').mockResolvedValue({} as never);
+    vi.spyOn(api, 'saveSettings').mockResolvedValue({} as never);
 
+    await expect(upgradeKernelWithRestart({ signal: ctrl.signal, onDownloadDone: onDone })).resolves.toMatchObject({ reopened: 1 });
+    expect(open).toHaveBeenCalledWith('a');
+  });
+
+  it('本地已有新版内核时，关闭失败仅恢复已关闭窗口且不切换', async () => {
+    vi.spyOn(api, 'listWindows').mockResolvedValue(['a', 'b'].map((id) => ({ id, status: 'running' })) as never);
+    vi.spyOn(api, 'kernelVersions').mockResolvedValue([
+      { version: DEFAULT_KERNEL_VERSION, installed: true, status: 'installed', path: '/k/113/chrome', sizeBytes: 100 }
+    ] as never);
+    vi.spyOn(api, 'stopAllWindows').mockResolvedValue({ ok: true, closed: ['a'], failed: [{ id: 'b', error: 'busy' }], total: 2 });
+    const open = vi.spyOn(api, 'openWindow').mockResolvedValue({} as never);
+    const save = vi.spyOn(api, 'saveSettings');
     await expect(upgradeKernelWithRestart()).rejects.toThrow('未能正常关闭');
-    expect(kv).not.toHaveBeenCalled();
-    expect(open).not.toHaveBeenCalled();
+    expect(open.mock.calls).toEqual([['a']]);
+    expect(save).not.toHaveBeenCalled();
   });
 });

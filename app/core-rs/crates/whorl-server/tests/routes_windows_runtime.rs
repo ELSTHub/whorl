@@ -1790,8 +1790,12 @@ async fn spawn_mock_exit_proxy(
                     }
                 }
                 let c = country.lock().expect("country").clone();
+                let (tz, ip) = match c.as_str() {
+                    "DE" => ("Europe/Berlin", "198.51.100.20"),
+                    _ => ("America/New_York", "203.0.113.10"),
+                };
                 let body = format!(
-                    "{{\"status\":\"success\",\"country\":\"{c}\",\"query\":\"203.0.113.10\"}}"
+                    "{{\"status\":\"success\",\"country\":\"{c}\",\"query\":\"{ip}\",\"timezone\":\"{tz}\",\"city\":\"MockCity\",\"isp\":\"MockISP\"}}"
                 );
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -1874,11 +1878,38 @@ async fn open_ip_location_pause_records_baseline_then_blocks_country_change() {
     )
     .await;
     assert_eq!(r.code(), 409, "{}", r.raw);
-    assert_eq!(r.err_code(), "invalid_proxy", "{}", r.raw);
+    assert_eq!(r.err_code(), "exit_change_confirm", "{}", r.raw);
     assert_eq!(r.json["warning"]["type"], "ip_country_changed", "{}", r.raw);
     assert_eq!(r.json["warning"]["from"], "US", "{}", r.raw);
     assert_eq!(r.json["warning"]["to"], "DE", "{}", r.raw);
-    assert_eq!(fake.opens(), 1, "国家变化被阻断时绝不起第二个内核");
+    assert_eq!(fake.opens(), 1, "出口变化被阻断时绝不起第二个内核");
+
+    // confirmExitChange=true：重新探测并按当前出口对齐时区语言后开窗。
+    let r = send(
+        &router,
+        Method::POST,
+        &format!("/windows/{id}/open"),
+        Some(&key),
+        &[],
+        Some(json!({"confirmExitChange": true})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(fake.opens(), 2, "确认后应起新内核");
+    let updated_win = app.store.get_window(&id).expect("window");
+    assert!(
+        !updated_win.timezone_manual,
+        "确认出口变化后时区交回自动派生"
+    );
+    assert_eq!(
+        updated_win.timezone, "Europe/Berlin",
+        "确认后时区须先按 DE 出口更新"
+    );
+    assert!(
+        !updated_win.language_view.is_empty(),
+        "确认后语言须按新时区更新"
+    );
+    fake.inner.lock().expect("lock").sessions.clear();
 
     // 传 ignoreRisk=true：跳过闸门放行。
     let r = send(
@@ -1891,7 +1922,7 @@ async fn open_ip_location_pause_records_baseline_then_blocks_country_change() {
     )
     .await;
     assert_eq!(r.code(), 200, "{}", r.raw);
-    assert_eq!(fake.opens(), 2);
+    assert_eq!(fake.opens(), 3);
 
     srv.abort();
 }

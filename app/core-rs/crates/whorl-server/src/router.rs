@@ -18,9 +18,9 @@ use crate::{
     server,
 };
 
-/// 全部 69 条路由（`METHOD`, 路径形状），按「方法 + 路径」排序。
+/// 全部 71 条路由（`METHOD`, 路径形状），按「方法 + 路径」排序。
 use crate::webstore_browser;
-pub const ROUTES: [(&str, &str); 69] = [
+pub const ROUTES: [(&str, &str); 71] = [
     ("DELETE", "/accounts/{id}"),
     ("DELETE", "/extensions/{id}"),
     ("DELETE", "/groups/{id}"),
@@ -66,6 +66,8 @@ pub const ROUTES: [(&str, &str); 69] = [
     ("POST", "/import"),
     ("POST", "/kernel/download"),
     ("POST", "/kernel/integrity"),
+    ("POST", "/kernel/download/{jobId}/cancel"),
+    ("POST", "/system/open-data-dir"),
     ("POST", "/proxies"),
     ("POST", "/proxies/import"),
     ("POST", "/proxies/{id}/check"),
@@ -92,8 +94,8 @@ pub const ROUTES: [(&str, &str); 69] = [
     ("PUT", "/windows/{id}/with-proxy"),
 ];
 
-/// 本轮完整实现的 69 条路由（"METHOD /path"）。
-pub const IMPLEMENTED_ROUTES: [&str; 69] = [
+/// 本轮完整实现的 71 条路由（"METHOD /path"）。
+pub const IMPLEMENTED_ROUTES: [&str; 71] = [
     "GET /health",
     "GET /openapi.json",
     "GET /windows",
@@ -155,6 +157,8 @@ pub const IMPLEMENTED_ROUTES: [&str; 69] = [
     "POST /kernel/integrity",
     "GET /kernel/download/{jobId}",
     "POST /kernel/download",
+    "POST /kernel/download/{jobId}/cancel",
+    "POST /system/open-data-dir",
     "POST /proxies/import",
     "POST /proxies/{id}/check",
     "POST /windows/arrange",
@@ -384,6 +388,10 @@ pub async fn dispatch(State(app): State<SharedApp>, req: Request) -> Response {
             routes_misc::kernel_download_status(State(app), req).await
         }
         "POST /kernel/download" => routes_misc::kernel_download(State(app), req).await,
+        "POST /kernel/download/{jobId}/cancel" => {
+            routes_misc::kernel_download_cancel(State(app), req).await
+        }
+        "POST /system/open-data-dir" => routes_misc::open_data_dir_in_system(State(app), req).await,
         "POST /proxies/import" => routes_misc::import_proxies(State(app), req).await,
         "POST /proxies/{id}/check" => routes_misc::check_proxy(State(app), req).await,
         "POST /windows/arrange" => routes_misc::arrange_windows(State(app), req).await,

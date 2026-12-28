@@ -103,16 +103,39 @@ export async function getUiConfig(): Promise<HostUiConfig> {
   return { minimizeToTray: false, shell: 'web' };
 }
 
-export async function openDataDir(): Promise<boolean> {
+export async function openDataDir(): Promise<{ ok: boolean; error?: string }> {
   const whorl = readWhorl();
   if (typeof whorl?.openDataDir === 'function') {
-    try { await whorl.openDataDir(); return true; } catch { return false; }
+    try {
+      await whorl.openDataDir();
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: errorMessage(e) };
+    }
   }
   const invoke = readTauriInvoke();
   if (invoke) {
-    try { await invoke('open_data_dir'); return true; } catch { return false; }
+    try {
+      await invoke('open_data_dir');
+      return { ok: true };
+    } catch (e) {
+      const bridgeErr = errorMessage(e);
+      try {
+        const { api } = await import('./api');
+        await api.openDataDirOnServer();
+        return { ok: true };
+      } catch (httpErr) {
+        return { ok: false, error: `${bridgeErr}；后端兜底打开也失败：${errorMessage(httpErr)}` };
+      }
+    }
   }
-  return false;
+  try {
+    const { api } = await import('./api');
+    await api.openDataDirOnServer();
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: errorMessage(e) || '当前环境不支持直接打开系统目录' };
+  }
 }
 
 export async function getHostVersions(): Promise<HostVersions> {

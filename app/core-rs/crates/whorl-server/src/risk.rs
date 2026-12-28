@@ -53,6 +53,31 @@ impl RiskEvent {
 /// 8 个参数逐个对应 Go `riskWarning(...)` 的形参，拆成结构体会偏离参照实现，
 /// 并要改所有调用点与 golden 的字段顺序，所以只 allow 不改签名。
 #[allow(clippy::too_many_arguments)]
+pub fn exit_change_warning_value(
+    from: &str,
+    to: &str,
+    from_ip: &str,
+    to_ip: &str,
+    message: &str,
+    notice: bool,
+) -> Value {
+    let mut m = serde_json::Map::new();
+    m.insert("type".into(), json!("ip_exit_changed"));
+    m.insert("from".into(), json!(from));
+    m.insert("to".into(), json!(to));
+    m.insert("at".into(), json!(whorl_model::now_millis()));
+    if !from_ip.is_empty() {
+        m.insert("fromIp".into(), json!(from_ip));
+    }
+    if !to_ip.is_empty() {
+        m.insert("exitIp".into(), json!(to_ip));
+    }
+    m.insert("message".into(), json!(message));
+    m.insert("notice".into(), json!(notice));
+    Value::Object(m)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn warning_value(
     kind: &str,
     from: &str,
@@ -99,6 +124,14 @@ pub fn detect_exit_risk(
         return (false, from, to);
     }
     (true, from, to)
+}
+
+/// 出口 IP 变化判定：首次无记录或本次 IP 为空/相同则 false。
+#[must_use]
+pub fn detect_exit_ip_change(last_exit_ip: &str, exit_ip: &str) -> bool {
+    let prev = last_exit_ip.trim();
+    let cur = exit_ip.trim();
+    !prev.is_empty() && !cur.is_empty() && prev != cur
 }
 
 /// Go `normalizeCountry`：折成两位码；折不出来保留原样（中文国名等）。
@@ -788,6 +821,8 @@ pub struct RiskCheckResult {
     pub error: String,
     /// 上次记录的国家码。
     pub from: String,
+    /// 上次记录的出口 IP。
+    pub prev_exit_ip: String,
     /// 本次出口国家码。
     pub to: String,
     /// 出口 IP。
@@ -802,6 +837,8 @@ pub struct RiskCheckResult {
     pub exit_timezone: String,
     pub exit_latitude: Option<f64>,
     pub exit_longitude: Option<f64>,
+    /// 本次出口探测完整结果（供 open 确认后复用，避免二次探测）。
+    pub probe: Option<ExitProbe>,
 }
 
 /// Go `riskDetect`：open 前 / 手动重检的核心。
@@ -838,11 +875,13 @@ pub async fn risk_detect_with_options(
         !ignore_switch,
     )
     .await;
-    res.exit_ip = probe.exit_ip;
-    if let Some(e) = probe.error {
-        res.error = e;
+    res.exit_ip = probe.exit_ip.clone();
+    if let Some(e) = &probe.error {
+        res.probe = Some(probe.clone());
+        res.error = e.clone();
         return res;
     }
+    res.probe = Some(probe.clone());
     res.country = probe.country.clone();
     res.city = probe.city;
     res.isp = probe.isp;
@@ -852,8 +891,9 @@ pub async fn risk_detect_with_options(
     let to = normalize_country(&probe.country);
     res.to = to.clone();
     let store = risk_store(app);
-    let (last, _, _) = store.snapshot(&win.id);
+    let (last, last_ip, _) = store.snapshot(&win.id);
     res.from = last.clone();
+    res.prev_exit_ip = last_ip.clone();
     if to.is_empty() {
         res.error = format!("出口归属地无法识别: {}", probe.country);
         return res;
@@ -1042,6 +1082,78 @@ pub async fn align_for_launch_with_probe(
     updated.geolocation_override =
         location::launch_geolocation(win, has_usable_proxy(px), exit_probe_coords(&probe));
     updated
+}
+
+/// 用户确认出口变更后：强制按当前出口探测结果更新代理缓存与窗口时区/语言，落盘后再返回最新窗口。
+pub async fn align_after_exit_confirmed(
+    app: &App,
+    win: &Window,
+    px: Option<&Proxy>,
+) -> Result<(Window, ExitProbe), String> {
+    let endpoint = ip_check_endpoint_with(&app.risk_check_endpoint);
+    let probe = probe_exit_with_cache(
+        px.filter(|p| !p.host.trim().is_empty()),
+        &endpoint,
+        Duration::from_secs(5),
+        Duration::from_secs(8),
+        false,
+    )
+    .await;
+    if let Some(err) = &probe.error {
+        return Err(format!("确认出口变化后重新探测失败: {err}"));
+    }
+    let exit_tz = whorl_fpgen::canonical_timezone_name(&probe.timezone);
+    let exit_tz_valid = !exit_tz.is_empty() && whorl_consistency::is_valid_timezone(&exit_tz);
+    if !exit_tz_valid {
+        return Err(format!(
+            "确认出口变化后未能识别出口时区（{}），已取消打开",
+            probe.country
+        ));
+    }
+
+    if let Some(p) = px {
+        let mut updated_px = p.clone();
+        if probe.exit_ip.parse::<std::net::IpAddr>().is_ok() {
+            updated_px.exit_ip = probe.exit_ip.clone();
+        }
+        if !probe.country.is_empty() {
+            updated_px.country = probe.country.clone();
+        }
+        if !probe.city.is_empty() {
+            updated_px.city = probe.city.clone();
+        }
+        updated_px.timezone = exit_tz.clone();
+        if !probe.isp.is_empty() {
+            updated_px.isp = probe.isp.clone();
+        }
+        updated_px.last_check_ok = true;
+        updated_px.last_check_at = whorl_model::now_millis();
+        updated_px.last_error.clear();
+        let _ = app.store.put_proxy(updated_px);
+    }
+
+    let updated = app
+        .store
+        .patch_window(&win.id, |w| {
+            w.timezone_manual = false;
+            w.language_manual = false;
+            w.set_auto_timezone(true);
+            w.timezone = exit_tz.clone();
+            let cands = whorl_fpgen::expected_locales_for(&w.timezone);
+            if !cands.is_empty() {
+                w.language_view = cands[0].clone();
+            }
+        })
+        .map_err(|e| format!("更新窗口时区语言失败: {e}"))?
+        .0
+        .ok_or_else(|| format!("窗口不存在: {}", win.id))?;
+
+    let country = normalize_country(&probe.country);
+    if !country.is_empty() {
+        let _ = risk_store(app).record(&win.id, &country, &probe.exit_ip, None);
+    }
+
+    Ok((updated, probe))
 }
 
 /// 计算当次启动的定位覆盖（供 CLI / MCP 等不走 HTTP open 的入口复用同一套规则）。

@@ -376,4 +376,33 @@ describe('WindowsWorkbench 真实数据接线', () => {
       expect.objectContaining({ duration: 5000 })
     ));
   });
+
+  it('出口与上次不一致返回 409 时弹出二次确认，确认后带 confirmExitChange 重新打开', async () => {
+    currentWindows = currentWindows.map((w) => (w.id === 'w2' ? { ...w, proxyId: 'px1' } : w));
+    mockedApi.openWindow
+      .mockRejectedValueOnce(Object.assign(new Error('出口 IP 发生变化'), {
+        status: 409,
+        code: 'exit_change_confirm',
+        body: { exitChange: { fromIp: '203.0.113.1', exitIp: '198.51.100.2', country: 'JP', type: 'ip_exit_changed' } }
+      }))
+      .mockImplementationOnce((id: string) => {
+        currentWindows = currentWindows.map((w) => (w.id === id ? { ...w, status: 'running' } : w));
+        return Promise.resolve({ ok: true });
+      });
+
+    wrap(<WindowsWorkbench />);
+    await screen.findByText('美西店铺');
+    const findRowBtn = (rowName: string, btnText: string) =>
+      screen.getAllByRole('button').find(
+        (b) => b.textContent === btnText && b.closest('.grid')?.textContent?.includes(rowName)
+      );
+    fireEvent.click(findRowBtn('美西店铺', '打开')!);
+
+    expect(await screen.findByText('网络出口与上次使用不一致')).toBeTruthy();
+    expect(screen.getByText(/203\.0\.113\.1/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '对齐并打开' }));
+
+    await waitFor(() => expect(mockedApi.openWindow).toHaveBeenLastCalledWith('w2', { confirmExitChange: true }));
+    await waitFor(() => expect(findRowBtn('美西店铺', '关闭')).toBeTruthy());
+  });
 });

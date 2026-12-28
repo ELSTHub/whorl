@@ -1091,7 +1091,7 @@
             "description": "版本不在内置清单"
           }
         },
-        "summary": "下载并安装内核（202 + jobId，后台执行；body {version, force}）"
+        "summary": "下载并安装内核（202 + jobId，后台执行；body {version, force, activate}）"
       }
     },
     "/kernel/download/{jobId}": {
@@ -2063,9 +2063,15 @@
       "post": {
         "summary": "创建单个环境并绑定新代理",
         "responses": {
-          "201": { "description": "已创建" },
-          "400": { "description": "参数错误" },
-          "401": { "description": "鉴权失败" }
+          "201": {
+            "description": "已创建"
+          },
+          "400": {
+            "description": "参数错误"
+          },
+          "401": {
+            "description": "鉴权失败"
+          }
         }
       }
     },
@@ -2073,14 +2079,31 @@
       "put": {
         "summary": "更新环境并绑定新代理",
         "parameters": [
-          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
         ],
         "responses": {
-          "200": { "description": "OK" },
-          "400": { "description": "参数错误" },
-          "401": { "description": "鉴权失败" },
-          "404": { "description": "环境不存在" },
-          "409": { "description": "环境配置已锁定" }
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "参数错误"
+          },
+          "401": {
+            "description": "鉴权失败"
+          },
+          "404": {
+            "description": "环境不存在"
+          },
+          "409": {
+            "description": "环境配置已锁定"
+          }
         }
       }
     },
@@ -2408,7 +2431,8 @@
             "description": "不存在"
           }
         },
-        "summary": "启动内核实例"
+        "summary": "启动内核实例",
+        "description": "出口与上次不一致时返回 409 exit_change_confirm 和 exitChange；确认后传 confirmExitChange=true（会先按当前出口更新时区与语言再启动），忽略闸门传 ignoreRisk=true。"
       }
     },
     "/windows/{id}/position": {
@@ -2836,6 +2860,41 @@
         "responses": {
           "200": {
             "description": "OK"
+          }
+        }
+      }
+    },
+    "/kernel/download/{jobId}/cancel": {
+      "post": {
+        "summary": "取消进行中的内核下载任务",
+        "responses": {
+          "200": {
+            "description": "已取消或已结束"
+          },
+          "401": {
+            "description": "鉴权失败"
+          },
+          "404": {
+            "description": "下载任务不存在"
+          },
+          "409": {
+            "description": "内核已进入最终替换阶段，不可取消"
+          }
+        }
+      }
+    },
+    "/system/open-data-dir": {
+      "post": {
+        "summary": "在系统文件管理器中打开数据目录",
+        "responses": {
+          "200": {
+            "description": "已打开"
+          },
+          "401": {
+            "description": "鉴权失败"
+          },
+          "500": {
+            "description": "打开失败"
           }
         }
       }

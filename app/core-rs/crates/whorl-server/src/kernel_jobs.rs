@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use chrono::{SecondsFormat, Utc};
+use chrono::{Local, SecondsFormat, Utc};
 use serde_json::{Value, json};
 use whorl_kernel::download::{FETCH_TIMEOUT, TMP_PREFIX};
 use whorl_kernel::{
@@ -64,6 +64,31 @@ pub struct KernelJob {
     pub stages: Vec<JobStage>,
     /// 取消令牌：与后台安装任务共享。置位后安装在下一次检查点返回 `context canceled`。
     pub cancel: Arc<Cancel>,
+    /// 是否在任务内自动切换 kernelPath（升级的延迟切换传 false，由前端切换）。
+    pub activate: bool,
+    /// 是否已经进入最后落位阶段；进入后禁止取消，避免新旧目录交界被取消打断。
+    pub committing: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// 取消请求的三种结果：已请求取消 / 已进入落位不可取消 / 已结束。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelOutcome {
+    Cancelled,
+    Committing,
+    AlreadyFinished,
+}
+
+/// 请求取消指定下载任务。尚未进入落位阶段时置位令牌；已进入落位阶段拒绝取消。
+pub fn request_cancel(id: &str) -> Option<CancelOutcome> {
+    let job = get_job(id)?;
+    if is_terminal(&job.state) {
+        return Some(CancelOutcome::AlreadyFinished);
+    }
+    if job.committing.load(std::sync::atomic::Ordering::SeqCst) {
+        return Some(CancelOutcome::Committing);
+    }
+    job.cancel.cancel();
+    Some(CancelOutcome::Cancelled)
 }
 
 fn rfc3339_nano(t: chrono::DateTime<Utc>) -> String {
@@ -110,6 +135,7 @@ impl KernelJob {
             "chromePath": self.chrome_path,
             "dirName": self.dir_name,
             "force": self.force,
+            "activate": self.activate,
             "error": self.error,
             "startedAt": rfc3339_nano(self.started_at),
             "finishedAt": finished_at,
@@ -160,6 +186,7 @@ pub fn add_job(
     size: i64,
     force: bool,
     dir_name: &str,
+    activate: bool,
 ) -> (KernelJob, bool) {
     let mut g = lock_jobs();
     if let Some(id) = g.running.get(version).cloned()
@@ -207,6 +234,8 @@ pub fn add_job(
             },
         ],
         cancel: Arc::new(Cancel::new()),
+        activate,
+        committing: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     };
     g.jobs.insert(id.clone(), job.clone());
     g.order.push(id.clone());
@@ -331,7 +360,7 @@ impl Drop for CancelOnDrop {
 /// 建安装根目录并规范化（与 Go 的 `filepath.Abs` + 实际路径一致）。
 fn prepare_root(root: &Path) -> Result<PathBuf, KernelError> {
     fs::create_dir_all(root).map_err(|e| KernelError::Other(format!("创建安装根目录失败: {e}")))?;
-    Ok(fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()))
+    Ok(root.to_path_buf())
 }
 
 /// 清掉上一个进程被强杀后留下的下载半成品与解压壳目录。
@@ -379,14 +408,69 @@ fn sweep_stale_artifacts(root: &Path) {
     }
 }
 
+struct StagingGuard {
+    dir: PathBuf,
+    keep: bool,
+}
+
+impl Drop for StagingGuard {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+}
+
+fn commit_staging_dir(
+    staging_dir: &Path,
+    target_root: &Path,
+    dir_name: &str,
+) -> Result<(PathBuf, Option<PathBuf>), KernelError> {
+    let staged = staging_dir.join(dir_name);
+    if !staged.is_dir() {
+        return Err(KernelError::Other(format!(
+            "下载目录不完整：未找到解压后的内核目录 {}",
+            staged.display()
+        )));
+    }
+    let target = target_root.join(dir_name);
+    let mut backup = None;
+    if target.exists() {
+        let stamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
+        let mut old = target_root.join(format!("{dir_name}.old-{stamp}"));
+        let mut n = 0u32;
+        while old.exists() && n < 100 {
+            n += 1;
+            old = target_root.join(format!("{dir_name}.old-{stamp}-{n}"));
+        }
+        fs::rename(&target, &old)
+            .map_err(|e| KernelError::Other(format!("备份旧内核目录失败: {}", io_err_str(&e))))?;
+        backup = Some(old);
+    }
+    if let Err(e) = fs::rename(&staged, &target) {
+        if let Some(old) = &backup {
+            let _ = fs::rename(old, &target);
+        }
+        return Err(KernelError::Other(format!(
+            "新内核目录落位失败: {}",
+            io_err_str(&e)
+        )));
+    }
+    Ok((target, backup))
+}
+
+fn io_err_str(e: &std::io::Error) -> String {
+    e.to_string()
+}
+
 async fn install_kernel(
     app: &App,
     job_id: &str,
     entry: Entry,
     force: bool,
     cancel: Arc<Cancel>,
-    sweep: bool,
-) -> Result<InstallResult, KernelError> {
+    committing: Arc<std::sync::atomic::AtomicBool>,
+) -> Result<(InstallResult, Option<PathBuf>), KernelError> {
     let job = job_id.to_string();
     let on_progress: ProgressFn = Arc::new(move |done, total| {
         update_job(&job, |j| {
@@ -410,37 +494,119 @@ async fn install_kernel(
             advance_stage(&mut j.stages, name);
         });
     });
+    let target_root = prepare_root(&whorl_kernel::kernel_root_dir(app.home()))?;
+    if !force {
+        let target_dir = target_root.join(&entry.dir_name);
+        if target_dir.is_dir() {
+            return Err(KernelError::AlreadyInstalled(
+                target_dir.to_string_lossy().into_owned(),
+            ));
+        }
+    }
+    let sweep = {
+        let g = lock_jobs();
+        g.jobs
+            .values()
+            .filter(|j| j.id != job_id && !is_terminal(&j.state))
+            .count()
+            == 0
+    };
+    if sweep {
+        sweep_stale_artifacts(&target_root);
+    }
+    // 下载与解压全部落到独立 staging 目录：取消或失败只删 staging，旧内核目录和当前生效路径完全不动。
+    let staging = target_root.join(format!(".staging-{job_id}"));
+    let _ = fs::remove_dir_all(&staging);
+    fs::create_dir_all(&staging)
+        .map_err(|e| KernelError::Other(format!("创建暂存目录失败: {e}")))?;
+    let mut guard = StagingGuard {
+        dir: staging.clone(),
+        keep: false,
+    };
+
     let opt = InstallOptions {
         version: entry.version,
         sha256: entry.sha256,
         url: entry.url,
         size_bytes: entry.size_bytes,
-        kernel_root: whorl_kernel::kernel_root_dir(app.home()),
-        force,
+        kernel_root: staging.clone(),
+        download_dir: staging.join(".downloads"),
+        force: true,
         on_progress: Some(on_progress),
         on_stage: Some(on_stage),
-        cancel: Some(cancel),
+        cancel: Some(Arc::clone(&cancel)),
         ..InstallOptions::default()
     };
-    // 下载 / sha256 / 解压 / tar 子进程全是阻塞 IO：整条链路放进 blocking 线程，不占 tokio worker。
-    // `whorl_kernel::install` 内部每个循环都查取消令牌，fetch 收尾还会补一次最终进度回调。
-    let res = tokio::task::spawn_blocking(move || {
-        let root_abs = prepare_root(&opt.kernel_root)?;
-        if sweep {
-            sweep_stale_artifacts(&root_abs);
+    let mut res = tokio::task::spawn_blocking(move || install(&opt))
+        .await
+        .map_err(|e| KernelError::Other(format!("安装任务异常退出: {e}")))??;
+
+    // 与 request_cancel 互斥的落位临界区：抢到 committing 之后不再接受取消。
+    {
+        let mut g = lock_jobs();
+        if let Some(_) = g.jobs.get_mut(job_id)
+            && cancel.is_canceled()
+        {
+            return Err(KernelError::Canceled);
         }
-        let opt = InstallOptions {
-            kernel_root: root_abs,
-            ..opt
-        };
-        install(&opt)
+        committing.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(j) = g.jobs.get_mut(job_id) {
+            j.committing = Arc::clone(&committing);
+        }
+    }
+
+    let dir_name = res.dir_name.clone();
+    let staging_for_commit = staging.clone();
+    let target_for_commit = target_root.clone();
+    let (committed_dir, backup_dir) = tokio::task::spawn_blocking(move || {
+        commit_staging_dir(&staging_for_commit, &target_for_commit, &dir_name)
     })
     .await
-    .map_err(|e| KernelError::Other(format!("安装任务异常退出: {e}")))??;
+    .map_err(|e| KernelError::Other(format!("落位任务异常退出: {e}")))??;
+    guard.keep = true;
+    let _ = fs::remove_dir_all(&staging);
 
-    let res_dir = PathBuf::from(&res.dir);
-    apply_brand_patch_after_install(&res_dir);
-    Ok(res)
+    let exe_rel = res
+        .chrome_path
+        .strip_prefix(&res.dir)
+        .map(|s| s.trim_start_matches(['/', '\\']).to_string())
+        .unwrap_or_default();
+    let verified_exe = committed_dir.join(&exe_rel);
+    let chrome_path = if verified_exe.is_file() {
+        verified_exe.to_string_lossy().into_owned()
+    } else {
+        whorl_kernel::find_installed_exec_for(whorl_kernel::platform(), &committed_dir)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    if chrome_path.is_empty() {
+        rollback_commit(&committed_dir, &backup_dir);
+        return Err(KernelError::Other("新内核落位后未找到可执行文件".into()));
+    }
+    apply_brand_patch_after_install(&committed_dir);
+
+    // staging 落位前已由 install 写好 kernel.json（含 flavor），确认新目录可执行后清理旧内核备份。
+    if let Some(backup) = &backup_dir {
+        let _ = fs::remove_dir_all(backup);
+    }
+
+    res.dir = committed_dir.to_string_lossy().into_owned();
+    res.chrome_path = chrome_path;
+    res.replaced = backup_dir
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let _ = force;
+    Ok((res, backup_dir))
+}
+
+fn rollback_commit(target: &Path, backup: &Option<PathBuf>) {
+    let Some(old) = backup else {
+        let _ = fs::remove_dir_all(target);
+        return;
+    };
+    let _ = fs::rename(target, old.with_extension("failed"));
+    let _ = fs::rename(old, target);
 }
 
 fn apply_brand_patch_after_install(dir: &Path) {
@@ -468,28 +634,28 @@ fn apply_brand_patch_after_install(dir: &Path) {
 
 /// 后台跑安装（Go `runKernelInstall`）。
 pub fn spawn_kernel_install(app: std::sync::Arc<App>, job_id: String, entry: Entry, force: bool) {
+    let activate = lock_jobs().jobs.get(&job_id).is_none_or(|j| j.activate);
+    let committing = lock_jobs()
+        .jobs
+        .get(&job_id)
+        .map(|j| Arc::clone(&j.committing))
+        .unwrap_or_else(|| Arc::new(std::sync::atomic::AtomicBool::new(false)));
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         finish_job(&job_id, state::FAILED, "创建下载任务失败", |_| {});
         return;
     };
-    // 表里非终态的只剩刚建的这一个（本进程没有别的在跑的 job）才清扫：
-    // 此时 <home>/kernel 下超时的 .whorl-* 只可能是上一个进程被强杀留下的。
-    let sweep = lock_jobs()
-        .jobs
-        .values()
-        .filter(|j| !is_terminal(&j.state))
-        .count()
-        <= 1;
     let cancel = job_cancel(&job_id);
     handle.spawn(async move {
         let _guard = CancelOnDrop(Arc::clone(&cancel));
-        match install_kernel(&app, &job_id, entry, force, Arc::clone(&cancel), sweep).await {
-            Ok(res) => {
-                app.set_kernel_path(&res.chrome_path);
-                let chrome_path_for_store = res.chrome_path.clone();
-                let _ = app
-                    .store
-                    .patch_settings(|st| st.kernel_path = chrome_path_for_store);
+        match install_kernel(&app, &job_id, entry, force, Arc::clone(&cancel), committing).await {
+            Ok((res, _)) => {
+                if activate {
+                    app.set_kernel_path(&res.chrome_path);
+                    let chrome_path_for_store = res.chrome_path.clone();
+                    let _ = app
+                        .store
+                        .patch_settings(|st| st.kernel_path = chrome_path_for_store);
+                }
                 finish_job(&job_id, state::DONE, "", |j| {
                     j.computed_sha256 = res.sha256.clone();
                     j.installed_path = res.dir.clone();
@@ -505,10 +671,18 @@ pub fn spawn_kernel_install(app: std::sync::Arc<App>, job_id: String, entry: Ent
             Err(e) => {
                 let msg = e.to_string();
                 let already = matches!(e, KernelError::AlreadyInstalled(_));
+                let dir_name = lock_jobs()
+                    .jobs
+                    .get(&job_id)
+                    .map(|j| j.dir_name.clone())
+                    .unwrap_or_default();
                 finish_job(&job_id, state::FAILED, &msg, |j| {
+                    j.computed_sha256.clear();
+                    j.installed_path.clear();
+                    j.chrome_path.clear();
                     if already {
                         j.installed_path = whorl_kernel::kernel_root_dir(app.home())
-                            .join(&j.dir_name)
+                            .join(&dir_name)
                             .to_string_lossy()
                             .into_owned();
                     }
@@ -638,6 +812,7 @@ pub fn start_download(
     app: &std::sync::Arc<App>,
     version: &str,
     force: bool,
+    activate: bool,
 ) -> Option<(KernelJob, bool)> {
     let entry = whorl_kernel::lookup_for(whorl_kernel::platform(), version)?;
     let (job, created) = add_job(
@@ -647,6 +822,7 @@ pub fn start_download(
         entry.size_bytes,
         force,
         &entry.dir_name,
+        activate,
     );
     if created {
         spawn_kernel_install(std::sync::Arc::clone(app), job.id.clone(), entry, force);
@@ -764,6 +940,7 @@ mod tests {
             entry.size_bytes,
             false,
             &entry.dir_name,
+            true,
         );
         assert!(created);
         spawn_kernel_install(Arc::clone(&app), job.id.clone(), entry, false);
@@ -810,6 +987,7 @@ mod tests {
             entry.size_bytes,
             false,
             &entry.dir_name,
+            true,
         );
         job.cancel.cancel();
         spawn_kernel_install(Arc::clone(&app), job.id.clone(), entry, false);
@@ -833,8 +1011,8 @@ mod tests {
     #[tokio::test]
     async fn cancel_all_jobs_only_touches_running_jobs() {
         let _serial = SERIAL.lock().await;
-        let (a, _) = add_job("t-cancel-a", "u", "s", 1, false, "d");
-        let (b, _) = add_job("t-cancel-b", "u", "s", 1, false, "d");
+        let (a, _) = add_job("t-cancel-a", "u", "s", 1, false, "d", true);
+        let (b, _) = add_job("t-cancel-b", "u", "s", 1, false, "d", true);
         assert_eq!(cancel_all_jobs(), 2);
         assert!(a.cancel.is_canceled());
         assert!(b.cancel.is_canceled());
@@ -856,7 +1034,7 @@ mod tests {
         let running_count =
             |g: &JobsTable| g.jobs.values().filter(|j| !is_terminal(&j.state)).count();
         let before = running_count(&lock_jobs());
-        let (job, created) = add_job(ver, "u", "s", 1, false, "d");
+        let (job, created) = add_job(ver, "u", "s", 1, false, "d", true);
         assert!(created);
         assert!(has_running_jobs());
         assert_eq!(running_count(&lock_jobs()), before + 1);
@@ -927,5 +1105,166 @@ mod tests {
             assert!(!stale_dir.exists(), "超时的解压壳目录应被清掉");
             assert!(fresh_dir.exists(), "正在解压的壳目录不能动");
         }
+    }
+
+    /// 慢速下载中途取消：只清 staging 临时目录，旧内核目录与当前 kernelPath 完全不动。
+    #[tokio::test]
+    async fn cancel_during_download_keeps_old_kernel_and_cleans_staging() {
+        let _serial = SERIAL.lock().await;
+        let home = tempfile::tempdir().expect("home");
+        let app = test_app(home.path());
+        let kernel_root = home.path().join("kernel");
+        let target_dir = kernel_root.join("kernel-1.2.3.4");
+        fs::create_dir_all(&target_dir).unwrap();
+        let old_exe = target_dir.join(exec_name());
+        fs::write(&old_exe, b"old-kernel-binary").unwrap();
+        let old_path = old_exe.to_string_lossy().to_string();
+        app.set_kernel_path(&old_path);
+        let _ = app
+            .store
+            .patch_settings(|st| st.kernel_path = old_path.clone());
+
+        let fixture = home.path().join("new.zip");
+        zip_fixture(&fixture, "kernel-1.2.3.4");
+        let body = fs::read(&fixture).unwrap();
+        let total_len = body.len();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buf = [0u8; 1024];
+                let _ = std::io::Read::read(&mut s, &mut buf);
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/zip\r\nConnection: close\r\n\r\n",
+                    total_len
+                );
+                let _ = s.write_all(head.as_bytes());
+                let chunk = (total_len / 60).max(1);
+                for part in body.chunks(chunk) {
+                    if s.write_all(part).and_then(|_| s.flush()).is_err() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(40));
+                }
+            }
+        });
+
+        let entry = Entry {
+            version: "1.2.3.4".into(),
+            url: format!("http://{addr}/kernel-1.2.3.4.zip"),
+            sha256: whorl_kernel::file_sha256(&fixture).unwrap(),
+            size_bytes: total_len as i64,
+            dir_name: "kernel-1.2.3.4".into(),
+            archive_name: "kernel-1.2.3.4.zip".into(),
+            ..Entry::default()
+        };
+        let (job, created) = add_job(
+            "t-cancel-staging-1.2.3.4",
+            &entry.url,
+            &entry.sha256,
+            entry.size_bytes,
+            true,
+            "kernel-1.2.3.4",
+            false,
+        );
+        assert!(created);
+        spawn_kernel_install(Arc::clone(&app), job.id.clone(), entry, true);
+
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(request_cancel(&job.id), Some(CancelOutcome::Cancelled));
+        let done = wait_terminal(&job.id).await;
+        assert_eq!(done.state, state::FAILED, "error={}", done.error);
+        assert_eq!(done.error, "context canceled");
+        server.join().ok();
+
+        assert_eq!(
+            fs::read_to_string(&old_exe).unwrap(),
+            "old-kernel-binary",
+            "取消下载绝不能碰旧内核文件"
+        );
+        assert_eq!(
+            app.store.settings().kernel_path,
+            old_path,
+            "取消后 kernelPath 不变"
+        );
+        assert_eq!(app.effective_kernel_path(), old_path);
+        let left: Vec<_> = fs::read_dir(&kernel_root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(".staging-"))
+            .collect();
+        assert!(left.is_empty(), "取消后 staging 目录必须清干净: {left:?}");
+        assert_eq!(
+            request_cancel(&job.id),
+            Some(CancelOutcome::AlreadyFinished)
+        );
+    }
+
+    /// 下载完成才替换目录；activate=false 时不改当前 kernelPath。
+    #[tokio::test]
+    async fn deferred_activate_replaces_only_after_full_download() {
+        let _serial = SERIAL.lock().await;
+        let home = tempfile::tempdir().expect("home");
+        let app = test_app(home.path());
+        let kernel_root = home.path().join("kernel");
+        let target_dir = kernel_root.join("kernel-1.2.3.4");
+        fs::create_dir_all(&target_dir).unwrap();
+        fs::write(target_dir.join(exec_name()), b"old-kernel-binary").unwrap();
+        let old_path = target_dir.join(exec_name()).to_string_lossy().to_string();
+        app.set_kernel_path(&old_path);
+        let _ = app
+            .store
+            .patch_settings(|st| st.kernel_path = old_path.clone());
+
+        let fixture = home.path().join("new2.zip");
+        zip_fixture(&fixture, "kernel-1.2.3.4");
+        let body = fs::read(&fixture).unwrap();
+        let url = fake_server(body.clone());
+        let entry = Entry {
+            version: "1.2.3.4".into(),
+            url: url.clone(),
+            sha256: whorl_kernel::file_sha256(&fixture).unwrap(),
+            size_bytes: body.len() as i64,
+            dir_name: "kernel-1.2.3.4".into(),
+            archive_name: "kernel-1.2.3.4.zip".into(),
+            ..Entry::default()
+        };
+        let (job, _) = add_job(
+            "t-deferred-1.2.3.4",
+            &entry.url,
+            &entry.sha256,
+            entry.size_bytes,
+            true,
+            "kernel-1.2.3.4",
+            false,
+        );
+        spawn_kernel_install(Arc::clone(&app), job.id.clone(), entry, true);
+        let done = wait_terminal(&job.id).await;
+        assert_eq!(done.state, state::DONE, "error={}", done.error);
+        assert_eq!(done.dir_name, "kernel-1.2.3.4");
+        assert!(
+            done.chrome_path
+                .starts_with(&target_dir.to_string_lossy().to_string())
+        );
+        assert!(
+            fs::metadata(target_dir.join("locales").join("en.pak"))
+                .unwrap()
+                .len()
+                > 0
+        );
+        assert_eq!(
+            app.store.settings().kernel_path,
+            old_path,
+            "activate=false 不应改 kernelPath"
+        );
+        assert_eq!(app.effective_kernel_path(), old_path);
+        let bad_left = fs::read_dir(&kernel_root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .any(|n| n.contains(".old-") || n.starts_with(".staging-"));
+        assert!(!bad_left, "落位完成后不得残留旧备份或 staging 目录");
     }
 }

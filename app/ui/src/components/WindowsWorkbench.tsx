@@ -37,6 +37,7 @@ import { WindowFormModal } from './WindowFormModal';
 import { WindowExtensionsModal, normalizeDemoPluginIds } from './WindowExtensionsModal';
 import { useExtensionLibrary } from '../lib/extension-store';
 import { BundleModal, DeleteConfirmModal, RiskCheckModal } from './SecondaryModals';
+import { ConfirmModal } from './ConfirmModal';
 
 type StatusFilter = 'all' | 'running';
 
@@ -90,6 +91,12 @@ export function WindowsWorkbench({
     ids: string[];
   } | null>(null);
   const [aligningId, setAligningId] = useState<string | null>(null);
+  const [exitConfirm, setExitConfirm] = useState<{
+    win: WindowModel;
+    message: string;
+    fromLabel: string;
+    toLabel: string;
+  } | null>(null);
   const [restartingBackend, setRestartingBackend] = useState(false);
   const [remarkEdit, setRemarkEdit] = useState<{
     id: string;
@@ -331,11 +338,22 @@ export function WindowsWorkbench({
       queryClient.invalidateQueries({ queryKey: queryKeys.proxies.all })
     ]);
 
-  const handleToggleRun = async (win: WindowModel) => {
-    if (pendingIds.has(win.id)) return;
-    const wasRunning = isWindowRunning(win);
-    setPendingIds((prev) => new Set(prev).add(win.id));
-    const toastId = message.loading(wasRunning ? `正在关闭「${win.name}」…` : `正在打开「${win.name}」…`);
+  const describeExitChange = (err: unknown) => {
+    const body = (err as { body?: Record<string, unknown> } | null)?.body || {};
+    const ec = (body.exitChange || {}) as Record<string, unknown>;
+    const w = (body.warning || {}) as Record<string, unknown>;
+    const fromCountry = String(ec.from || w.from || '').trim();
+    const toCountry = String(ec.to || w.to || '').trim();
+    const fromIp = String(ec.fromIp || '').trim();
+    const toIp = String(ec.exitIp || ec.toIp || w.exitIp || '').trim();
+    const fromLabel = fromIp ? `${fromIp}${fromCountry ? `（${fromCountry}）` : ''}` : fromCountry;
+    const toLabel = toIp ? `${toIp}${toCountry ? `（${toCountry}）` : ''}` : toCountry;
+    const tz = String(ec.timezone || '').trim();
+    const msg = formatApiError(err, '网络出口与上次不一致');
+    return { message: msg, fromLabel, toLabel, tz };
+  };
+
+  const runOpen = async (win: WindowModel, opts: { confirmExitChange?: boolean } | undefined, toastId: string | number): Promise<boolean> => {
     const confirmOpened = async (): Promise<boolean> => {
       for (let i = 0; i < 6; i += 1) {
         try {
@@ -349,64 +367,78 @@ export function WindowsWorkbench({
       }
       return false;
     };
+    let recovered = false;
     try {
-      let recovered = false;
+      if (opts) await api.openWindow(win.id, opts);
+      else await api.openWindow(win.id);
+    } catch (openErr) {
+      const e = openErr as { code?: string; name?: string; message?: string; status?: number };
+      if (!opts?.confirmExitChange && e?.status === 409 && (e?.code === 'exit_change_confirm' || (e?.code === 'invalid_proxy' && String(e?.message || '').includes('出口归属地发生变化')))) {
+        const info = describeExitChange(openErr);
+        message.dismiss(toastId);
+        setExitConfirm({ win, message: info.message, fromLabel: info.fromLabel, toLabel: info.toLabel });
+        return false;
+      }
+      const uncertain = e?.code === 'already_running' || e?.name === 'AbortError' || String(e?.message || '').includes('请求超时');
+      if (!uncertain || !(await confirmOpened())) throw openErr;
+      recovered = true;
+    }
+    setPulseId(win.id);
+    window.setTimeout(() => setPulseId((cur) => (cur === win.id ? null : cur)), 700);
+    if (recovered) {
+      message.info(`窗口「${win.name}」已在运行，本次操作未完成`, { id: toastId, duration: 6000 });
+    } else {
+      message.success(`已打开「${win.name}」 · ${win.windowWidth || 1280}×${win.windowHeight || 800}`, { id: toastId });
+    }
+    return true;
+  };
+
+  const handleToggleRun = async (win: WindowModel) => {
+    if (pendingIds.has(win.id)) return;
+    const wasRunning = isWindowRunning(win);
+    setPendingIds((prev) => new Set(prev).add(win.id));
+    const toastId = message.loading(wasRunning ? `正在关闭「${win.name}」…` : `正在打开「${win.name}」…`);
+    try {
       if (wasRunning) {
         await api.closeWindow(win.id);
+        message.success(`已关闭「${win.name}」`, { id: toastId });
       } else {
-        try {
-          await api.openWindow(win.id);
-        } catch (openErr) {
-          const e = openErr as {
-            code?: string;
-            name?: string;
-            message?: string;
-          };
-          const uncertain =
-            e?.code === 'already_running' || e?.name === 'AbortError' || String(e?.message || '').includes('请求超时');
-          if (!uncertain || !(await confirmOpened())) throw openErr;
-          recovered = true;
-        }
-      }
-      if (!wasRunning) {
-        setPulseId(win.id);
-        window.setTimeout(() => setPulseId((cur) => (cur === win.id ? null : cur)), 700);
-      }
-      if (recovered) {
-        message.info(`窗口「${win.name}」已在运行，本次操作未完成`, {
-          id: toastId,
-          duration: 6000
-        });
-      } else {
-        message.success(
-          wasRunning
-            ? `已关闭「${win.name}」`
-            : `已打开「${win.name}」 · ${win.windowWidth || 1280}×${win.windowHeight || 800}`,
-          { id: toastId }
-        );
+        await runOpen(win, undefined, toastId);
       }
     } catch (err) {
       if (isKernelMissingError(err)) {
         message.error(`打开「${win.name}」失败：尚未安装浏览器内核`, {
           id: toastId,
           duration: 6000,
-          ...(onOpenKernelSetup
-            ? {
-                action: { label: '去下载', onClick: () => onOpenKernelSetup() }
-              }
-            : {})
+          ...(onOpenKernelSetup ? { action: { label: '去下载', onClick: () => onOpenKernelSetup() } } : {})
         });
       } else {
-        message.error(`${wasRunning ? '关闭' : '打开'}「${win.name}」失败：${formatApiError(err)}`, {
-          id: toastId,
-          duration: 5000
-        });
+        message.error(`${wasRunning ? '关闭' : '打开'}「${win.name}」失败：${formatApiError(err)}`, { id: toastId, duration: 5000 });
       }
     } finally {
       await refreshWindows();
       setPendingIds((prev) => {
         const next = new Set(prev);
         next.delete(win.id);
+        return next;
+      });
+    }
+  };
+
+  const handleConfirmExitChange = async () => {
+    const target = exitConfirm?.win;
+    if (!target || pendingIds.has(target.id)) return;
+    setPendingIds((prev) => new Set(prev).add(target.id));
+    const toastId = message.loading(`正在按当前出口对齐「${target.name}」的时区与语言并打开…`);
+    try {
+      await runOpen(target, { confirmExitChange: true }, toastId);
+    } catch (err) {
+      message.error(`打开「${target.name}」失败：${formatApiError(err)}`, { id: toastId, duration: 6000 });
+    } finally {
+      await refreshWindows();
+      setPendingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(target.id);
         return next;
       });
     }
@@ -1129,6 +1161,25 @@ export function WindowsWorkbench({
         onClose={() => setExtTarget(null)}
         onSaved={async () => {
           await windowsQuery.refetch();
+        }}
+      />
+      <ConfirmModal
+        open={Boolean(exitConfirm)}
+        ariaLabel="确认网络出口变更"
+        title="网络出口与上次使用不一致"
+        description={exitConfirm
+          ? `窗口「${exitConfirm.win.name}」${
+              exitConfirm.fromLabel || exitConfirm.toLabel
+                ? `的上次出口为 ${exitConfirm.fromLabel || '未知'}，当前出口为 ${exitConfirm.toLabel || '未知'}`
+                : `：${exitConfirm.message}`
+            }。继续打开会先按当前出口更新窗口的时区与语言，再启动浏览器。`
+          : ''}
+        confirmText="对齐并打开"
+        cancelText="取消"
+        onClose={() => setExitConfirm(null)}
+        onConfirm={async () => {
+          await handleConfirmExitChange();
+          setExitConfirm(null);
         }}
       />
     </div>

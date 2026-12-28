@@ -19,6 +19,7 @@ vi.mock('../../lib/api', () => ({
     saveSettings: vi.fn(),
     kernelDownload: vi.fn(),
     kernelDownloadStatus: vi.fn(),
+    kernelDownloadCancel: vi.fn(),
     kernelIntegrity: vi.fn(),
     removeKernel: vi.fn(),
     stopAllWindows: vi.fn()
@@ -195,25 +196,30 @@ describe('SettingsView 真实接线', () => {
     expect(alert).not.toHaveTextContent('[object Object]');
   });
 
-  it('下载内核成功后提示「内核已就绪」并刷新 kernels / settings / windows', async () => {
+  it('下载内核走升级弹框：下载阶段不改 kernelPath，下载完成后切换并提示成功', async () => {
     const { message: toast } = await import('../ui/message');
     mockedHost.getHostVersions.mockResolvedValue({ app: 'v0.1.0', dev: false, shell: 'tauri' });
-    mockedApi.kernelVersions.mockResolvedValue([]);
+    mockedApi.listWindows.mockResolvedValue([]);
     mockedApi.getSettings.mockResolvedValue({ headless: false, kernelPath: '' });
     mockedApi.kernelDownload.mockResolvedValue({ jobId: 'j1', state: 'running' });
-    mockedApi.kernelDownloadStatus.mockResolvedValue({ state: 'done', percent: 100 });
+    mockedApi.kernelDownloadStatus.mockResolvedValue({ state: 'done', percent: 100, chromePath: '/opt/whorl/new/chrome' });
+    mockedApi.kernelVersions.mockReset();
+    mockedApi.kernelVersions
+      .mockResolvedValueOnce([] as never)
+      .mockResolvedValueOnce([] as never)
+      .mockResolvedValue([
+        { version: '159.0.8154.113', installed: true, status: 'installed', path: '/opt/whorl/new/chrome', sizeBytes: 100 }
+      ] as never);
 
     wrap(<SettingsView />);
     await waitFor(() => expect(mockedApi.getSettings).toHaveBeenCalledTimes(1));
-    const listCallsBefore = mockedApi.listWindows.mock.calls.length;
 
     fireEvent.click(await screen.findByRole('button', { name: '下载内核' }));
+    fireEvent.click(await screen.findByRole('button', { name: '开始下载' }));
 
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('内核已就绪'));
-    await waitFor(() => expect(mockedApi.getSettings.mock.calls.length).toBeGreaterThan(1));
-    await waitFor(() => expect(mockedApi.listWindows.mock.calls.length).toBeGreaterThan(listCallsBefore));
-    await waitFor(() => expect(mockedApi.kernelVersions.mock.calls.length).toBeGreaterThan(1));
-    expect(screen.queryByRole('alert')).toBeNull();
+    await waitFor(() => expect(mockedApi.kernelDownload).toHaveBeenCalledWith('159.0.8154.113', true, null, false));
+    await waitFor(() => expect(mockedApi.saveSettings).toHaveBeenCalledWith({ kernelPath: '/opt/whorl/new/chrome' }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('内核升级完成'));
   });
 
   it('内核未安装时不显示「移除内核」按钮', async () => {

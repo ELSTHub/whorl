@@ -24,6 +24,8 @@ pub mod codes {
     pub const INVALID_STATUS: &str = "invalid_status";
     /// 400 代理 host / port / protocol 不合法。
     pub const INVALID_PROXY: &str = "invalid_proxy";
+    /// 409 网络出口与上次不一致，需用户二次确认后重试。
+    pub const EXIT_CHANGE_CONFIRM: &str = "exit_change_confirm";
     /// 400 扩展包不合法。
     pub const INVALID_EXTENSION: &str = "invalid_extension";
     /// 400 PUT 落盘失败（窗口在补丁期间被删）。

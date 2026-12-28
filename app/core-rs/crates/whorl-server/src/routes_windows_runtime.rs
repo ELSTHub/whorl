@@ -30,11 +30,15 @@ struct OpenInput {
     display: Option<String>,
     #[serde(rename = "ignoreRisk")]
     ignore_risk: bool,
+    /// 用户已在二次确认框确认当前出口变更：重新探测、按出口强制对齐时区语言后再开窗。
+    #[serde(rename = "confirmExitChange")]
+    confirm_exit_change: bool,
     swiftshader: Option<bool>,
 }
 
 impl OpenInput {
-    const JSON_KEYS: &'static [&'static str] = &["display", "ignoreRisk", "swiftshader"];
+    const JSON_KEYS: &'static [&'static str] =
+        &["display", "ignoreRisk", "confirmExitChange", "swiftshader"];
 }
 
 fn parse_query_bool(raw: &str) -> Option<bool> {
@@ -237,7 +241,41 @@ pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response
         .await;
     }
 
-    // IP 归属地保护：启动前前置阻断闸门（开关没开 / ignoreRisk / 没绑代理 / 直连 → 零成本跳过）。
+    // 出口与上次使用不一致的二次确认：覆盖直连/TUN 或 ipLocationPauseSwitch 关闭但有历史出口记录的窗口。
+    if !input.ignore_risk && !input.confirm_exit_change {
+        let need_probe = !(win.ip_location_pause_switch && px.is_some());
+        if need_probe {
+            let probe_res =
+                crate::risk::risk_detect_with_options(&app, &win, px.as_ref(), true).await;
+            if probe_res.error.is_empty() && !probe_res.exit_ip.is_empty() {
+                let (_, last_ip, _) = crate::risk::risk_store(&app).snapshot(&id);
+                if crate::risk::detect_exit_ip_change(&last_ip, &probe_res.exit_ip) {
+                    let country_code = crate::risk::normalize_country(&probe_res.country);
+                    return AppError::new(
+                        StatusCode::CONFLICT,
+                        crate::error::codes::EXIT_CHANGE_CONFIRM,
+                        format!(
+                            "当前网络出口（{last_ip} → {}）与上次使用不一致，已暂停打开；确认后将先按出口对齐时区与语言",
+                            probe_res.exit_ip
+                        ),
+                    )
+                    .with(
+                        "exitChange",
+                        json!({
+                            "type": "exit_ip_changed",
+                            "fromIp": last_ip,
+                            "toIp": probe_res.exit_ip,
+                            "country": country_code,
+                            "timezone": probe_res.exit_timezone,
+                        }),
+                    )
+                    .into_response();
+                }
+            }
+        }
+    }
+
+    // 出口 IP 归属地保护：开关开启且绑代理时同时判「国家变化」与「同国 IP 变化」，未确认一律 409。
     let mut risk_warning: Option<Value> = None;
     let mut reused_probe: Option<crate::risk::ExitProbe> = None;
     if win.ip_location_pause_switch && !input.ignore_risk && px.is_some() {
@@ -253,18 +291,60 @@ pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response
             )
             .await;
         }
-        risk_warning = risk_res.warning;
-        if !risk_res.baseline
-            && let Some(w) = &risk_warning
-        {
+        let ip_changed = !risk_res.baseline
+            && crate::risk::detect_exit_ip_change(&risk_res.prev_exit_ip, &risk_res.exit_ip);
+        if !risk_res.baseline && (ip_changed || risk_res.warning.is_some()) {
+            let (from, to, reason) = if risk_res.warning.is_some() {
+                (
+                    risk_res.from.clone(),
+                    risk_res.to.clone(),
+                    "出口国家发生变化",
+                )
+            } else {
+                (
+                    risk_res.prev_exit_ip.clone(),
+                    risk_res.exit_ip.clone(),
+                    "出口 IP 发生变化",
+                )
+            };
+            let w = crate::risk::exit_change_warning_value(
+                &from,
+                &to,
+                &risk_res.prev_exit_ip,
+                &risk_res.exit_ip,
+                reason,
+                win.ip_change_notice_switch,
+            );
+            let kind = if risk_res.warning.is_some() {
+                "ip_country_changed"
+            } else {
+                "ip_exit_changed"
+            };
             return AppError::new(
                 StatusCode::CONFLICT,
-                codes::INVALID_PROXY,
-                "出口归属地发生变化，已暂停打开；确认无误后可传 ignoreRisk=true 重试",
+                codes::EXIT_CHANGE_CONFIRM,
+                format!("{reason}（{from} → {to}），已暂停打开；确认后请先按出口对齐时区与语言"),
             )
-            .with("warning", w.clone())
+            .with(
+                "warning",
+                risk_res.warning.clone().unwrap_or_else(|| w.clone()),
+            )
+            .with(
+                "exitChange",
+                json!({
+                    "type": kind,
+                    "from": risk_res.from,
+                    "to": risk_res.to,
+                    "fromIp": risk_res.prev_exit_ip,
+                    "exitIp": risk_res.exit_ip,
+                    "country": crate::risk::normalize_country(&risk_res.country),
+                    "timezone": risk_res.exit_timezone,
+                    "message": format!("{reason}（{from} → {to}）"),
+                }),
+            )
             .into_response();
         }
+        risk_warning = risk_res.warning;
         if !risk_res.exit_timezone.trim().is_empty() || risk_res.error.is_empty() {
             reused_probe = Some(crate::risk::ExitProbe {
                 country: risk_res.country,
@@ -283,14 +363,25 @@ pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response
         }
     }
 
-    let aligned_win = crate::risk::align_for_launch_with_probe(
-        &app,
-        &win,
-        px.as_ref(),
-        px.is_none() && net_state.mode == whorl_model::network::DIRECT,
-        reused_probe.as_ref(),
-    )
-    .await;
+    // 确认路径：先按当前出口强制更新窗口时区与语言（含解除 manual 锁定）并落盘，再启动内核。
+    let aligned_win = if input.confirm_exit_change {
+        match crate::risk::align_after_exit_confirmed(&app, &win, px.as_ref()).await {
+            Ok((w, _probe)) => w,
+            Err(e) => {
+                return AppError::new(StatusCode::CONFLICT, codes::EXIT_CHANGE_CONFIRM, e)
+                    .into_response();
+            }
+        }
+    } else {
+        crate::risk::align_for_launch_with_probe(
+            &app,
+            &win,
+            px.as_ref(),
+            px.is_none() && net_state.mode == whorl_model::network::DIRECT,
+            reused_probe.as_ref(),
+        )
+        .await
+    };
     if aligned_win.timezone != win.timezone || aligned_win.language_view != win.language_view {
         tracing::info!(
             target: "consistency",

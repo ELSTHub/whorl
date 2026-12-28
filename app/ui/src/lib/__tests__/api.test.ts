@@ -126,6 +126,27 @@ describe('api.ts mock 模式与数据形态', () => {
 });
 
 describe('api.ts 防假成功守卫、超时与 AbortSignal', () => {
+  it('创建和改绑代理只调用原子接口，旧后端拒绝时不回退为直连窗口', async () => {
+    const mod = await loadApi('');
+    const base = 'http://127.0.0.1:52800';
+    mod.setBaseUrl(base);
+    const requests: string[] = [];
+    const bodies: unknown[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      requests.push(init.method + ' ' + url);
+      bodies.push(JSON.parse(String(init.body)));
+      return new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } });
+    }));
+    const newProxy = { host: 'proxy.example', port: 8080, account: 'alice', password: 'secret' };
+    await expect(mod.api.createWindow({ name: 'a', newProxy })).rejects.toMatchObject({ status: 404 });
+    await expect(mod.api.updateWindow('w1', { newProxy })).rejects.toMatchObject({ status: 404 });
+    expect(requests).toEqual(['POST ' + base + '/windows/with-proxy', 'PUT ' + base + '/windows/w1/with-proxy']);
+    for (const body of bodies) {
+      expect(body).toMatchObject({ newProxy: { username: 'alice', password: 'secret' } });
+      expect(body).not.toHaveProperty('proxyId');
+    }
+  });
+
   it('真实备份导入和导出在后端不可达时返回错误', async () => {
     const mod = await loadApi('');
     expect(mod.state.mockMode).toBe('auto');

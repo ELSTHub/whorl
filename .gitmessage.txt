@@ -1,0 +1,4 @@
+# 第一行写英文标题：feat|fix|perf|security|refactor|docs|chore|ci|test|style|build[(scope)]: 英文描述
+# 第二行起空一行写中文 Changelog（feat/fix/perf/security 必填，8～80字，含中文，末尾不加句号）：
+# Changelog: 用一句中文描述用户能感知的变化
+# 以 # 开头的行会被 Git 忽略，提交前请删除或保留注释提示。

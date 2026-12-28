@@ -250,14 +250,16 @@ impl App {
                     .is_some_and(|p| p == managed_root);
             }
         }
-        let available = managed && !current_ver.is_empty() && current_ver != default_ver;
+        let available = managed
+            && !current_ver.is_empty()
+            && crate::routes_misc::compare_version(default_ver, &current_ver) > 0;
         let mut downloaded = false;
-        if available {
-            if let Some(entry) = whorl_kernel::lookup_for(whorl_kernel::platform(), default_ver) {
-                let dir = whorl_kernel::kernel_root_dir(self.home()).join(&entry.dir_name);
-                downloaded = whorl_kernel::find_installed_exec_for(&entry.target, &dir)
-                    .is_some_and(|p| p.is_file());
-            }
+        if available
+            && let Some(entry) = whorl_kernel::lookup_for(whorl_kernel::platform(), default_ver)
+        {
+            let dir = whorl_kernel::kernel_root_dir(self.home()).join(&entry.dir_name);
+            downloaded = whorl_kernel::find_installed_exec_for(&entry.target, &dir)
+                .is_some_and(|p| p.is_file());
         }
         serde_json::json!({
             "currentVersion": current_ver,

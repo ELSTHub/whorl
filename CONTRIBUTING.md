@@ -58,6 +58,21 @@ pwsh -NoProfile -File .\scripts\verify-fingerprint-gate.ps1 -Mode all   # all | 
 > `git push --no-verify` 可以跳过本地钩子，但 GitHub Actions 在 `push`（main）、所有 `pull_request` 和 `release.yml`
 > 发布流程中同样强制执行 L1 + L2（`.github/workflows/fingerprint-verify.yml`），失败不会发布任何产物。
 
+### 中文 Changelog 门禁（`commit-msg` + CI）
+
+- 启用方式：在仓库根目录或 `app/ui` 运行 `npm install` 会自动配置 `core.hooksPath=.githooks` 和提交模板 `.gitmessage.txt`；也可手动执行 `node scripts/setup-git-hooks.mjs`。
+- 提交标题写英文 Conventional Commits（`feat` / `fix` / `perf` / `security` / `refactor` / `docs` / `chore` 等）。
+- `feat` / `fix` / `perf` / `security` 必须在正文写 1～5 行 `Changelog: <中文说明>`（8～80 字、含中文、末尾不加句号），例如：
+
+  ```text
+  fix(window): bind proxy atomically on window creation
+
+  Changelog: 修复创建窗口失败时遗留孤立代理记录的问题
+  ```
+
+- CI 的 `changelog` job 会对 push 区间或 PR 提交执行同一校验；`--no-verify` 只能绕过本地，绕不过 CI。
+- 发版时在打 tag 前执行 `node scripts/changelog.mjs --version vX.Y.Z-YYYYMMDD.<sha7> --write` 生成 `CHANGELOG.md` 中文段落，Release 工作流强制检查该版本条目存在。
+
 ### 全量门禁命令
 
 在仓库根目录执行：

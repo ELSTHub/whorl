@@ -460,6 +460,6 @@ async fn kernel_update_info_reports_available_without_switching_until_user_insta
     );
 
     // 用户确认后（下载流程写入路径）：切到新内核并持久化
-    app.set_kernel_path(&new_exe.to_string_lossy().into_owned());
+    app.set_kernel_path(new_exe.to_string_lossy().into_owned());
     assert_eq!(app.kernel_update_info()["available"], false);
 }

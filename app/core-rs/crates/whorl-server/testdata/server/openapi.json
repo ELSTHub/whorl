@@ -388,6 +388,65 @@
           ""
         ],
         "type": "object"
+      },
+      "WindowWithProxy": {
+        "properties": {
+          "count": {
+            "const": 1,
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "names": false,
+          "newProxy": {
+            "additionalProperties": false,
+            "properties": {
+              "host": {
+                "maxLength": 253,
+                "minLength": 1,
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "password": {
+                "type": "string",
+                "writeOnly": true
+              },
+              "port": {
+                "maximum": 65535,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "protocol": {
+                "default": "http",
+                "enum": [
+                  "http",
+                  "https",
+                  "socks4",
+                  "socks5",
+                  "socks5h"
+                ],
+                "type": "string"
+              },
+              "username": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "host",
+              "port"
+            ],
+            "type": "object"
+          },
+          "orderedIds": false,
+          "proxyId": false
+        },
+        "required": [
+          "newProxy"
+        ],
+        "type": "object"
       }
     },
     "securitySchemes": {
@@ -2905,6 +2964,33 @@
         "summary": "批量停止运行中的环境窗口 {windowIds?}（空 = 当前工作空间全部运行中的）"
       }
     },
+    "/windows/with-proxy": {
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WindowWithProxy"
+              }
+            }
+          },
+          "description": "单个窗口的创建参数加 newProxy。不能同时指定 proxyId，不支持批量创建。",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "已创建"
+          },
+          "400": {
+            "description": "参数错误"
+          },
+          "401": {
+            "description": "鉴权失败"
+          }
+        },
+        "summary": "创建单个环境并绑定新代理"
+      }
+    },
     "/windows/{id}": {
       "delete": {
         "responses": {
@@ -3725,6 +3811,49 @@
           }
         },
         "summary": "启动→CDP 读回→期望 vs 实际比对"
+      }
+    },
+    "/windows/{id}/with-proxy": {
+      "put": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WindowWithProxy"
+              }
+            }
+          },
+          "description": "窗口局部更新参数加 newProxy。不能同时指定 proxyId。",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "参数错误"
+          },
+          "401": {
+            "description": "鉴权失败"
+          },
+          "404": {
+            "description": "环境不存在"
+          },
+          "409": {
+            "description": "环境配置已锁定"
+          }
+        },
+        "summary": "更新环境并绑定新代理"
       }
     }
   },

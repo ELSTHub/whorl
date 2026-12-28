@@ -814,7 +814,7 @@ impl Manager {
         {
             return Ok(AdoptState::Adopted(Box::new(s)));
         }
-        let Some(rec) = crate::runtime::get_runtime(&self.inner.home, &w.id) else {
+        let Some(rec) = crate::runtime::checked_record(&self.inner.home, &w.id)? else {
             return Ok(AdoptState::NoRecord);
         };
         let want_profile = if rec.user_data_dir.is_empty() {
@@ -1389,7 +1389,7 @@ impl Manager {
                 Ok(v) => vi = Some(v),
                 Err(e) => {
                     drop(profile_guard);
-                    self.kill_session(&s).await;
+                    self.kill_session(&s).await?;
                     let tail = tail_file(&log_path_s, 20);
                     return Err(LauncherError::Other(format!("{e}\n内核日志尾部:\n{tail}")));
                 }
@@ -1399,7 +1399,7 @@ impl Manager {
             && let Err(verr) = verify_kernel_port(i64::from(pid), i64::from(port)).await
         {
             drop(profile_guard);
-            self.kill_session(&s).await;
+            self.kill_session(&s).await?;
             let tail = tail_file(&log_path_s, 20);
             tracing::warn!(
                 target: "launcher",
@@ -1560,14 +1560,11 @@ impl Manager {
         }
         if let Some(err) = fatal {
             drop(profile_guard);
-            self.kill_session(&s).await;
+            self.kill_session(&s).await?;
             return Err(err);
         }
         if let Some(wmsg) = pa_warn {
             s.warnings.push(wmsg);
-        }
-        if let Ok(mut map) = self.inner.sessions.lock() {
-            map.insert(w.id.clone(), s.clone());
         }
         let rec = crate::runtime::RuntimeRecord {
             window_id: w.id.clone(),
@@ -1582,8 +1579,7 @@ impl Manager {
             injection_lost: false,
             injection_mode: s.injection_mode.clone(),
         };
-        let _ = crate::runtime::put_runtime(&self.inner.home, &rec);
-        self.spawn_child_monitor(&s, guard_arc);
+        self.register_child(&s, guard_arc, &rec).await?;
         if let Some(pc) = &s.pipe_cdp
             && let Ok(hooks) = self.inner.pipe_cdp_hooks.lock()
         {
@@ -1805,9 +1801,6 @@ impl Manager {
             );
         }
         s.child = Some(Arc::clone(&guard_arc));
-        if let Ok(mut map) = self.inner.sessions.lock() {
-            map.insert(w.id.clone(), s.clone());
-        }
         let rec = crate::runtime::RuntimeRecord {
             window_id: w.id.clone(),
             pid: i64::from(pid),
@@ -1821,17 +1814,48 @@ impl Manager {
             injection_lost: false,
             injection_mode: InjectionMode::Host.as_str().to_string(),
         };
-        let _ = crate::runtime::put_runtime(home, &rec);
-        self.spawn_child_monitor(&s, guard_arc);
+        self.register_child(&s, guard_arc, &rec).await?;
         start_ticket.finish();
         Ok(s)
+    }
+
+    async fn register_child(
+        &self,
+        s: &Session,
+        guard: Arc<AsyncMutex<ChildGuard>>,
+        rec: &crate::runtime::RuntimeRecord,
+    ) -> Result<(), LauncherError> {
+        let saved = crate::runtime::put_runtime(&self.inner.home, rec);
+        self.inner
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(s.window_id.clone(), s.clone());
+        self.spawn_child_monitor(s, guard);
+        if let Err(err) = saved {
+            // 回滚期间继续跟踪进程，避免关闭超时后丢失句柄。
+            self.kill_session(s)
+                .await
+                .map_err(|close| LauncherError::Other(format!("{err}；启动回滚失败：{close}")))?;
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    fn forget_session(&self, s: &Session) {
+        if let Ok(mut map) = self.inner.sessions.lock()
+            && map
+                .get(&s.window_id)
+                .is_some_and(|cur| cur.pid == s.pid && cur.started_at == s.started_at)
+        {
+            map.remove(&s.window_id);
+        }
     }
 
     fn spawn_child_monitor(&self, s: &Session, guard: Arc<AsyncMutex<ChildGuard>>) {
         let inner = Arc::clone(&self.inner);
         let session = s.clone();
         let id = s.window_id.clone();
-        let pid = s.pid;
         tokio::spawn(async move {
             loop {
                 let exited = {
@@ -1846,19 +1870,13 @@ impl Manager {
             if let Some(b) = &session.proxy_bridge {
                 b.close().await;
             }
-            if let Ok(mut map) = inner.sessions.lock()
-                && map
-                    .get(&id)
-                    .is_some_and(|cur| cur.pid == pid && cur.started_at == session.started_at)
-            {
-                map.remove(&id);
-            }
+            let mgr = Manager { inner };
+            mgr.forget_session(&session);
             if let Some(c) = &session.claim {
                 c.release();
             }
             // 只删"仍属于本会话"的记录：本进程起的内核退出后 ≤500ms 内，另一进程可能
             // 已经对同一窗口 open 并写下新记录；无条件删会让那个新内核变成孤儿。
-            let mgr = Manager { inner };
             if session.owns_record {
                 mgr.remove_session_record(&session);
             }
@@ -1867,7 +1885,7 @@ impl Manager {
         });
     }
 
-    async fn kill_session(&self, s: &Session) {
+    async fn kill_session(&self, s: &Session) -> Result<(), LauncherError> {
         if let Some(pa) = &s.proxy_auth {
             pa.stop();
         }
@@ -1925,8 +1943,6 @@ impl Manager {
                     kill_external(pid, Duration::from_millis(300))
                 })
                 .await;
-                let mut g = guard.lock().await;
-                let _ = g.wait_timeout(Duration::from_secs(2)).await;
             } else {
                 let pid = i64::from(s.pid);
                 let wait_dur = if graceful_ok {
@@ -1952,18 +1968,17 @@ impl Manager {
                             kill_external(pid, Duration::from_millis(200))
                         })
                         .await;
-                        let mut g = guard.lock().await;
-                        let _ = g.wait_timeout(Duration::from_secs(2)).await;
                     }
                     #[cfg(not(windows))]
                     {
                         let mut g = guard.lock().await;
                         g.kill();
-                        let _ = g.wait_timeout(Duration::from_secs(2)).await;
                     }
                 }
             }
+            Self::confirm_exit(guard, s.pid, Duration::from_secs(2)).await?;
         }
+        self.forget_session(s);
         if graceful_ok {
             if let Some(ctl) = &s.ext_ctl {
                 ctl.close();
@@ -1981,6 +1996,20 @@ impl Manager {
             self.remove_session_record(s);
         }
         s.done_tx.send_replace(true);
+        Ok(())
+    }
+
+    async fn confirm_exit(
+        guard: &AsyncMutex<ChildGuard>,
+        pid: u32,
+        timeout: Duration,
+    ) -> Result<(), LauncherError> {
+        if guard.lock().await.wait_timeout(timeout).await {
+            return Ok(());
+        }
+        Err(LauncherError::Other(format!(
+            "pid {pid} 未退出，保留运行记录"
+        )))
     }
 
     /// 只在"记录仍属于我"时删除（Go `removeRuntimeIf`）。
@@ -2008,12 +2037,7 @@ impl Manager {
     /// # Errors
     /// 窗口未在运行时返回 [`LauncherError::WindowNotRunning`]。
     pub async fn close(&self, window_id: &str) -> Result<(), LauncherError> {
-        let mem = self
-            .inner
-            .sessions
-            .lock()
-            .ok()
-            .and_then(|mut g| g.remove(window_id));
+        let mem = self.session_snapshot(window_id);
         self.close_instance(window_id, mem.as_ref()).await
     }
 
@@ -2025,13 +2049,12 @@ impl Manager {
         if let Some(s) = session
             && s.child.is_some()
         {
-            self.kill_session(s).await;
             // 关闭过程中同窗口可能已经重开，不能继续读盘并关闭新实例。
-            return Ok(());
+            return self.kill_session(s).await;
         }
         // 接管来的实例没有 ChildGuard，与跨进程 CLI close 一样需要重新核对身份。
         let home = &self.inner.home;
-        let rec = crate::runtime::get_runtime(home, window_id)
+        let rec = crate::runtime::checked_record(home, window_id)?
             .filter(|r| {
                 session.is_none_or(|s| i64::from(s.pid) == r.pid && s.started_at == r.started_at)
             })
@@ -2107,6 +2130,7 @@ impl Manager {
             .map_err(|e| LauncherError::Other(e.to_string()))??;
         }
         if let Some(s) = session {
+            self.forget_session(s);
             if let Some(c) = &s.cdp {
                 c.close();
             }
@@ -2127,19 +2151,12 @@ impl Manager {
         window_id: &str,
         own: RecordOwnership,
     ) -> Result<(), LauncherError> {
-        let taken = {
-            let mut map = match self.inner.sessions.lock() {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
-            };
-            match map.get(window_id) {
-                Some(s) if own.owned && s.owns_record && s.pid == own.pid => map.remove(window_id),
-                _ => None,
-            }
-        };
-        if let Some(s) = taken {
-            self.kill_session(&s).await;
-            return Ok(());
+        if let Some(s) = self.session_snapshot(window_id)
+            && own.owned
+            && s.owns_record
+            && s.pid == own.pid
+        {
+            return self.close_instance(window_id, Some(&s)).await;
         }
         if self.remove_runtime_if(window_id, own) {
             return Ok(());
@@ -2178,13 +2195,7 @@ impl Manager {
 
     /// 关掉本进程内所有实例（serve 退出时调）。
     pub async fn close_all(&self) {
-        let list: Vec<Session> = self
-            .inner
-            .sessions
-            .lock()
-            .map(|mut g| g.drain().map(|(_, s)| s).collect())
-            .unwrap_or_default();
-        for s in list {
+        for s in self.list() {
             if let Err(e) = self.close_instance(&s.window_id, Some(&s)).await {
                 tracing::warn!(target: "launcher", "关闭窗口 {} 失败: {e}", s.window_id);
             }
@@ -3342,11 +3353,7 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(4));
     }
 
-    #[tokio::test]
-    async fn destroy_path_kills_process_releases_port_and_removes_own_record() {
-        let d = tempfile::tempdir().unwrap();
-        let h = d.path().to_str().unwrap();
-        let m = Manager::new(h, "no-such-kernel");
+    async fn long_running_child() -> ChildGuard {
         // 起一个长命进程当"内核"，验证销毁路径：杀树 + 只删本进程记录。
         let program = if cfg!(windows) { "ping" } else { "sleep" };
         let args = if cfg!(windows) {
@@ -3354,9 +3361,37 @@ mod tests {
         } else {
             vec!["60".to_string()]
         };
-        let guard = ChildGuard::spawn(ChildSpec::new(program, args), Duration::from_secs(1))
+        ChildGuard::spawn(ChildSpec::new(program, args), Duration::from_secs(1))
             .await
-            .expect("spawn helper");
+            .expect("spawn helper")
+    }
+
+    #[tokio::test]
+    async fn failed_runtime_registration_rolls_back_child() {
+        let d = tempfile::tempdir().unwrap();
+        let h = d.path().to_str().unwrap();
+        let m = Manager::new(h, "no-such-kernel");
+        std::fs::create_dir(crate::runtime::runtime_path(h)).unwrap();
+        let child = long_running_child().await;
+        let pid = child.pid().unwrap();
+        let guard = Arc::new(AsyncMutex::new(child));
+        let mut s = session_stub("w", pid);
+        s.child = Some(Arc::clone(&guard));
+        let err = m
+            .register_child(&s, guard, &rec("w", i64::from(pid)))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LauncherError::Io { .. }), "{err}");
+        assert!(m.session("w").is_none());
+        assert!(!deps::proc_::is_alive(pid));
+    }
+
+    #[tokio::test]
+    async fn destroy_path_kills_process_releases_port_and_removes_own_record() {
+        let d = tempfile::tempdir().unwrap();
+        let h = d.path().to_str().unwrap();
+        let m = Manager::new(h, "no-such-kernel");
+        let guard = long_running_child().await;
         let pid = guard.pid().expect("pid");
         assert!(deps::proc_::is_alive(pid));
         let (done_tx, _) = watch::channel(false);
@@ -3388,7 +3423,21 @@ mod tests {
             done_tx: Arc::new(done_tx),
         };
         crate::runtime::put_runtime(h, &rec("w_destroy", i64::from(pid))).unwrap();
-        m.kill_session(&s).await;
+        m.inner
+            .sessions
+            .lock()
+            .unwrap()
+            .insert(s.window_id.clone(), s.clone());
+        assert!(
+            Manager::confirm_exit(s.child.as_ref().unwrap(), pid, Duration::ZERO)
+                .await
+                .is_err()
+        );
+        assert!(m.session("w_destroy").is_some());
+        assert!(crate::runtime::get_runtime(h, "w_destroy").is_some());
+        assert!(!*s.done_tx.borrow());
+        m.close("w_destroy").await.unwrap();
+        assert!(m.session("w_destroy").is_none());
         assert!(crate::runtime::get_runtime(h, "w_destroy").is_none());
         assert!(!deps::proc_::is_alive(pid), "进程树应已被杀");
     }

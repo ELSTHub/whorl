@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api';
-import { DEFAULT_KERNEL_LABEL, DEFAULT_KERNEL_VERSION, downloadDefaultKernel, isDefaultKernelReady, upgradeKernelWithRestart } from '../kernel-download';
+import { DEFAULT_KERNEL_LABEL, DEFAULT_KERNEL_VERSION, downloadDefaultKernel, getKernelUpdateInfo, isDefaultKernelReady, upgradeKernelWithRestart } from '../kernel-download';
 import type { KernelVersion } from '../types';
 
 afterEach(() => {
@@ -80,7 +80,49 @@ describe('downloadDefaultKernel 进度文案', () => {
   });
 });
 
+describe('getKernelUpdateInfo', () => {
+  it.each([
+    ['159.0.8154.34', true], [DEFAULT_KERNEL_VERSION, false],
+    ['159.0.8154.114', false], ['160.0.0.1', false], ['unknown', false]
+  ] as const)('当前 %s 时按版本数字判断升级', (currentVersion, expected) => {
+    const rows = [{ version: currentVersion }, { version: DEFAULT_KERNEL_VERSION, available: true }];
+    expect(getKernelUpdateInfo(rows).available).toBe(expected);
+    expect(getKernelUpdateInfo(rows, { kernelUpdate: { currentVersion, available: true } }).available).toBe(expected);
+  });
+});
+
 describe('upgradeKernelWithRestart', () => {
+  it('部分关闭失败时仅恢复已关闭窗口，跳过并发退出的窗口', async () => {
+    vi.spyOn(api, 'listWindows').mockResolvedValue(['a', 'b', 'c'].map(id => ({ id, status: 'running' })) as never);
+    vi.spyOn(api, 'stopAllWindows').mockResolvedValue({
+      ok: true, closed: ['a'], failed: [{ id: 'b', error: 'busy' }], total: 2
+    });
+    const open = vi.spyOn(api, 'openWindow').mockResolvedValue({} as never);
+    const versions = vi.spyOn(api, 'kernelVersions');
+    await expect(upgradeKernelWithRestart()).rejects.toThrow('未能正常关闭');
+    expect(open.mock.calls).toEqual([['a']]);
+    expect(versions).not.toHaveBeenCalled();
+  });
+
+  it('关闭请求超时后重新查询，仅恢复确认停止的窗口并报告恢复失败 ID', async () => {
+    vi.spyOn(api, 'listWindows')
+      .mockResolvedValueOnce(['a', 'b'].map(id => ({ id, status: 'running' })) as never)
+      .mockResolvedValueOnce([{ id: 'a', status: 'stopped' }, { id: 'b', status: 'running' }, { id: 'c', status: 'stopped' }] as never);
+    vi.spyOn(api, 'stopAllWindows').mockRejectedValue(new Error('timeout'));
+    const open = vi.spyOn(api, 'openWindow').mockRejectedValue(new Error('busy'));
+    await expect(upgradeKernelWithRestart()).rejects.toThrow(/timeout.*手动重开.*a/);
+    expect(open.mock.calls).toEqual([['a']]);
+  });
+
+  it('切换失败时恢复已关闭窗口并保留原始错误', async () => {
+    vi.spyOn(api, 'listWindows').mockResolvedValue([{ id: 'a', status: 'running' }] as never);
+    vi.spyOn(api, 'stopAllWindows').mockResolvedValue({ ok: true, closed: ['a'], failed: [], total: 1 });
+    vi.spyOn(api, 'kernelVersions').mockRejectedValue(new Error('offline'));
+    const open = vi.spyOn(api, 'openWindow').mockResolvedValue({} as never);
+    await expect(upgradeKernelWithRestart()).rejects.toThrow('offline');
+    expect(open.mock.calls).toEqual([['a']]);
+  });
+
   it('先优雅停止全部运行窗口，切换已下载的新内核后重开这些窗口', async () => {
     const calls: string[] = [];
     vi.spyOn(api, 'listWindows').mockResolvedValue([

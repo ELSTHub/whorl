@@ -625,7 +625,19 @@ impl Store {
     ///
     /// # Errors
     /// 随机源或落盘失败。
-    pub fn add_window(&self, mut w: Window) -> Result<Window, StoreError> {
+    pub fn add_window(&self, w: Window) -> Result<Window, StoreError> {
+        self.add_window_with_proxy(w, None)
+    }
+
+    /// 创建窗口，可在同一事务中新增并绑定代理。
+    ///
+    /// # Errors
+    /// 随机源或落盘失败。
+    pub fn add_window_with_proxy(
+        &self,
+        mut w: Window,
+        proxy: Option<Proxy>,
+    ) -> Result<Window, StoreError> {
         self.try_update(|d| -> Result<Window, StoreError> {
             d.seq += 1;
             w.seq = d.seq;
@@ -639,6 +651,9 @@ impl Store {
             w.updated_at = now;
             if w.status.is_empty() {
                 w.status = status::IDLE.to_string();
+            }
+            if let Some(p) = proxy {
+                w.proxy_id = Self::insert_proxy(&mut d.proxies, p)?.id;
             }
             d.windows.push(w.clone());
             Ok(w)
@@ -671,14 +686,30 @@ impl Store {
         id: &str,
         f: impl FnOnce(&mut Window),
     ) -> Result<(Option<Window>, bool), StoreError> {
-        self.update(|d| {
+        self.patch_window_with_proxy(id, None, f)
+    }
+
+    /// 仅当窗口存在时执行更新，并将可选的新代理与窗口一起落盘。
+    ///
+    /// # Errors
+    /// 随机源或落盘失败。
+    pub fn patch_window_with_proxy(
+        &self,
+        id: &str,
+        proxy: Option<Proxy>,
+        f: impl FnOnce(&mut Window),
+    ) -> Result<(Option<Window>, bool), StoreError> {
+        self.try_update(|d| -> Result<_, StoreError> {
             if let Some(w) = d.windows.iter_mut().find(|x| x.id == id) {
                 f(w);
                 w.id = id.to_string();
+                if let Some(p) = proxy {
+                    w.proxy_id = Self::insert_proxy(&mut d.proxies, p)?.id;
+                }
                 w.updated_at = whorl_model::now_millis();
-                return (Some(w.clone()), true);
+                return Ok((Some(w.clone()), true));
             }
-            (None, false)
+            Ok((None, false))
         })
     }
 
@@ -710,19 +741,21 @@ impl Store {
     ///
     /// # Errors
     /// 随机源或落盘失败。
-    pub fn add_proxy(&self, mut p: Proxy) -> Result<Proxy, StoreError> {
-        self.try_update(|d| -> Result<Proxy, StoreError> {
-            if p.id.is_empty() {
-                p.id = whorl_model::new_id("px")?;
-            }
-            let now = whorl_model::now_millis();
-            if p.created_at == 0 {
-                p.created_at = now;
-            }
-            p.updated_at = now;
-            d.proxies.push(p.clone());
-            Ok(p)
-        })
+    pub fn add_proxy(&self, p: Proxy) -> Result<Proxy, StoreError> {
+        self.try_update(|d| Self::insert_proxy(&mut d.proxies, p))
+    }
+
+    fn insert_proxy(proxies: &mut Vec<Proxy>, mut p: Proxy) -> Result<Proxy, StoreError> {
+        if p.id.is_empty() {
+            p.id = whorl_model::new_id("px")?;
+        }
+        let now = whorl_model::now_millis();
+        if p.created_at == 0 {
+            p.created_at = now;
+        }
+        p.updated_at = now;
+        proxies.push(p.clone());
+        Ok(p)
     }
 
     /// 覆盖整条代理记录（不存在则追加）。

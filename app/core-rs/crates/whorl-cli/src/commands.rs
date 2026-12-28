@@ -1224,6 +1224,8 @@ async fn cli_ip_location_gate(
 pub async fn cmd_open(args: &OpenArgs) -> Result<()> {
     let a = boot()?;
     let w = resolve_window(&a.st, args.query.first().map(String::as_str).unwrap_or(""))?;
+    a.st.with_data(|data| whorl_launcher::check_profile(&data.windows, &w.id))
+        .map_err(anyhow::Error::msg)?;
     let px = proxy_of(&a.st, &w);
     ensure_proxy_binding(&w, &px)?;
     let st_net = a.st.network_state();
@@ -1429,6 +1431,8 @@ pub async fn cmd_close(all: bool, query: &str) -> Result<()> {
 pub async fn cmd_verify(args: &VerifyArgs) -> Result<i32> {
     let a = boot()?;
     let w = resolve_window(&a.st, args.query.first().map(String::as_str).unwrap_or(""))?;
+    a.st.with_data(|data| whorl_launcher::check_profile(&data.windows, &w.id))
+        .map_err(anyhow::Error::msg)?;
     if w.core_type == whorl_model::core_type::MINIBLINK {
         return Err(anyhow!(
             "MiniBlink 无 CDP 读回通道，`whorl verify` 无法做指纹读回比对；请在窗口内用检测页人工核对，或切换回 aliasmode-chromium 内核验证"

@@ -183,8 +183,9 @@ pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response
     let _profile_guard = crate::bundle_routes::window_lock(app.home(), &id)
         .lock_owned()
         .await;
-    let Some(mut win) = app.store.get_window(&id) else {
-        return AppError::not_found(format!("窗口不存在: {id}")).into_response();
+    let mut win = match runtime::profile_window(&app, &id) {
+        Ok(win) => win,
+        Err(e) => return e.into_response(),
     };
     if runtime::live_session(&app, &id).await.is_some() {
         return AppError::new(StatusCode::CONFLICT, codes::ALREADY_RUNNING, "窗口已在运行")
@@ -495,6 +496,11 @@ pub async fn close_window(State(app): State<SharedApp>, req: Request) -> Respons
     let was_running = runtime::live_session(&app, &id).await.is_some();
     // 即便内存里没有，也按 runtime.json 清一次（CLI 分进程场景只有磁盘记录）。
     let close_err = app.runtime().close(&id).await.err();
+    if let Some(e) = &close_err
+        && !matches!(e, RuntimeError::WindowNotRunning(_))
+    {
+        return AppError::new(StatusCode::CONFLICT, "close_failed", e.message()).into_response();
+    }
     let _ = app
         .store
         .patch_window(&id, |w| w.status = whorl_model::status::IDLE.to_string());
@@ -989,8 +995,9 @@ pub async fn verify_window(State(app): State<SharedApp>, req: Request) -> Respon
     let _profile_guard = crate::bundle_routes::window_lock(app.home(), &id)
         .lock_owned()
         .await;
-    let Some(win) = app.store.get_window(&id) else {
-        return AppError::not_found(format!("窗口不存在: {id}")).into_response();
+    let win = match runtime::profile_window(&app, &id) {
+        Ok(win) => win,
+        Err(e) => return e.into_response(),
     };
     verify_with_budget(&app, &id, &win, VERIFY_BUDGET).await
 }

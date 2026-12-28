@@ -1,5 +1,5 @@
 import { api } from './api';
-import type { KernelDownloadJob, KernelVersion, SettingsModel } from './types';
+import type { KernelDownloadJob, KernelVersion, SettingsModel, StopAllResult, WindowModel } from './types';
 
 export const DEFAULT_KERNEL_VERSION = '159.0.8154.113';
 export function defaultKernelVersion(): string {
@@ -115,6 +115,15 @@ export interface KernelUpdateInfo {
   downloaded: boolean;
 }
 
+function isKernelUpgrade(current: string, target: string): boolean {
+  const version = /^\d+(?:\.\d+){3}$/;
+  if (!version.test(current) || !version.test(target)) return false;
+  const from = current.split('.').map(Number);
+  const to = target.split('.').map(Number);
+  const index = to.findIndex((part, i) => part !== from[i]);
+  return index >= 0 && to[index] > from[index];
+}
+
 /** 从 /kernel/versions 与 /settings 计算是否有内核版本更新；不触发任何内核切换。 */
 export function getKernelUpdateInfo(
   kernelRows: Array<Partial<KernelVersion>> | null | undefined,
@@ -122,10 +131,12 @@ export function getKernelUpdateInfo(
 ): KernelUpdateInfo {
   const ku = (settings as { kernelUpdate?: Partial<KernelUpdateInfo> } | null | undefined)?.kernelUpdate;
   if (ku && typeof ku === 'object') {
+    const currentVersion = String(ku.currentVersion || '');
+    const targetVersion = String(ku.targetVersion || DEFAULT_KERNEL_VERSION);
     return {
-      currentVersion: String(ku.currentVersion || ''),
-      targetVersion: String(ku.targetVersion || DEFAULT_KERNEL_VERSION),
-      available: Boolean(ku.available),
+      currentVersion,
+      targetVersion,
+      available: Boolean(ku.available) && targetVersion === DEFAULT_KERNEL_VERSION && isKernelUpgrade(currentVersion, targetVersion),
       downloaded: Boolean(ku.downloaded)
     };
   }
@@ -135,7 +146,7 @@ export function getKernelUpdateInfo(
   const hit = kernelRows?.some(
     (k) => k && k.version === DEFAULT_KERNEL_VERSION && isKernelRowInstalled(k)
   );
-  const available = Boolean(curVer && curVer !== DEFAULT_KERNEL_VERSION && (hit || kernelRows?.some((k) => k.version === DEFAULT_KERNEL_VERSION && k.available)));
+  const available = Boolean(isKernelUpgrade(curVer, DEFAULT_KERNEL_VERSION) && (hit || kernelRows?.some((k) => k.version === DEFAULT_KERNEL_VERSION && k.available)));
   return {
     currentVersion: curVer,
     targetVersion: DEFAULT_KERNEL_VERSION,
@@ -146,7 +157,6 @@ export function getKernelUpdateInfo(
 
 /** 用户同意后：本地已有新版直接切换 kernelPath，否则下载后由后端自动切换。 */
 export async function upgradeDefaultKernel(opts: {
-  alreadyDownloaded?: boolean;
   onProgress?: (percent: number, note: string) => void;
 } = {}): Promise<void> {
   opts.onProgress?.(10, '检查本地内核…');
@@ -181,40 +191,57 @@ export async function upgradeKernelWithRestart(opts: {
     .filter((w) => w && (w.status === 'running' || w.running === true))
     .map((w) => String(w.id));
 
-  const reopenAll = async (offsetPct: number, spanPct: number): Promise<{ reopened: number; reopenFailed: number }> => {
-    let reopened = 0;
-    let reopenFailed = 0;
-    for (let i = 0; i < runningIds.length; i += 1) {
-      report(offsetPct + Math.round(((i + 1) / runningIds.length) * spanPct), `正在重开窗口 ${i + 1}/${runningIds.length}…`);
+  let closed: string[] = [];
+  const reopenAll = async () => {
+    const failed: string[] = [];
+    for (const [i, id] of closed.entries()) {
+      report(90 + Math.round(((i + 1) / closed.length) * 10), `正在重开窗口 ${i + 1}/${closed.length}…`);
       try {
-        await api.openWindow(runningIds[i]);
-        reopened += 1;
+        await api.openWindow(id);
       } catch {
-        reopenFailed += 1;
+        failed.push(id);
       }
     }
-    return { reopened, reopenFailed };
+    return failed;
   };
 
-  if (runningIds.length > 0) {
-    report(5, `正在关闭 ${runningIds.length} 个运行中的窗口…`);
-    const stopRes = (await api.stopAllWindows(runningIds)) as { failed?: Array<unknown> } | null | undefined;
-    const failedClose = Array.isArray(stopRes?.failed) ? stopRes.failed.length : 0;
-    if (failedClose > 0) {
-      throw new Error(`${failedClose} 个窗口未能正常关闭，已取消升级`);
-    }
-  }
-
   try {
+    if (runningIds.length > 0) {
+      report(5, `正在关闭 ${runningIds.length} 个运行中的窗口…`);
+      let result: StopAllResult;
+      try {
+        result = await api.stopAllWindows(runningIds);
+        if (!Array.isArray(result?.closed) || !Array.isArray(result.failed)) {
+          throw new Error('未收到完整的窗口关闭结果');
+        }
+      } catch (err) {
+        // 请求中断时服务端可能已关闭部分窗口，不能盲目重开全部实例。
+        const latest: WindowModel[] | null = await api.listWindows().catch(() => null);
+        if (!latest) {
+          throw new Error(`${err instanceof Error ? err.message : String(err)}，无法确认关闭结果，请检查窗口状态`);
+        }
+        const stopped = new Set(latest.filter(w => w.status === 'stopped' && !w.running).map(w => w.id));
+        closed = runningIds.filter(id => stopped.has(id));
+        throw err;
+      }
+      const stopped = new Set(result.closed);
+      closed = runningIds.filter(id => stopped.has(id));
+      if (result.failed.length > 0) {
+        throw new Error(`${result.failed.length} 个窗口未能正常关闭，已取消升级`);
+      }
+    }
     await upgradeDefaultKernel({
       onProgress: (pct, note) => report(10 + Math.round(pct * 0.8), note)
     });
   } catch (err) {
-    if (runningIds.length > 0) await reopenAll(90, 10);
+    const failed = await reopenAll();
+    if (failed.length) {
+      throw new Error(`${err instanceof Error ? err.message : String(err)}，请手动重开窗口：${failed.join('、')}`);
+    }
     throw err;
   }
 
-  const { reopened, reopenFailed } = await reopenAll(90, 10);
+  const failed = await reopenAll();
   report(100, '内核升级完成');
-  return { closed: runningIds.length, reopened, reopenFailed };
+  return { closed: closed.length, reopened: closed.length - failed.length, reopenFailed: failed.length };
 }

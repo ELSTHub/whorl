@@ -2059,6 +2059,31 @@
         "summary": "批量停止运行中的环境窗口 {windowIds?}（空 = 当前工作空间全部运行中的）"
       }
     },
+    "/windows/with-proxy": {
+      "post": {
+        "summary": "创建单个环境并绑定新代理",
+        "responses": {
+          "201": { "description": "已创建" },
+          "400": { "description": "参数错误" },
+          "401": { "description": "鉴权失败" }
+        }
+      }
+    },
+    "/windows/{id}/with-proxy": {
+      "put": {
+        "summary": "更新环境并绑定新代理",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "OK" },
+          "400": { "description": "参数错误" },
+          "401": { "description": "鉴权失败" },
+          "404": { "description": "环境不存在" },
+          "409": { "description": "环境配置已锁定" }
+        }
+      }
+    },
     "/windows/{id}": {
       "delete": {
         "responses": {

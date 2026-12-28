@@ -8,7 +8,8 @@
     "build": "vite build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "prepare": "cd ../.. && node scripts/setup-git-hooks.mjs"
   },
   "dependencies": {
     "@number-flow/react": "0.6.2",

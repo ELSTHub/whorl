@@ -1,4 +1,4 @@
-//! 路由表（67 条：核心窗口/代理/分组/网络/扩展/内核/设置/导入导出/更新 + 账号池 CRUD）与分发。
+//! 路由表（69 条：核心窗口/代理/分组/网络/扩展/内核/设置/导入导出/更新 + 账号池 CRUD）与分发。
 //!
 //! axum 0.8 的 `matchit` 对 `{id}` 与 `{*rest}` 在同一层级混用有限制，这里用**单条兜底路由**
 //! `Router::fallback(dispatch)`，按 [`ROUTES`] 的"方法 + 路径形状"匹配后分发到处理器或
@@ -18,9 +18,9 @@ use crate::{
     server,
 };
 
-/// 全部 67 条路由（`METHOD`, 路径形状），按「方法 + 路径」排序。
+/// 全部 69 条路由（`METHOD`, 路径形状），按「方法 + 路径」排序。
 use crate::webstore_browser;
-pub const ROUTES: [(&str, &str); 67] = [
+pub const ROUTES: [(&str, &str); 69] = [
     ("DELETE", "/accounts/{id}"),
     ("DELETE", "/extensions/{id}"),
     ("DELETE", "/groups/{id}"),
@@ -75,6 +75,7 @@ pub const ROUTES: [(&str, &str); 67] = [
     ("POST", "/windows/bundle/import"),
     ("POST", "/windows/batch-create"),
     ("POST", "/windows/stop-all"),
+    ("POST", "/windows/with-proxy"),
     ("POST", "/windows/{id}/bundle/export"),
     ("POST", "/windows/{id}/close"),
     ("POST", "/windows/{id}/open"),
@@ -88,17 +89,20 @@ pub const ROUTES: [(&str, &str); 67] = [
     ("PUT", "/proxies/{id}"),
     ("PUT", "/settings"),
     ("PUT", "/windows/{id}"),
+    ("PUT", "/windows/{id}/with-proxy"),
 ];
 
-/// 本轮完整实现的 67 条路由（"METHOD /path"）。
-pub const IMPLEMENTED_ROUTES: [&str; 67] = [
+/// 本轮完整实现的 69 条路由（"METHOD /path"）。
+pub const IMPLEMENTED_ROUTES: [&str; 69] = [
     "GET /health",
     "GET /openapi.json",
     "GET /windows",
     "POST /windows",
     "POST /windows/batch-create",
+    "POST /windows/with-proxy",
     "GET /windows/{id}",
     "PUT /windows/{id}",
+    "PUT /windows/{id}/with-proxy",
     "DELETE /windows/{id}",
     "GET /groups",
     "POST /groups",
@@ -301,11 +305,13 @@ pub async fn dispatch(State(app): State<SharedApp>, req: Request) -> Response {
         "GET /health" => server::health(State(app)).await,
         "GET /openapi.json" => crate::util::ok(crate::openapi::spec()),
         "GET /windows" => server::list_windows(State(app), req).await,
-        "POST /windows" | "POST /windows/batch-create" => {
+        "POST /windows" | "POST /windows/batch-create" | "POST /windows/with-proxy" => {
             server::create_window(State(app), req).await
         }
         "GET /windows/{id}" => server::get_window(State(app), req).await,
-        "PUT /windows/{id}" => server::update_window(State(app), req).await,
+        "PUT /windows/{id}" | "PUT /windows/{id}/with-proxy" => {
+            server::update_window(State(app), req).await
+        }
         "DELETE /windows/{id}" => server::delete_window(State(app), req).await,
         "GET /groups" => groups::list_groups(State(app), req).await,
         "POST /groups" => groups::create_group(State(app), req).await,

@@ -244,6 +244,10 @@ export function denormalizeWindow(body: unknown): unknown {
   const out: Dict = {};
   Object.entries(body as Dict).forEach(([k, v]) => {
     if (WINDOW_READONLY.includes(k)) return;
+    if (k === 'newProxy') {
+      out[k] = denormalizeProxy(v);
+      return;
+    }
     if (k === 'status') {
       const mapped = statusToCore(v);
       if (mapped && mapped !== 'idle') out.status = mapped;

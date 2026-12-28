@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use axum::extract::{Request, State};
-use axum::http::StatusCode;
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use chrono::Local;
 use serde::{Deserialize, Serialize};
@@ -18,8 +18,7 @@ use whorl_net::proxy::{CheckResult, apply_result, check, parse_batch};
 use crate::app::{App, SharedApp};
 use crate::error::{AppError, codes};
 use crate::util::{
-    decode_struct, json_response, ok, parse_first_value, path_segment, query_get,
-    rfc3339_from_millis, val,
+    decode_struct, json_response, ok, path_segment, query_get, rfc3339_from_millis, val,
 };
 use crate::wire::{go_number, go_numbers, new_proxy_view, new_proxy_views, with_runtime};
 
@@ -225,11 +224,17 @@ pub async fn reset_api_key(State(app): State<SharedApp>, _req: Request) -> Respo
 pub async fn export_all(State(app): State<SharedApp>, _req: Request) -> Response {
     let mut d = app.store.data();
     d.settings.api_key.clear();
-    ok(&json!({
+    let mut response = ok(&json!({
         "exportedAt": now_ms(), "version": 1,
         "windows": d.windows.len(), "proxies": d.proxies.len(), "groups": d.groups.len(),
         "data": d,
-    }))
+    }));
+    // 原始备份仍含代理等凭据，不允许 HTTP 缓存保存。
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("private, no-store"),
+    );
+    response
 }
 
 /// 导入窗口 `pluginId` 路径安全校验：拒绝 UNC（`\\`/`//`）、`..` 段与外部盘符绝对路径。
@@ -275,25 +280,47 @@ pub async fn import_all(State(app): State<SharedApp>, req: Request) -> Response 
         Ok(b) => b,
         Err(e) => return parse_err(e).into_response(),
     };
-    let mut v = match parse_first_value(&body) {
+    let mut v: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(e) => return parse_err(e).into_response(),
     };
-    whorl_model::canonicalize_keys(&mut v, &["version", "data"]);
-    let Some(obj) = v.as_object() else {
+    const IMPORT_KEYS: &[&str] = &[
+        "version",
+        "data",
+        "exportedAt",
+        "windows",
+        "proxies",
+        "groups",
+    ];
+    whorl_model::canonicalize_keys(&mut v, IMPORT_KEYS);
+    let Some(obj) = v.as_object_mut() else {
         return parse_err("invalid JSON payload").into_response();
     };
-    if let Some(bad) = obj
-        .keys()
-        .find(|k| !matches!(k.as_str(), "version" | "data"))
-    {
+    if let Some(bad) = obj.keys().find(|k| !IMPORT_KEYS.contains(&k.as_str())) {
         return parse_err(format!("json: unknown field {bad:?}")).into_response();
     }
-    let mut data_value = obj.get("data").cloned().unwrap_or(Value::Null);
+    if obj.get("version").is_some_and(|v| v.as_u64() != Some(1)) {
+        return AppError::invalid("不支持的导入版本").into_response();
+    }
+    if obj.get("exportedAt").is_some_and(|v| v.as_u64().is_none()) {
+        return AppError::invalid("exportedAt 必须是非负整数").into_response();
+    }
+    let mut data_value = obj.remove("data").unwrap_or(Value::Null);
     // Go 的 encoding/json 每一层都做"精确匹配优先、其次大小写不敏感"；serde 完全区分大小写，
     // 且 Data 的每个字段都带 `#[serde(default)]` —— `Windows` / `Name` / `OsType` 这类键会被
     // 当未知键静默丢掉，得到一份全零 Data 并直接落盘（静默写入空名窗口）。导入前逐层归一。
     canonicalize_data(&mut data_value);
+    // 顶层计数只用于校验，实际替换内容始终来自 data 内的数组。
+    for name in ["windows", "proxies", "groups"] {
+        if let Some(count) = obj.get(name)
+            && !data_value
+                .get(name)
+                .and_then(Value::as_array)
+                .is_some_and(|items| count.as_u64() == Some(items.len() as u64))
+        {
+            return AppError::invalid(format!("{name} 计数与 data.{name} 不符")).into_response();
+        }
+    }
     let has = |name: &str| data_value.get(name).is_some_and(|x| !x.is_null());
     if !has("windows") && !has("proxies") && !has("groups") {
         return AppError::invalid("data 里没有 windows/proxies/groups").into_response();
@@ -325,7 +352,7 @@ pub async fn import_all(State(app): State<SharedApp>, req: Request) -> Response 
             if !seen_ids.insert(w.id.clone()) {
                 return AppError::invalid(format!("导入窗口 id 重复: {}", w.id)).into_response();
             }
-            if !seen_profiles.insert(crate::archive::sanitize_profile_name(&w.id)) {
+            if !seen_profiles.insert(crate::runtime::profile_key(&w.id)) {
                 return AppError::invalid(format!("导入窗口 profile 目录名冲突: {}", w.id))
                     .into_response();
             }
@@ -543,7 +570,7 @@ fn leading_int(s: &str) -> i64 {
     s[..end].parse::<i64>().unwrap_or(0)
 }
 
-fn compare_version(a: &str, b: &str) -> i32 {
+pub(crate) fn compare_version(a: &str, b: &str) -> i32 {
     let pa: Vec<&str> = a.trim().split('.').collect();
     let pb: Vec<&str> = b.trim().split('.').collect();
     let n = pa.len().max(pb.len());

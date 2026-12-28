@@ -1,0 +1,9 @@
+{
+  "name": "whorl",
+  "private": true,
+  "scripts": {
+    "prepare": "node scripts/setup-git-hooks.mjs",
+    "check:changelog": "node scripts/check-changelog.mjs",
+    "gen:changelog": "node scripts/changelog.mjs"
+  }
+}

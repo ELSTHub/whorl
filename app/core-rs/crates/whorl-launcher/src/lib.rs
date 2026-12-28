@@ -224,9 +224,48 @@ pub fn safe_name(s: &str) -> String {
         .collect()
 }
 
+/// Windows 默认不区分大小写。只折叠比较键，保留实际目录和窗口 ID。
+#[must_use]
+pub fn profile_key(id: &str) -> String {
+    let mut key = safe_name(id);
+    if cfg!(windows) {
+        key.make_ascii_lowercase();
+    }
+    key
+}
+
+/// 检查旧版导入的窗口是否共用同一数据目录。
+///
+/// # Errors
+/// 发现其他窗口映射到该目录时返回冲突说明。
+pub fn check_profile(windows: &[whorl_model::Window], id: &str) -> Result<(), String> {
+    let key = profile_key(id);
+    if let Some(other) = windows
+        .iter()
+        .find(|w| w.id != id && profile_key(&w.id) == key)
+    {
+        return Err(format!(
+            "窗口 {id} 与 {} 共用 Profile 目录，请先解决窗口 ID 冲突",
+            other.id
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_conflicts_follow_platform_directory_names() {
+        let windows = [whorl_model::Window {
+            id: "Account01".into(),
+            ..Default::default()
+        }];
+        assert!(check_profile(&windows, "Account01").is_ok());
+        assert_eq!(check_profile(&windows, "account01").is_err(), cfg!(windows));
+        assert!(check_profile(&windows, "Account02").is_ok());
+    }
 
     #[test]
     fn safe_name_matches_go() {

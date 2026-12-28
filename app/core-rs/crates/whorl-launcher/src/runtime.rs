@@ -105,11 +105,22 @@ pub fn runtime_lock_path(home: &str) -> String {
 /// 读 runtime.json（Go `readRuntime`）：缺失或坏文件都回落到空表。
 #[must_use]
 pub fn read_runtime(home: &str) -> RuntimeFile {
-    let p = runtime_path(home);
-    let Ok(bytes) = std::fs::read(&p) else {
-        return RuntimeFile::default();
+    read_runtime_checked(home).unwrap_or_default()
+}
+
+// 读改写时只有文件不存在才能从空表开始，否则会覆盖其他窗口的记录。
+fn read_runtime_checked(home: &str) -> Result<RuntimeFile, LauncherError> {
+    let path = std::path::PathBuf::from(runtime_path(home));
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(RuntimeFile::default()),
+        Err(e) => return Err(io_err("读 runtime.json", &path, e)),
     };
-    serde_json::from_slice::<RuntimeFile>(&bytes).unwrap_or_default()
+    serde_json::from_slice(&bytes).map_err(|source| LauncherError::Json {
+        op: "解析 runtime.json",
+        path,
+        source,
+    })
 }
 
 fn io_err(op: &'static str, path: &std::path::Path, source: std::io::Error) -> LauncherError {
@@ -178,7 +189,7 @@ pub fn write_runtime(home: &str, rf: &RuntimeFile) -> Result<(), LauncherError> 
 /// Go `putRuntime`：写入/替换一条记录。返回写回后的完整文件内容。
 pub fn put_runtime(home: &str, rec: &RuntimeRecord) -> Result<(), LauncherError> {
     with_runtime_lock(home, || {
-        let mut rf = read_runtime(home);
+        let mut rf = read_runtime_checked(home)?;
         rf.sessions.insert(rec.window_id.clone(), rec.clone());
         write_runtime_guarded(home, &rf)
     })
@@ -187,7 +198,7 @@ pub fn put_runtime(home: &str, rec: &RuntimeRecord) -> Result<(), LauncherError>
 /// Go `removeRuntime`：删掉一个窗口的记录并写回。
 pub fn remove_runtime(home: &str, window_id: &str) -> Result<(), LauncherError> {
     with_runtime_lock(home, || {
-        let mut rf = read_runtime(home);
+        let mut rf = read_runtime_checked(home)?;
         rf.sessions.remove(window_id);
         write_runtime_guarded(home, &rf)
     })
@@ -202,7 +213,7 @@ fn change_current(
     replacement: Option<&RuntimeRecord>,
 ) -> Result<bool, LauncherError> {
     with_runtime_lock(home, || {
-        let mut rf = read_runtime(home);
+        let mut rf = read_runtime_checked(home)?;
         let Some(current) = rf.sessions.get_mut(id) else {
             return Ok(false);
         };
@@ -236,6 +247,14 @@ pub(crate) fn update_current(home: &str, rec: &RuntimeRecord) -> Result<bool, La
         Some(rec.started_at),
         Some(rec),
     )
+}
+
+/// 在启动、关闭和离线文件操作前检查运行记录。
+///
+/// # Errors
+/// 加锁、读取或解析失败时返回错误，避免误判为窗口已关闭。
+pub fn checked_record(home: &str, id: &str) -> Result<Option<RuntimeRecord>, LauncherError> {
+    with_runtime_lock(home, || Ok(read_runtime_checked(home)?.sessions.remove(id)))
 }
 
 /// Go `getRuntime` / `RecordOf`：取单条记录。
@@ -345,6 +364,18 @@ mod tests {
         // sessions 为 null 也要回落成空表而非 panic
         std::fs::write(runtime_path(h), br#"{"sessions":null}"#).unwrap();
         assert!(read_runtime(h).sessions.is_empty());
+    }
+
+    #[test]
+    fn mutations_preserve_invalid_runtime() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path().to_str().unwrap();
+        std::fs::write(runtime_path(h), b"{bad").unwrap();
+        assert!(checked_record(h, "w").is_err());
+        assert!(put_runtime(h, &rec("w", 123)).is_err());
+        assert!(remove_runtime(h, "w").is_err());
+        assert!(remove_current(h, "w", 123, None).is_err());
+        assert_eq!(std::fs::read(runtime_path(h)).unwrap(), b"{bad");
     }
 
     #[test]

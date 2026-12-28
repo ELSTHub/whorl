@@ -381,7 +381,7 @@ export async function realOr<T = any>(path: string, opts: RequestOpts, mockFn: (
   }
 }
 
-export async function mutateJson<T = any>(path: string, opts: RequestInit, mockFn: () => Promise<T>): Promise<T> {
+export async function mutateJson<T = any>(path: string, opts: RequestInit & { timeoutMs?: number }, mockFn: () => Promise<T>): Promise<T> {
   if (state.mockMode === 'on') return mockFn();
   try {
     const d = await realJson<T>(path, opts);

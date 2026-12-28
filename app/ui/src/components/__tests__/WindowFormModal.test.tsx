@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { WindowFormModal } from '../WindowFormModal';
+import { message } from '../ui/message';
 import { api } from '../../lib/api';
 import type { WindowModel } from '../../lib/types';
 
@@ -118,6 +119,38 @@ describe('WindowFormModal 极简表单', () => {
     fireEvent.change(screen.getByLabelText('代理主机'), { target: { value: 'https://u2:p2@198.51.100.20:8443' } });
     expect(screen.getByRole('radio', { name: 'HTTPS' }).getAttribute('aria-checked')).toBe('true');
     expect((screen.getByLabelText('代理端口') as HTMLInputElement).value).toBe('8443');
+  });
+
+  it('粘贴无认证的主机端口时清空旧凭据，创建代理不携带旧密码', async () => {
+    wrap(<WindowFormModal open onClose={() => {}} />);
+    fireEvent.click(screen.getByRole('radio', { name: 'SOCKS5' }));
+    const host = screen.getByLabelText('代理主机');
+    fireEvent.change(host, { target: { value: 'a.example:1080:alice:secret' } });
+    expect(screen.getByLabelText('代理密码')).toHaveValue('secret');
+    fireEvent.change(host, { target: { value: 'b.example:1080' } });
+    expect(screen.getByLabelText('代理用户名')).toHaveValue('');
+    expect(screen.getByLabelText('代理密码')).toHaveValue('');
+    fireEvent.click(screen.getByRole('button', { name: '创建窗口' }));
+    await waitFor(() => expect(mockedApi.createWindow).toHaveBeenCalledTimes(1));
+    const payload = mockedApi.createWindow.mock.calls[0][0].newProxy;
+    expect(payload).toMatchObject({ host: 'b.example', username: '' });
+    expect(payload).not.toHaveProperty('password');
+  });
+
+  it.each(['窗口无效', '请求超时'])('新建窗口失败（%s）时代理随窗口一起提交，不单独创建或删除', async (reason) => {
+    mockedApi.createWindow.mockRejectedValueOnce(new Error(reason));
+    const onClose = vi.fn();
+    wrap(<WindowFormModal open onClose={onClose} />);
+    fireEvent.click(screen.getByRole('radio', { name: 'SOCKS5' }));
+    fireEvent.change(screen.getByLabelText('代理主机'), { target: { value: 'a.example:1080' } });
+    fireEvent.click(screen.getByRole('button', { name: '创建窗口' }));
+    await waitFor(() => expect(message.error).toHaveBeenCalledWith(expect.stringContaining(reason)));
+    const body = mockedApi.createWindow.mock.calls[0][0];
+    expect(body.newProxy).toMatchObject({ host: 'a.example', port: 1080 });
+    expect(body).not.toHaveProperty('proxyId');
+    expect(mockedApi.createProxy).not.toHaveBeenCalled();
+    expect(mockedApi.deleteProxy).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it('两层折叠默认隐藏内核能力，确认开启后才提交', async () => {
@@ -309,6 +342,21 @@ describe('WindowFormModal 极简表单', () => {
     expect(mockedApi.updateProxy).not.toHaveBeenCalled();
   });
 
+  it('编辑失败时不回收复用的旧代理', async () => {
+    mockedApi.updateWindow.mockRejectedValueOnce(Object.assign(new Error('编辑失败'), { status: 400 }));
+    const editing = {
+      id: 'w-edit', name: '代理窗口', status: 'stopped', seed: 123456, proxyId: 'px-1',
+      proxy: { id: 'px-1', protocol: 'http', host: '203.0.113.88', port: 8080 }
+    } as unknown as WindowModel;
+    wrap(<WindowFormModal open editing={editing} onClose={() => {}} />);
+    await waitFor(() => expect(screen.getByLabelText('代理主机')).not.toBeDisabled());
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
+    await waitFor(() => expect(message.error).toHaveBeenCalledWith(expect.stringContaining('编辑失败')));
+    expect(mockedApi.updateWindow).toHaveBeenCalledWith('w-edit', expect.objectContaining({ proxyId: 'px-1' }));
+    expect(mockedApi.updateWindow.mock.calls[0][1]).not.toHaveProperty('newProxy');
+    expect(mockedApi.deleteProxy).not.toHaveBeenCalled();
+  });
+
   it('编辑从代理改为跟随全局网络设置时置 proxyId 为空', async () => {
     const editing = {
       id: 'w-edit', name: '代理窗口', status: 'stopped', seed: 123456, proxyId: 'px-1',
@@ -443,8 +491,11 @@ describe('WindowFormModal 单窗口代理临时解锁', () => {
     expect(password).toHaveAttribute('placeholder', '留空保留原密码');
     fireEvent.change(password, { target: { value: 'changed' } });
     fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
-    await waitFor(() => expect(mockedApi.updateWindow).toHaveBeenCalledWith('w-lock', expect.objectContaining({ proxyId: 'p-new' })));
-    expect(mockedApi.createProxy).toHaveBeenCalledWith(expect.objectContaining({ username: 'bob', password: 'changed' }));
+    await waitFor(() => expect(mockedApi.updateWindow).toHaveBeenCalledWith('w-lock', expect.objectContaining({
+      newProxy: expect.objectContaining({ username: 'bob', password: 'changed' })
+    })));
+    expect(mockedApi.updateWindow.mock.calls[0][1]).not.toHaveProperty('proxyId');
+    expect(mockedApi.createProxy).not.toHaveBeenCalled();
     expect(mockedApi.updateProxy).not.toHaveBeenCalled();
     if (locked) expect(mockedApi.updateWindow.mock.calls[0][1].allowProxyChange).toBe(true);
   });
@@ -463,10 +514,10 @@ describe('WindowFormModal 单窗口代理临时解锁', () => {
     expect(screen.getByText(/原密码不会沿用/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
     await waitFor(() => expect(mockedApi.updateWindow).toHaveBeenCalled());
-    expect(mockedApi.createProxy.mock.calls[0][0]).not.toHaveProperty('password');
+    expect(mockedApi.updateWindow.mock.calls[0][1].newProxy).not.toHaveProperty('password');
   });
 
-  it('解锁本窗口代理不改全局锁定、不解锁 WebRTC，保存只放行本窗口 proxyId', async () => {
+  it('解锁本窗口代理不改全局锁定、不解锁 WebRTC，保存只放行本窗口代理', async () => {
     wrap(<WindowFormModal open editing={editingWin} onClose={() => {}} />);
     await waitFor(() => expect(screen.getByRole('radio', { name: '跟随全局网络设置' })).toBeDisabled());
 
@@ -489,7 +540,8 @@ describe('WindowFormModal 单窗口代理临时解锁', () => {
     await waitFor(() => expect(mockedApi.updateWindow).toHaveBeenCalledTimes(1));
     const [, body] = mockedApi.updateWindow.mock.calls[0] as [string, Record<string, unknown>];
     expect(body.allowProxyChange).toBe(true);
-    expect(body.proxyId).toBe('p-new');
+    expect(body).not.toHaveProperty('proxyId');
+    expect(body.newProxy).toMatchObject({ protocol: 'http', host: '198.51.100.7', port: 8080 });
     expect(body.webRtc).toBeUndefined();
     expect(body.seed).toBeUndefined();
     expect(body.hostGpu).toBe(false);

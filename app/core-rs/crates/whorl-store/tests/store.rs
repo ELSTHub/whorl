@@ -50,6 +50,66 @@ fn decode_b64_env(raw: &str) -> (Vec<u8>, Vec<u8>, Vec<u8>, u32) {
 
 // ---- store_test.go ----
 
+#[test]
+fn window_and_new_proxy_commit_together() {
+    let dir = TempDir::new().unwrap();
+    let s = open(&dir);
+    let p = Proxy {
+        id: "px_first".into(),
+        ..Proxy::default()
+    };
+    let saved = s.add_window_with_proxy(win("first"), Some(p)).unwrap();
+    assert_eq!(saved.proxy_id, "px_first");
+    assert!(!dir.path().join(FILE_PREVIOUS).exists());
+    let first = raw_main(&dir);
+    let (patched, found) = s
+        .patch_window_with_proxy(&saved.id, Some(Proxy::default()), |w| {
+            w.id.clear();
+            w.proxy_id = "stale".into();
+        })
+        .unwrap();
+    assert!(found);
+    let patched = patched.unwrap();
+    assert_eq!(patched.id, saved.id);
+    assert!(patched.proxy_id.starts_with("px_"));
+    assert_ne!(patched.proxy_id, saved.proxy_id);
+    assert_eq!(
+        fs::read_to_string(dir.path().join(FILE_PREVIOUS)).unwrap(),
+        first
+    );
+    let reopened = open(&dir);
+    assert_eq!(reopened.list_proxies().len(), 2);
+    let w = reopened.get_window(&saved.id).unwrap();
+    assert_eq!(w.proxy_id, patched.proxy_id);
+    let p = reopened.get_proxy(&w.proxy_id).unwrap();
+    assert!(p.created_at > 0 && p.updated_at >= p.created_at);
+}
+
+#[test]
+fn missing_window_and_failed_persist_leave_no_proxy() {
+    let dir = TempDir::new().unwrap();
+    let s = open(&dir);
+    let saved = s.add_window(win("first")).unwrap();
+    let (w, found) = s
+        .patch_window_with_proxy("missing", Some(Proxy::default()), |_| panic!("missing"))
+        .unwrap();
+    assert!(!found && w.is_none());
+    assert!(s.list_proxies().is_empty());
+    fs::create_dir(dir.path().join(whorl_store::FILE_TMP)).unwrap();
+    assert!(
+        s.add_window_with_proxy(win("second"), Some(Proxy::default()))
+            .is_err()
+    );
+    assert!(
+        s.patch_window_with_proxy(&saved.id, Some(Proxy::default()), |w| w.name.clear())
+            .is_err()
+    );
+    let reopened = open(&dir);
+    assert_eq!(reopened.list_windows().len(), 1);
+    assert_eq!(reopened.get_window(&saved.id).unwrap().name, "first");
+    assert!(reopened.list_proxies().is_empty());
+}
+
 // TestRoundTrip
 #[test]
 fn round_trip_reopen_sees_window_and_api_key() {

@@ -1,4 +1,4 @@
-//! 路由覆盖：67 条路由逐条探测（已实现的不回 501；占位的返回 501 `not_implemented` 信封）。
+//! 路由覆盖：69 条路由逐条探测（已实现的不回 501；占位的返回 501 `not_implemented` 信封）。
 
 mod common;
 
@@ -21,11 +21,11 @@ async fn every_route_is_wired_implemented_or_501_placeholder() {
     let s = new_test_server();
     let implemented: Vec<&str> = whorl_server::IMPLEMENTED_ROUTES.to_vec();
     let table = whorl_server::route_table();
-    assert_eq!(table.len(), 67);
+    assert_eq!(table.len(), 69);
     assert_eq!(
         implemented.len(),
-        67,
-        "IMPLEMENTED_ROUTES 应覆盖全部 67 条路由"
+        69,
+        "IMPLEMENTED_ROUTES 应覆盖全部 69 条路由"
     );
     let mut placeholders = 0usize;
     for entry in &table {
@@ -77,9 +77,24 @@ async fn every_route_is_wired_implemented_or_501_placeholder() {
     }
     assert_eq!(
         placeholders,
-        67 - implemented.len(),
-        "占位路由数 = 67 - IMPLEMENTED_ROUTES.len()"
+        69 - implemented.len(),
+        "占位路由数 = 69 - IMPLEMENTED_ROUTES.len()"
     );
+}
+
+#[tokio::test]
+async fn window_with_proxy_routes_require_bearer_like_window_writes() {
+    let s = new_test_server();
+    for (method, path) in [
+        (Method::POST, "/windows"),
+        (Method::POST, "/windows/with-proxy"),
+        (Method::PUT, "/windows/test"),
+        (Method::PUT, "/windows/test/with-proxy"),
+    ] {
+        let r = send(&s.router, method, path, None, &[], Some(json!({}))).await;
+        assert_eq!(r.code(), 401, "{path}: {}", r.raw);
+        assert_eq!(r.err_code(), "unauthorized");
+    }
 }
 
 #[tokio::test]

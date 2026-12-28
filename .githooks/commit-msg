@@ -1,0 +1,7 @@
+#!/usr/bin/env sh
+set -eu
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+node scripts/check-changelog.mjs --file "$1"

@@ -120,6 +120,16 @@ describe('WindowsWorkbench 真实数据接线', () => {
     });
   });
 
+  it('行内编辑只提交备注，避免覆盖其他配置', async () => {
+    mockedApi.updateWindow.mockResolvedValueOnce({ id: 'w1' });
+    wrap(<WindowsWorkbench />);
+    fireEvent.doubleClick(await screen.findByText('东京主号'));
+    const input = screen.getByLabelText('编辑备注 东京主号');
+    fireEvent.change(input, { target: { value: '  新备注  ' } });
+    fireEvent.blur(input);
+    await waitFor(() => expect(mockedApi.updateWindow).toHaveBeenCalledWith('w1', { remark: '新备注' }));
+  });
+
   it('置顶按钮调用 updateWindow 并把置顶窗口排到最前', async () => {
     currentWindows = currentWindows.map((w, i) => ({ ...w, seq: i + 1 }));
     mockedApi.updateWindow.mockImplementation((id: string, patch: Record<string, unknown>) => {

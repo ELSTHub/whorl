@@ -36,7 +36,11 @@ pub(crate) fn window_lock(home: &Path, window_id: &str) -> Arc<tokio::sync::Mute
     static LOCKS: OnceLock<StdMutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>> =
         OnceLock::new();
     let map = LOCKS.get_or_init(|| StdMutex::new(HashMap::new()));
-    let key = format!("{}\0{window_id}", home.display());
+    let key = format!(
+        "{}\0{}",
+        home.display(),
+        crate::runtime::profile_key(window_id)
+    );
     let mut g = map.lock().unwrap_or_else(|p| p.into_inner());
     g.retain(|_, lock| lock.strong_count() != 0);
     if let Some(lock) = g.get(&key).and_then(Weak::upgrade) {
@@ -257,9 +261,10 @@ pub async fn export_window_bundle(State(app): State<SharedApp>, req: Request) ->
         .await
         .unwrap_or_else(IntoResponse::into_response)
 }
-fn recorded_browser_alive(app: &App, id: &str) -> bool {
-    whorl_launcher::record_of(&app.home().to_string_lossy(), id)
-        .is_some_and(|rec| whorl_launcher::runtime::pid_alive(rec.pid))
+fn recorded_browser_alive(app: &App, id: &str) -> Result<bool, AppError> {
+    let rec = whorl_launcher::runtime::checked_record(&app.home().to_string_lossy(), id)
+        .map_err(|e| AppError::store(e.to_string()))?;
+    Ok(rec.is_some_and(|rec| whorl_launcher::runtime::pid_alive(rec.pid)))
 }
 
 fn require_offline_profile(app: &App, id: &str) -> Result<(), AppError> {
@@ -267,7 +272,7 @@ fn require_offline_profile(app: &App, id: &str) -> Result<(), AppError> {
         .runtime()
         .session(id)
         .is_some_and(|s| crate::runtime::pid_alive(s.pid))
-        || recorded_browser_alive(app, id)
+        || recorded_browser_alive(app, id)?
     {
         return Err(AppError::new(
             StatusCode::CONFLICT,
@@ -296,7 +301,7 @@ async fn export_cookies(
         })?;
         return read_cookies_with_timeout(app, &win.id).await.map(Some);
     }
-    if recorded_browser_alive(app, &win.id) {
+    if recorded_browser_alive(app, &win.id)? {
         return Err(AppError::new(
             StatusCode::CONFLICT,
             codes::ALREADY_RUNNING,
@@ -315,10 +320,7 @@ async fn export_inner(app: &SharedApp, req: Request) -> Result<Response, AppErro
         .await
         .map_err(|e| AppError::bad_request(format!("读请求体失败: {e}")))?;
     let _guard = window_lock(app.home(), &id).lock_owned().await;
-    let win = app
-        .store
-        .get_window(&id)
-        .ok_or_else(|| AppError::not_found(format!("窗口不存在: {id}")))?;
+    let win = crate::runtime::profile_window(app, &id)?;
     let input: ExportInput = decode_struct(&body, EXPORT_KEYS)
         .map_err(|e| AppError::invalid(format!("JSON 解析失败: {e}")))?;
     let passphrase = Zeroizing::new(input.passphrase);
@@ -887,10 +889,7 @@ async fn restore_existing_target(
             "目标窗口正在运行或启动，请先关闭后再导入加密包",
         ));
     }
-    let mut updated = app
-        .store
-        .get_window(tid)
-        .ok_or_else(|| AppError::not_found(format!("目标窗口不存在: {tid}")))?;
+    let mut updated = crate::runtime::profile_window(app, tid)?;
     if data.restore_config.unwrap_or(false) {
         let keep_name = updated.name.clone();
         copy_config_fields(&mut updated, m_win);

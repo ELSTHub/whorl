@@ -969,6 +969,12 @@ jobs:
             || echo "::warning::could not download previous SHA256SUMS.txt (best effort, continuing)"
           ls -la /tmp/prev-release
 
+      - name: Verify CHANGELOG entry exists
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/changelog.mjs --check --version "$VERSION"
+
       - name: Generate latest.json
         shell: bash
         env:
@@ -1180,42 +1186,18 @@ jobs:
           lines.push('');
 
           const versionKey = version.split('-')[0];
-          let changelogBody = '';
-          if (fs.existsSync('CHANGELOG.md')) {
-            const content = fs.readFileSync('CHANGELOG.md', 'utf8').replace(/\r\n/g, '\n');
-            const re = new RegExp(`^##\\s+${versionKey.replace('.', '\\.')}(?:\\s|$)[\\s\\S]*?(?=^##\\s+|(?![\\s\\S]))`, 'm');
-            const m = content.match(re);
-            if (m) changelogBody = m[0].replace(/^##[^\n]*\n/, '').replace(/^###\s+/gm, '#### ').trim();
-          }
+          const content = fs.existsSync('CHANGELOG.md') ? fs.readFileSync('CHANGELOG.md', 'utf8').replace(/\r\n/g, '\n') : '';
+          const matchHeader = (pattern) => content.match(new RegExp(`^##\\s+${pattern}\\n[\\s\\S]*?(?=^##\\s+|(?![\\s\\S]))`, 'm'))?.[0];
+          const rawSection = matchHeader(`${version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\s|\\()[^\\n]*`)
+            || matchHeader(`${versionKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\s|$)`)
+            || '';
+          const changelogBody = rawSection.replace(/^##[^\n]*\n/, '').replace(/^###\s+/gm, '#### ').trim();
 
-          if (changelogBody) {
-            lines.push('### 更新内容', '', changelogBody, '');
-          } else {
-            const tags = execFileSync('git', ['tag', '--merged', 'HEAD', '--sort=-creatordate'], { encoding: 'utf8' })
-              .split('\n').map(s => s.trim())
-              .filter(t => t && t !== tag && /^v\d+\.\d+\.\d+/.test(t));
-            const prevTag = tags[0] || '';
-            const range = prevTag ? `${prevTag}..HEAD` : 'HEAD';
-            const shas = execFileSync('git', ['rev-list', '--no-merges', '--reverse', range], { encoding: 'utf8' })
-              .split('\n').map(s => s.trim()).filter(Boolean);
-            const groups = { features: [], fixes: [], others: [] };
-            for (const sha of shas) {
-              const subject = execFileSync('git', ['log', '-1', '--format=%s', sha], { encoding: 'utf8' }).trim();
-              if (/\[skip release\]/i.test(subject)) continue;
-              const m = subject.match(/^(\w+)(?:\([^)]*\))?!?:\s*(.+)$/);
-              const text = m ? m[2] : subject;
-              const line = `- ${text}（\`${sha.slice(0, 7)}\`）`;
-              if (m && ['feat', 'perf', 'refactor'].includes(m[1])) groups.features.push(line);
-              else if (m && ['fix', 'security'].includes(m[1])) groups.fixes.push(line);
-              else if (m && ['docs', 'chore', 'ci', 'test', 'style', 'build'].includes(m[1])) groups.others.push(line);
-              else groups.features.push(line);
-            }
-            lines.push('### 更新内容', '');
-            if (prevTag) lines.push(`自 [${prevTag}](https://github.com/${repo}/releases/tag/${prevTag}) 以来的变更：`, '');
-            if (groups.features.length) lines.push('#### 新功能与改进', '', ...groups.features, '');
-            if (groups.fixes.length) lines.push('#### 问题修复', '', ...groups.fixes, '');
-            if (groups.others.length) lines.push('#### 其他变更', '', ...groups.others, '');
+          if (!changelogBody) {
+            console.error(`CHANGELOG.md has no entry for ${tag} (version ${version}). Run scripts/changelog.mjs before tagging.`);
+            process.exit(1);
           }
+          lines.push('### 更新内容', '', changelogBody, '');
           process.stdout.write(lines.join('\n') + '\n');
           JS
 

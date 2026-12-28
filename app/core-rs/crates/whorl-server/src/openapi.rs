@@ -172,6 +172,37 @@ fn domain_schemas() -> Map<String, Value> {
         ),
     );
     add(
+        "WindowWithProxy",
+        json!({
+            "type": "object",
+            "required": ["newProxy"],
+            "properties": {
+                "name": { "type": "string" },
+                "count": { "type": "integer", "const": 1 },
+                "proxyId": false,
+                "names": false,
+                "orderedIds": false,
+                "newProxy": {
+                    "type": "object",
+                    "required": ["host", "port"],
+                    "additionalProperties": false,
+                    "properties": {
+                        "name": { "type": "string" },
+                        "protocol": {
+                            "type": "string",
+                            "enum": ["http", "https", "socks4", "socks5", "socks5h"],
+                            "default": "http"
+                        },
+                        "host": { "type": "string", "minLength": 1, "maxLength": 253 },
+                        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+                        "username": { "type": "string" },
+                        "password": { "type": "string", "writeOnly": true }
+                    }
+                }
+            }
+        }),
+    );
+    add(
         "Network",
         obj_schema(
             vec![
@@ -328,6 +359,14 @@ fn body_spec(key: &str) -> Option<(Value, &'static str)> {
             "建环境（count>1 即批量）。响应见 ?shape= 说明。",
         ),
         "post /windows/batch-create" => (r("WindowCreate"), "同 POST /windows，语义上是批量入口。"),
+        "post /windows/with-proxy" => (
+            r("WindowWithProxy"),
+            "单个窗口的创建参数加 newProxy。不能同时指定 proxyId，不支持批量创建。",
+        ),
+        "put /windows/{id}/with-proxy" => (
+            r("WindowWithProxy"),
+            "窗口局部更新参数加 newProxy。不能同时指定 proxyId。",
+        ),
         "put /windows/{id}" => (
             r(JSON_OBJECT),
             "局部更新，白名单字段与创建同一份（applyPatch）。",

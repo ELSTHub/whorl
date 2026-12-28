@@ -478,7 +478,7 @@ export function WindowsWorkbench({
     setRemarkEdit(null);
     if (next === String(win.remark || '').trim()) return;
     try {
-      await api.updateWindow(win.id, { ...win, remark: next });
+      await api.updateWindow(win.id, { remark: next });
       await queryClient.invalidateQueries({ queryKey: queryKeys.windows.all });
       message.success('备注已更新');
     } catch (err) {

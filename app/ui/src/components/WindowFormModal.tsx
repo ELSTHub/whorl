@@ -277,8 +277,8 @@ export function WindowFormModal({
       if (parsed.mode) setProxyMode(parsed.mode);
       setProxyHost(parsed.host);
       setProxyPort(parsed.port);
-      if (parsed.user !== undefined) setProxyUser(parsed.user);
-      if (parsed.pass !== undefined) setProxyPass(parsed.pass);
+      setProxyUser(parsed.user ?? '');
+      setProxyPass(parsed.pass ?? '');
       return;
     }
     setProxyHost(val);
@@ -343,13 +343,11 @@ export function WindowFormModal({
     }
   };
 
-  // 代理可能被多个窗口引用。只为当前窗口创建新绑定，避免覆盖其他窗口的凭据。
-  const resolveProxyId = async (windowName: string) => {
-    if (!needsProxyFields) return '';
-    if (proxyUnchanged && editingProxy?.id) return editingProxy.id;
-    const created = (await api.createProxy(buildProxyPayload(windowName))) as ProxyModel | null;
-    if (!created?.id) throw new Error('后端未返回代理 ID');
-    return created.id;
+  // 新代理由后端随窗口一起写入，避免窗口保存失败时留下孤立凭据。
+  const proxyBinding = (windowName: string) => {
+    if (!needsProxyFields) return { proxyId: '' };
+    if (proxyUnchanged && editingProxy?.id) return { proxyId: editingProxy.id };
+    return { newProxy: buildProxyPayload(windowName) };
   };
 
   const persistWindow = async (draft: WindowFormDraft, editingId?: string) => {
@@ -385,9 +383,7 @@ export function WindowFormModal({
         return;
       }
 
-      keepProxyBody.proxyId = await resolveProxyId(draft.name);
-      keepProxyBody.allowProxyChange = true;
-      await api.updateWindow(editing.id, keepProxyBody);
+      await api.updateWindow(editing.id, { ...keepProxyBody, ...proxyBinding(draft.name), allowProxyChange: true });
       message.success(`已保存「${draft.name}」的新代理`);
       return;
     }
@@ -397,7 +393,6 @@ export function WindowFormModal({
       return;
     }
 
-    const proxyId = await resolveProxyId(draft.name);
     if (!editingId || !editing) {
       const hostOs = detectHostOsType();
       const body: Record<string, unknown> = {
@@ -415,7 +410,7 @@ export function WindowFormModal({
         screenPreset: null,
         windowWidth: draft.windowWidth,
         windowHeight: draft.windowHeight,
-        proxyId,
+        ...proxyBinding(draft.name),
         autoTimezoneFromProxy: draft.autoFollowExit,
         timezoneManual: !draft.autoFollowExit,
         timezone: draft.autoFollowExit ? '' : draft.declaredTimezone,
@@ -430,14 +425,14 @@ export function WindowFormModal({
     } else {
       const body: Record<string, unknown> = { ...editing };
       [
-        'status', 'running', 'port', 'cdpWindowId', 'risk', 'proxy', 'group', 'expectedScreen',
+        'status', 'running', 'port', 'cdpWindowId', 'risk', 'proxy', 'proxyId', 'newProxy', 'group', 'expectedScreen',
         'createdAt', 'updatedAt', 'lastOpenAt', 'injectionLost', 'injectionMode'
       ].forEach((k) => delete body[k]);
       Object.assign(body, {
         name: draft.name,
         remark: draft.remark,
         seed: editing.seed,
-        proxyId,
+        ...proxyBinding(draft.name),
         windowWidth: draft.windowWidth,
         windowHeight: draft.windowHeight,
         autoTimezoneFromProxy: draft.autoFollowExit,

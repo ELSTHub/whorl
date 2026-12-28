@@ -18,8 +18,16 @@
 /.githooks/*
 !/.githooks/pre-commit
 !/.githooks/pre-push
+!/.githooks/commit-msg
 !.gitignore
+!.gitmessage.txt
 !LICENSE
+!package.json
+!/.claude/
+/.claude/*
+!/.claude/commands/
+/.claude/commands/*
+!/.claude/commands/*.md
 !/*.md
 !start.sh
 !stop.sh
@@ -29,6 +37,7 @@
 /scripts/*
 !/scripts/*.ps1
 !/scripts/*.mjs
+!/scripts/*.json
 
 # 设计文档与示例清单（纯文本，非构建产物）
 !/docs/

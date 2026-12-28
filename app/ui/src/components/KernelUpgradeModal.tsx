@@ -34,6 +34,7 @@ export function KernelUpgradeModal({ open, targetVersion, onClose }: KernelUpgra
       setBusy(false);
       onClose();
     } catch (err) {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.windows.all });
       message.error(`内核升级失败：${formatApiError(err, '请稍后重试')}`);
       setBusy(false);
     }

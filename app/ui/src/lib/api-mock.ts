@@ -58,6 +58,14 @@ function decorate(w: (typeof db.windows)[number]) {
   });
 }
 
+function bindWindowProxy(payload: Record<string, unknown>) {
+  const { newProxy, ...fields } = payload;
+  if (!newProxy) return fields;
+  const id = 'p-' + crypto.randomUUID();
+  db.proxies.push(Object.assign(mockProxyDefaults(), newProxy, { id }) as ProxyModel);
+  return { ...fields, proxyId: id };
+}
+
 function mockProxyDefaults() {
   return { exitIp: '', country: '', region: '', city: '', flag: '', timezone: '', latency: 0, status: 'unknown', renewable: true, lastCheckAt: null };
 }
@@ -107,7 +115,7 @@ const mockCore = {
       webGlVersion: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)',
       deviceCpu: 12, deviceMemory: 16, maxTouchPoints: 'maxTouchPointsOff', webRtc: 'webRtcProxy',
       proxyId: '', groupId: 'g1', remark: '', pluginId: []
-    }, payload);
+    }, bindWindowProxy(payload));
     db.windows.push(w as unknown as (typeof db.windows)[number]);
     recomputeGroups();
     return decorate(db.windows[db.windows.length - 1]);
@@ -130,7 +138,7 @@ const mockCore = {
     }
     const i = db.windows.findIndex((x) => x.id === id);
     if (i < 0) throw new Error('environment not found: ' + id);
-    db.windows[i] = Object.assign({}, db.windows[i], payload) as (typeof db.windows)[number];
+    db.windows[i] = Object.assign({}, db.windows[i], bindWindowProxy(payload)) as (typeof db.windows)[number];
     recomputeGroups();
     return decorate(db.windows[i]);
   },

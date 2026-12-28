@@ -7,7 +7,7 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use whorl_model::{Window, os_type};
+use whorl_model::{Proxy, Window, os_type};
 
 use crate::app::SharedApp;
 use crate::archive::{
@@ -541,17 +541,66 @@ pub fn write_window_created(query: &str, views: Vec<Value>) -> Response {
     }
 }
 
+// 使用独立路由，旧服务会拒绝请求，避免忽略 newProxy 后创建直连窗口。
+fn window_input(
+    body: &[u8],
+    with_proxy: bool,
+) -> Result<(Map<String, Value>, Option<Proxy>), AppError> {
+    let mut fields =
+        parse_raw_map(body).map_err(|e| AppError::bad_request(format!("JSON 解析失败: {e}")))?;
+    let input = fields.remove("newProxy");
+    if !with_proxy {
+        if input.is_some() {
+            return Err(AppError::invalid("新代理必须通过 with-proxy 接口保存"));
+        }
+        return Ok((fields, None));
+    }
+    if fields.contains_key("proxyId")
+        || fields.contains_key("orderedIds")
+        || fields.contains_key("names")
+        || fields.get("count").is_some_and(|n| n.as_i64() != Some(1))
+    {
+        return Err(AppError::invalid(
+            "新代理只能绑定单个窗口，不能同时指定 proxyId",
+        ));
+    }
+    let Some(Value::Object(input)) = input else {
+        return Err(AppError::invalid("newProxy 必须是对象"));
+    };
+    if input.keys().any(|k| {
+        !matches!(
+            k.as_str(),
+            "name" | "protocol" | "host" | "port" | "username" | "password"
+        )
+    }) {
+        return Err(AppError::invalid("newProxy 包含不支持的字段"));
+    }
+    let mut proxy: Proxy = serde_json::from_value(Value::Object(input))
+        .map_err(|_| AppError::invalid("newProxy 字段或类型错误"))?;
+    crate::proxyvalidate::validate_proxy(&mut proxy)
+        .map_err(|msg| AppError::new(StatusCode::BAD_REQUEST, codes::INVALID_PROXY, msg))?;
+    if proxy.name.is_empty() {
+        proxy.name = format!("{}:{}", proxy.host, proxy.port);
+    }
+    proxy.workspace_id = whorl_model::WORKSPACE_DEFAULT_ID.to_string();
+    proxy.id = whorl_model::new_id("px").map_err(|e| AppError::store(e.to_string()))?;
+    // 先写入候选字段，使配置锁和重启判定与绑定已有代理共用同一路径。
+    fields.insert("proxyId".into(), json!(proxy.id));
+    Ok((fields, Some(proxy)))
+}
+
 /// Go `handleCreateWindow`（`POST /windows` 与 `POST /windows/batch-create` 共用）。
 pub async fn create_window(State(app): State<SharedApp>, req: Request) -> Response {
+    let with_proxy = path_segment(req.uri().path(), 1) == "with-proxy";
     let query = req.uri().query().unwrap_or("").to_string();
     let ws = whorl_model::WORKSPACE_DEFAULT_ID.to_string();
     let body = match read_body(req).await {
         Ok(b) => b,
         Err(e) => return AppError::bad_request(format!("JSON 解析失败: {e}")).into_response(),
     };
-    let in_map = match parse_raw_map(&body) {
-        Ok(m) => m,
-        Err(e) => return AppError::bad_request(format!("JSON 解析失败: {e}")).into_response(),
+    let (in_map, mut new_proxy) = match window_input(&body, with_proxy) {
+        Ok(input) => input,
+        Err(e) => return e.into_response(),
     };
     let mut count = raw_int(&in_map, "count", 1);
     if count < 1 {
@@ -621,7 +670,9 @@ pub async fn create_window(State(app): State<SharedApp>, req: Request) -> Respon
         if count > 1 && names.is_none() {
             win.name = name;
         }
-        let px = proxy_of_window(&app.store, &win);
+        let px = new_proxy
+            .clone()
+            .or_else(|| proxy_of_window(&app.store, &win));
         let al = align(&mut win, px.as_ref());
         win.normalize_defaults();
         if let Err(e) = win.validate_in_place() {
@@ -634,7 +685,7 @@ pub async fn create_window(State(app): State<SharedApp>, req: Request) -> Respon
 
     let mut created: Vec<Window> = Vec::with_capacity(pending.len());
     for w in pending {
-        match app.store.add_window(w) {
+        match app.store.add_window_with_proxy(w, new_proxy.take()) {
             Ok(saved) => created.push(saved),
             Err(e) => {
                 return AppError::new(
@@ -715,14 +766,15 @@ pub async fn get_window(State(app): State<SharedApp>, req: Request) -> Response 
 /// Go `handleUpdateWindow`：白名单局部更新；校验在改动前的副本上做，通过才落盘。
 pub async fn update_window(State(app): State<SharedApp>, req: Request) -> Response {
     let id = path_segment(req.uri().path(), 1);
+    let with_proxy = path_segment(req.uri().path(), 2) == "with-proxy";
     let query = req.uri().query().unwrap_or("").to_string();
     let body = match read_body(req).await {
         Ok(b) => b,
         Err(e) => return AppError::bad_request(format!("JSON 解析失败: {e}")).into_response(),
     };
-    let in_map = match parse_raw_map(&body) {
-        Ok(m) => m,
-        Err(e) => return AppError::bad_request(format!("JSON 解析失败: {e}")).into_response(),
+    let (in_map, new_proxy) = match window_input(&body, with_proxy) {
+        Ok(input) => input,
+        Err(e) => return e.into_response(),
     };
     if let Some(Value::Array(arr)) = in_map.get("orderedIds") {
         let mut ordered_ids = Vec::with_capacity(arr.len());
@@ -793,15 +845,18 @@ pub async fn update_window(State(app): State<SharedApp>, req: Request) -> Respon
     if let Err(resp) = crate::lock_guard::check_window_patch(&app, &cur, &candidate, &in_map) {
         return resp;
     }
-    let px = proxy_of_window(&app.store, &candidate);
+    let px = new_proxy
+        .clone()
+        .or_else(|| proxy_of_window(&app.store, &candidate));
     let mut align_holder = crate::model_ext::AlignResult::default();
-    let patched = app.store.patch_window(&id, |w| {
+    let patched = app.store.patch_window_with_proxy(&id, new_proxy, |w| {
         apply_patch(w, &in_map);
         align_holder = align(w, px.as_ref());
         w.normalize_defaults();
     });
     let updated = match patched {
-        Ok((updated, _found)) => updated.unwrap_or_default(),
+        Ok((Some(updated), _)) => updated,
+        Ok((None, _)) => return AppError::not_found(format!("窗口不存在: {id}")).into_response(),
         Err(e) => {
             return AppError::new(StatusCode::BAD_REQUEST, codes::PATCH_FAILED, e.to_string())
                 .into_response();
@@ -846,14 +901,14 @@ pub async fn delete_window(State(app): State<SharedApp>, req: Request) -> Respon
     let _profile_guard = crate::bundle_routes::window_lock(app.home(), &id)
         .lock_owned()
         .await;
-    if app.store.get_window(&id).is_none() {
-        return AppError::not_found(format!("窗口不存在: {id}")).into_response();
+    if let Err(e) = crate::runtime::profile_window(&app, &id) {
+        return e.into_response();
     }
-    // 运行中的先关，再归档。口径同 Go：先 liveSession 判活（死记录顺手回收），真活着才补一刀 Close。
-    if crate::runtime::live_session(&app, &id).await.is_some()
-        && let Err(e) = app.runtime().close(&id).await
+    // CLI 启动的窗口可能只有磁盘记录。无法确认关闭时不得归档或删除。
+    if let Err(e) = app.runtime().close(&id).await
+        && !matches!(e, crate::runtime::RuntimeError::WindowNotRunning(_))
     {
-        tracing::warn!("[whorl] 删除 {id}：Close 返回: {e}");
+        return AppError::new(StatusCode::CONFLICT, "close_failed", e.message()).into_response();
     }
     let home = app.home().to_path_buf();
     let profile_dir = home.join("profiles").join(sanitize_profile_name(&id));

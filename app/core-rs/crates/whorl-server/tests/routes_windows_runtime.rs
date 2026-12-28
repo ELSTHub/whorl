@@ -579,6 +579,31 @@ async fn close_window_running_reports_true_and_calls_close_once() {
     assert_eq!(app.store.get_window(&id).expect("win").status, "idle");
 }
 
+#[tokio::test]
+async fn failed_close_preserves_running_status_and_blocks_delete() {
+    let fake = Arc::new(FakeRuntime::default());
+    let (app, router, key, _dir) = server_with(fake.clone());
+    let id = create_window(&router, &key, "close-timeout").await;
+    app.store
+        .patch_window(&id, |w| w.status = "running".to_string())
+        .unwrap();
+    {
+        let mut g = fake.inner.lock().unwrap();
+        g.sessions
+            .push(view(&id, std::process::id(), 9433, "fallback"));
+        g.close_result = Some(Err(RuntimeError::Failed("仍在运行".into())));
+    }
+    for (method, path) in [
+        (Method::POST, format!("/windows/{id}/close")),
+        (Method::DELETE, format!("/windows/{id}")),
+    ] {
+        let r = send(&router, method, &path, Some(&key), &[], None).await;
+        assert_eq!(r.code(), 409, "{}", r.raw);
+        assert_eq!(r.err_code(), "close_failed");
+        assert_eq!(app.store.get_window(&id).unwrap().status, "running");
+    }
+}
+
 // ---- args ----
 
 #[tokio::test]

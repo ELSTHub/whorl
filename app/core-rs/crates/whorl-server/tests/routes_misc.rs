@@ -124,6 +124,60 @@ async fn api_key_get_and_reset_rotate_runtime_key() {
 // ---- export / import ----
 
 #[tokio::test]
+async fn import_accepts_verbatim_export_and_checks_metadata_before_replace() {
+    let source = new_test_server();
+    let dest = new_test_server();
+    let payload = json!({"data":{
+        "windows":[{"id":"win_1","name":"first","proxyId":"px_1"}],
+        "proxies":[{"id":"px_1","host":"1.2.3.4","port":8080,"password":"proxy-pass"}],
+        "groups":[{"id":"g_1","name":"group"}]
+    }});
+    let r = call(&source, "POST", "/import", Some(payload)).await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    let export = call(&source, "GET", "/export", None).await;
+    assert_eq!(export.code(), 200);
+    assert_eq!(export.header("cache-control"), "private, no-store");
+    assert_eq!(export.json["data"]["settings"]["apiKey"], "");
+    let key = dest.app.current_key();
+    let r = send_raw(
+        &dest.router,
+        Method::POST,
+        "/import",
+        Some(&dest.key),
+        &[],
+        Some(("application/json", axum::body::Body::from(export.raw))),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(
+        r.json["imported"],
+        json!({"windows":1,"proxies":1,"groups":1})
+    );
+    assert_eq!(dest.app.store.settings().api_key, key);
+    assert_eq!(dest.app.store.get_window("win_1").unwrap().proxy_id, "px_1");
+    assert_eq!(
+        dest.app.store.get_proxy("px_1").unwrap().password,
+        "proxy-pass"
+    );
+
+    for (field, value) in [
+        ("version", json!(2)),
+        ("exportedAt", json!("yesterday")),
+        ("windows", json!(0)),
+        ("proxies", json!([])),
+        ("groups", json!(-1)),
+        ("extra", json!(true)),
+    ] {
+        let mut bad = export.json.clone();
+        bad["data"]["windows"][0]["name"] = json!("must not replace");
+        bad[field] = value;
+        let r = call(&dest, "POST", "/import", Some(bad)).await;
+        assert_eq!(r.code(), 400, "{field}: {}", r.raw);
+        assert_eq!(dest.app.store.get_window("win_1").unwrap().name, "first");
+    }
+}
+
+#[tokio::test]
 async fn export_clears_api_key_and_import_replaces_only_provided_collections() {
     let s = new_test_server();
     let _ = call(&s, "POST", "/windows", Some(json!({"name": "w1"}))).await;
@@ -217,6 +271,43 @@ async fn export_clears_api_key_and_import_replaces_only_provided_collections() {
 }
 
 // ---- import 安全加固 ----
+
+#[cfg(windows)]
+#[tokio::test]
+async fn profile_conflict_blocks_import_and_protects_legacy_windows() {
+    let s = new_test_server();
+    let windows = json!([{"id":"Test","name":"first"},{"id":"test","name":"second"}]);
+    let r = call(
+        &s,
+        "POST",
+        "/import",
+        Some(json!({"data":{"windows":windows}})),
+    )
+    .await;
+    assert_eq!(r.code(), 400, "{}", r.raw);
+    assert!(r.err_msg().contains("profile 目录名冲突"));
+    assert!(s.app.store.list_windows().is_empty());
+
+    // 模拟旧版写入的冲突，不能在归档、删除或启动之后才报错。
+    let legacy = serde_json::from_value(windows).unwrap();
+    s.app.store.update(|d| d.windows = legacy).unwrap();
+    let profile = s.app.home().join("profiles/Test");
+    std::fs::create_dir_all(&profile).unwrap();
+    let marker = profile.join("marker");
+    std::fs::write(&marker, "keep").unwrap();
+    for (method, path) in [
+        ("POST", "/windows/Test/open"),
+        ("GET", "/windows/test/verify"),
+        ("POST", "/windows/Test/bundle/export"),
+        ("DELETE", "/windows/test"),
+    ] {
+        let r = call(&s, method, path, None).await;
+        assert_eq!(r.code(), 409, "{path}: {}", r.raw);
+        assert_eq!(r.err_code(), "profile_conflict");
+    }
+    assert_eq!(s.app.store.list_windows().len(), 2);
+    assert_eq!(std::fs::read_to_string(marker).unwrap(), "keep");
+}
 
 #[tokio::test]
 async fn import_validates_windows_resets_tls_ignore_and_preserves_api_key() {

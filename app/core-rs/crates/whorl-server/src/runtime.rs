@@ -1235,8 +1235,12 @@ async fn auto_open_inner(app: &App, id: &str) {
     let _profile_guard = crate::bundle_routes::window_lock(app.home(), id)
         .lock_owned()
         .await;
-    let Some(mut win) = app.store.get_window(id) else {
-        return;
+    let mut win = match profile_window(app, id) {
+        Ok(win) => win,
+        Err(e) => {
+            tracing::warn!("[whorl] autoOpen {id} 拒绝启动：{}", e.message);
+            return;
+        }
     };
     let px = app
         .store
@@ -1445,6 +1449,24 @@ pub async fn ensure_network(
 #[must_use]
 pub fn record_of(app: &App, id: &str) -> Option<RuntimeRecord> {
     whorl_launcher::record_of(&home_string(app), id)
+}
+
+pub(crate) use whorl_launcher::profile_key;
+
+/// 老版本可导入共享目录的窗口，在同一份快照中确认目录只属于目标窗口。
+pub(crate) fn profile_window(app: &App, id: &str) -> Result<Window, crate::error::AppError> {
+    use crate::error::AppError;
+    app.store.with_data(|data| {
+        let win = data
+            .windows
+            .iter()
+            .find(|w| w.id == id)
+            .ok_or_else(|| AppError::not_found(format!("窗口不存在: {id}")))?;
+        whorl_launcher::check_profile(&data.windows, id).map_err(|msg| {
+            AppError::new(axum::http::StatusCode::CONFLICT, "profile_conflict", msg)
+        })?;
+        Ok(win.clone())
+    })
 }
 
 /// 某窗口 profile 目录（与 launcher 同源）：`<home>/profiles/<safeName(id)>`。

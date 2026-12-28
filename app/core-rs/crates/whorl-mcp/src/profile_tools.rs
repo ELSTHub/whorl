@@ -674,7 +674,10 @@ impl<'a> ProfileCtx<'a> {
             .get("removeProfile")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let _ = self.service.manager.close(&w.id).await;
+        self.service
+            .store
+            .with_data(|data| whorl_launcher::check_profile(&data.windows, &w.id))?;
+        self.close_if_running(&w.id).await?;
         let deleted = self
             .service
             .store
@@ -800,6 +803,9 @@ impl<'a> ProfileCtx<'a> {
             .and_then(Value::as_str)
             .ok_or("缺少必填参数 windowId")?;
         let mut w = resolve_window_ref(&self.service.store, ref_str)?;
+        self.service
+            .store
+            .with_data(|data| whorl_launcher::check_profile(&data.windows, &w.id))?;
         if w.core_type != whorl_model::core_type::MINIBLINK {
             // Chrome：先确认内核存在，给出可执行的安装提示。
             let kp = self.kernel_path_str();
@@ -888,6 +894,13 @@ impl<'a> ProfileCtx<'a> {
         Ok(out)
     }
 
+    async fn close_if_running(&self, id: &str) -> Result<(), String> {
+        match self.service.manager.close(id).await {
+            Ok(()) | Err(whorl_launcher::LauncherError::WindowNotRunning(_)) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
     async fn close_window(&self, a: &Value) -> Result<Value, String> {
         let ref_str = a
             .get("windowId")
@@ -895,11 +908,7 @@ impl<'a> ProfileCtx<'a> {
             .ok_or("缺少必填参数 windowId")?;
         let w = resolve_window_ref(&self.service.store, ref_str)?;
         let existed = is_window_running(self.home(), &w.id);
-        if let Err(e) = self.service.manager.close(&w.id).await
-            && existed
-        {
-            return Err(e.to_string());
-        }
+        self.close_if_running(&w.id).await?;
         let _ = self.service.store.patch_window(&w.id, |x| {
             x.status = whorl_model::status::IDLE.to_string();
         });
@@ -912,6 +921,9 @@ impl<'a> ProfileCtx<'a> {
             .and_then(Value::as_str)
             .ok_or("缺少必填参数 windowId")?;
         let w = resolve_window_ref(&self.service.store, ref_str)?;
+        self.service
+            .store
+            .with_data(|data| whorl_launcher::check_profile(&data.windows, &w.id))?;
         if w.core_type == whorl_model::core_type::MINIBLINK {
             return Err("MiniBlink 无 CDP 读回通道，不支持 verify_window；请用 open_window 启动后在页面内人工核对，或用 chrome 内核验收。".to_string());
         }
@@ -955,7 +967,11 @@ impl<'a> ProfileCtx<'a> {
 
         let mut closed_own = false;
         if own.owned && (!keep) {
-            let _ = self.service.manager.close_owned(&w.id, own).await;
+            self.service
+                .manager
+                .close_owned(&w.id, own)
+                .await
+                .map_err(|e| e.to_string())?;
             closed_own = true;
         }
 

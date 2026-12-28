@@ -10,6 +10,53 @@ fn items(v: &Value) -> &Vec<Value> {
 }
 
 #[tokio::test]
+async fn window_and_new_proxy_commit_together() {
+    let s = new_test_server();
+    let proxy =
+        json!({"host":"proxy.example","port":8080,"username":"alice","password":"test-secret"});
+    for body in [
+        json!({"name":"","newProxy":proxy}),
+        json!({"name":"a","newProxy":proxy,"count":2}),
+        json!({"name":"a","newProxy":proxy,"proxyId":"old"}),
+        json!({"name":"a","newProxy":{"host":"x","port":0}}),
+        json!({"name":"a"}),
+    ] {
+        let r = call(&s, "POST", "/windows/with-proxy", Some(body)).await;
+        assert_eq!(r.code(), 400, "{}", r.raw);
+    }
+    assert!(s.app.store.list_proxies().is_empty());
+    assert!(s.app.store.list_windows().is_empty());
+    let r = call(
+        &s,
+        "POST",
+        "/windows/with-proxy",
+        Some(json!({"name":"a","newProxy":proxy})),
+    )
+    .await;
+    assert_eq!(r.code(), 201, "{}", r.raw);
+    assert!(!r.raw.contains("test-secret"));
+    let win = &s.app.store.list_windows()[0];
+    let saved = s.app.store.get_proxy(&win.proxy_id).unwrap();
+    assert_eq!(saved.password, "test-secret");
+    let path = format!("/windows/{}/with-proxy", win.id);
+    let r = call(&s, "PUT", &path, Some(json!({"newProxy":proxy}))).await;
+    assert_eq!(r.code(), 409, "{}", r.raw);
+    assert_eq!(s.app.store.list_proxies().len(), 1);
+    assert_eq!(s.app.store.get_window(&win.id).unwrap().proxy_id, saved.id);
+    let r = call(
+        &s,
+        "PUT",
+        &path,
+        Some(json!({"newProxy":proxy,"allowProxyChange":true})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert!(!r.raw.contains("test-secret"));
+    assert_ne!(s.app.store.get_window(&win.id).unwrap().proxy_id, saved.id);
+    assert_eq!(s.app.store.list_proxies().len(), 2);
+}
+
+#[tokio::test]
 async fn test_create_validation() {
     // Go TestCreateValidation：非法 os / count > 200 / 空名字都 400。
     let s = new_test_server();

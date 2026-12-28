@@ -1,0 +1,264 @@
+{
+  "sources": {
+    "benchmarkJson": "https://aliasmode.com/benchmarks/antidetect-benchmark-2026-12.json",
+    "methodologyHtml": "https://aliasmode.com/benchmarks/antidetect-browsers/methodology/"
+  },
+  "facts": {
+    "edition": "2026-12",
+    "method_locked": "2026-12-24T11:55:28Z",
+    "stable_majors_at_freeze": {
+      "chromium": 159,
+      "firefox": 162
+    },
+    "tier_limits": {
+      "S": 75,
+      "A": 70,
+      "B": 55,
+      "C": 40,
+      "D": 0
+    },
+    "linked_profiles_deduction": {
+      "points": 20,
+      "below_share": 0.25,
+      "or_signals_that_differ": 0
+    },
+    "section_max": {
+      "real_checks": 27,
+      "linkability": 20,
+      "tells": 15,
+      "freshness": 10,
+      "public_checkers": 10,
+      "speed_ram": 5,
+      "price_open": 5
+    },
+    "dropped_check_ids": [
+      "datadome",
+      "px-fingerprint",
+      "visitor ID"
+    ],
+    "method_items": [
+      {
+        "id": "cf-known",
+        "section": "real_checks",
+        "points": 4,
+        "dropped": false
+      },
+      {
+        "id": "cf-other",
+        "section": "real_checks",
+        "points": 4,
+        "dropped": false
+      },
+      {
+        "id": "turnstile",
+        "section": "real_checks",
+        "points": 2,
+        "dropped": false
+      },
+      {
+        "id": "datadome",
+        "section": "real_checks",
+        "points": 6,
+        "dropped": true
+      },
+      {
+        "id": "human",
+        "section": "real_checks",
+        "points": 2,
+        "dropped": false
+      },
+      {
+        "id": "aws-waf",
+        "section": "real_checks",
+        "points": 2,
+        "dropped": false
+      },
+      {
+        "id": "fp-bot",
+        "section": "real_checks",
+        "points": 3,
+        "dropped": false
+      },
+      {
+        "id": "fp-tampering",
+        "section": "real_checks",
+        "points": 2,
+        "dropped": false
+      },
+      {
+        "id": "fp-vm",
+        "section": "real_checks",
+        "points": 2,
+        "dropped": false
+      },
+      {
+        "id": "creepjs",
+        "section": "public_checkers",
+        "points": 2,
+        "dropped": false
+      },
+      {
+        "id": "bs-authenticity",
+        "section": "public_checkers",
+        "points": 1,
+        "dropped": false
+      },
+      {
+        "id": "px-fingerprint",
+        "section": "public_checkers",
+        "points": 1,
+        "dropped": true
+      },
+      {
+        "id": "iphey",
+        "section": "public_checkers",
+        "points": 1,
+        "dropped": false
+      },
+      {
+        "id": "overpoweredjs",
+        "section": "public_checkers",
+        "points": 2,
+        "dropped": false
+      },
+      {
+        "id": "px-bot",
+        "section": "public_checkers",
+        "points": 1,
+        "dropped": false
+      },
+      {
+        "id": "bs-bot",
+        "section": "public_checkers",
+        "points": 1,
+        "dropped": false
+      },
+      {
+        "id": "fpscan",
+        "section": "public_checkers",
+        "points": 1,
+        "dropped": false
+      }
+    ],
+    "linkability_weights_text_hash": "5b4b78820d39",
+    "impossible_items": [
+      {
+        "no": "1",
+        "textHash": "8bec0c74c89e"
+      },
+      {
+        "no": "2",
+        "textHash": "86409305a69b"
+      },
+      {
+        "no": "3",
+        "textHash": "e9746f05d5d0"
+      },
+      {
+        "no": "4",
+        "textHash": "bf269bde577c"
+      },
+      {
+        "no": "5",
+        "textHash": "52e5dc88211f"
+      },
+      {
+        "no": "6",
+        "textHash": "db695ccdfecc"
+      },
+      {
+        "no": "7",
+        "textHash": "dd38a54a4f86"
+      },
+      {
+        "no": "8",
+        "textHash": "4e6f73aea525"
+      },
+      {
+        "no": "9",
+        "textHash": "c4eb68be2412"
+      },
+      {
+        "no": "10",
+        "textHash": "b048a2142aec"
+      },
+      {
+        "no": "11",
+        "textHash": "544d3a4b87ca"
+      },
+      {
+        "no": "12",
+        "textHash": "059ec9dfece9"
+      },
+      {
+        "no": "13",
+        "textHash": "a7de553f739d"
+      },
+      {
+        "no": "14",
+        "textHash": "dde6727d426e"
+      },
+      {
+        "no": "15a",
+        "textHash": "aca39981189d"
+      },
+      {
+        "no": "15b",
+        "textHash": "d73ce73df520"
+      },
+      {
+        "no": "15c",
+        "textHash": "297de1e760a4"
+      },
+      {
+        "no": "15d",
+        "textHash": "2e05a87da36a"
+      },
+      {
+        "no": "15e",
+        "textHash": "d69840903eac"
+      }
+    ],
+    "score_section_headings": [
+      {
+        "points": 27,
+        "titleHash": "4bfc1835bea2"
+      },
+      {
+        "points": 20,
+        "titleHash": "cba6086e1f97"
+      },
+      {
+        "points": 15,
+        "titleHash": "102b363f0052"
+      },
+      {
+        "points": 10,
+        "titleHash": "fdc46972c1f3"
+      },
+      {
+        "points": 10,
+        "titleHash": "e435b0f11ba3"
+      }
+    ],
+    "official_own_chromium": {
+      "row": "AliasMode Chromium",
+      "engine_tested": "AliasMode Chromium 159.0.8154.113",
+      "linkability_score": 3.5,
+      "linkability_possible": 14,
+      "tells_score": 13.5,
+      "impossible_value_ids": [
+        "15e"
+      ],
+      "signal_classes": {
+        "audio": "different",
+        "canvas2d": "different",
+        "domRect": "stock",
+        "fonts": "stock",
+        "textMetrics": "stock",
+        "voices": "different",
+        "webgl": "different"
+      }
+    }
+  }
+}

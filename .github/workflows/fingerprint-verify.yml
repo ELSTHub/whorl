@@ -26,7 +26,7 @@ on:
       WHORL_TEST_PROXY:
         required: false
   schedule:
-    - cron: '0 3 * * 1' # Weekly Monday 03:00 UTC
+    - cron: '0 3 * * 1' # Weekly Monday 03:00 UTC (includes upstream benchmark drift check)
   workflow_dispatch:
     inputs:
       mode:
@@ -254,4 +254,79 @@ jobs:
           path: app/evidence/detectprobe
           if-no-files-found: warn
           retention-days: 30
+
+  upstream-drift:
+    name: Upstream Benchmark Rule Drift Check
+    if: >-
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24'
+
+      - name: Compare upstream benchmark facts with baseline
+        id: drift
+        shell: bash
+        run: |
+          set +e
+          node scripts/verify-benchmark-upstream-drift.mjs --report-json "$RUNNER_TEMP/drift.json" > "$RUNNER_TEMP/drift.log" 2>&1
+          code=$?
+          set -e
+          cat "$RUNNER_TEMP/drift.log"
+          if [ "$code" -eq 0 ]; then
+            echo "drift=false" >> "$GITHUB_OUTPUT"
+          elif [ "$code" -eq 2 ]; then
+            echo "drift=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Drift script failed with exit $code (network or parse error, not rule drift)."
+            exit "$code"
+          fi
+
+      - name: Open or update tracking issue when rules changed
+        if: steps.drift.outputs.drift == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const d = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + "/drift.json", "utf8"));
+            fs.writeFileSync(process.env.RUNNER_TEMP + "/edition.txt", String(d.edition || "unknown"));
+            const body = [
+              "上游 AliasMode 公开基准的规则/方法元数据发生了变化，本地离线门禁需要人工核对。",
+              "",
+              "- 当前上游期次：`" + (d.edition || "unknown") + "`",
+              "- 结果 JSON：" + d.sources.benchmarkJson,
+              "- 方法说明页：" + d.sources.methodologyHtml,
+              "",
+              "### 具体差异（仅列事实字段与哈希）",
+              "",
+              d.markdown || "（见字段对比）",
+              "",
+              "处理流程：确认新规则后更新 `scripts/verify-benchmark-gate.mjs` 中的探针与评分实现，再运行 `node scripts/verify-benchmark-upstream-drift.mjs --update-baseline` 更新基线快照，连同基线一起提交。"
+            ].join("\n");
+            fs.writeFileSync(process.env.RUNNER_TEMP + "/issue-body.md", body);
+          '
+          gh label create upstream-benchmark-drift --color d93f0b --description "AliasMode benchmark rule drift" || true
+          existing=$(gh issue list --state open --label upstream-benchmark-drift --limit 1 --json number --jq '.[0].number // empty')
+          edition=$(cat "$RUNNER_TEMP/edition.txt")
+          if [ -n "$existing" ]; then
+            gh issue edit "$existing" --title "上游指纹基准规则发生变更（edition=$edition）"
+            gh issue comment "$existing" --body-file "$RUNNER_TEMP/issue-body.md"
+          else
+            gh issue create --title "上游指纹基准规则发生变更（edition=$edition）" \
+              --label upstream-benchmark-drift --body-file "$RUNNER_TEMP/issue-body.md"
+          fi
 

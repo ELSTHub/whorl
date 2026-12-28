@@ -220,7 +220,51 @@ fn aliasmode_enforces_host_persona_alignment() {
             ..Opts::default()
         },
     );
-    assert!(has(&a, "--fingerprint-platform=windows"), "{a:?}");
+    assert!(has(&a, "--fingerprint-platform=linux"), "{a:?}");
+    assert!(!has(&a, "--fingerprint-platform=windows"), "{a:?}");
+    // persona 为 linux 时不输出 WebShare Blink feature，避免与 Blink 平台分叉。
+    assert!(
+        !a.iter()
+            .any(|x| x.starts_with("--enable-blink-features=") && x.contains("WebShare")),
+        "Linux 宿主不应开启 WebShare: {a:?}"
+    );
+
+    // Linux 宿主上即使声明 windows persona 也不下发 WebShare；macOS persona 仍下发。
+    let mac_linux = args(
+        &w("macos"),
+        None,
+        &Opts {
+            flavor: KernelFlavor::AliasModeChromium,
+            host_platform: "linux".into(),
+            ..Opts::default()
+        },
+    );
+    assert!(
+        has(&mac_linux, "--fingerprint-platform=linux"),
+        "{mac_linux:?}"
+    );
+    assert!(
+        !mac_linux
+            .iter()
+            .any(|x| x.starts_with("--enable-blink-features=") && x.contains("WebShare")),
+        "{mac_linux:?}"
+    );
+    let mac_win_persona = args(
+        &w("windows"),
+        None,
+        &Opts {
+            flavor: KernelFlavor::AliasModeChromium,
+            host_platform: "macos".into(),
+            ..Opts::default()
+        },
+    );
+    assert!(has(&mac_win_persona, "--fingerprint-platform=macos"));
+    assert!(
+        mac_win_persona
+            .iter()
+            .any(|x| x.starts_with("--enable-blink-features=") && x.contains("WebShare")),
+        "macOS persona 应开启 WebShare: {mac_win_persona:?}"
+    );
 }
 
 #[test]
@@ -408,14 +452,27 @@ fn aliasmode_screen_preset_overrides_seed_and_window_size() {
         );
     }
 
-    // 已移除的 1080p 125% 预设不再生效（回退到 seed 派生屏幕，不再下发 1536x864 @ 1.25）。
+    // 已移除的 1080p 125% 预设不再生效（回退到 seed 派生屏幕并配对下发宽高与 DPR，不再下发 1536x864 @ 1.25）。
     win.screen_preset = Some("1536x864".into());
     assert_eq!(whorl_fpgen::screen_preset_dims("1536x864"), None);
     let a = args(&win, None, &o);
+    let fp = whorl_fpgen::from_window(&win);
     assert!(
-        !a.iter().any(|x| x.starts_with("--fingerprint-screen-")),
+        has(
+            &a,
+            &format!("--fingerprint-screen-width={}", fp.screen_width)
+        ),
         "{a:?}"
     );
+    assert!(
+        has(
+            &a,
+            &format!("--fingerprint-screen-height={}", fp.screen_height)
+        ),
+        "{a:?}"
+    );
+    assert!(!has(&a, "--fingerprint-screen-width=1536"), "{a:?}");
+    assert!(!has(&a, "--fingerprint-screen-height=864"), "{a:?}");
     assert!(!has(&a, "--force-device-scale-factor=1.25"), "{a:?}");
     let exp = whorl_kernel::expected_for(&win);
     assert!((exp.screen_width, exp.screen_height) != (1536, 864));

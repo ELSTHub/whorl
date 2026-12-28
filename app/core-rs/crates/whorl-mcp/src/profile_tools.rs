@@ -499,6 +499,25 @@ impl<'a> ProfileCtx<'a> {
                 true,
             )
             .map_err(|e| e.to_string())?;
+            let explicit_dims = a.get("windowWidth").is_some()
+                || a.get("windowHeight").is_some()
+                || a.get("extraFields")
+                    .and_then(|e| e.get("windowWidth"))
+                    .is_some()
+                || a.get("extraFields")
+                    .and_then(|e| e.get("windowHeight"))
+                    .is_some();
+            if spec.seed.is_none() && !explicit_dims {
+                let fp = whorl_fpgen::from_window(&w);
+                let (nw, nh) = whorl_fpgen::natural_window_dims(
+                    w.seed,
+                    fp.screen_width,
+                    fp.screen_height,
+                    fp.avail_height,
+                );
+                w.window_width = nw;
+                w.window_height = nh;
+            }
             w.workspace_id = whorl_model::WORKSPACE_DEFAULT_ID.to_string();
             let saved = self
                 .service
@@ -838,10 +857,17 @@ impl<'a> ProfileCtx<'a> {
             ));
         }
 
-        // 网络链路：用纯函数 plan 解析（与 whorl-net 同一套规则；不在此处建立本地 relay listener）。
+        // 网络链路：经 server 的网络线程执行 registry.ensure，真正启动本地 relay 转发器，
+        // 避免 plan 产生 socks5://127.0.0.1:auto，同时保持 async future 为 Send。
         let st_net = self.service.store.network_state();
-        let res = whorl_net::plan(&st_net, px.as_ref(), None);
-        let net_err: Option<String> = None;
+        let (res, net_err) =
+            whorl_server::runtime::ensure_network(st_net.clone(), px.clone()).await;
+        if net_err.is_some() && (st_net.mode == whorl_model::network::RELAY || px.is_some()) {
+            return Err(format!(
+                "网络链路未就绪，拒绝启动以防泄露真实 IP: {}",
+                net_err.unwrap_or_default()
+            ));
+        }
         let mut opts = whorl_launcher::OpenOptions::default()
             .with_headless(headless)
             .with_no_activate(
@@ -862,10 +888,17 @@ impl<'a> ProfileCtx<'a> {
         let geo_cfg = {
             let mut cfg = whorl_server::Config::new(self.service.store.clone(), String::new());
             cfg.kernel_path.clear();
+            cfg.preopen_locale_align = true;
             whorl_server::App::new(cfg)
         };
-        w.geolocation_override =
-            whorl_server::risk::resolve_launch_geolocation(&geo_cfg, &w, px.as_ref()).await;
+        w = whorl_server::risk::align_for_launch_checked(
+            &geo_cfg,
+            &w,
+            px.as_ref(),
+            Some(&res),
+            None,
+        )
+        .await?;
 
         let sess = self
             .service

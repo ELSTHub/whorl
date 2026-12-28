@@ -94,6 +94,9 @@ fn control_extension_writes_all_files_and_manifest_permissions() {
         "clickRef",
         "typeRef",
         "pressKey",
+        "locateRef",
+        "hoverRef",
+        "scroll",
         "waitFor",
         "screenshot",
         "tabsList",
@@ -133,9 +136,27 @@ fn control_extension_writes_all_files_and_manifest_permissions() {
         );
     }
 
+    assert!(sw.contains("let handshakeDone = false;"));
+    assert!(sw.contains("handshakeDone === true"));
+    assert!(sw.contains("alreadyReady: true"));
+    assert!(sw.contains("body.mainApplied === true && res && res.ok"));
+
     let dom_ops = std::fs::read_to_string(ext_dir.join("dom_ops.js")).unwrap();
     assert!(dom_ops.contains("__whorlDomOps"));
-    assert!(dom_ops.contains("data-whorl-ref"));
+    assert!(!dom_ops.contains("data-whorl-ref"));
+    assert!(dom_ops.contains("refStore"));
+    assert!(dom_ops.contains("WeakRef"));
+    assert!(!dom_ops.contains("behavior: 'instant'"));
+    for op in [
+        "locateRef",
+        "hoverRef",
+        "scrollPage",
+        "clickRef",
+        "typeRef",
+        "pressKey",
+    ] {
+        assert!(dom_ops.contains(op), "dom_ops.js missing {op}");
+    }
     assert!(dom_ops.contains("t === 'password'"));
     assert!(dom_ops.contains("********"));
     for cond in ["load", "selector", "text", "urlContains", "ref"] {

@@ -3,6 +3,7 @@
 pub mod client;
 pub mod error;
 pub mod http;
+pub mod human_input;
 pub mod pipe;
 
 pub use client::{
@@ -14,4 +15,5 @@ pub use http::{
     HTTP_TIMEOUT, LIST_BODY_LIMIT, VERSION_BODY_LIMIT, VersionInfo, http_json_list,
     http_json_version, ws_url, ws_url_port,
 };
+pub use human_input::{HumanInput, HumanInputConfig, Point, Rect};
 pub use pipe::PipeCdp;

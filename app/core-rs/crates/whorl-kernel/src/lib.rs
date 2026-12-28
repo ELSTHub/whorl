@@ -19,10 +19,11 @@ pub use anchor::{
 pub use args::{
     Arg, DEFAULT_DISABLE_FEATURES, FONT_ENV_KEYS, LOCALE_ENV_KEYS, PROXY_FEATURE_DROPS, args,
     dedupe, desktop_pointer_blink_settings, env, explain, explain_all, explain_all_for,
-    explain_for, extension_load_list, flag, host_resolver_rules, is_abs_path, is_positional,
-    kernel_supports, kw, locale_to_accept_language, merge_blink_features, merge_blink_settings,
-    override_env, platform_name, proxy_active, proxy_url, split_arg,
-    touch_pointer_blink_settings_laptop, touch_pointer_blink_settings_tablet,
+    explain_for, extension_load_list, flag, host_resolver_rules,
+    ignored_window_fields_for_aliasmode, is_abs_path, is_positional, kernel_supports, kw,
+    locale_to_accept_language, merge_blink_features, merge_blink_settings, override_env,
+    platform_name, proxy_active, proxy_url, split_arg, touch_pointer_blink_settings_laptop,
+    touch_pointer_blink_settings_tablet,
 };
 pub use brandpak::{
     BrandPatchConfig, BrandPatchReport, DEFAULT_BRAND_NAME, DEFAULT_FROM_BRAND, PakArchive,

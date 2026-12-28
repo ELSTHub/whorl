@@ -86,11 +86,11 @@ pub(crate) fn build_ua(fp: &mut Fingerprint, bt: &crate::tables::BrandTier) {
     fp.full_version_list = vec![
         BrandVersion {
             brand: "Chromium".into(),
-            version: "159.0.8154.34".into(),
+            version: "159.0.8154.113".into(),
         },
         BrandVersion {
             brand: "Google Chrome".into(),
-            version: "159.0.8154.34".into(),
+            version: "159.0.8154.113".into(),
         },
     ];
     match bt.brand {
@@ -106,7 +106,7 @@ pub(crate) fn build_ua(fp: &mut Fingerprint, bt: &crate::tables::BrandTier) {
                 },
                 BrandVersion {
                     brand: "Chromium".into(),
-                    version: "159.0.8154.34".into(),
+                    version: "159.0.8154.113".into(),
                 },
             ];
         }
@@ -118,7 +118,7 @@ pub(crate) fn build_ua(fp: &mut Fingerprint, bt: &crate::tables::BrandTier) {
                 },
                 BrandVersion {
                     brand: "Chromium".into(),
-                    version: "159.0.8154.34".into(),
+                    version: "159.0.8154.113".into(),
                 },
             ];
         }
@@ -358,6 +358,52 @@ pub fn from_window(w: &Window) -> Fingerprint {
     fp
 }
 
+/// 自然桌面窗口尺寸派生盐（独立于 `generate` 的 `0xA1`，互不影响 RNG 序列）。
+const WINDOW_DIMS_SALT: u64 = 0xD1D7;
+
+/// 派生适合宿主屏幕的自然窗口尺寸 `(width, height)`（8px 对齐，不改 `from_window` / `apply`）。
+///
+/// 大屏按常见桌面窗口区间 `1160..=1520 × 720..=960` 离散采样，再按 `(screen_w, avail_h)`
+/// 安全裁剪：优先留 `64px` 水平边距与 `48px` 垂直边距，空间不足时回落到 `<= screen_w` /
+/// `<= avail_h`；在允许空间内尽量不低于 `640x480`。
+#[must_use]
+pub fn natural_window_dims(seed: i64, screen_w: i64, screen_h: i64, avail_h: i64) -> (i64, i64) {
+    let _ = screen_h;
+    fn axis_dims(raw_cap: i64, pref_lo: i64, pref_hi: i64, min_dim: i64, rng: &mut Rng) -> i64 {
+        // 向下取 8 的倍数，保证上界本身 8px 对齐。
+        let hi_cap = raw_cap - raw_cap.rem_euclid(8);
+        let hi = pref_hi.min(hi_cap).max(8);
+        let lo = if hi >= pref_lo {
+            pref_lo
+        } else {
+            min_dim.min(hi).max(8)
+        };
+        let steps = ((hi - lo) / 8 + 1) as usize;
+        lo + 8 * rng.intn(steps) as i64
+    }
+
+    let mut rng = Rng::new(seed, WINDOW_DIMS_SALT);
+    // 宽：优先 screen_w - 64；若屏幕窄到放不下 640 最小宽，则放宽到 screen_w。
+    let w_cap = if screen_w <= 0 {
+        640
+    } else if screen_w - 64 >= 640 {
+        screen_w - 64
+    } else {
+        screen_w
+    };
+    // 高：优先 avail_h - 48；若可用高度矮到放不下 480 最小高，则放宽到 avail_h。
+    let h_cap = if avail_h <= 0 {
+        480
+    } else if avail_h - 48 >= 480 {
+        avail_h - 48
+    } else {
+        avail_h
+    };
+    let w = axis_dims(w_cap, 1160, 1520, 640, &mut rng);
+    let h = axis_dims(h_cap, 720, 960, 480, &mut rng);
+    (w, h)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -490,5 +536,80 @@ mod tests {
             Some((1920, 1080, 2.0))
         );
         assert_eq!(crate::SCREEN_PRESETS.len(), 5);
+    }
+
+    #[test]
+    fn natural_window_dims_is_deterministic_and_diverse() {
+        for (sw, sh, ah) in [(1920, 1080, 1040), (2560, 1440, 1400), (1366, 768, 728)] {
+            for seed in [1i64, 42, 880303, 1796571029070, -7] {
+                let a = natural_window_dims(seed, sw, sh, ah);
+                let b = natural_window_dims(seed, sw, sh, ah);
+                assert_eq!(a, b, "同 seed 必须确定性一致: {seed}");
+            }
+            let unique: std::collections::BTreeSet<(i64, i64)> = (1..=128)
+                .map(|seed| natural_window_dims(seed, sw, sh, ah))
+                .collect();
+            assert!(
+                unique.len() >= 12,
+                "{sw}x{sh} 不同 seed 应产出多种尺寸，实际 {}",
+                unique.len()
+            );
+        }
+    }
+
+    #[test]
+    fn natural_window_dims_stays_in_bounds_and_8px_aligned() {
+        let screens = [
+            (3840, 2160, 2120),
+            (1920, 1080, 1040),
+            (1366, 768, 728),
+            (1280, 720, 680),
+            (1024, 768, 728),
+            (800, 600, 560),
+            (700, 520, 480),
+            (640, 480, 440),
+            (600, 400, 360),
+            (480, 320, 280),
+        ];
+        for (sw, sh, ah) in screens {
+            for seed in 0..=512i64 {
+                let (w, h) = natural_window_dims(seed, sw, sh, ah);
+                assert_eq!(w % 8, 0, "width {w} 未 8px 对齐 ({sw}x{sh})");
+                assert_eq!(h % 8, 0, "height {h} 未 8px 对齐 ({sw}x{sh})");
+                assert!(w > 0 && h > 0, "尺寸必须为正: {w}x{h}");
+                assert!(w <= sw, "width {w} 超出 screen_w {sw} ({sw}x{sh}, ah={ah})");
+                assert!(h <= ah, "height {h} 超出 avail_h {ah} ({sw}x{sh}, ah={ah})");
+                if sw >= 704 {
+                    assert!(
+                        w <= sw - 64,
+                        "width {w} 未满足 sw-64={} ({sw}x{sh})",
+                        sw - 64
+                    );
+                }
+                if ah >= 528 {
+                    assert!(
+                        h <= ah - 48,
+                        "height {h} 未满足 ah-48={} ({sw}x{sh})",
+                        ah - 48
+                    );
+                }
+                if sw >= 640 {
+                    assert!(w >= 640, "width {w} 低于 640 (sw={sw})");
+                }
+                if ah >= 480 {
+                    assert!(h >= 480, "height {h} 低于 480 (ah={ah})");
+                }
+                if sw >= 1224 && ah >= 768 {
+                    assert!(
+                        (1160..=1520).contains(&w),
+                        "{sw}x{ah}: w={w} 不在常见宽度区间"
+                    );
+                    assert!(
+                        (720..=960).contains(&h),
+                        "{sw}x{ah}: h={h} 不在常见高度区间"
+                    );
+                }
+            }
+        }
     }
 }

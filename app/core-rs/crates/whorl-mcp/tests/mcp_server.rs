@@ -28,6 +28,9 @@ const EXPECTED_TOOLS: &[&str] = &[
     "browser_click",
     "browser_type",
     "browser_press_key",
+    "browser_hover",
+    "browser_scroll",
+    "browser_mouse_move",
     "browser_screenshot",
     "browser_cookies",
     "browser_downloads",
@@ -664,4 +667,119 @@ async fn streamable_http_end_to_end_session_auth_and_delete() {
     assert_eq!(stale_del.status, 404);
 
     server_task.abort();
+}
+
+#[tokio::test]
+async fn interaction_tools_schema_validation_and_no_session_errors() {
+    let fx = new_fixture(None);
+    let tools = rpc_call(
+        &fx.service,
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+    )
+    .await;
+    let listed = tools["result"]["tools"].as_array().expect("tools array");
+
+    for (name, expected_props, expected_required) in [
+        ("browser_hover", &["ref"][..], &["ref"][..]),
+        (
+            "browser_scroll",
+            &["deltaX", "deltaY", "x", "y", "ref"][..],
+            &[][..],
+        ),
+        ("browser_mouse_move", &["x", "y"][..], &["x", "y"][..]),
+    ] {
+        let def = listed
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap_or_else(|| panic!("missing tool {name}"));
+        let props = def["inputSchema"]["properties"]
+            .as_object()
+            .expect("properties");
+        for p in expected_props {
+            assert!(
+                props.contains_key(*p),
+                "{name} schema 缺属性 {p}: {props:?}"
+            );
+        }
+        if name == "browser_scroll" || name == "browser_mouse_move" {
+            for key in ["deltaX", "deltaY", "x", "y"] {
+                if let Some(v) = props.get(key) {
+                    assert_eq!(v["type"], "number", "{name}.{key} 类型应为 number: {v}");
+                }
+            }
+        }
+        let required = def["inputSchema"]["required"]
+            .as_array()
+            .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>())
+            .unwrap_or_default();
+        for r in expected_required {
+            assert!(required.contains(r), "{name} required 缺 {r}: {required:?}");
+        }
+    }
+
+    async fn call(svc: &McpService, name: &str, args: Value) -> Value {
+        rpc_call(
+            svc,
+            json!({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": { "name": name, "arguments": args }
+            }),
+        )
+        .await
+    }
+
+    // 参数校验：缺少 ref / x / y 返回 isError 结构化错误。
+    for (tool, args, needle) in [
+        ("browser_hover", json!({}), "ref"),
+        (
+            "browser_hover",
+            json!({"leaseId": "lease_nonexistent"}),
+            "ref",
+        ),
+        ("browser_click", json!({}), "ref"),
+        ("browser_mouse_move", json!({"y": 10}), "x"),
+        ("browser_mouse_move", json!({"x": 10}), "y"),
+        ("browser_mouse_move", json!({}), "x"),
+    ] {
+        let r = call(&fx.service, tool, args.clone()).await;
+        assert_eq!(r["result"]["isError"], true, "{tool} args={args} → {r}");
+        assert!(
+            r["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains(needle),
+            "{tool} 错误文案应含 {needle}: {r}"
+        );
+    }
+
+    // 无活跃会话时的错误处理（参数齐全但不给 leaseId/windowId，或给不存在的 id）。
+    for (tool, args) in [
+        ("browser_hover", json!({"ref": "e1"})),
+        ("browser_scroll", json!({"deltaY": 200})),
+        ("browser_mouse_move", json!({"x": 100, "y": 200})),
+        (
+            "browser_mouse_move",
+            json!({"x": 100, "y": 200, "windowId": "win_missing"}),
+        ),
+        (
+            "browser_scroll",
+            json!({"deltaY": 200, "leaseId": "lease_missing"}),
+        ),
+        (
+            "browser_hover",
+            json!({"ref": "e1", "windowId": "win_missing"}),
+        ),
+    ] {
+        let r = call(&fx.service, tool, args.clone()).await;
+        assert_eq!(r["result"]["isError"], true, "{tool} args={args} → {r}");
+        let text = r["result"]["content"][0]["text"].as_str().unwrap_or("");
+        assert!(!text.trim().is_empty(), "错误文本非空: {r}");
+        assert!(
+            text.contains("leaseId or windowId")
+                || text.contains("lease not found")
+                || text.contains("window is not running")
+                || text.contains("pipe_cdp"),
+            "{tool} 无会话错误文案应清晰: {text}"
+        );
+    }
 }

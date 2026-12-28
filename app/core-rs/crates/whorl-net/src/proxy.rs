@@ -158,8 +158,11 @@ impl IpApiResponse {
 
 /// 检测地址：默认走 HTTPS `ipwho.is`。
 pub const CHECK_URL: &str = "https://ipwho.is/";
-/// 默认探测并行竞速 HTTPS 端点组（全部严格经同一代理，首个成功立即胜出）。
-const RACE_CHECK_URLS: &[&str] = &[
+/// 默认探测 User-Agent：普通桌面 Chrome UA，不向出口服务暴露 `curl/` 客户端标识。
+pub const DEFAULT_PROBE_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36";
+
+/// 默认探测端点组：按序单源请求，前一个失败/超时再回退下一个。
+pub(crate) const PROBE_CHECK_URLS: &[&str] = &[
     CHECK_URL,
     "https://api.ip.sb/geoip",
     "https://ipinfo.io/json",
@@ -167,6 +170,8 @@ const RACE_CHECK_URLS: &[&str] = &[
 
 /// 单次检测超时（Go `context.WithTimeout(ctx, 15*time.Second)`）。
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
+/// 单端点单次请求预算：总预算切分给 3 个候选端点，避免单端点挂死拖满整轮。
+const PER_ENDPOINT_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 /// 两次尝试之间的退避（Go `time.After(time.Second)`）。
 pub const RETRY_DELAY: Duration = Duration::from_secs(1);
 /// 响应体读取上限（Go `io.LimitReader(resp.Body, 64*1024)`）。
@@ -205,28 +210,37 @@ pub async fn check_cancellable<F: Future<Output = ()>>(p: &Proxy, cancel: F) -> 
 }
 
 async fn check_once(p: &Proxy) -> CheckResult {
-    let mut set: tokio::task::JoinSet<(usize, CheckResult)> = tokio::task::JoinSet::new();
-    for (idx, &url) in RACE_CHECK_URLS.iter().enumerate() {
-        let px = p.clone();
-        set.spawn(async move { (idx, check_once_at(&px, url).await) });
-    }
-    let mut primary_err: Option<CheckResult> = None;
-    let mut any_err: Option<CheckResult> = None;
-    while let Some(joined) = set.join_next().await {
-        let Ok((idx, res)) = joined else {
-            continue;
+    check_endpoints(PROBE_CHECK_URLS, |url| async move {
+        check_once_at(p, url).await
+    })
+    .await
+}
+
+/// 按序单源请求：前一个失败/超时才请求下一个，首个成功立即返回。
+async fn check_endpoints<F, Fut>(urls: &[&'static str], mut run: F) -> CheckResult
+where
+    F: FnMut(&'static str) -> Fut,
+    Fut: Future<Output = CheckResult>,
+{
+    let mut last = CheckResult::default();
+    for (idx, &url) in urls.iter().enumerate() {
+        let budget = if idx + 1 == urls.len() {
+            CHECK_TIMEOUT
+        } else {
+            PER_ENDPOINT_CHECK_TIMEOUT
         };
-        if res.ok {
-            set.abort_all();
+        let res = tokio::time::timeout(budget, run(url))
+            .await
+            .unwrap_or_else(|_| CheckResult {
+                error: "请求失败: deadline exceeded".to_string(),
+                ..CheckResult::default()
+            });
+        if res.ok || res.error.contains("代理配置") {
             return res;
         }
-        if idx == 0 {
-            primary_err = Some(res);
-        } else if any_err.is_none() {
-            any_err = Some(res);
-        }
+        last = res;
     }
-    primary_err.or(any_err).unwrap_or_default()
+    last
 }
 
 /// 检测实现本体：`url` 可注入，便于用本地 mock 服务器验证各响应分支。
@@ -250,7 +264,7 @@ pub(crate) async fn check_once_at(p: &Proxy, url: &str) -> CheckResult {
     let client = match reqwest::Client::builder()
         .proxy(proxy)
         .connect_timeout(Duration::from_secs(10))
-        .timeout(CHECK_TIMEOUT)
+        .timeout(Duration::from_secs(10))
         .pool_max_idle_per_host(0)
         .build()
     {
@@ -262,7 +276,11 @@ pub(crate) async fn check_once_at(p: &Proxy, url: &str) -> CheckResult {
             };
         }
     };
-    let req = match client.get(url).header("User-Agent", "curl/8.5.0").build() {
+    let req = match client
+        .get(url)
+        .header("User-Agent", DEFAULT_PROBE_USER_AGENT)
+        .build()
+    {
         Ok(r) => r,
         Err(e) => {
             return CheckResult {

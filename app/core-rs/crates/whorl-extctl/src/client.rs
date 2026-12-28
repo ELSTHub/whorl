@@ -9,8 +9,8 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::{
-    ControlCommand, ControlError, CookieItem, DownloadItem, Server, SnapshotResult, TabInfo,
-    WaitCondition,
+    ControlCommand, ControlError, CookieItem, DownloadItem, ElementLocation, Server,
+    SnapshotResult, TabInfo, WaitCondition,
 };
 
 const WAIT_FOR_MAX_GRACE: Duration = Duration::from_secs(2);
@@ -105,6 +105,32 @@ impl Server {
         })
         .await
         .map(|_| ())
+    }
+
+    /// 平滑滚动并定位快照引用元素，返回其视口矩形与视口尺寸。
+    pub async fn locate_ref(&self, ref_id: &str) -> Result<ElementLocation, ControlError> {
+        let v = self
+            .send_command(ControlCommand::LocateRef {
+                ref_id: ref_id.to_string(),
+            })
+            .await?;
+        decode(v)
+    }
+
+    /// 在快照引用元素上执行拟人化悬停。
+    pub async fn hover_ref(&self, ref_id: &str) -> Result<(), ControlError> {
+        self.send_command(ControlCommand::HoverRef {
+            ref_id: ref_id.to_string(),
+        })
+        .await
+        .map(|_| ())
+    }
+
+    /// 分步平滑滚动当前页面 `(delta_x, delta_y)` CSS 像素。
+    pub async fn scroll(&self, delta_x: f64, delta_y: f64) -> Result<(), ControlError> {
+        self.send_command(ControlCommand::Scroll { delta_x, delta_y })
+            .await
+            .map(|_| ())
     }
 
     /// 等待满足 `condition`，最多等待 `timeout`。

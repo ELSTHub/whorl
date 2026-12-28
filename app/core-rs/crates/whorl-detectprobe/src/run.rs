@@ -12,7 +12,8 @@ use tokio::time::Instant;
 
 use crate::cdp::{Client, ClientError};
 use crate::probe::{Evaluator, probe};
-use crate::report::{Report, summarize};
+use crate::report::{Item, Report, summarize};
+use crate::tls_probe::{TlsCaptureServer, evaluate_chrome_tls_consistency};
 
 /// 整次检测（建连 + 开页 + 执行 + 清理）的默认上限。
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -190,6 +191,70 @@ async fn eval_before(
     before(deadline, c.eval(session_id, expr)).await
 }
 
+const TLS_TRIGGER_MARKER: &str = "whorl-tls-probe-sent";
+
+/// 启动本地 ClientHello 捕获服务并触发探针页发起 HTTPS 请求。
+///
+/// 必须先于主探针脚本执行（使主探针脚本的 eval 仍在最后发出）；捕获与主探针并行进行。
+/// 返回 `None` 表示本地监听启动失败或 CDP 未真正执行触发脚本（如 mock CDP 场景）。
+async fn start_tls_clienthello_capture(
+    c: &Client,
+    deadline: Instant,
+    session_id: &str,
+) -> Option<TlsCaptureServer> {
+    let server = TlsCaptureServer::start().ok()?;
+    let expr = format!(
+        "fetch('{}', {{ mode: 'no-cors' }}).catch(() => {{}}); '{}'",
+        server.url(),
+        TLS_TRIGGER_MARKER
+    );
+    let trig_deadline = (Instant::now() + Duration::from_secs(3)).min(deadline);
+    match eval_before(c, trig_deadline, session_id, &expr).await {
+        Ok(Value::String(s)) if s == TLS_TRIGGER_MARKER => Some(server),
+        _ => None,
+    }
+}
+
+async fn collect_tls_clienthello(
+    server: TlsCaptureServer,
+    deadline: Instant,
+) -> (Item, serde_json::Value) {
+    let budget = Duration::from_secs(4).min(deadline.saturating_duration_since(Instant::now()));
+    match server.wait_capture(budget).await {
+        Some(Ok(info)) => {
+            let (ok, detail) = evaluate_chrome_tls_consistency(&info);
+            let summary = info.summary_json();
+            (
+                Item {
+                    id: "tls.clienthello".to_string(),
+                    ok,
+                    detail,
+                },
+                summary,
+            )
+        }
+        Some(Err(e)) => (
+            Item {
+                id: "tls.clienthello".to_string(),
+                ok: false,
+                detail: format!("ClientHello 解析失败: {e}"),
+            },
+            json!({"error": e}),
+        ),
+        None => {
+            let msg = "等待 ClientHello 超时（4s 内未捕获到本地 TLS 握手）".to_string();
+            (
+                Item {
+                    id: "tls.clienthello".to_string(),
+                    ok: false,
+                    detail: msg.clone(),
+                },
+                json!({"error": msg}),
+            )
+        }
+    }
+}
+
 /// 对运行中的 CDP 端口做一次完整检测，整次上限 [`DEFAULT_TIMEOUT`]。
 pub async fn run(port: i32) -> Result<Report, RunError> {
     run_with_timeout(port, DEFAULT_TIMEOUT).await
@@ -324,9 +389,23 @@ async fn probe_existing_target(
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
-    let (items, pctx, limits) = probe(Some(c as &dyn Evaluator), &session_id)
+    // 先触发本地 TLS ClientHello 捕获（与主探针并行），再跑主探针脚本。
+    let tls_server = start_tls_clienthello_capture(c, deadline, &session_id).await;
+    let (mut items, mut pctx, limits) = probe(Some(c as &dyn Evaluator), &session_id)
         .await
         .map_err(RunError::Probe)?;
+    if let Some(server) = tls_server {
+        let (tls_item, tls_summary) = collect_tls_clienthello(server, deadline).await;
+        items.push(tls_item);
+        match &mut pctx {
+            Some(Value::Object(map)) => {
+                map.insert("tlsClientHello".to_string(), tls_summary);
+            }
+            _ => {
+                pctx = Some(json!({ "tlsClientHello": tls_summary }));
+            }
+        }
+    }
 
     Ok(Report {
         tool: "detectprobe".to_string(),

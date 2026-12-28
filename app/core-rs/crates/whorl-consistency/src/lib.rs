@@ -8,8 +8,13 @@ use serde::{Deserialize, Serialize};
 use whorl_model::{Proxy, Window};
 
 mod persona;
+mod similarity;
 
 pub use persona::{PersonaBaseline, PersonaHardware, PersonaObservation, PersonaScreen};
+pub use similarity::{
+    DEFAULT_SIMILARITY_THRESHOLD, FingerprintSimilarityReport, PairSimilarity,
+    check_window_similarity,
+};
 
 /// 一次对齐做了什么（也描述「为什么什么都没做」）。响应契约的一部分。
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

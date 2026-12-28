@@ -13,7 +13,7 @@ use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::JoinHandle;
 use whorl_launcher::{Manager, OpenOptions, Session};
-use whorl_model::{Proxy, now_millis};
+use whorl_model::{Proxy, Window, now_millis};
 use whorl_store::Store;
 
 use crate::proxy_scheduler::{ProxyScheduler, normalize_country};
@@ -21,6 +21,8 @@ use crate::types::{AcquireRequest, PoolConfig, PoolError, PoolStats, PooledSessi
 
 const EPHEMERAL_ROOT_DIR: &str = "whorl-ephemeral";
 const MIN_BG_INTERVAL: Duration = Duration::from_millis(50);
+const ENV_IPCHECK_URL: &str = "WHORL_IPCHECK_URL";
+const PROXY_ALIGN_PROBE_TIMEOUT: Duration = Duration::from_millis(3200);
 static GLOBAL_LEASE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 struct ActiveLease {
@@ -474,6 +476,9 @@ impl SessionPool {
         {
             window.id = format!("{}_{lease_id}", window.id);
         }
+        if let Some(ref px) = selected_proxy {
+            align_window_for_selected_proxy(&mut window, px, &proxy_probe_endpoint()).await;
+        }
         let headless = req.headless.or(window.headless).unwrap_or(true);
         let mut opts = OpenOptions::default()
             .with_headless(headless)
@@ -612,6 +617,62 @@ impl SessionPool {
     }
 }
 
+fn proxy_probe_endpoint() -> String {
+    std::env::var(ENV_IPCHECK_URL)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| whorl_net::exit_probe::DEFAULT_EXIT_PROBE_URL.to_string())
+}
+
+/// 选出代理后、启动内核前把窗口代理引用、时区/语言与出口定位对齐到该代理。
+/// 已知代理时区且无需 IP 定位时不发起任何网络探测。
+async fn align_window_for_selected_proxy(window: &mut Window, px: &Proxy, probe_endpoint: &str) {
+    window.proxy_id = px.id.clone();
+    let mut effective_px = px.clone();
+    let mut exit_coords: Option<(f64, f64)> = None;
+
+    let need_tz = effective_px.timezone.trim().is_empty()
+        && window.auto_timezone_on()
+        && !window.timezone_manual;
+    let need_geo =
+        window.location == whorl_model::location::AUTO_IP && window.geolocation_override.is_none();
+
+    if (need_tz || need_geo) && !effective_px.host.trim().is_empty() && effective_px.port > 0 {
+        let proxy_url = effective_px.url();
+        let (user, pass) = if effective_px.username.is_empty() {
+            (None, None)
+        } else {
+            (
+                Some(effective_px.username.as_str()),
+                Some(effective_px.password.as_str()),
+            )
+        };
+        if let Some(d) = whorl_net::exit_probe::probe_exit_details(
+            Some(&proxy_url),
+            user,
+            pass,
+            probe_endpoint,
+            PROXY_ALIGN_PROBE_TIMEOUT,
+        )
+        .await
+        {
+            if effective_px.timezone.trim().is_empty() && !d.timezone.trim().is_empty() {
+                effective_px.timezone = d.timezone;
+            }
+            if let (Some(lat), Some(lon)) = (d.latitude, d.longitude) {
+                exit_coords = Some((lat, lon));
+            }
+        }
+    }
+
+    let _ = whorl_consistency::align(window, Some(&effective_px));
+    if window.geolocation_override.is_none() {
+        window.geolocation_override =
+            whorl_model::location::launch_geolocation(window, true, exit_coords);
+    }
+}
+
 fn warm_matches(
     e: &WarmEntry,
     req: &AcquireRequest,
@@ -708,5 +769,145 @@ mod tests {
         );
         assert!(pool.lock_state().leased.is_empty());
         assert!(pool.lock_state().warm_queue.is_empty());
+    }
+
+    fn proxy_with_tz(id: &str, tz: &str) -> Proxy {
+        Proxy {
+            id: id.to_string(),
+            protocol: "http".to_string(),
+            host: "127.0.0.1".to_string(),
+            port: 1,
+            timezone: tz.to_string(),
+            ..Proxy::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn align_known_timezone_proxy_sets_tz_locale_and_proxy_id_without_probe() {
+        let px = proxy_with_tz("px_tokyo", "Asia/Tokyo");
+        let mut w = Window {
+            timezone: "Asia/Shanghai".to_string(),
+            language_view: "zh-CN".to_string(),
+            location: "ask".to_string(),
+            proxy_id: "px_old".to_string(),
+            ..Window::default()
+        };
+        // endpoint 指向不可路由地址；因 px.timezone 已知且 location != AUTO_IP，绝不会发起连接。
+        align_window_for_selected_proxy(&mut w, &px, "http://127.0.0.1:1/never").await;
+        assert_eq!(w.proxy_id, "px_tokyo");
+        assert_eq!(w.timezone, "Asia/Tokyo");
+        assert_eq!(w.language_view, "ja-JP");
+    }
+
+    #[tokio::test]
+    async fn align_respects_manual_timezone_and_auto_timezone_disabled() {
+        let px = proxy_with_tz("px_tokyo", "Asia/Tokyo");
+
+        let mut manual = Window {
+            timezone: "America/New_York".to_string(),
+            language_view: "en-US".to_string(),
+            timezone_manual: true,
+            location: "ask".to_string(),
+            ..Window::default()
+        };
+        align_window_for_selected_proxy(&mut manual, &px, "http://127.0.0.1:1/never").await;
+        assert_eq!(manual.timezone, "America/New_York");
+        assert_eq!(manual.proxy_id, "px_tokyo");
+
+        let mut auto_off = Window {
+            timezone: "America/New_York".to_string(),
+            language_view: "en-US".to_string(),
+            auto_timezone_from_proxy: Some(false),
+            location: "ask".to_string(),
+            ..Window::default()
+        };
+        align_window_for_selected_proxy(&mut auto_off, &px, "http://127.0.0.1:1/never").await;
+        assert_eq!(auto_off.timezone, "America/New_York");
+        assert_eq!(auto_off.language_view, "en-US");
+        assert_eq!(auto_off.proxy_id, "px_tokyo");
+    }
+
+    #[tokio::test]
+    async fn align_probes_unknown_proxy_timezone_via_local_mock_proxy() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let body = r#"{"ip":"203.0.113.7","country":"Japan","timezone":"Asia/Tokyo","latitude":35.6762,"longitude":139.6503}"#;
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+        let port = listener.local_addr().expect("addr").port();
+        let body_owned = body.to_string();
+        let server = tokio::spawn(async move {
+            // 本测试至少触发 1 次代理出口探测；关闭监听后任务结束。
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let resp_body = body_owned.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                        resp_body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let px = Proxy {
+            id: "px_probe".to_string(),
+            protocol: "http".to_string(),
+            host: "127.0.0.1".to_string(),
+            port: i64::from(port),
+            timezone: String::new(),
+            ..Proxy::default()
+        };
+        // endpoint 用回环地址通过 endpoint_allowed 校验；代理服务器就是上面的本地 HTTP mock，
+        // reqwest 会把绝对 URI 请求发给 mock 代理并拿到出口 JSON。
+        let endpoint = format!("http://127.0.0.1:{port}/exit-json");
+        let mut w = Window {
+            timezone: "America/New_York".to_string(),
+            language_view: "en-US".to_string(),
+            location: whorl_model::location::AUTO_IP.to_string(),
+            geolocation_override: None,
+            ..Window::default()
+        };
+        align_window_for_selected_proxy(&mut w, &px, &endpoint).await;
+        server.abort();
+
+        assert_eq!(w.proxy_id, "px_probe");
+        assert_eq!(w.timezone, "Asia/Tokyo");
+        assert_eq!(w.language_view, "ja-JP");
+        assert_eq!(
+            w.geolocation_override,
+            Some([35.6762, 139.6503]),
+            "出口经纬度应回填到 geolocation_override"
+        );
+    }
+
+    #[tokio::test]
+    async fn align_rotating_window_realigns_from_new_york_to_tokyo() {
+        let ny = proxy_with_tz("px_ny", "America/New_York");
+        let jp = proxy_with_tz("px_jp", "Asia/Tokyo");
+        let mut w = Window {
+            timezone: "Asia/Shanghai".to_string(),
+            language_view: "zh-CN".to_string(),
+            location: "ask".to_string(),
+            ..Window::default()
+        };
+        align_window_for_selected_proxy(&mut w, &ny, "http://127.0.0.1:1/never").await;
+        assert_eq!(w.timezone, "America/New_York");
+        assert_eq!(w.language_view, "en-US");
+        assert_eq!(w.proxy_id, "px_ny");
+
+        // 模拟风控轮换：基于租约保存的原始请求模板再对齐到新代理。
+        align_window_for_selected_proxy(&mut w, &jp, "http://127.0.0.1:1/never").await;
+        assert_eq!(w.timezone, "Asia/Tokyo");
+        assert_eq!(w.language_view, "ja-JP");
+        assert_eq!(w.proxy_id, "px_jp");
     }
 }

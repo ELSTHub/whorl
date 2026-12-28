@@ -911,11 +911,19 @@ fn proxy_timezone_row(w: &Window, declared_tz: &str, proxy_tz: &str) -> Option<R
             pass: false,
             hard: false,
             info: false,
-            note: "代理还没检测过（proxy.timezone 为空）：先 POST /proxies/{id}/check，之后自动对齐会把窗口时区改成出口时区。这条现在无法判定，按软红计入。".to_string(),
+            note: "代理还没检测过（proxy.timezone 为空）：先 POST /proxies/{id}/check，之后自动对齐会把窗口时区改成出口时区。未测得代理出口时区前保持软告警，不作硬失败。".to_string(),
         });
     }
     let pass = declared_tz == proxy;
-    let mut note = "站点拿 Intl 时区比 IP 归属（pixelscan Location 卡）：不等即判 Timezone spoofed。判软 —— 用户可显式关闭自动对齐（autoTimezoneFromProxy=false），那是合法诉求，不是非法配置。".to_string();
+    let hard = w.auto_timezone_on() && !w.timezone_manual;
+    let mut note = if hard {
+        "自动代理时区对齐开启且已测得代理出口时区，不一致将作为硬失败阻断（若需手工覆盖请显式关闭 autoTimezoneFromProxy 或锁定 timezoneManual）。".to_string()
+    } else if w.timezone_manual {
+        "窗口时区已手工锁定（timezoneManual=true）：与出口时区不同属用户显式覆盖，判软。"
+            .to_string()
+    } else {
+        "用户已关闭自动代理时区对齐（autoTimezoneFromProxy=false）：保留窗口声明时区属合法诉求，判软。".to_string()
+    };
     if !pass {
         note.push_str(&format!(
             " 修法：PUT {{\"timezone\":\"\"}} 交回自动派生，或直接写成 {proxy}。"
@@ -926,7 +934,7 @@ fn proxy_timezone_row(w: &Window, declared_tz: &str, proxy_tz: &str) -> Option<R
         expected: proxy.to_string(),
         actual: declared_tz.to_string(),
         pass,
-        hard: false,
+        hard,
         info: false,
         note,
     })
@@ -1954,6 +1962,18 @@ pub fn compare_native_with_proxy(
             note: note.to_string(),
         });
     };
+    let add_hard =
+        |rows: &mut Vec<Row>, field: &str, e: String, a: String, pass: bool, note: &str| {
+            rows.push(Row {
+                field: field.to_string(),
+                expected: e,
+                actual: a,
+                pass,
+                hard: true,
+                info: false,
+                note: note.to_string(),
+            });
+        };
 
     // ---- platform ----
     let want_platform = arg_value(args, "fingerprint-platform")
@@ -2232,7 +2252,7 @@ pub fn compare_native_with_proxy(
         Some(v) => (itoa(v as i64), sw_got == v),
         None => ("正整数".to_string(), !sw_got.is_nan() && sw_got > 0.0),
     };
-    add(
+    add_hard(
         &mut rows,
         "screen.width",
         sw_exp,
@@ -2244,7 +2264,7 @@ pub fn compare_native_with_proxy(
         Some(v) => (itoa(v as i64), sh_got == v),
         None => ("正整数".to_string(), !sh_got.is_nan() && sh_got > 0.0),
     };
-    add(
+    add_hard(
         &mut rows,
         "screen.height",
         sh_exp,
@@ -2272,7 +2292,7 @@ pub fn compare_native_with_proxy(
     {
         Some(hint) => {
             let key = persona_gpu_token(hint);
-            add(
+            add_hard(
                 &mut rows,
                 "WebGL renderer",
                 format!("匹配 persona {hint:?}"),
@@ -2284,7 +2304,7 @@ pub fn compare_native_with_proxy(
             );
         }
         None => {
-            add(
+            add_hard(
                 &mut rows,
                 "WebGL renderer",
                 "非空".to_string(),
@@ -2354,7 +2374,7 @@ pub fn compare_native_with_proxy(
         expected: "false".to_string(),
         actual: bool_str(act.get("webdriver")),
         pass: webdriver_ok,
-        hard: false,
+        hard: true,
         info: false,
         note: "原生 persona 不启用自动化标记".to_string(),
     });
@@ -2639,6 +2659,140 @@ mod tests {
         assert!(row_of(&rows, "screen.width").pass);
         assert!(row_of(&rows, "screen.height").pass);
         assert!(row_of(&rows, "screen.availHeight").pass);
+    }
+
+    fn native_test_fixture() -> (Window, whorl_kernel::NativePersona, Actual) {
+        let w = a12_window();
+        let persona = whorl_kernel::NativePersona {
+            chromium: "159.0.8154.34".to_string(),
+            platform_persona: "windows".to_string(),
+            gpu_identity: "ANGLE (NVIDIA RTX 3060)".to_string(),
+            webgpu: "NVIDIA RTX 3060".to_string(),
+            cpu_cores: 8,
+            memory_gib: 8,
+            locale_application: "ja-JP".to_string(),
+            locale_timezone: "Asia/Tokyo".to_string(),
+            ..Default::default()
+        };
+        let mut act = a12_actual(&w);
+        act.values.insert(
+            "gpuRenderer".into(),
+            Value::String("ANGLE (NVIDIA RTX 3060 D3D11)".into()),
+        );
+        act.native_persona = Some(persona.clone());
+        act.launched_args = vec![
+            "--fingerprint-locale=ja-JP,ja".to_string(),
+            "--fingerprint-timezone=Asia/Tokyo".to_string(),
+            "--fingerprint-screen-width=2560".to_string(),
+            "--fingerprint-screen-height=1440".to_string(),
+        ];
+        act.values.insert("screenWidth".into(), Value::from(2560.0));
+        act.values
+            .insert("screenHeight".into(), Value::from(1440.0));
+        act.values.insert("availHeight".into(), Value::from(1400.0));
+        (w, persona, act)
+    }
+
+    #[test]
+    fn native_compare_marks_webdriver_screen_and_webgl_renderer_hard() {
+        let (w, _persona, base) = native_test_fixture();
+        let fp = must_fp(&w);
+
+        let baseline = compare_native_with_proxy(&w, &fp, &base, "");
+        for f in [
+            "navigator.webdriver",
+            "screen.width",
+            "screen.height",
+            "WebGL renderer",
+        ] {
+            let r = row_of(&baseline, f);
+            assert!(r.hard && r.pass, "{f} 应为硬指标且基线通过: {r:?}");
+        }
+        for f in ["screen.availHeight", "WebGL vendor", "注入脚本 已注入标记"] {
+            assert!(!row_of(&baseline, f).hard, "{f} 保持非硬属性");
+        }
+
+        let mut wd_bad = base.clone();
+        wd_bad.values.insert("webdriver".into(), Value::Bool(true));
+        let rows = compare_native_with_proxy(&w, &fp, &wd_bad, "");
+        let r = row_of(&rows, "navigator.webdriver");
+        assert!(r.hard && !r.pass, "webdriver=true 必须硬失败: {r:?}");
+        let (pass, total) = count_hard(&rows);
+        assert!(
+            total.saturating_sub(pass) > 0,
+            "webdriver=true 应计入 hard_fail"
+        );
+
+        let mut sw_bad = base.clone();
+        sw_bad
+            .values
+            .insert("screenWidth".into(), Value::from(1920.0));
+        let rows = compare_native_with_proxy(&w, &fp, &sw_bad, "");
+        let r = row_of(&rows, "screen.width");
+        assert!(
+            r.hard && !r.pass,
+            "screen.width 不匹配显式参数必须硬失败: {r:?}"
+        );
+        let (pass, total) = count_hard(&rows);
+        assert!(total.saturating_sub(pass) > 0);
+
+        let mut sh_bad = base.clone();
+        sh_bad
+            .values
+            .insert("screenHeight".into(), Value::from(1080.0));
+        let rows = compare_native_with_proxy(&w, &fp, &sh_bad, "");
+        let r = row_of(&rows, "screen.height");
+        assert!(r.hard && !r.pass);
+        assert!(!row_of(&rows, "screen.availHeight").hard);
+
+        let mut gl_bad = base;
+        gl_bad.values.insert(
+            "gpuRenderer".into(),
+            Value::String("ANGLE (Intel UHD Graphics 620)".into()),
+        );
+        let rows = compare_native_with_proxy(&w, &fp, &gl_bad, "");
+        let r = row_of(&rows, "WebGL renderer");
+        assert!(
+            r.hard && !r.pass,
+            "WebGL renderer 不匹配 persona 必须硬失败: {r:?}"
+        );
+        let (pass, total) = count_hard(&rows);
+        assert!(total.saturating_sub(pass) > 0);
+    }
+
+    #[test]
+    fn proxy_timezone_row_hard_gate_follows_auto_and_manual_switches() {
+        let mut w = a12_window();
+        w.proxy_id = "px_1".to_string();
+
+        // 自动对齐开启 + 已知代理时区不一致 -> hard == true && !pass
+        let r = proxy_timezone_row(&w, "America/New_York", "Asia/Tokyo").expect("row");
+        assert!(r.hard && !r.pass, "{r:?}");
+        assert!(r.note.contains("硬失败阻断"), "{}", r.note);
+
+        // 一致时通过但仍为硬门禁
+        let r = proxy_timezone_row(&w, "Asia/Tokyo", "Asia/Tokyo").expect("row");
+        assert!(r.hard && r.pass, "{r:?}");
+
+        // 关闭自动对齐 -> hard == false
+        w.set_auto_timezone(false);
+        let r = proxy_timezone_row(&w, "America/New_York", "Asia/Tokyo").expect("row");
+        assert!(!r.hard, "autoTimezoneFromProxy=false 时保持软项: {r:?}");
+
+        // 手工锁定时区 -> hard == false
+        w.set_auto_timezone(true);
+        w.timezone_manual = true;
+        let r = proxy_timezone_row(&w, "America/New_York", "Asia/Tokyo").expect("row");
+        assert!(!r.hard && !r.pass, "timezoneManual=true 时保持软项: {r:?}");
+
+        // 代理时区为空 -> hard == false
+        w.timezone_manual = false;
+        let r = proxy_timezone_row(&w, "America/New_York", "  ").expect("row");
+        assert!(!r.hard && !r.pass, "代理时区为空时保持软项: {r:?}");
+
+        // 未绑定代理 -> None
+        w.proxy_id.clear();
+        assert!(proxy_timezone_row(&w, "America/New_York", "Asia/Tokyo").is_none());
     }
 
     #[test]

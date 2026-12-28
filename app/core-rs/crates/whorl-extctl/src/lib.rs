@@ -18,8 +18,8 @@ mod protocol;
 mod ws;
 
 pub use protocol::{
-    ControlCommand, ControlError, CookieItem, DownloadItem, SnapshotNode, SnapshotResult, TabInfo,
-    WaitCondition,
+    ControlCommand, ControlError, CookieItem, DownloadItem, ElementLocation, ElementRect,
+    SnapshotNode, SnapshotResult, TabInfo, ViewportSize, WaitCondition,
 };
 
 const READ_REQUEST_TIMEOUT: Duration = Duration::from_secs(3);

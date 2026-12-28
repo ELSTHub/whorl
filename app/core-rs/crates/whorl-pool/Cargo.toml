@@ -12,6 +12,7 @@ whorl-model = { workspace = true }
 whorl-store = { workspace = true }
 whorl-launcher = { workspace = true }
 whorl-net = { workspace = true }
+whorl-consistency = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

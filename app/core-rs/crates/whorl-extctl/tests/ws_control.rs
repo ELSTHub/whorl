@@ -11,8 +11,8 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use whorl_extctl::{
-    ControlError, CookieItem, DownloadItem, Server, SnapshotNode, SnapshotResult, TabInfo,
-    WaitCondition,
+    ControlCommand, ControlError, CookieItem, DownloadItem, ElementLocation, ElementRect, Server,
+    SnapshotNode, SnapshotResult, TabInfo, ViewportSize, WaitCondition,
 };
 
 type ClientWs = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -599,6 +599,115 @@ async fn cookie_item_extended_fields_roundtrip_over_ws() {
     assert_eq!(de, got[0]);
 
     srv.cookies_set(expected[0].clone()).await.unwrap();
+
+    let _ws = mock_ext.await.unwrap();
+    srv.close();
+}
+
+#[tokio::test]
+async fn locate_hover_and_scroll_roundtrip_over_ws() {
+    let cmd = ControlCommand::Scroll {
+        delta_x: 12.5,
+        delta_y: 240.0,
+    };
+    let encoded = serde_json::to_value(&cmd).unwrap();
+    assert_eq!(
+        encoded,
+        json!({"type": "scroll", "delta_x": 12.5, "delta_y": 240.0})
+    );
+    let decoded: ControlCommand = serde_json::from_value(encoded).unwrap();
+    assert_eq!(decoded, cmd);
+    let scroll_default: ControlCommand = serde_json::from_value(json!({"type": "scroll"})).unwrap();
+    assert_eq!(
+        scroll_default,
+        ControlCommand::Scroll {
+            delta_x: 0.0,
+            delta_y: 0.0
+        }
+    );
+    let loc_cmd = serde_json::to_value(ControlCommand::LocateRef {
+        ref_id: "e7".to_string(),
+    })
+    .unwrap();
+    assert_eq!(loc_cmd, json!({"type": "locateRef", "ref": "e7"}));
+
+    let srv = Server::start().await.unwrap();
+    let mut ws = dial_with_headers(
+        &ws_url(srv.port(), Some(srv.token())),
+        Some("chrome-extension://abcdef"),
+        None,
+    )
+    .await
+    .unwrap();
+    srv.wait_control_ready(Duration::from_secs(2))
+        .await
+        .unwrap();
+
+    let expected_loc = ElementLocation {
+        r#ref: "e7".to_string(),
+        rect: ElementRect {
+            left: 10.5,
+            top: 120.0,
+            width: 200.0,
+            height: 44.0,
+        },
+        viewport: ViewportSize {
+            width: 1280.0,
+            height: 800.0,
+        },
+        tag: "input".to_string(),
+        is_input: true,
+        is_content_editable: false,
+    };
+    let loc_for_mock = expected_loc.clone();
+
+    let mock_ext = tokio::spawn(async move {
+        let req1 = recv_json(&mut ws).await;
+        assert_eq!(req1["type"], "locateRef");
+        assert_eq!(req1["ref"], "e7");
+        send_json(
+            &mut ws,
+            json!({
+                "id": req1["id"],
+                "ok": true,
+                "result": serde_json::to_value(&loc_for_mock).unwrap()
+            }),
+        )
+        .await;
+
+        let req2 = recv_json(&mut ws).await;
+        assert_eq!(req2["type"], "hoverRef");
+        assert_eq!(req2["ref"], "e7");
+        send_json(
+            &mut ws,
+            json!({"id": req2["id"], "ok": true, "result": {"ref": "e7", "hovered": true}}),
+        )
+        .await;
+
+        let req3 = recv_json(&mut ws).await;
+        assert_eq!(req3["type"], "scroll");
+        assert_eq!(req3["delta_x"], 15.0);
+        assert_eq!(req3["delta_y"], -320.0);
+        send_json(
+            &mut ws,
+            json!({
+                "id": req3["id"],
+                "ok": true,
+                "result": {"scrolled": true, "deltaX": 15.0, "deltaY": -320.0, "scrollX": 15.0, "scrollY": 320.0}
+            }),
+        )
+        .await;
+        ws
+    });
+
+    let got_loc = srv.locate_ref("e7").await.unwrap();
+    assert_eq!(got_loc, expected_loc);
+    assert_eq!(
+        serde_json::to_value(&got_loc).unwrap()["isContentEditable"],
+        false
+    );
+    srv.hover_ref("e7").await.unwrap();
+    srv.scroll(15.0, -320.0).await.unwrap();
 
     let _ws = mock_ext.await.unwrap();
     srv.close();

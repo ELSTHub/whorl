@@ -28,8 +28,15 @@ const AGENT_GUIDE_MD: &str = "\
 1. Call `browser_open` (set `ephemeral: true` or pass an existing `windowId`) to obtain a `leaseId`.
 2. Call `browser_navigate` and `browser_wait` (`load` / `selector` / `text` / `urlContains` / `ref`).
 3. Call `browser_snapshot` to read the compact Markdown + `e1..eN` ref map.
-4. Interact using `browser_click`, `browser_type` (with optional `submit: true`), or `browser_press_key`.
+4. Interact using `browser_click`, `browser_type` (with optional `submit: true`), `browser_press_key`, `browser_hover`, `browser_scroll`, and `browser_mouse_move`.
 5. Call `browser_close` when finished so ephemeral profiles and pool permits are released.
+
+## Human-like Trusted Input (isTrusted === true)
+- When a session has a browser-level control pipe (`pipe_cdp`), `browser_click`, `browser_type`, `browser_press_key`, `browser_hover`, and `browser_scroll` dispatch real browser input via `Input.dispatchMouseEvent` / `Input.dispatchKeyEvent` / `Input.insertText` over the CDP pipe.
+- Events produced through this path arrive with `Event.isTrusted === true` and human-like Bezier cursor trajectories, dwell times, and scroll envelopes; tool responses report `trusted: true`.
+- The `HumanInput` path never sends `Runtime.enable`, `Debugger.enable`, or `Page.enable` (zero domain-enable side effects, and `--remote-debugging-port` is not required).
+- `browser_mouse_move` (`x`, `y` in CSS pixels) moves the cursor smoothly to coordinates and also requires a `pipe_cdp` session.
+- Sessions without `pipe_cdp` fall back to the humanized MV3 control extension (`ext_ctl`) where available and report `trusted: false`.
 
 ## Human-in-the-Loop (HITL) Handover
 - When encountering CAPTCHA or manual login, call `browser_handover_human` to reopen the exact same profile and tabs in a foreground headful window.
@@ -69,6 +76,19 @@ impl Default for McpConfig {
 pub(crate) struct ActiveLeaseEntry {
     pub(crate) window: Window,
     pub(crate) pooled: PooledSession,
+    pub(crate) human_input: Option<Arc<whorl_cdp::HumanInput>>,
+}
+
+/// 从会话的浏览器级管道 CDP 构造 `HumanInput`（无 pipe_cdp 时返回 None）。
+pub(crate) fn build_human_input(
+    session: &whorl_launcher::Session,
+) -> Option<Arc<whorl_cdp::HumanInput>> {
+    session.pipe_cdp().map(|pc| {
+        Arc::new(whorl_cdp::HumanInput::new(
+            pc,
+            whorl_cdp::HumanInputConfig::default(),
+        ))
+    })
 }
 
 /// 进程内托管 `Store` + `Manager` + `CrawlerPool` 的 MCP 服务实例。

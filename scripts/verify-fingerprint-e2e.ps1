@@ -390,6 +390,14 @@ try {
         $samples.detectprobeA1 = $dpJson
         [void](Add-Check 'l1.2.detectprobe-offline-green' ($dpRes.ExitCode -eq 0 -and $dpRed -eq 0 -and $dpTotal -gt 0) "exit=$($dpRes.ExitCode) total=$dpTotal red=$dpRed")
 
+        $tlsItem = $null
+        if ($null -ne $dpJson -and $null -ne $dpJson.PSObject.Properties['items']) {
+            $tlsItem = @($dpJson.items | Where-Object { $_.id -eq 'tls.clienthello' }) | Select-Object -First 1
+        }
+        $tlsOk = ($null -ne $tlsItem -and $tlsItem.ok -eq $true)
+        $tlsDetail = if ($null -ne $tlsItem -and $null -ne $tlsItem.PSObject.Properties['detail']) { [string]$tlsItem.detail } else { 'tls.clienthello item missing' }
+        [void](Add-Check 'l1.2.detectprobe-tls-clienthello-green' $tlsOk $tlsDetail)
+
         # L1.3: Deep offline probe on A (run 1)
         $deepA1 = Invoke-DeepProbe -CdpPort $openA1.Port -HttpPort $sharedHttpPort -SetMarker $winA
         [void](Add-Check 'l1.3.deep-probe-a1-ran' $deepA1.Ok $deepA1.Detail)
@@ -524,6 +532,7 @@ try {
     $zeroFlagsClean = (
         $zeroCmd -ne '' -and
         $zeroCmd -notmatch '--remote-debugging-port' -and
+        $zeroCmd -notmatch '--remote-debugging-pipe' -and
         $zeroCmd -notmatch '--enable-automation' -and
         $zeroCmd -notmatch '--remote-allow-origins'
     )

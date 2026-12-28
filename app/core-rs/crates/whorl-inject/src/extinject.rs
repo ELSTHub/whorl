@@ -223,10 +223,7 @@ pub fn inject_ext_ready(dir: &str) -> bool {
 /// monkey-patch**（Canvas / WebGL / Audio / ClientRects / Screen / MediaDevices / Speech /
 /// Fonts / Geo / navigator.* 全部交给 C++ 原生 persona），只保留一个非空占位，满足
 /// MV3 manifest 与 `inject_ext_ready` 的形状约束。
-pub const NATIVE_INJECT_JS: &str = r#"/* Whorl native handshake: the C++ persona supplies all fingerprint values.
-   This file intentionally installs no JS patches. */
-//# sourceURL=nxsrc-native
-"#;
+pub const NATIVE_INJECT_JS: &str = "void 0;\n";
 
 /// CDP 自检探针（AliasModeChromium）：不依赖脚本标记；只验证原生 persona 已生效且
 /// JS 未被改写（webdriver===false、原生 getter、Function.prototype.toString 原生）。
@@ -316,6 +313,11 @@ pub const INJECT_BRIDGE_NATIVE_TEMPLATE: &str = r#"(function () {
         rt.sendMessage({ type: 'whorl-verify', native: true }, function (resp) {
           inFlight = false;
           if (settled) return;
+          if (resp && resp.ok === true && resp.alreadyReady === true) {
+            settled = true;
+            stopTimers();
+            return;
+          }
           var failed = false;
           try { failed = !!rt.lastError; } catch (e) { failed = true; }
           if (!failed && resp && resp.ok === true && validProof(resp.value)) {
@@ -555,11 +557,15 @@ probeOpenTabs();
 chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
   if (!msg || typeof msg !== 'object') return;
   if (sender && sender.id && sender.id !== chrome.runtime.id) return;
+  if (msg.type !== 'whorl-verify' && msg.type !== 'whorl-report') return;
+  if (reportedOk === true) {
+    sendResponse({ ok: true, alreadyReady: true });
+    return;
+  }
   if (msg.type === 'whorl-report') {
     whorlPostReady(msg.ctrl, msg.token, msg.report, sendResponse);
     return true;
   }
-  if (msg.type !== 'whorl-verify') return;
   var tabId = sender && sender.tab && sender.tab.id;
   var frameId = sender && typeof sender.frameId === 'number' ? sender.frameId : 0;
   if (typeof tabId !== 'number' || tabId < 0 || frameId < 0) {
@@ -642,6 +648,51 @@ pub fn write_native_handshake_extension(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_inject_js_is_clean_noop_placeholder() {
+        assert!(!NATIVE_INJECT_JS.trim().is_empty());
+        for forbidden in ["sourceURL", "nxsrc", "Whorl", "whorl"] {
+            assert!(
+                !NATIVE_INJECT_JS.contains(forbidden),
+                "NATIVE_INJECT_JS 不得含 {forbidden}: {NATIVE_INJECT_JS}"
+            );
+        }
+        let d = std::env::temp_dir().join(format!(
+            "whorl-native-noop-{}-{}",
+            std::process::id(),
+            crate::hash::rand_hex6()
+        ));
+        let dir = write_native_extension(d.to_str().unwrap()).unwrap();
+        assert!(inject_ext_ready(&dir));
+        remove_inject_extension(d.to_str().unwrap()).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn handshake_short_circuits_after_reported_ok() {
+        assert!(INJECT_SW_NATIVE_JS.contains("if (reportedOk === true) {"));
+        assert!(INJECT_SW_NATIVE_JS.contains("sendResponse({ ok: true, alreadyReady: true });"));
+        let listener_pos = INJECT_SW_NATIVE_JS
+            .find("chrome.runtime.onMessage.addListener")
+            .unwrap();
+        let short_pos = INJECT_SW_NATIVE_JS[listener_pos..]
+            .find("if (reportedOk === true)")
+            .unwrap()
+            + listener_pos;
+        let exec_pos = INJECT_SW_NATIVE_JS[listener_pos..]
+            .find("chrome.scripting.executeScript")
+            .unwrap()
+            + listener_pos;
+        let post_pos = INJECT_SW_NATIVE_JS[listener_pos..]
+            .find("whorlPostReady(")
+            .unwrap()
+            + listener_pos;
+        assert!(short_pos < exec_pos);
+        assert!(short_pos < post_pos);
+        assert!(INJECT_BRIDGE_NATIVE_TEMPLATE.contains("resp.alreadyReady === true"));
+        assert!(INJECT_BRIDGE_NATIVE_TEMPLATE.contains("stopTimers();"));
+    }
 
     #[test]
     fn native_handshake_extension_skips_all_js_monkeypatches() {

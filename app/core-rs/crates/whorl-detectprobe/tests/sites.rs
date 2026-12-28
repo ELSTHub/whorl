@@ -570,6 +570,7 @@ fn eval_result(v: Value) -> Value {
 }
 
 /// 模拟：creep 第一次 poll 未就绪（null），第二次就绪；pixelscan 直接就绪。
+/// 执行顺序为 pixelscan（T1）先跑、creepjs（T2）后跑；报告仍按请求顺序 [creepjs, pixelscan]。
 #[tokio::test]
 async fn run_sites_end_to_end_with_fake_cdp() {
     let creep_payload = json!({
@@ -618,14 +619,15 @@ async fn run_sites_end_to_end_with_fake_cdp() {
             let expr = params["expression"].as_str().unwrap_or("").to_string();
             ee.lock().unwrap().push((sid.clone(), expr.clone()));
             if sid == "S-T1" {
-                // creepjs：首次 null，第二次才返回判读。
+                // pixelscan 先执行（T1）：直接就绪。
+                Ok(eval_result(Value::String(px_json.clone())))
+            } else if sid == "S-T2" {
+                // creepjs 后执行（T2）：首次 null，第二次才返回判读。
                 if cc.fetch_add(1, Ordering::SeqCst) == 0 {
                     Ok(eval_result(Value::Null))
                 } else {
                     Ok(eval_result(Value::String(creep_json.clone())))
                 }
-            } else if sid == "S-T2" {
-                Ok(eval_result(Value::String(px_json.clone())))
             } else {
                 Err((-32000, "unexpected session".to_string()))
             }
@@ -646,9 +648,9 @@ async fn run_sites_end_to_end_with_fake_cdp() {
     assert_eq!(rep.sites.len(), 2);
     assert_eq!(rep.sites[0].site, "creepjs");
     assert_eq!(rep.sites[1].site, "pixelscan");
-    // 站点 url 按定义顺序。
+    // Target.createTarget 按执行顺序：pixelscan 先、creepjs 后。
     let urls = targets.lock().unwrap().clone();
-    assert_eq!(urls, vec![site_defs()[0].url, site_defs()[1].url]);
+    assert_eq!(urls, vec![site_defs()[1].url, site_defs()[0].url]);
     // creepjs 6 项全绿（13/51 达到裸 Windows 基线）；pixelscan 6 项 3 绿 3 红；合计 12 项 9 绿 3 红。
     assert_eq!(
         rep.sites[0].summary,
@@ -680,12 +682,12 @@ async fn run_sites_end_to_end_with_fake_cdp() {
     assert!(
         evals
             .iter()
-            .any(|(sid, expr)| sid == "S-T1" && expr.contains("window.Fingerprint"))
+            .any(|(sid, expr)| sid == "S-T2" && expr.contains("window.Fingerprint"))
     );
     assert!(
         evals
             .iter()
-            .any(|(sid, expr)| sid == "S-T2" && expr.contains("pxlscn-checker-card"))
+            .any(|(sid, expr)| sid == "S-T1" && expr.contains("pxlscn-checker-card"))
     );
     assert_eq!(creep_calls.load(Ordering::SeqCst), 2);
 }
@@ -762,7 +764,7 @@ async fn run_sites_continues_after_site_failure() {
         _ => Ok(json!({})),
     })
     .await;
-    // 用较短的超时：第一个站点（creepjs）超时记 error，第二个站点（sannysoft）必须仍然有结果。
+    // sannysoft 先执行并出结果，creepjs 最后执行并超时记 error；报告按请求顺序恢复（只剩 sannysoft）。
     let rep = run_sites(
         srv.port,
         &s(&["creepjs", "sannysoft"]),

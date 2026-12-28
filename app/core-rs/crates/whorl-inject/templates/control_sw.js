@@ -15,6 +15,7 @@ let ws = null;
 let backoffMs = BACKOFF_MIN_MS;
 let reconnectTimer = null;
 let heartbeatTimer = null;
+let handshakeDone = false;
 
 function isValidCtrlUrl(ctrl) {
   return typeof ctrl === 'string' && /^http:\/\/127\.0\.0\.1:\d+$/.test(ctrl);
@@ -27,7 +28,9 @@ function buildWsUrl(ctrl, token) {
 function updateControlEndpoint(ctrl, token) {
   if (!isValidCtrlUrl(ctrl) || typeof token !== 'string' || !token) return;
   const nextWsUrl = buildWsUrl(ctrl, token);
+  const endpointChanged = ctrl !== activeCtrlUrl || token !== activeToken;
   const changed = nextWsUrl !== activeWsUrl;
+  if (endpointChanged) handshakeDone = false;
   activeCtrlUrl = ctrl;
   activeToken = token;
   if (!changed && ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
@@ -72,7 +75,10 @@ function whorlPostReady(ctrl, token, rep, sendResponse) {
       headers: { 'Content-Type': 'application/json', 'X-Whorl-Session': token },
       body: JSON.stringify(body)
     })
-      .then(() => sendResponse({ ok: true }))
+      .then((res) => {
+        if (body.mainApplied === true && res && res.ok) handshakeDone = true;
+        sendResponse({ ok: true });
+      })
       .catch((e) => sendResponse({ ok: false, error: String((e && e.message) || e) }));
   } catch (e) {
     sendResponse({ ok: false, error: String((e && e.message) || e) });
@@ -136,10 +142,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (sender && sender.id && sender.id !== chrome.runtime.id) return;
   if (msg.type === 'whorl-report') {
     updateControlEndpoint(msg.ctrl, msg.token);
+    if (handshakeDone === true) {
+      sendResponse({ ok: true, alreadyReady: true });
+      return;
+    }
     whorlPostReady(msg.ctrl, msg.token, msg.report, sendResponse);
     return true;
   }
   if (msg.type !== 'whorl-verify') return;
+  if (handshakeDone === true) {
+    sendResponse({ ok: true, alreadyReady: true });
+    return;
+  }
   const tabId = sender && sender.tab && sender.tab.id;
   const frameId = sender && typeof sender.frameId === 'number' ? sender.frameId : 0;
   if (typeof tabId !== 'number' || tabId < 0 || frameId < 0) { sendResponse({ ok: false, error: 'no-sender-frame' }); return; }
@@ -308,6 +322,19 @@ async function dispatchCommand(msg) {
     case 'pressKey':
       if (typeof msg.key !== 'string' || !msg.key) throw new CmdError('invalidParams', 'pressKey requires key');
       return runDomOp('pressKey', [msg.key]);
+    case 'locateRef':
+      if (typeof msg.ref !== 'string' || !msg.ref) throw new CmdError('invalidParams', 'locateRef requires ref');
+      return runDomOp('locateRef', [msg.ref]);
+    case 'hoverRef':
+      if (typeof msg.ref !== 'string' || !msg.ref) throw new CmdError('invalidParams', 'hoverRef requires ref');
+      return runDomOp('hoverRef', [msg.ref]);
+    case 'scroll': {
+      const dx = (typeof msg.delta_x === 'number' && Number.isFinite(msg.delta_x)) ? msg.delta_x
+        : ((typeof msg.deltaX === 'number' && Number.isFinite(msg.deltaX)) ? msg.deltaX : 0);
+      const dy = (typeof msg.delta_y === 'number' && Number.isFinite(msg.delta_y)) ? msg.delta_y
+        : ((typeof msg.deltaY === 'number' && Number.isFinite(msg.deltaY)) ? msg.deltaY : 0);
+      return runDomOp('scrollPage', [dx, dy]);
+    }
     case 'waitFor': {
       if (!msg.condition || typeof msg.condition !== 'object') {
         throw new CmdError('invalidParams', 'waitFor requires condition');

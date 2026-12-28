@@ -376,10 +376,15 @@ async fn check_once_success_via_proxy_and_ua() {
         seen.starts_with("GET http://ip-api.com/json/ HTTP/1.1"),
         "应经代理发 absolute-form GET: {seen:?}"
     );
-    assert!(
-        seen.to_ascii_lowercase().contains("user-agent: curl/8.5.0"),
-        "UA 应为 curl/8.5.0: {seen:?}"
+    let ua_lower = format!(
+        "user-agent: {}",
+        DEFAULT_PROBE_USER_AGENT.to_ascii_lowercase()
     );
+    assert!(
+        seen.to_ascii_lowercase().contains(&ua_lower),
+        "UA 应为默认桌面 UA 且不含 curl/: {seen:?}"
+    );
+    assert!(!seen.to_ascii_lowercase().contains("user-agent: curl/"));
     assert!(
         seen.to_ascii_lowercase()
             .contains("proxy-authorization: basic "),
@@ -627,4 +632,71 @@ fn apply_result_filters_invalid_timezone_and_exit_ip() {
         serde_json::from_str(r#"{"status":"success","query":"203.0.113.5","timezone":"UTC"}"#)
             .unwrap();
     assert_eq!(api.into_check_result(1).exit_ip, "203.0.113.5");
+}
+
+#[test]
+fn default_probe_user_agent_is_chrome_not_curl() {
+    assert_eq!(
+        DEFAULT_PROBE_USER_AGENT,
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
+    );
+    assert!(!DEFAULT_PROBE_USER_AGENT.contains("curl/"));
+}
+
+#[tokio::test]
+async fn check_endpoints_runs_sequentially_and_falls_back_on_failure() {
+    use std::sync::{Arc, Mutex};
+    let order: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let urls = [
+        "https://one.invalid/",
+        "https://two.invalid/",
+        "https://three.invalid/",
+    ];
+    let order1 = order.clone();
+    let r = check_endpoints(&urls, move |u| {
+        let order = order1.clone();
+        let u = u.to_string();
+        async move {
+            order.lock().unwrap().push(u.clone());
+            if u.contains("two") {
+                CheckResult {
+                    ok: true,
+                    exit_ip: "203.0.113.9".into(),
+                    ..CheckResult::default()
+                }
+            } else {
+                CheckResult {
+                    error: "请求失败: mock failure".into(),
+                    ..CheckResult::default()
+                }
+            }
+        }
+    })
+    .await;
+    assert!(r.ok);
+    assert_eq!(r.exit_ip, "203.0.113.9");
+    assert_eq!(
+        order.lock().unwrap().as_slice(),
+        ["https://one.invalid/", "https://two.invalid/"],
+        "首个失败后回退第二个，成功后不得再请求第三个，且严格串行"
+    );
+
+    // 首个直接成功：只发 1 个请求。
+    order.lock().unwrap().clear();
+    let order2 = order.clone();
+    let r = check_endpoints(&urls, move |u| {
+        let order = order2.clone();
+        let u = u.to_string();
+        async move {
+            order.lock().unwrap().push(u);
+            CheckResult {
+                ok: true,
+                exit_ip: "198.51.100.1".into(),
+                ..CheckResult::default()
+            }
+        }
+    })
+    .await;
+    assert!(r.ok);
+    assert_eq!(order.lock().unwrap().as_slice(), ["https://one.invalid/"]);
 }

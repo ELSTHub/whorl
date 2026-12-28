@@ -11,7 +11,7 @@ use std::io::Write;
 use std::time::Duration;
 
 use crate::runtime::resolve_port;
-use crate::sites::{SitesReport, site_defs};
+use crate::sites::SitesReport;
 
 /// 默认超时秒数。
 pub const DEFAULT_TIMEOUT_SECS: i64 = 120;
@@ -20,9 +20,13 @@ pub const DEFAULT_TIMEOUT_SECS: i64 = 120;
 #[must_use]
 pub fn usage_text() -> String {
     let mut list = String::new();
-    for (i, d) in site_defs().iter().enumerate() {
-        let _ = writeln!(list, "  {:<22} {}", d.id, d.url);
-        let _ = i;
+    for d in crate::sites::all_site_defs() {
+        let tag = if crate::sites::site_ids().contains(&d.id) {
+            ""
+        } else {
+            "（可选扩展站，需显式 --sites 指定）"
+        };
+        let _ = writeln!(list, "  {:<22} {}{}", d.id, d.url, tag);
     }
     format!(
         r#"detectprobe sites —— 第三方检测站实跑套件（对运行中的 whorl 窗口）
@@ -31,9 +35,8 @@ pub fn usage_text() -> String {
   detectprobe sites --port <cdp端口> [选项]
   detectprobe sites --home <数据目录> [--window <窗口id>] [选项]
 
-站点（可用 --sites id,id 或下标 1..{} 选择；省略=全部）:
-{list}
-选项:
+站点（可用 --sites id,id 或默认站下标 1..{} 选择；省略=默认 {} 站）:
+{list}选项:
   --port int        运行中窗口的 CDP 端口
   --home string     whorl 数据目录（读 <home>/runtime.json）
   --window string   runtime.json 里的窗口 id（配合 --home）
@@ -48,7 +51,8 @@ pub fn usage_text() -> String {
   1  有红项 / 站点读取失败 / 运行失败
   2  用法错误
 "#,
-        site_defs().len()
+        crate::sites::DEFAULT_SITES.len(),
+        crate::sites::DEFAULT_SITES.len()
     )
 }
 

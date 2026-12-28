@@ -271,6 +271,29 @@ fn host_device_profile(p: &Window) -> bool {
     !p.allowed_local_fonts.is_empty() || p.hide_media_devices
 }
 
+/// 宿主屏幕 `(sw, sh, aw, ah)`（缺省 1920×1080、可用 1920×1040），`ah` 不超过 `sh`。
+fn host_screen_size_and_avail(o: &Opts) -> (i64, i64, i64, i64) {
+    let (sw, sh, aw, ah, _) = o.host_screen.unwrap_or((1920, 1080, 1920, 1040, 1.0));
+    let ah = ah.max(0).min(sh.max(0));
+    (sw.max(0), sh.max(0), aw.max(0), ah)
+}
+
+/// 把 `o.host_screen`（缺省 1920×1080、可用 1920×1040、DPR 1.0）转成屏幕 `Fingerprint`，
+/// 供宿主设备模式的 `window_size` / `window_position` 与 `--apostate-profile` 的 `profile.screen`
+/// 共用同一几何。
+fn host_screen_fingerprint(o: &Opts) -> whorl_fpgen::Fingerprint {
+    let (sw, sh, aw, ah) = host_screen_size_and_avail(o);
+    let dpr = o.host_screen.map_or(1.0, |(_, _, _, _, dpr)| dpr);
+    whorl_fpgen::Fingerprint {
+        screen_width: sw,
+        screen_height: sh,
+        avail_width: aw,
+        avail_height: ah,
+        device_pixel_ratio: dpr,
+        ..whorl_fpgen::Fingerprint::default()
+    }
+}
+
 /// 两种 flavor 共用的启动基线。
 fn common_args(p: &Window, proxy: Option<&Proxy>, o: &Opts, use_proxy: bool) -> Vec<String> {
     // 生产默认不输出 --no-sandbox / --enable-automation / --enable-unsafe-swiftshader：
@@ -296,9 +319,29 @@ fn common_args(p: &Window, proxy: Option<&Proxy>, o: &Opts, use_proxy: bool) -> 
         a.extend(kw("user-data-dir", &o.user_data_dir.to_string_lossy()));
     }
     let fp = whorl_fpgen::from_window(p);
-    let (ww, wh) = window_size(p, &fp);
+    // 宿主设备模式（--apostate-profile）下，profile.screen 写宿主屏幕，内核不会再按
+    // seed 抽取虚拟屏；窗口尺寸与坐标必须相对同一套宿主屏幕计算，否则随机虚拟屏
+    // 大于宿主屏幕时窗口会越界。
+    let (ww, wh, px, py) = if host_device_profile(p) {
+        let (sw, _, _, ah) = host_screen_size_and_avail(o);
+        let mut hp = p.clone();
+        // 让 window_size / window_position 内部按可用区 ah 计算（sh - taskbar_height = ah）。
+        hp.taskbar_height = 0;
+        let mut screen_fp = host_screen_fingerprint(o);
+        screen_fp.avail_height = ah;
+        let (ww, wh) = window_size(&hp, &screen_fp);
+        let (px, py) = window_position(&hp, &screen_fp);
+        let ww = ww.min(sw).max(0);
+        let wh = wh.min(ah).max(0);
+        let px = px.clamp(0, (sw - ww).max(0));
+        let py = py.clamp(0, (ah - wh).max(0));
+        (ww, wh, px, py)
+    } else {
+        let (ww, wh) = window_size(p, &fp);
+        let (px, py) = window_position(p, &fp);
+        (ww, wh, px, py)
+    };
     a.extend(kw("window-size", &format_pair(ww, wh)));
-    let (px, py) = window_position(p, &fp);
     a.extend(kw("window-position", &format_pair(px, py)));
 
     if o.headless {
@@ -317,7 +360,7 @@ fn common_args(p: &Window, proxy: Option<&Proxy>, o: &Opts, use_proxy: bool) -> 
         a.extend(kw("force-device-scale-factor", &go_format_float(dpr)));
     }
 
-    if p.os_type == "windows" || p.os_type == "macos" {
+    if aligned_persona_for(o) != "linux" {
         merge_blink_features(&mut a, "WebShare");
     }
     if !p.audio_switch {
@@ -450,14 +493,15 @@ fn effective_aliasmode_device_memory(requested: i64, host_memory_bytes: u64) -> 
     Some(clamped)
 }
 
-/// 宿主 OS 对齐后的 persona：Windows / Linux 宿主必须用 `windows`，macOS 宿主用
-/// `macos`。aliasmode-chromium 在 Windows 上收到 `--fingerprint-platform=macos`
-/// 会直接让 GPU 进程启动失败（`error_code=63`）。
+/// 宿主 OS 对齐后的 persona：`windows` / `macos` / `linux`。
+/// aliasmode-chromium 159.0.8154.113 原生支持 `--fingerprint-platform=linux`；
+/// 跨 OS persona（如 Windows 宿主发 `macos`）会让 GPU 进程启动失败（`error_code=63`）或存在跨 OS 伪装风险。
 fn aligned_persona_for(o: &Opts) -> &'static str {
-    if host_platform(o) == crate::manifest::PLATFORM_MACOS {
-        "macos"
-    } else {
-        "windows"
+    match host_platform(o) {
+        crate::manifest::PLATFORM_WINDOWS => "windows",
+        crate::manifest::PLATFORM_MACOS => "macos",
+        crate::manifest::PLATFORM_LINUX => "linux",
+        _ => "linux",
     }
 }
 
@@ -552,11 +596,13 @@ fn args_aliasmode(p: &Window, proxy: Option<&Proxy>, o: &Opts) -> Vec<String> {
     // 都按 fpgen 的屏幕计算，若让内核单独抽面板会出现 window-position 超出实际屏幕边界。
     let fp = whorl_fpgen::from_window(p);
     let (ww, wh) = window_size(p, &fp);
-    if let Some(preset) = p.screen_preset.as_deref() {
-        if let Some((sw, sh, _)) = whorl_fpgen::screen_preset_dims(preset) {
-            a.extend(kw("fingerprint-screen-width", &sw.to_string()));
-            a.extend(kw("fingerprint-screen-height", &sh.to_string()));
-        }
+    if let Some((sw, sh, _)) = p
+        .screen_preset
+        .as_deref()
+        .and_then(whorl_fpgen::screen_preset_dims)
+    {
+        a.extend(kw("fingerprint-screen-width", &sw.to_string()));
+        a.extend(kw("fingerprint-screen-height", &sh.to_string()));
     } else if !host_device_profile(p) {
         let (sw, sh, _) = screen_for_launch(p, &fp);
         a.extend(kw("fingerprint-screen-width", &sw.to_string()));
@@ -587,6 +633,87 @@ fn args_aliasmode(p: &Window, proxy: Option<&Proxy>, o: &Opts) -> Vec<String> {
     dedupe(&a)
 }
 
+/// aliasmode-chromium 忽略但用户已显式设置的非默认窗口字段（中文语义提示，供上层展示）。
+///
+/// 仅报告用户明确改过、且内核不会按该声明下发的字段；默认新建窗口
+/// （`default_window_fingerprint` + `fpgen::apply`）返回空列表。
+#[must_use]
+pub fn ignored_window_fields_for_aliasmode(w: &Window) -> Vec<String> {
+    let mut out = Vec::new();
+
+    if w.user_agent_manual {
+        out.push(format!(
+            "userAgent：已设置手动 UA（{}），但 aliasmode-chromium 不会下发手动 User-Agent，内核使用原生 Chrome UA",
+            if w.user_agent.trim().is_empty() {
+                "空"
+            } else {
+                w.user_agent.trim()
+            }
+        ));
+    }
+
+    let brand = w.brand.trim();
+    if !brand.is_empty() && !brand.eq_ignore_ascii_case("Chrome") {
+        out.push(format!(
+            "brand：品牌 {brand} 不会下发给 aliasmode-chromium（内核不支持 --fingerprint-brand，仅使用原生 Chrome 品牌）"
+        ));
+    }
+
+    let derived_fp = whorl_fpgen::from_window(w);
+
+    // 触控点：apply 会把 seed 派生值写进 w.max_touch_points（如 seed=880303 派生 10）。
+    // 仅当 >0 且并非纯派生值（或显式 set 标记）时才视为手工声明。
+    let derived_touch = derived_fp.max_touch_points;
+    if w.max_touch_points > 0
+        && (w.max_touch_points_set || w.seed == 0 || w.max_touch_points != derived_touch)
+    {
+        out.push(format!(
+            "maxTouchPoints：已声明 {} 个触控点，但 aliasmode-chromium 不接受 --fingerprint-max-touch-points，触控点数不会下发",
+            w.max_touch_points
+        ));
+    }
+
+    if !w.host_gpu && !host_device_profile(w) {
+        let firm = w.web_gl_firm.trim();
+        let ver = w.web_gl_version.trim();
+        if !firm.is_empty() || !ver.is_empty() {
+            let derived = &derived_fp.gpu;
+            let mismatch = (!firm.is_empty() && firm != derived.vendor)
+                || (!ver.is_empty() && ver != derived.renderer);
+            if mismatch {
+                out.push(
+                    "webGlFirm/webGlVersion：手动 WebGL vendor/renderer 覆盖不会下发给 aliasmode-chromium（仅 --fingerprint-gpu-host 使用宿主 GPU）"
+                        .to_string(),
+                );
+            }
+        }
+    }
+
+    // 噪声开关语义冲突：仅在明显冲突/非默认开关时提示，默认窗口
+    // （canvas=true, webglRandom=false, noise=true）与宿主设备模式不报。
+    if !host_device_profile(w) {
+        if !w.fingerprint_noise && w.canvas_random_switch {
+            out.push(
+                "fingerprintNoise/canvasRandomSwitch：fingerprintNoise=false 已关闭内核噪声总开关，但 canvasRandomSwitch=true；aliasmode-chromium 只认 --fingerprint-noise 总开关，Canvas 噪声实际不会开启"
+                    .to_string(),
+            );
+        } else if w.fingerprint_noise && !w.canvas_random_switch {
+            out.push(
+                "canvasRandomSwitch/fingerprintNoise：canvasRandomSwitch=false 但 fingerprintNoise=true；aliasmode-chromium 没有独立的 Canvas 噪声开关，--fingerprint-noise 仍会对 Canvas 注入噪声"
+                    .to_string(),
+            );
+        }
+        if w.web_gl_random_switch {
+            out.push(
+                "webGlRandomSwitch：WebGL 随机开关不会单独下发给 aliasmode-chromium（内核无 --fingerprint-webgl-random 参数，噪声仅由 --fingerprint-noise 总开关控制）"
+                    .to_string(),
+            );
+        }
+    }
+
+    out
+}
+
 /// 统一入口：输出 `AliasModeChromium` 参数。
 #[must_use]
 pub fn args(p: &Window, proxy: Option<&Proxy>, o: &Opts) -> Vec<String> {
@@ -615,7 +742,7 @@ fn find_note(name: &str) -> &'static str {
     }
     notes! {
         "fingerprint" => "总种子：派生 GPU / 屏幕 / canvas 等子维度",
-        "fingerprint-platform" => "persona 平台：windows|macos（按宿主 OS 对齐，禁止跨 OS 伪装）",
+        "fingerprint-platform" => "persona 平台：windows|macos|linux（按宿主 OS 对齐，禁止跨 OS 伪装）",
         "fingerprint-hardware-concurrency" => "navigator.hardwareConcurrency（原生 persona CPU 核数）",
         "fingerprint-noise" => "仅存在性开关：出现即开启 Canvas/Audio/Rects 噪声（非裸参数形式无效）",
         "ozone-override-screen-size" => "Linux 无头下覆盖物理屏幕尺寸（物理像素 = DIP×DPR）",
@@ -1062,6 +1189,47 @@ fn aliasmode_screen_size_and_dpr_stay_paired() {
 
 #[cfg(test)]
 #[test]
+fn aliasmode_unrecognized_screen_preset_falls_back_to_fpgen_screen() {
+    for preset in ["", "1536x864"] {
+        assert!(whorl_fpgen::screen_preset_dims(preset).is_none());
+        let mut window = whorl_model::defaults::default_window_fingerprint("windows");
+        window.screen_preset = Some(preset.into());
+        let opts = Opts::default();
+        let a = args(&window, None, &opts);
+        let fp = whorl_fpgen::from_window(&window);
+        assert!(
+            a.iter()
+                .any(|x| x == &format!("--fingerprint-screen-width={}", fp.screen_width)),
+            "{a:?}"
+        );
+        assert!(
+            a.iter()
+                .any(|x| x == &format!("--fingerprint-screen-height={}", fp.screen_height)),
+            "{a:?}"
+        );
+        assert!(
+            a.iter()
+                .any(|x| x == &format!("--force-device-scale-factor={}", fp.device_pixel_ratio)),
+            "{a:?}"
+        );
+
+        window.hide_media_devices = true;
+        let a = args(&window, None, &opts);
+        for key in [
+            "--fingerprint-screen-width=",
+            "--fingerprint-screen-height=",
+            "--force-device-scale-factor=",
+        ] {
+            assert!(
+                a.iter().all(|x| !x.starts_with(key)),
+                "host_device_profile 下不应输出 {key}: {a:?}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn host_device_profile_keeps_locale_and_network_policy() {
     use base64::Engine as _;
 
@@ -1115,6 +1283,204 @@ fn host_device_profile_keeps_locale_and_network_policy() {
             .iter()
             .any(|arg| arg == "--fingerprint-webrtc-udp=block")
     );
+}
+
+#[cfg(test)]
+mod host_profile_and_ignored_field_tests {
+    use super::*;
+
+    fn pair_arg(a: &[String], name: &str) -> (i64, i64) {
+        let prefix = format!("--{name}=");
+        let raw = a
+            .iter()
+            .find_map(|s| s.strip_prefix(&prefix))
+            .unwrap_or_else(|| panic!("missing --{name} in {a:?}"));
+        let (x, y) = raw
+            .split_once(',')
+            .unwrap_or_else(|| panic!("bad pair {raw}"));
+        (
+            x.parse().expect("first component"),
+            y.parse().expect("second component"),
+        )
+    }
+
+    #[test]
+    fn host_device_profile_window_geometry_fits_host_screen() {
+        let opts = Opts {
+            host_platform: "windows".into(),
+            host_screen: Some((1366, 768, 1366, 728, 1.0)),
+            ..Opts::default()
+        };
+        // 挑 seed 派生虚拟屏严格大于 1366×768 的样本，确认确实踩过原 bug 的条件。
+        let mut tested_big_virtual = 0usize;
+        for seed in 1..=64i64 {
+            let mut w = whorl_model::defaults::default_window_fingerprint("windows");
+            w.seed = seed;
+            w.screen_preset = None;
+            w.hide_media_devices = true;
+            w.fingerprint_noise = false;
+            let vfp = whorl_fpgen::from_window(&w);
+            let bigger = vfp.screen_width > 1366 && vfp.screen_height > 728;
+            if bigger {
+                tested_big_virtual += 1;
+            }
+            for location in ["CENTER", "TOP_LEFT", "BOTTOM_RIGHT", "TOP_RIGHT"] {
+                w.screen_location = location.into();
+                let a = args(&w, None, &opts);
+                let (ww, wh) = pair_arg(&a, "window-size");
+                let (x, y) = pair_arg(&a, "window-position");
+                assert!(x >= 0 && y >= 0, "seed={seed} {location}: {x},{y} < 0");
+                assert!(
+                    x + ww <= 1366 && y + wh <= 728,
+                    "seed={seed} {location}: pos=({x},{y}) size=({ww},{wh}) 超出宿主可用区 1366x728"
+                );
+            }
+        }
+        assert!(
+            tested_big_virtual > 10,
+            "测试样本必须覆盖虚拟屏大于宿主屏的场景"
+        );
+
+        // allowed_local_fonts 非空同样触发宿主设备模式；host_screen=None 时走兜底 1920×1080/1040。
+        let mut w = whorl_model::defaults::default_window_fingerprint("windows");
+        w.seed = 1;
+        w.screen_preset = None;
+        w.window_width = 3000;
+        w.window_height = 2000;
+        w.allowed_local_fonts = vec!["Arial".into()];
+        w.screen_location = "BOTTOM_RIGHT".into();
+        let a = args(
+            &w,
+            None,
+            &Opts {
+                host_platform: "windows".into(),
+                ..Opts::default()
+            },
+        );
+        let (ww, wh) = pair_arg(&a, "window-size");
+        let (x, y) = pair_arg(&a, "window-position");
+        assert!(x >= 0 && y >= 0);
+        assert!(x + ww <= 1920 && y + wh <= 1040, "{x},{y} {ww}x{wh}");
+
+        // CUSTOM 贴右下边缘 + 超大尺寸 + 默认 taskbar_height=40 也不能越过 ah=728。
+        let mut custom = whorl_model::defaults::default_window_fingerprint("windows");
+        custom.seed = 1;
+        custom.screen_preset = None;
+        custom.hide_media_devices = true;
+        custom.fingerprint_noise = false;
+        custom.screen_location = "CUSTOM".into();
+        custom.window_x = 1200;
+        custom.window_y = 700;
+        custom.window_width = 2000;
+        custom.window_height = 1200;
+        let a = args(&custom, None, &opts);
+        let (ww, wh) = pair_arg(&a, "window-size");
+        let (x, y) = pair_arg(&a, "window-position");
+        assert!(
+            x >= 0 && y >= 0 && x + ww <= 1366 && y + wh <= 728,
+            "{x},{y} {ww}x{wh}"
+        );
+    }
+
+    #[test]
+    fn ignored_fields_empty_for_default_new_windows() {
+        for os in ["windows", "macos", "linux"] {
+            let mut w = whorl_model::defaults::default_window_fingerprint(os);
+            let fp = whorl_fpgen::generate(os, 880303);
+            whorl_fpgen::apply(&mut w, &fp);
+            assert_eq!(
+                ignored_window_fields_for_aliasmode(&w),
+                Vec::<String>::new(),
+                "默认新建 {os} 窗口不应有 ignored 提示: {:?}",
+                ignored_window_fields_for_aliasmode(&w)
+            );
+
+            // 同时显式写了与派生值一致的 WebGL / Chrome 品牌也不误报。
+            w.web_gl_firm = fp.gpu.vendor.clone();
+            w.web_gl_version = fp.gpu.renderer.clone();
+            w.brand = "chrome".into();
+            assert!(ignored_window_fields_for_aliasmode(&w).is_empty());
+
+            // 宿主设备模式下 fingerprintNoise=false + canvasRandomSwitch=true 是服务端默认联动，不报。
+            let mut host_w = whorl_model::defaults::default_window_fingerprint(os);
+            host_w.hide_media_devices = true;
+            host_w.fingerprint_noise = false;
+            assert_eq!(
+                ignored_window_fields_for_aliasmode(&host_w),
+                Vec::<String>::new()
+            );
+        }
+    }
+
+    #[test]
+    fn ignored_fields_report_manual_overrides_and_conflicts() {
+        let base = {
+            let mut w = whorl_model::defaults::default_window_fingerprint("windows");
+            let fp = whorl_fpgen::generate("windows", 880303);
+            whorl_fpgen::apply(&mut w, &fp);
+            w
+        };
+
+        let mut manual_ua = base.clone();
+        manual_ua.user_agent_manual = true;
+        manual_ua.user_agent = "Custom UA/1.0".into();
+        let warnings = ignored_window_fields_for_aliasmode(&manual_ua);
+        assert!(
+            warnings.iter().any(|s| s.contains("userAgent")),
+            "{warnings:?}"
+        );
+        assert!(
+            ignored_window_fields_for_aliasmode(&base)
+                .iter()
+                .all(|s| !s.contains("Custom UA"))
+        );
+
+        let mut edge = base.clone();
+        edge.brand = "Edge".into();
+        let warnings = ignored_window_fields_for_aliasmode(&edge);
+        assert!(warnings.iter().any(|s| s.contains("brand")), "{warnings:?}");
+
+        let mut touch = base.clone();
+        touch.max_touch_points = 5;
+        let warnings = ignored_window_fields_for_aliasmode(&touch);
+        assert!(
+            warnings.iter().any(|s| s.contains("maxTouchPoints")),
+            "{warnings:?}"
+        );
+
+        let mut webgl = base.clone();
+        webgl.web_gl_firm = "Google Inc. (AMD)".into();
+        webgl.web_gl_version = "ANGLE (AMD, AMD Radeon RX 7900 XTX)".into();
+        let warnings = ignored_window_fields_for_aliasmode(&webgl);
+        assert!(
+            warnings.iter().any(|s| s.contains("webGlFirm")),
+            "{warnings:?}"
+        );
+        // host_gpu = true 时走 --fingerprint-gpu-host，不提示手动 WebGL 忽略。
+        webgl.host_gpu = true;
+        assert!(
+            ignored_window_fields_for_aliasmode(&webgl)
+                .iter()
+                .all(|s| !s.contains("webGlFirm"))
+        );
+
+        let mut noise_off = base.clone();
+        noise_off.fingerprint_noise = false;
+        noise_off.canvas_random_switch = true;
+        let warnings = ignored_window_fields_for_aliasmode(&noise_off);
+        assert!(
+            warnings.iter().any(|s| s.contains("canvasRandomSwitch")),
+            "{warnings:?}"
+        );
+
+        let mut webgl_rand = base.clone();
+        webgl_rand.web_gl_random_switch = true;
+        assert!(
+            ignored_window_fields_for_aliasmode(&webgl_rand)
+                .iter()
+                .any(|s| s.contains("webGlRandomSwitch"))
+        );
+    }
 }
 
 #[cfg(test)]

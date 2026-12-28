@@ -36,6 +36,23 @@ pub enum ControlCommand {
     },
     /// 模拟按键（如 `Enter`、`Tab`）。
     PressKey { key: String },
+    /// 将快照引用元素平滑滚动到视口内并返回其几何与视口信息。
+    LocateRef {
+        #[serde(rename = "ref")]
+        ref_id: String,
+    },
+    /// 将指针拟人化移动到快照引用元素上悬停。
+    HoverRef {
+        #[serde(rename = "ref")]
+        ref_id: String,
+    },
+    /// 分步平滑滚动当前页面。
+    Scroll {
+        #[serde(default)]
+        delta_x: f64,
+        #[serde(default)]
+        delta_y: f64,
+    },
     /// 等待页面满足指定条件。
     WaitFor {
         condition: WaitCondition,
@@ -169,6 +186,35 @@ pub struct SnapshotResult {
     pub node_count: usize,
     #[serde(default)]
     pub truncated: bool,
+}
+
+/// 元素视口几何矩形（CSS 像素）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct ElementRect {
+    pub left: f64,
+    pub top: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// 页面视口尺寸（CSS 像素）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct ViewportSize {
+    pub width: f64,
+    pub height: f64,
+}
+
+/// `LocateRef` 返回的元素位置与视口信息。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ElementLocation {
+    #[serde(rename = "ref")]
+    pub r#ref: String,
+    pub rect: ElementRect,
+    pub viewport: ViewportSize,
+    pub tag: String,
+    pub is_input: bool,
+    pub is_content_editable: bool,
 }
 
 /// 标签页摘要（对齐 `chrome.tabs.Tab` 常用字段）。

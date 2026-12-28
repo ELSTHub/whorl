@@ -16,14 +16,15 @@ use crate::wire::country_code;
 
 /// 默认出口探测地址（HTTPS，ipwho.is）。
 pub const DEFAULT_IP_CHECK_URL: &str = "https://ipwho.is/";
-/// 默认地址的并行竞速 HTTPS 端点组（严格沿用同一代理，不回退直连；谁先返回有效结果就用谁）。
-const RACE_IP_CHECK_URLS: &[&str] = &[
+/// 默认地址的有序单源回退端点组：先请求第 1 站，失败或超时才依次回退下一站（严格沿用同一出口路由，绝不回退直连）。
+const PROBE_IP_CHECK_URLS: &[&str] = &[
     DEFAULT_IP_CHECK_URL,
     "https://api.ip.sb/geoip",
     "https://ipinfo.io/json",
 ];
-/// 短时出口探测缓存 TTL：同一代理/直连在 45 秒内连续开窗直接复用，手动 risk-check 不走缓存。
-const EXIT_PROBE_CACHE_TTL: Duration = Duration::from_secs(45);
+/// 默认短时出口探测缓存 TTL（秒）：同一出口路由在 45 秒内连续开窗直接复用，手动 risk-check 不走缓存。
+/// 可用 `WHORL_EXIT_PROBE_CACHE_SECS` 覆盖；设为 `0` 完全禁用缓存（适配轮换住宅代理）。
+const EXIT_PROBE_CACHE_DEFAULT_SECS: u64 = 45;
 /// 单窗口保留的事件条数上限。
 pub const MAX_RISK_EVENTS: usize = 200;
 const RISK_FILE_VERSION: i64 = 1;
@@ -314,9 +315,7 @@ pub struct ExitProbe {
     pub error: Option<String>,
 }
 
-/// Go `CheckExit`：经代理 `p` 请求 `endpoint` 取出口信息；8s 硬超时、不重试。
-///
-/// 与 Go 逐字对齐的失败语义：只有 status 非 success / country 缺失这两条分支才带 `country` / `exit_ip`。
+/// Go `CheckExit`：经代理 `p` 请求 `endpoint` 取出口信息；8s 硬超时、不直连回退。
 pub async fn probe_exit(p: &Proxy, endpoint: &str) -> ExitProbe {
     probe_exit_inner(
         Some(p),
@@ -327,7 +326,7 @@ pub async fn probe_exit(p: &Proxy, endpoint: &str) -> ExitProbe {
     .await
 }
 
-/// 直连出口探测（不带 `--proxy`）：用于未绑代理 / 全局直连模式下探测真实出口时区以跟随语言。
+/// 直连出口探测（显式 `.no_proxy()`）：用于未绑代理 / 全局直连模式下探测真实出口时区。
 pub async fn probe_direct_exit(endpoint: &str) -> ExitProbe {
     probe_exit_inner(
         None,
@@ -338,10 +337,112 @@ pub async fn probe_direct_exit(endpoint: &str) -> ExitProbe {
     .await
 }
 
-fn proxy_cache_key(p: Option<&Proxy>) -> String {
-    match p {
-        Some(px) => format!("{}|{}|{}|{}", px.protocol, px.host, px.port, px.username),
-        None => "direct".to_string(),
+/// 出口探测缓存 TTL（`WHORL_EXIT_PROBE_CACHE_SECS`，非法或未设置默认 45 秒；`0` = 禁用缓存）。
+fn exit_probe_cache_ttl() -> Duration {
+    let secs = std::env::var("WHORL_EXIT_PROBE_CACHE_SECS")
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(EXIT_PROBE_CACHE_DEFAULT_SECS);
+    Duration::from_secs(secs)
+}
+
+/// `WHORL_ALIGN_FAIL_CLOSED`（`1` / `true` / `yes`，忽略大小写）开启出口时区 fail-closed 对齐。
+#[must_use]
+pub fn align_fail_closed_enabled() -> bool {
+    align_fail_closed_from(std::env::var("WHORL_ALIGN_FAIL_CLOSED").ok().as_deref())
+}
+
+fn align_fail_closed_from(raw: Option<&str>) -> bool {
+    matches!(
+        raw.map(str::trim)
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str(),
+        "1" | "true" | "yes"
+    )
+}
+
+fn url_has_userinfo(raw: &str) -> bool {
+    let after_scheme = raw.split_once("://").map_or(raw, |(_, r)| r);
+    let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    authority.contains('@')
+}
+
+/// 浏览器实际生效出口路由对应的 HTTP 客户端探测方式。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum EffectiveProbeTarget {
+    /// 显式 `.no_proxy()` 直连（忽略环境与窗口代理）。
+    Direct,
+    /// 默认环境/系统代理（不调用 `.no_proxy()`），对应 `system` 且 `proxyServer` 为空。
+    SystemEnv,
+    /// 严格走指定代理 URL（已转 `socks5h`），不调用 `.no_proxy()`。
+    ProxyUrl {
+        url: String,
+        username: String,
+        password: String,
+    },
+}
+
+impl EffectiveProbeTarget {
+    fn from_px(px: Option<&Proxy>) -> Self {
+        match px.filter(|p| !p.host.trim().is_empty() && p.port > 0) {
+            Some(p) => Self::ProxyUrl {
+                url: p.url(),
+                username: p.username.clone(),
+                password: p.password.clone(),
+            },
+            None => Self::Direct,
+        }
+    }
+
+    fn from_route_px(route: Option<&whorl_net::Resolution>, px: Option<&Proxy>) -> Self {
+        let Some(res) = route else {
+            return Self::from_px(px);
+        };
+        if res.no_proxy {
+            return Self::Direct;
+        }
+        let server = res.proxy_server.trim();
+        if !server.is_empty() {
+            let mut username = String::new();
+            let mut password = String::new();
+            if !url_has_userinfo(server)
+                && let Some(p) = px
+            {
+                let is_bound = res.mode != whorl_model::network::RELAY
+                    && (res.source == "bound-proxy" || server == p.url());
+                if is_bound && !p.username.is_empty() {
+                    username = p.username.clone();
+                    password = p.password.clone();
+                }
+            }
+            return Self::ProxyUrl {
+                url: server.to_string(),
+                username,
+                password,
+            };
+        }
+        if res.mode == whorl_model::network::SYSTEM {
+            return Self::SystemEnv;
+        }
+        Self::from_px(px)
+    }
+
+    /// 是否为非直连代理出口路由（用于 fail-closed 判定）。
+    fn is_proxied(&self) -> bool {
+        matches!(self, Self::ProxyUrl { .. } | Self::SystemEnv)
+    }
+
+    fn cache_key(&self, endpoint: &str) -> String {
+        match self {
+            Self::Direct => format!("{endpoint}|direct"),
+            Self::SystemEnv => format!("{endpoint}|system"),
+            Self::ProxyUrl {
+                url,
+                username,
+                password,
+            } => format!("{endpoint}|route|{url}|{username}|{password}"),
+        }
     }
 }
 
@@ -350,30 +451,36 @@ fn exit_probe_cache() -> &'static Mutex<HashMap<String, (Instant, ExitProbe)>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn read_cached_probe(p: Option<&Proxy>) -> Option<ExitProbe> {
-    let key = proxy_cache_key(p);
+fn read_cached_probe(key: &str) -> Option<ExitProbe> {
+    let ttl = exit_probe_cache_ttl();
+    if ttl.is_zero() {
+        return None;
+    }
     let mut guard = exit_probe_cache()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((at, probe)) = guard.get(&key) {
-        if at.elapsed() <= EXIT_PROBE_CACHE_TTL {
+    if let Some((at, probe)) = guard.get(key) {
+        if at.elapsed() <= ttl {
             return Some(probe.clone());
         }
-        guard.remove(&key);
+        guard.remove(key);
     }
     None
 }
 
-fn write_cached_probe(p: Option<&Proxy>, probe: &ExitProbe) {
+fn write_cached_probe(key: &str, probe: &ExitProbe) {
+    if exit_probe_cache_ttl().is_zero() {
+        return;
+    }
     if probe.error.is_some() || probe.country.trim().is_empty() {
         return;
     }
-    let key = proxy_cache_key(p);
+    let ttl = exit_probe_cache_ttl();
     let mut guard = exit_probe_cache()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    guard.retain(|_, (at, _)| at.elapsed() <= EXIT_PROBE_CACHE_TTL);
-    guard.insert(key, (Instant::now(), probe.clone()));
+    guard.retain(|_, (at, _)| at.elapsed() <= ttl);
+    guard.insert(key.to_string(), (Instant::now(), probe.clone()));
 }
 
 async fn probe_exit_inner(
@@ -382,12 +489,32 @@ async fn probe_exit_inner(
     connect_timeout: Duration,
     req_timeout: Duration,
 ) -> ExitProbe {
-    probe_exit_with_cache(p, endpoint, connect_timeout, req_timeout, false).await
+    let target = EffectiveProbeTarget::from_px(p);
+    probe_exit_for_target(&target, endpoint, connect_timeout, req_timeout, false).await
 }
 
-async fn probe_exit_with_cache(
-    p: Option<&Proxy>,
+async fn probe_exit_for_target(
+    target: &EffectiveProbeTarget,
     endpoint: &str,
+    connect_timeout: Duration,
+    req_timeout: Duration,
+    use_cache: bool,
+) -> ExitProbe {
+    probe_exit_for_target_with_urls(
+        target,
+        endpoint,
+        PROBE_IP_CHECK_URLS,
+        connect_timeout,
+        req_timeout,
+        use_cache,
+    )
+    .await
+}
+
+async fn probe_exit_for_target_with_urls(
+    target: &EffectiveProbeTarget,
+    endpoint: &str,
+    default_urls: &[&str],
     connect_timeout: Duration,
     req_timeout: Duration,
     use_cache: bool,
@@ -397,51 +524,72 @@ async fn probe_exit_with_cache(
     } else {
         endpoint.trim()
     };
-    if endpoint != DEFAULT_IP_CHECK_URL {
-        return probe_exit_single(p, endpoint, connect_timeout, req_timeout).await;
-    }
-    if use_cache && let Some(cached) = read_cached_probe(p) {
+    // 默认端点组走 3 站有序单源回退与路由级缓存；自定义 endpoint（如 WHORL_IPCHECK_URL 钩子）不读写缓存。
+    let use_default_group = endpoint == DEFAULT_IP_CHECK_URL;
+    if use_cache
+        && use_default_group
+        && let Some(cached) = read_cached_probe(&target.cache_key(endpoint))
+    {
         return cached;
     }
 
-    // 并行竞速 3 个 HTTPS GeoIP 端点（全部严格经同一代理 / 直连），首个成功结果立即胜出并取消其余请求。
-    let proxy_owned = p.cloned();
-    let mut set: tokio::task::JoinSet<(usize, ExitProbe)> = tokio::task::JoinSet::new();
-    for (idx, &url) in RACE_IP_CHECK_URLS.iter().enumerate() {
-        let px = proxy_owned.clone();
-        set.spawn(async move {
-            let res = probe_exit_single(px.as_ref(), url, connect_timeout, req_timeout).await;
-            (idx, res)
-        });
+    let candidates: Vec<&str> = if endpoint == DEFAULT_IP_CHECK_URL {
+        default_urls.to_vec()
+    } else {
+        vec![endpoint]
+    };
+    let result = probe_ordered_endpoints(target, &candidates, connect_timeout, req_timeout).await;
+    if result.error.is_none() && use_default_group {
+        write_cached_probe(&target.cache_key(endpoint), &result);
     }
+    result
+}
 
-    let mut primary_err: Option<ExitProbe> = None;
-    let mut any_err: Option<ExitProbe> = None;
-    while let Some(joined) = set.join_next().await {
-        let Ok((idx, res)) = joined else {
-            continue;
+/// 有序单源回退：先请求第 1 站，失败或超时再依次回退下一站；首站成功绝不请求后续站点。
+async fn probe_ordered_endpoints(
+    target: &EffectiveProbeTarget,
+    candidates: &[&str],
+    connect_timeout: Duration,
+    req_timeout: Duration,
+) -> ExitProbe {
+    if candidates.is_empty() {
+        return ExitProbe {
+            error: Some("请求失败: 出口探测未返回结果".to_string()),
+            ..ExitProbe::default()
         };
+    }
+    let deadline = Instant::now() + req_timeout;
+    let mut last: Option<ExitProbe> = None;
+    for (idx, url) in candidates.iter().enumerate() {
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let remaining = deadline - now;
+        let left = u32::try_from(candidates.len() - idx).unwrap_or(1);
+        let budget = (remaining / left)
+            .max(Duration::from_millis(50))
+            .min(remaining);
+        let res = probe_exit_single(
+            target,
+            url,
+            connect_timeout.min(budget),
+            budget.max(Duration::from_millis(50)),
+        )
+        .await;
         if res.error.is_none() {
-            set.abort_all();
-            write_cached_probe(p, &res);
             return res;
         }
-        if idx == 0 {
-            primary_err = Some(res);
-        } else if any_err.is_none()
-            || (!res.exit_ip.is_empty() && any_err.as_ref().is_some_and(|e| e.exit_ip.is_empty()))
-        {
-            any_err = Some(res);
-        }
+        last = Some(res);
     }
-    primary_err.or(any_err).unwrap_or_else(|| ExitProbe {
+    last.unwrap_or_else(|| ExitProbe {
         error: Some("请求失败: 出口探测未返回结果".to_string()),
         ..ExitProbe::default()
     })
 }
 
 async fn probe_exit_single(
-    p: Option<&Proxy>,
+    target: &EffectiveProbeTarget,
     endpoint: &str,
     connect_timeout: Duration,
     req_timeout: Duration,
@@ -456,26 +604,30 @@ async fn probe_exit_single(
     let mut builder = reqwest::Client::builder()
         .connect_timeout(connect_timeout)
         .timeout(req_timeout);
-    if let Some(p) = p {
-        if p.host.is_empty() || p.port <= 0 {
-            return fail("代理配置无效: 缺少 host/port".to_string());
+    match target {
+        EffectiveProbeTarget::Direct => {
+            // 直连探测忽略环境代理，保证量到的是直连真实出口。
+            builder = builder.no_proxy();
         }
-        let proxy_url = whorl_net::proxy::reqwest_proxy_url(&p.url());
-        let mut proxy = match reqwest::Proxy::all(&proxy_url) {
-            Ok(px) => px,
-            Err(e) => return fail(format!("代理配置无效: {e}")),
-        };
-        if !p.username.is_empty() {
-            proxy = proxy.basic_auth(&p.username, &p.password);
+        EffectiveProbeTarget::SystemEnv => {
+            // 跟随系统/环境代理：绝不调用 `.no_proxy()`（它会清空全部代理配置）。
         }
-        // **不要**加 `.no_proxy()`：reqwest 0.12 的 `ClientBuilder::no_proxy()` 是
-        // `self.config.proxies.clear()`，会把上面 `.proxy(proxy)` 刚设的代理一起清掉，
-        // 出口探测就变成直连出网 —— 实测绑了代理的窗口 risk-check 返回的是本机真实出口。
-        // Go 侧是 `http.Transport{Proxy: http.ProxyURL(proxyURL)}`，必然走代理。
-        builder = builder.proxy(proxy);
-    } else {
-        // 直连探测忽略环境代理，保证量到的是直连真实出口。
-        builder = builder.no_proxy();
+        EffectiveProbeTarget::ProxyUrl {
+            url,
+            username,
+            password,
+        } => {
+            let proxy_url = whorl_net::proxy::reqwest_proxy_url(url);
+            let proxy = match reqwest::Proxy::all(&proxy_url) {
+                Ok(px) => px.no_proxy(None),
+                Err(e) => return fail(format!("代理配置无效: {e}")),
+            };
+            let mut proxy = proxy;
+            if !username.is_empty() {
+                proxy = proxy.basic_auth(username, password);
+            }
+            builder = builder.proxy(proxy);
+        }
     }
     let client = match builder.build() {
         Ok(c) => c,
@@ -483,7 +635,7 @@ async fn probe_exit_single(
     };
     let req = match client
         .get(endpoint)
-        .header("User-Agent", "curl/8.5.0")
+        .header("User-Agent", whorl_net::proxy::DEFAULT_PROBE_USER_AGENT)
         .build()
     {
         Ok(r) => r,
@@ -854,21 +1006,39 @@ pub async fn risk_detect_with_options(
     px: Option<&Proxy>,
     ignore_switch: bool,
 ) -> RiskCheckResult {
+    risk_detect_for_route(app, win, px, None, ignore_switch).await
+}
+
+/// 路由一致的出口归属地检测：`route` 为浏览器实际生效的 `Resolution`，避免 relay/direct/system 探测错配。
+pub async fn risk_detect_for_route(
+    app: &App,
+    win: &Window,
+    px: Option<&Proxy>,
+    route: Option<&whorl_net::Resolution>,
+    ignore_switch: bool,
+) -> RiskCheckResult {
     let mut res = RiskCheckResult::default();
     if !ignore_switch && !win.ip_location_pause_switch {
         return res;
     }
-    // 窗口绑定的代理优先于全局 direct 模式：只要绑了代理就探测该代理出口。
-    let effective_px = px.filter(|p| !p.host.trim().is_empty());
-    if !ignore_switch && effective_px.is_none() {
-        return res;
+    let target = EffectiveProbeTarget::from_route_px(route, px);
+    // 未给出 route 时沿用旧逻辑（只有带有效 host 的绑定代理才探测，除非 ignore_switch）；
+    // 给出 route 时以浏览器实际生效路由为准。
+    if !ignore_switch {
+        let eligible = match route {
+            Some(_) => target.is_proxied() || px.is_some_and(|p| !p.host.trim().is_empty()),
+            None => px.is_some_and(|p| !p.host.trim().is_empty()),
+        };
+        if !eligible {
+            return res;
+        }
     }
     res.checked = true;
     // Go `risk.go:428-433`：`res.ExitIP = exitIP` 先赋值、再判 err —— 探测失败（status 非
     // success / country 缺失）时响应里照样带 exitIp，UI 的「出口变化」事件表才拿得到出口 IP。
-    // 手动 risk-check（ignore_switch=true）跳过缓存强制实时探测；open 启动闸门允许复用 45s 短缓存。
-    let probe = probe_exit_with_cache(
-        effective_px,
+    // 手动 risk-check（ignore_switch=true）跳过缓存强制实时探测；open 启动闸门允许复用短缓存。
+    let probe = probe_exit_for_target(
+        &target,
         &ip_check_endpoint_with(&app.risk_check_endpoint),
         Duration::from_secs(5),
         Duration::from_secs(8),
@@ -994,33 +1164,57 @@ pub async fn align_for_launch_with_probe(
     _via_direct: bool,
     reused_probe: Option<&ExitProbe>,
 ) -> Window {
+    align_for_launch_checked(app, win, px, None, reused_probe)
+        .await
+        .unwrap_or_else(|_| win.clone())
+}
+
+/// 路由一致的启动前对齐：严格按浏览器实际生效的 `route`（relay / system / direct / bound-proxy）探测出口，
+/// 复用 `reused_probe` 对齐时区、语言与定位并回写 store。
+///
+/// # Errors
+/// 仅当 `WHORL_ALIGN_FAIL_CLOSED` 开启、存在有效代理出口、窗口时区为自动模式且实时探测与代理缓存都无法得到合法 IANA 时区时返回 `Err`。
+pub async fn align_for_launch_checked(
+    app: &App,
+    win: &Window,
+    px: Option<&Proxy>,
+    route: Option<&whorl_net::Resolution>,
+    reused_probe: Option<&ExitProbe>,
+) -> Result<Window, String> {
+    let target = EffectiveProbeTarget::from_route_px(route, px);
+    // 定位几何：只要 route 指示非直连代理（或 px 可用）就允许注入出口坐标；
+    // `res.no_proxy == true`（全局直连覆盖绑定代理）时不注入出口坐标。
+    let has_proxy_exit = match route {
+        Some(res) => !res.no_proxy && target.is_proxied(),
+        None => has_usable_proxy(px),
+    };
     if !app.preopen_locale_align {
-        let exit_coords =
-            exit_probe_coords(&probe_or_fetch_for_geo_only(app, win, px, reused_probe).await);
+        let exit_coords = exit_probe_coords(
+            &probe_or_fetch_for_geo_only(app, win, &target, has_proxy_exit, reused_probe).await,
+        );
         let mut out = win.clone();
-        out.geolocation_override =
-            location::launch_geolocation(win, has_usable_proxy(px), exit_coords);
-        return out;
+        out.geolocation_override = location::launch_geolocation(win, has_proxy_exit, exit_coords);
+        return Ok(out);
     }
     let tz_auto = win.auto_timezone_on() && !win.timezone_manual;
     let lang_auto = !win.language_manual;
     if !tz_auto && !lang_auto {
-        let exit_coords =
-            exit_probe_coords(&probe_or_fetch_for_geo_only(app, win, px, reused_probe).await);
+        let exit_coords = exit_probe_coords(
+            &probe_or_fetch_for_geo_only(app, win, &target, has_proxy_exit, reused_probe).await,
+        );
         let mut out = win.clone();
-        out.geolocation_override =
-            location::launch_geolocation(win, has_usable_proxy(px), exit_coords);
-        return out;
+        out.geolocation_override = location::launch_geolocation(win, has_proxy_exit, exit_coords);
+        return Ok(out);
     }
     let probe = if let Some(p) =
         reused_probe.filter(|p| p.error.is_none() && !p.timezone.trim().is_empty())
     {
         p.clone()
     } else {
-        fetch_exit_probe(app, px).await
+        fetch_exit_probe_for_target(app, &target).await
     };
 
-    // 直连探测失败时回退到代理缓存的时区（若有）；代理探测失败且缓存非空同样回退。
+    // 实时探测失败或无时区时回退到代理缓存的时区（若有）。
     let mut exit_tz = whorl_fpgen::canonical_timezone_name(&probe.timezone);
     if probe.error.is_some() || !whorl_consistency::is_valid_timezone(&exit_tz) {
         exit_tz.clear();
@@ -1034,10 +1228,16 @@ pub async fn align_for_launch_with_probe(
         }
     }
     if exit_tz.is_empty() {
+        if align_fail_closed_enabled() && tz_auto && target.is_proxied() {
+            return Err(
+                "出口时区无法确定，已按 WHORL_ALIGN_FAIL_CLOSED 拒绝启动以防时区与出口不匹配"
+                    .to_string(),
+            );
+        }
         let mut out = win.clone();
         out.geolocation_override =
-            location::launch_geolocation(win, has_usable_proxy(px), exit_probe_coords(&probe));
-        return out;
+            location::launch_geolocation(win, has_proxy_exit, exit_probe_coords(&probe));
+        return Ok(out);
     }
 
     // 顺手回填代理库时区（修复「绑了代理但 Proxy.timezone 为空导致保存时 align 永远跳过」）。
@@ -1077,11 +1277,14 @@ pub async fn align_for_launch_with_probe(
         Ok((Some(u), true)) => Some(u),
         _ => None,
     }) else {
-        return win.clone();
+        let mut fallback = win.clone();
+        fallback.geolocation_override =
+            location::launch_geolocation(win, has_proxy_exit, exit_probe_coords(&probe));
+        return Ok(fallback);
     };
     updated.geolocation_override =
-        location::launch_geolocation(win, has_usable_proxy(px), exit_probe_coords(&probe));
-    updated
+        location::launch_geolocation(win, has_proxy_exit, exit_probe_coords(&probe));
+    Ok(updated)
 }
 
 /// 用户确认出口变更后：强制按当前出口探测结果更新代理缓存与窗口时区/语言，落盘后再返回最新窗口。
@@ -1090,9 +1293,20 @@ pub async fn align_after_exit_confirmed(
     win: &Window,
     px: Option<&Proxy>,
 ) -> Result<(Window, ExitProbe), String> {
+    align_after_exit_confirmed_for_route(app, win, px, None).await
+}
+
+/// 路由一致的确认出口变更后对齐：严格按 `route` 探测出口并回写时区/语言。
+pub async fn align_after_exit_confirmed_for_route(
+    app: &App,
+    win: &Window,
+    px: Option<&Proxy>,
+    route: Option<&whorl_net::Resolution>,
+) -> Result<(Window, ExitProbe), String> {
     let endpoint = ip_check_endpoint_with(&app.risk_check_endpoint);
-    let probe = probe_exit_with_cache(
-        px.filter(|p| !p.host.trim().is_empty()),
+    let target = EffectiveProbeTarget::from_route_px(route, px);
+    let probe = probe_exit_for_target(
+        &target,
         &endpoint,
         Duration::from_secs(5),
         Duration::from_secs(8),
@@ -1181,11 +1395,10 @@ fn exit_probe_coords(probe: &ExitProbe) -> Option<(f64, f64)> {
     }
 }
 
-async fn fetch_exit_probe(app: &App, px: Option<&Proxy>) -> ExitProbe {
+async fn fetch_exit_probe_for_target(app: &App, target: &EffectiveProbeTarget) -> ExitProbe {
     let endpoint = ip_check_endpoint_with(&app.preopen_align_endpoint);
-    let effective_px = px.filter(|p| !p.host.trim().is_empty() && p.port > 0);
-    probe_exit_with_cache(
-        effective_px,
+    probe_exit_for_target(
+        target,
         &endpoint,
         Duration::from_secs(2),
         Duration::from_millis(3200),
@@ -1197,19 +1410,17 @@ async fn fetch_exit_probe(app: &App, px: Option<&Proxy>) -> ExitProbe {
 async fn probe_or_fetch_for_geo_only(
     app: &App,
     win: &Window,
-    px: Option<&Proxy>,
+    target: &EffectiveProbeTarget,
+    has_proxy_exit: bool,
     reused_probe: Option<&ExitProbe>,
 ) -> ExitProbe {
-    if win.geolocation_override.is_some()
-        || win.location != location::AUTO_IP
-        || !has_usable_proxy(px)
-    {
+    if win.geolocation_override.is_some() || win.location != location::AUTO_IP || !has_proxy_exit {
         return ExitProbe::default();
     }
     if let Some(p) = reused_probe.filter(|p| p.error.is_none()) {
         return p.clone();
     }
-    fetch_exit_probe(app, px).await
+    fetch_exit_probe_for_target(app, target).await
 }
 
 /// `risk_detect` 带独立超时的版本（Go 的 goroutine 里 `context.WithTimeout(8.5s)`）。
@@ -1673,5 +1884,482 @@ mod tests {
         assert_eq!(failed.geolocation_override, None);
 
         handle.abort();
+    }
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static ENV_MUTEX: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    #[allow(unsafe_code)]
+    fn set_test_env(key: &str, val: Option<&str>) {
+        match val {
+            Some(v) => unsafe { std::env::set_var(key, v) },
+            None => unsafe { std::env::remove_var(key) },
+        }
+    }
+
+    struct MockServer {
+        port: u16,
+        hits: Arc<AtomicUsize>,
+        uas: Arc<Mutex<Vec<String>>>,
+        handle: tokio::task::JoinHandle<()>,
+    }
+
+    impl MockServer {
+        fn stop(&self) {
+            self.handle.abort();
+        }
+    }
+
+    /// 启动一个回环 HTTP 服务（作为直连目标或 HTTP 代理均可），按路径返回预置响应。
+    async fn spawn_counting_server(routes: Vec<(&'static str, u16, &'static str)>) -> MockServer {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock");
+        let port = listener.local_addr().expect("local addr").port();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let uas = Arc::new(Mutex::new(Vec::new()));
+        let hits_srv = Arc::clone(&hits);
+        let uas_srv = Arc::clone(&uas);
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let hits = Arc::clone(&hits_srv);
+                let uas = Arc::clone(&uas_srv);
+                let routes = routes.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 1024];
+                    loop {
+                        match tokio::time::timeout(Duration::from_secs(3), sock.read(&mut tmp))
+                            .await
+                        {
+                            Ok(Ok(n)) if n > 0 => {
+                                buf.extend_from_slice(&tmp[..n]);
+                                if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                                    break;
+                                }
+                            }
+                            _ => return,
+                        }
+                    }
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    let text = String::from_utf8_lossy(&buf).into_owned();
+                    for line in text.lines() {
+                        if line.to_ascii_lowercase().starts_with("user-agent:")
+                            && let Some((_, v)) = line.split_once(':')
+                        {
+                            uas.lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .push(v.trim().to_string());
+                        }
+                    }
+                    let first = text.lines().next().unwrap_or("").to_string();
+                    let mut chosen = routes
+                        .first()
+                        .map(|(_, c, b)| (*c, *b))
+                        .unwrap_or((404, "{}"));
+                    for (path, code, body) in &routes {
+                        if first.contains(path) {
+                            chosen = (*code, *body);
+                            break;
+                        }
+                    }
+                    let status = if chosen.0 == 200 {
+                        "200 OK"
+                    } else if chosen.0 == 500 {
+                        "500 Internal Server Error"
+                    } else {
+                        "404 Not Found"
+                    };
+                    let head = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        chosen.1.len()
+                    );
+                    let _ = sock.write_all(head.as_bytes()).await;
+                    let _ = sock.write_all(chosen.1.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+        MockServer {
+            port,
+            hits,
+            uas,
+            handle,
+        }
+    }
+
+    #[tokio::test]
+    async fn probe_ordered_fallback_and_chrome_ua() {
+        let ok_body = r#"{"status":"success","country":"Japan","query":"198.51.100.41","timezone":"Asia/Tokyo"}"#;
+        let s1_ok = spawn_counting_server(vec![("", 200, ok_body)]).await;
+        let s2 = spawn_counting_server(vec![("", 200, ok_body)]).await;
+        let s3 = spawn_counting_server(vec![("", 200, ok_body)]).await;
+        let urls_ok = [
+            format!("http://127.0.0.1:{}/one", s1_ok.port),
+            format!("http://127.0.0.1:{}/two", s2.port),
+            format!("http://127.0.0.1:{}/three", s3.port),
+        ];
+        let target = EffectiveProbeTarget::Direct;
+        let res = probe_exit_for_target_with_urls(
+            &target,
+            DEFAULT_IP_CHECK_URL,
+            &urls_ok.iter().map(String::as_str).collect::<Vec<_>>(),
+            Duration::from_secs(2),
+            Duration::from_secs(3),
+            false,
+        )
+        .await;
+        assert_eq!(res.error, None, "{res:?}");
+        assert_eq!(res.exit_ip, "198.51.100.41");
+        assert_eq!(s1_ok.hits.load(Ordering::SeqCst), 1);
+        assert_eq!(s2.hits.load(Ordering::SeqCst), 0, "首站成功绝不请求第 2 站");
+        assert_eq!(s3.hits.load(Ordering::SeqCst), 0, "首站成功绝不请求第 3 站");
+        let uas = s1_ok
+            .uas
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        assert_eq!(uas.len(), 1);
+        assert_eq!(uas[0], whorl_net::proxy::DEFAULT_PROBE_USER_AGENT);
+        assert!(!uas[0].contains("curl"), "UA 不得含 curl: {}", uas[0]);
+
+        // 第 1 站 500：回退第 2 站成功，第 3 站不请求。
+        let s1_fail = spawn_counting_server(vec![("", 500, "{}")]).await;
+        let urls_fail1 = [
+            format!("http://127.0.0.1:{}/one", s1_fail.port),
+            format!("http://127.0.0.1:{}/two", s2.port),
+            format!("http://127.0.0.1:{}/three", s3.port),
+        ];
+        let res2 = probe_exit_for_target_with_urls(
+            &target,
+            DEFAULT_IP_CHECK_URL,
+            &urls_fail1.iter().map(String::as_str).collect::<Vec<_>>(),
+            Duration::from_secs(2),
+            Duration::from_secs(3),
+            false,
+        )
+        .await;
+        assert_eq!(res2.error, None, "{res2:?}");
+        assert_eq!(s1_fail.hits.load(Ordering::SeqCst), 1);
+        assert_eq!(s2.hits.load(Ordering::SeqCst), 1);
+        assert_eq!(s3.hits.load(Ordering::SeqCst), 0);
+
+        s1_ok.stop();
+        s1_fail.stop();
+        s2.stop();
+        s3.stop();
+    }
+
+    #[tokio::test]
+    async fn exit_probe_cache_disabled_by_env_zero() {
+        let _guard = ENV_MUTEX.lock().await;
+        let body = r#"{"status":"success","country":"Germany","query":"203.0.113.88","timezone":"Europe/Berlin"}"#;
+        let srv = spawn_counting_server(vec![("", 200, body)]).await;
+        let endpoint = format!("http://127.0.0.1:{}/json", srv.port);
+        let mock_urls = [endpoint.as_str(), endpoint.as_str(), endpoint.as_str()];
+        let target = EffectiveProbeTarget::Direct;
+        exit_probe_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+
+        // 默认 45s 缓存：use_cache=true 连续两次只请求一次。
+        set_test_env("WHORL_EXIT_PROBE_CACHE_SECS", None);
+        assert_eq!(exit_probe_cache_ttl(), Duration::from_secs(45));
+        let p1 = probe_exit_for_target_with_urls(
+            &target,
+            DEFAULT_IP_CHECK_URL,
+            &mock_urls,
+            Duration::from_secs(2),
+            Duration::from_secs(3),
+            true,
+        )
+        .await;
+        let p2 = probe_exit_for_target_with_urls(
+            &target,
+            DEFAULT_IP_CHECK_URL,
+            &mock_urls,
+            Duration::from_secs(2),
+            Duration::from_secs(3),
+            true,
+        )
+        .await;
+        assert!(p1.error.is_none() && p2.error.is_none());
+        assert_eq!(
+            srv.hits.load(Ordering::SeqCst),
+            1,
+            "默认缓存命中只请求 1 次"
+        );
+
+        // WHORL_EXIT_PROBE_CACHE_SECS=0：完全禁用缓存，两次都打到端点。
+        set_test_env("WHORL_EXIT_PROBE_CACHE_SECS", Some("0"));
+        assert!(exit_probe_cache_ttl().is_zero());
+        let p3 = probe_exit_for_target_with_urls(
+            &target,
+            DEFAULT_IP_CHECK_URL,
+            &mock_urls,
+            Duration::from_secs(2),
+            Duration::from_secs(3),
+            true,
+        )
+        .await;
+        let p4 = probe_exit_for_target_with_urls(
+            &target,
+            DEFAULT_IP_CHECK_URL,
+            &mock_urls,
+            Duration::from_secs(2),
+            Duration::from_secs(3),
+            true,
+        )
+        .await;
+        assert!(p3.error.is_none() && p4.error.is_none());
+        assert_eq!(
+            srv.hits.load(Ordering::SeqCst),
+            3,
+            "禁用缓存后两次都请求端点"
+        );
+
+        set_test_env("WHORL_EXIT_PROBE_CACHE_SECS", None);
+        srv.stop();
+    }
+
+    #[test]
+    fn align_fail_closed_env_parsing() {
+        for v in ["1", "true", "TRUE", "Yes", " true "] {
+            assert!(align_fail_closed_from(Some(v)), "{v}");
+        }
+        for v in ["0", "false", "no", "", "off"] {
+            assert!(!align_fail_closed_from(Some(v)), "{v}");
+        }
+        assert!(!align_fail_closed_from(None));
+    }
+
+    #[tokio::test]
+    async fn align_fail_closed_blocks_when_proxy_tz_unknown() {
+        let _guard = ENV_MUTEX.lock().await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = whorl_store::Store::open(dir.path()).expect("store");
+        let mut cfg = crate::Config::new(store.clone(), "k".to_string());
+        cfg.preopen_locale_align = true;
+        cfg.preopen_align_endpoint = "http://127.0.0.1:1/dead".into();
+        let app = App::new(cfg);
+
+        let px = Proxy {
+            protocol: "http".into(),
+            host: "127.0.0.1".into(),
+            port: 1,
+            timezone: String::new(),
+            ..Proxy::default()
+        };
+        let mut w = whorl_model::defaults::default_window_fingerprint("windows");
+        w.location = location::AUTO_IP.into();
+        w.timezone = "Asia/Shanghai".into();
+        w.timezone_manual = false;
+        w.set_auto_timezone(true);
+        let w = store.add_window(w).expect("add window");
+        let route = whorl_net::Resolution {
+            mode: whorl_model::network::SYSTEM.into(),
+            proxy_server: px.url(),
+            source: "bound-proxy".into(),
+            no_proxy: false,
+            ..whorl_net::Resolution::default()
+        };
+
+        // 开启 WHORL_ALIGN_FAIL_CLOSED=1 → 返回 Err。
+        set_test_env("WHORL_ALIGN_FAIL_CLOSED", Some("1"));
+        assert!(align_fail_closed_enabled());
+        let err = align_for_launch_checked(&app, &w, Some(&px), Some(&route), None)
+            .await
+            .expect_err("代理探测失败且无缓存时区且 fail-closed 时必须拒绝");
+        assert_eq!(
+            err,
+            "出口时区无法确定，已按 WHORL_ALIGN_FAIL_CLOSED 拒绝启动以防时区与出口不匹配"
+        );
+
+        // 关闭 fail-closed：保持 fail-open，保留原时区并返回 Ok。
+        set_test_env("WHORL_ALIGN_FAIL_CLOSED", Some("0"));
+        assert!(!align_fail_closed_enabled());
+        let ok = align_for_launch_checked(&app, &w, Some(&px), Some(&route), None)
+            .await
+            .expect("fail-open 不应阻断");
+        assert_eq!(ok.timezone, "Asia/Shanghai");
+
+        set_test_env("WHORL_ALIGN_FAIL_CLOSED", None);
+    }
+
+    /// 最小 SOCKS5 服务端：支持无认证 CONNECT，把请求转发到本地回环代理或固定响应。
+    async fn spawn_socks5_to_fixed_response(body: &'static str) -> MockServer {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind socks5");
+        let port = listener.local_addr().expect("local addr").port();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+        let handle = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let hits = Arc::clone(&hits_srv);
+                tokio::spawn(async move {
+                    let mut h = [0u8; 2];
+                    if sock.read_exact(&mut h).await.is_err() {
+                        return;
+                    }
+                    let mut methods = vec![0u8; usize::from(h[1])];
+                    if sock.read_exact(&mut methods).await.is_err() {
+                        return;
+                    }
+                    if sock.write_all(&[0x05, 0x00]).await.is_err() {
+                        return;
+                    }
+                    let mut req = [0u8; 4];
+                    if sock.read_exact(&mut req).await.is_err() {
+                        return;
+                    }
+                    let host = match req[3] {
+                        0x01 => {
+                            let mut b = [0u8; 4];
+                            let _ = sock.read_exact(&mut b).await;
+                            format!("{}.{}.{}.{}", b[0], b[1], b[2], b[3])
+                        }
+                        0x03 => {
+                            let mut l = [0u8; 1];
+                            let _ = sock.read_exact(&mut l).await;
+                            let mut d = vec![0u8; usize::from(l[0])];
+                            let _ = sock.read_exact(&mut d).await;
+                            String::from_utf8_lossy(&d).into_owned()
+                        }
+                        _ => return,
+                    };
+                    let mut pb = [0u8; 2];
+                    let _ = sock.read_exact(&mut pb).await;
+                    let target_port = u16::from_be_bytes(pb);
+                    let Ok(upstream) =
+                        tokio::net::TcpStream::connect((host.as_str(), target_port)).await
+                    else {
+                        let _ = sock
+                            .write_all(&[0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                            .await;
+                        return;
+                    };
+                    drop(upstream);
+                    if sock
+                        .write_all(&[0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0])
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    let mut buf = [0u8; 2048];
+                    let _ = tokio::time::timeout(Duration::from_secs(2), sock.read(&mut buf)).await;
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = sock.write_all(head.as_bytes()).await;
+                    let _ = sock.write_all(body.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+        MockServer {
+            port,
+            hits,
+            uas: Arc::new(Mutex::new(Vec::new())),
+            handle,
+        }
+    }
+
+    #[tokio::test]
+    async fn route_direct_and_relay_strictly_follow_resolution() {
+        // route.direct (no_proxy=true) 且窗口带 px：即使 px 指向另一个服务器，也必须显式直连 endpoint。
+        let direct_body = r#"{"status":"success","country":"Japan","query":"203.0.113.1","timezone":"Asia/Tokyo"}"#;
+        let proxy_body = r#"{"status":"success","country":"Germany","query":"203.0.113.2","timezone":"Europe/Berlin"}"#;
+        let direct_srv = spawn_counting_server(vec![("", 200, direct_body)]).await;
+        let proxy_srv = spawn_counting_server(vec![("", 200, proxy_body)]).await;
+        let px = Proxy {
+            protocol: "http".into(),
+            host: "127.0.0.1".into(),
+            port: i64::from(proxy_srv.port),
+            ..Proxy::default()
+        };
+        let endpoint = format!("http://127.0.0.1:{}/json", direct_srv.port);
+
+        let direct_route = whorl_net::Resolution {
+            mode: whorl_model::network::DIRECT.into(),
+            proxy_server: String::new(),
+            source: "direct".into(),
+            no_proxy: true,
+            ..whorl_net::Resolution::default()
+        };
+        let r_direct = probe_exit_for_target(
+            &EffectiveProbeTarget::from_route_px(Some(&direct_route), Some(&px)),
+            &endpoint,
+            Duration::from_secs(2),
+            Duration::from_secs(3),
+            false,
+        )
+        .await;
+        assert_eq!(r_direct.error, None, "{r_direct:?}");
+        assert_eq!(r_direct.country, "Japan");
+        assert_eq!(direct_srv.hits.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            proxy_srv.hits.load(Ordering::SeqCst),
+            0,
+            "direct 路由不得走 px 代理"
+        );
+
+        // route relay（本地 socks5://127.0.0.1:<port>）且 px 指向另一代理：必须严格走 relay 本地 socks5。
+        let socks_body = r#"{"status":"success","country":"France","query":"203.0.113.3","timezone":"Europe/Paris"}"#;
+        let socks_srv = spawn_socks5_to_fixed_response(socks_body).await;
+        let relay_route = whorl_net::Resolution {
+            mode: whorl_model::network::RELAY.into(),
+            proxy_server: format!("socks5://127.0.0.1:{}", socks_srv.port),
+            source: "relay-local".into(),
+            no_proxy: false,
+            ..whorl_net::Resolution::default()
+        };
+        let r_relay = probe_exit_for_target(
+            &EffectiveProbeTarget::from_route_px(Some(&relay_route), Some(&px)),
+            &endpoint,
+            Duration::from_secs(2),
+            Duration::from_secs(3),
+            false,
+        )
+        .await;
+        assert_eq!(r_relay.error, None, "{r_relay:?}");
+        assert_eq!(r_relay.country, "France");
+        assert_eq!(socks_srv.hits.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            direct_srv.hits.load(Ordering::SeqCst),
+            1,
+            "relay 路由不得绕过本地 socks5 直连目标"
+        );
+        assert_eq!(
+            proxy_srv.hits.load(Ordering::SeqCst),
+            0,
+            "relay 路由不得错用窗口绑定代理 px"
+        );
+
+        // 不同 route 的缓存互不串用。
+        let t_direct = EffectiveProbeTarget::from_route_px(Some(&direct_route), Some(&px));
+        let t_relay = EffectiveProbeTarget::from_route_px(Some(&relay_route), Some(&px));
+        assert_ne!(
+            t_direct.cache_key(&endpoint),
+            t_relay.cache_key(&endpoint),
+            "direct 与 relay 缓存 key 必须隔离"
+        );
+
+        direct_srv.stop();
+        proxy_srv.stop();
+        socks_srv.stop();
     }
 }

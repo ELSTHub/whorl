@@ -424,3 +424,76 @@ async fn warm_queue_reuse_and_dead_session_self_healing() {
     pool.shutdown().await.unwrap();
     responder.stop().await;
 }
+
+#[tokio::test]
+async fn acquire_and_risk_rotation_align_window_timezone_to_selected_proxy() {
+    let dir = tempfile::tempdir().unwrap();
+    let kernel = write_fake_kernel(dir.path());
+    let store = Store::open(dir.path()).unwrap();
+    let mut px_ny = make_proxy("px_ny", 18281, "US", 20, true);
+    px_ny.timezone = "America/New_York".to_string();
+    let mut px_jp = make_proxy("px_jp", 18282, "JP", 40, true);
+    px_jp.timezone = "Asia/Tokyo".to_string();
+    store.put_proxy(px_ny).unwrap();
+    store.put_proxy(px_jp).unwrap();
+
+    let manager = Arc::new(Manager::new(dir.path(), &kernel));
+    let responder = ReadyResponder::start(dir.path().to_path_buf());
+    let pool = CrawlerPool::new(
+        manager,
+        store,
+        PoolConfig {
+            max_concurrency: 1,
+            warm_size: 0,
+            policy: ProxySelectPolicy::RoundRobin,
+            cooldown_duration: Duration::from_secs(120),
+            ..PoolConfig::default()
+        },
+    )
+    .unwrap();
+
+    let mut req = make_req("win_align_rot", true);
+    req.window.location = "ask".to_string();
+    let s1 = pool.acquire(req).await.unwrap();
+    let first_ny = s1.proxy_id.as_deref() == Some("px_ny");
+    assert!(first_ny || s1.proxy_id.as_deref() == Some("px_jp"));
+    let (exp_pid1, exp_tz1) = if first_ny {
+        ("px_ny", "America/New_York")
+    } else {
+        ("px_jp", "Asia/Tokyo")
+    };
+    assert_eq!(s1.proxy_id.as_deref(), Some(exp_pid1));
+    let tz1 = s1
+        .session
+        .args()
+        .iter()
+        .find(|a| a.starts_with("--fingerprint-timezone="))
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(tz1, format!("--fingerprint-timezone={exp_tz1}"), "{tz1}");
+
+    let s2 = pool
+        .report_risk_and_rotate(&s1.lease_id, RiskTrigger::Captcha)
+        .await
+        .unwrap();
+    let (exp_pid2, exp_tz2, exp_lang2) = if first_ny {
+        ("px_jp", "Asia/Tokyo", "--fingerprint-locale=ja-JP")
+    } else {
+        ("px_ny", "America/New_York", "--fingerprint-locale=en-US")
+    };
+    assert_eq!(s2.proxy_id.as_deref(), Some(exp_pid2));
+    let args2 = s2.session.args();
+    assert!(
+        args2
+            .iter()
+            .any(|a| a == &format!("--fingerprint-timezone={exp_tz2}")),
+        "轮换后窗口时区参数必须同步变为 {exp_tz2}: {args2:?}"
+    );
+    assert!(
+        args2.iter().any(|a| a.starts_with(exp_lang2)),
+        "轮换后语言参数必须同步对齐为 {exp_lang2}: {args2:?}"
+    );
+
+    pool.shutdown().await.unwrap();
+    responder.stop().await;
+}

@@ -155,7 +155,7 @@ pub(crate) fn plan_for(
 }
 
 /// `--detach` 时启动进程立即退出，桥的监听与内存里的上游凭据随之消失；
-/// 内核却还拿着 `--proxy-server=http://127.0.0.1:<bridge>`，之后每个请求都会失败。
+/// 内核却还拿着 `--proxy-server=http://127.0.0.1:<bridge>` 或 `socks5://127.0.0.1:<bridge>`，之后每个请求都会失败。
 /// 所以带认证的上游不能与 detach 同用：报错比静默半残好。
 const DETACH_BRIDGE_ERR: &str = "代理认证桥只存在于启动进程的生命周期内，不能与 --detach 同用；\
      请去掉 --detach（前台或 `whorl serve` 托管），或改用无认证的上游代理";

@@ -1,5 +1,5 @@
 //! MCP 工具集定义与执行（`pub(crate)`）：覆盖会话池、导航标签、页面感知交互、
-//! Cookie/下载、代理风控与人机协同接管，共 18 个高频工具。
+//! Cookie/下载、代理风控与人机协同接管，共 21 个高频工具。
 //!
 //! 所有返回内容与错误文案在返回前统一经 `crate::redact` 过滤。
 
@@ -19,7 +19,7 @@ use crate::protocol::{ContentBlock, JsonRpcError, ToolCallResult, ToolDef};
 use crate::redact::{
     SafeProxyView, SafeWindowView, redact_json_with_secrets, redact_text_with_secrets,
 };
-use crate::service::{ActiveLeaseEntry, McpService};
+use crate::service::{ActiveLeaseEntry, McpService, build_human_input};
 
 const CONTROL_READY_WAIT: Duration = Duration::from_secs(5);
 const DEFAULT_WAIT_TIMEOUT_MS: u64 = 15_000;
@@ -36,9 +36,12 @@ browser_navigate\t1\turl*:s,newTab:b\tNavigate active tab (or new tab) to a URL.
 browser_tabs\t1\taction*:e:list|new|activate|close,url:s,tabId:i\tManage tabs: list, new, activate, or close.
 browser_wait\t1\tkind:e:load|selector|text|urlContains|ref,value:s,selector:s,text:s,urlContains:s,ref:s,timeoutMs:i\tWait for load, selector, text, urlContains, or ref.
 browser_snapshot\t1\tmaxNodes:i\tCapture Markdown + JSON A11y/DOM snapshot with node count, truncation, and eN refs.
-browser_click\t1\tref*:s\tClick a snapshot ref element (e.g. e1).
-browser_type\t1\tref*:s,text*:s,submit:b\tType text into a snapshot ref element (optional Enter submit).
-browser_press_key\t1\tkey*:s\tSend a keyboard key press (e.g. Enter, Tab, Escape).
+browser_click\t1\tref*:s\tClick a snapshot ref element (e.g. e1) via trusted HumanInput CDP pipe input when available.
+browser_type\t1\tref*:s,text*:s,submit:b\tType text into a snapshot ref element (optional Enter submit) via trusted HumanInput when available.
+browser_press_key\t1\tkey*:s\tSend a keyboard key press (e.g. Enter, Tab, Escape) via trusted HumanInput when available.
+browser_hover\t1\tref*:s\tHover a snapshot ref element (e.g. e1) with human-like mouse trajectory via trusted HumanInput when available.
+browser_scroll\t1\tdeltaX:n,deltaY:n,x:n,y:n,ref:s\tScroll by deltaX/deltaY CSS pixels via trusted HumanInput wheel events (optional x,y or ref target).
+browser_mouse_move\t1\tx*:n,y*:n\tMove cursor smoothly to viewport coordinates (x, y) via trusted HumanInput pipe input.
 browser_screenshot\t1\tfullPage:b\tCapture a PNG screenshot of the active tab as a base64 image block.
 browser_cookies\t1\taction*:e:get|set|delete,url:s,name:s,cookie:o\tRead, set, or delete browser cookies (get | set | delete).
 browser_downloads\t1\t\tList recent browser downloads for the session.
@@ -70,6 +73,7 @@ fn build_schema(with_session: bool, dsl: &str) -> Value {
             let t = match ty {
                 "b" => "boolean",
                 "i" => "integer",
+                "n" => "number",
                 "o" => "object",
                 _ => "string",
             };
@@ -86,7 +90,7 @@ fn build_schema(with_session: bool, dsl: &str) -> Value {
     Value::Object(schema)
 }
 
-/// 返回全部已注册的 18 个 MCP 工具定义。
+/// 返回全部已注册的 21 个 MCP 工具定义。
 pub(crate) fn tool_definitions() -> Vec<ToolDef> {
     TOOL_SPEC_LINES
         .lines()
@@ -124,6 +128,9 @@ pub(crate) async fn call_tool(
         "browser_click" => exec_click(service, args).await,
         "browser_type" => exec_type(service, args).await,
         "browser_press_key" => exec_press_key(service, args).await,
+        "browser_hover" => exec_hover(service, args).await,
+        "browser_scroll" => exec_scroll(service, args).await,
+        "browser_mouse_move" => exec_mouse_move(service, args).await,
         "browser_screenshot" => exec_screenshot(service, args).await,
         "browser_cookies" => exec_cookies(service, args).await,
         "browser_downloads" => exec_downloads(service, args).await,
@@ -211,6 +218,56 @@ async fn resolve_ctl(
             .map_err(|e| format!("control plane not ready: {e}"))?;
     }
     Ok(ctl)
+}
+
+/// 尝试拿 `ext_ctl`（不等待其连接就绪；仅 `locate_ref` 等辅助调用使用）。
+async fn resolve_ctl_optional(
+    service: &McpService,
+    args: &Value,
+) -> Result<Option<Arc<whorl_extctl::Server>>, String> {
+    let (_, session) = resolve_session(service, args)?;
+    Ok(session.ext_ctl())
+}
+
+fn human_rect(rect: whorl_extctl::ElementRect) -> whorl_cdp::Rect {
+    whorl_cdp::Rect {
+        left: rect.left,
+        top: rect.top,
+        width: rect.width,
+        height: rect.height,
+    }
+}
+
+/// 解析当前调用对应的 `HumanInput`：优先复用租约中缓存的实例以保持光标位置连贯。
+fn resolve_human_input(service: &McpService, args: &Value) -> Option<Arc<whorl_cdp::HumanInput>> {
+    let leases = service.lock_leases();
+    if let Some(lid) = arg_str(args, "leaseId") {
+        if let Some(entry) = leases.get(lid) {
+            if let Some(hi) = &entry.human_input {
+                return Some(Arc::clone(hi));
+            }
+            let wid = entry.pooled.window_id.clone();
+            drop(leases);
+            return service
+                .manager
+                .session(&wid)
+                .and_then(|s| build_human_input(&s));
+        }
+        return None;
+    }
+    if let Some(wid) = arg_str(args, "windowId") {
+        if let Some((_, entry)) = leases.iter().find(|(_, e)| e.pooled.window_id == wid)
+            && let Some(hi) = &entry.human_input
+        {
+            return Some(Arc::clone(hi));
+        }
+        drop(leases);
+        return service
+            .manager
+            .session(wid)
+            .and_then(|s| build_human_input(&s));
+    }
+    None
 }
 
 fn exec_list_windows(service: &McpService, secrets: &[String]) -> ToolCallResult {
@@ -342,6 +399,7 @@ async fn exec_open(service: &McpService, args: &Value) -> Result<ToolCallResult,
         "pid": pooled.session.pid,
         "acquiredAt": pooled.acquired_at,
     });
+    let hi = build_human_input(&pooled.session);
     let mut snap_win = window_snapshot;
     snap_win.id = pooled.window_id.clone();
     service.lock_leases().insert(
@@ -349,6 +407,7 @@ async fn exec_open(service: &McpService, args: &Value) -> Result<ToolCallResult,
         ActiveLeaseEntry {
             window: snap_win,
             pooled,
+            human_input: hi,
         },
     );
     Ok(ok_json(summary))
@@ -577,12 +636,31 @@ async fn exec_click(service: &McpService, args: &Value) -> Result<ToolCallResult
     let ref_id = arg_str(args, "ref")
         .or_else(|| arg_str(args, "refId"))
         .ok_or("missing required parameter: ref")?;
+    let hi = resolve_human_input(service, args);
+    if let Some(hi) = hi {
+        let ctl = resolve_ctl_optional(service, args)
+            .await?
+            .ok_or("control plane extension is not enabled for this session")?;
+        let loc = ctl
+            .locate_ref(ref_id)
+            .await
+            .map_err(|e| format!("locate_ref failed: {e}"))?;
+        let pt = hi
+            .click_rect(human_rect(loc.rect))
+            .await
+            .map_err(|e| format!("click failed: {e}"))?;
+        return Ok(ok_json(
+            json!({ "ok": true, "ref": ref_id, "trusted": true, "x": pt.x, "y": pt.y }),
+        ));
+    }
     resolve_ctl(service, args)
         .await?
         .click_ref(ref_id)
         .await
         .map_err(|e| format!("click failed: {e}"))?;
-    Ok(ok_json(json!({ "ok": true, "ref": ref_id })))
+    Ok(ok_json(
+        json!({ "ok": true, "ref": ref_id, "trusted": false }),
+    ))
 }
 
 async fn exec_type(service: &McpService, args: &Value) -> Result<ToolCallResult, String> {
@@ -594,6 +672,30 @@ async fn exec_type(service: &McpService, args: &Value) -> Result<ToolCallResult,
         .and_then(Value::as_str)
         .ok_or("missing required parameter: text")?;
     let submit = arg_bool(args, "submit").unwrap_or(false);
+    let hi = resolve_human_input(service, args);
+    if let Some(hi) = hi {
+        let ctl = resolve_ctl_optional(service, args)
+            .await?
+            .ok_or("control plane extension is not enabled for this session")?;
+        let loc = ctl
+            .locate_ref(ref_id)
+            .await
+            .map_err(|e| format!("locate_ref failed: {e}"))?;
+        hi.click_rect(human_rect(loc.rect))
+            .await
+            .map_err(|e| format!("focus click failed: {e}"))?;
+        hi.type_text(text)
+            .await
+            .map_err(|e| format!("type failed: {e}"))?;
+        if submit {
+            hi.press_key("Enter")
+                .await
+                .map_err(|e| format!("submit Enter failed: {e}"))?;
+        }
+        return Ok(ok_json(
+            json!({ "ok": true, "ref": ref_id, "submitted": submit, "trusted": true }),
+        ));
+    }
     let ctl = resolve_ctl(service, args).await?;
     ctl.type_ref(ref_id, text)
         .await
@@ -604,18 +706,124 @@ async fn exec_type(service: &McpService, args: &Value) -> Result<ToolCallResult,
             .map_err(|e| format!("submit Enter failed: {e}"))?;
     }
     Ok(ok_json(
-        json!({ "ok": true, "ref": ref_id, "submitted": submit }),
+        json!({ "ok": true, "ref": ref_id, "submitted": submit, "trusted": false }),
     ))
 }
 
 async fn exec_press_key(service: &McpService, args: &Value) -> Result<ToolCallResult, String> {
     let key = arg_str(args, "key").ok_or("missing required parameter: key")?;
+    let hi = resolve_human_input(service, args);
+    if let Some(hi) = hi {
+        // 确保目标会话仍然有效（租约或运行中窗口）。
+        resolve_session(service, args)?;
+        hi.press_key(key)
+            .await
+            .map_err(|e| format!("press_key failed: {e}"))?;
+        return Ok(ok_json(json!({ "ok": true, "key": key, "trusted": true })));
+    }
     resolve_ctl(service, args)
         .await?
         .press_key(key)
         .await
         .map_err(|e| format!("press_key failed: {e}"))?;
-    Ok(ok_json(json!({ "ok": true, "key": key })))
+    Ok(ok_json(json!({ "ok": true, "key": key, "trusted": false })))
+}
+
+async fn exec_hover(service: &McpService, args: &Value) -> Result<ToolCallResult, String> {
+    let ref_id = arg_str(args, "ref")
+        .or_else(|| arg_str(args, "refId"))
+        .ok_or("missing required parameter: ref")?;
+    let hi = resolve_human_input(service, args);
+    if let Some(hi) = hi {
+        let ctl = resolve_ctl_optional(service, args)
+            .await?
+            .ok_or("control plane extension is not enabled for this session")?;
+        let loc = ctl
+            .locate_ref(ref_id)
+            .await
+            .map_err(|e| format!("locate_ref failed: {e}"))?;
+        let pt = hi
+            .hover_rect(human_rect(loc.rect))
+            .await
+            .map_err(|e| format!("hover failed: {e}"))?;
+        return Ok(ok_json(
+            json!({ "ok": true, "ref": ref_id, "trusted": true, "x": pt.x, "y": pt.y }),
+        ));
+    }
+    resolve_ctl(service, args)
+        .await?
+        .hover_ref(ref_id)
+        .await
+        .map_err(|e| format!("hover failed: {e}"))?;
+    Ok(ok_json(
+        json!({ "ok": true, "ref": ref_id, "trusted": false }),
+    ))
+}
+
+async fn exec_scroll(service: &McpService, args: &Value) -> Result<ToolCallResult, String> {
+    let delta_x = args.get("deltaX").and_then(Value::as_f64).unwrap_or(0.0);
+    let delta_y = args.get("deltaY").and_then(Value::as_f64).unwrap_or(0.0);
+    let hi = resolve_human_input(service, args);
+    if let Some(hi) = hi {
+        let at = if let (Some(x), Some(y)) = (
+            args.get("x").and_then(Value::as_f64),
+            args.get("y").and_then(Value::as_f64),
+        ) {
+            Some(whorl_cdp::Point { x, y })
+        } else if let Some(ref_id) = arg_str(args, "ref").or_else(|| arg_str(args, "refId")) {
+            let ctl = resolve_ctl_optional(service, args)
+                .await?
+                .ok_or("control plane extension is not enabled for this session")?;
+            let loc = ctl
+                .locate_ref(ref_id)
+                .await
+                .map_err(|e| format!("locate_ref failed: {e}"))?;
+            Some(whorl_cdp::Point {
+                x: loc.rect.left + loc.rect.width * 0.5,
+                y: loc.rect.top + loc.rect.height * 0.5,
+            })
+        } else {
+            None
+        };
+        hi.scroll(delta_x, delta_y, at)
+            .await
+            .map_err(|e| format!("scroll failed: {e}"))?;
+        return Ok(ok_json(
+            json!({ "ok": true, "deltaX": delta_x, "deltaY": delta_y, "trusted": true }),
+        ));
+    }
+    resolve_ctl(service, args)
+        .await?
+        .scroll(delta_x, delta_y)
+        .await
+        .map_err(|e| format!("scroll failed: {e}"))?;
+    Ok(ok_json(json!({
+        "ok": true,
+        "deltaX": delta_x,
+        "deltaY": delta_y,
+        "trusted": false,
+    })))
+}
+
+async fn exec_mouse_move(service: &McpService, args: &Value) -> Result<ToolCallResult, String> {
+    let x = args
+        .get("x")
+        .and_then(Value::as_f64)
+        .ok_or("missing required parameter: x")?;
+    let y = args
+        .get("y")
+        .and_then(Value::as_f64)
+        .ok_or("missing required parameter: y")?;
+    let hi = resolve_human_input(service, args)
+        .ok_or("browser_mouse_move requires an active session with control pipe CDP (pipe_cdp)")?;
+    resolve_session(service, args)?;
+    let pt = hi
+        .move_to(whorl_cdp::Point { x, y })
+        .await
+        .map_err(|e| format!("mouse_move failed: {e}"))?;
+    Ok(ok_json(
+        json!({ "ok": true, "x": pt.x, "y": pt.y, "trusted": true }),
+    ))
 }
 
 async fn exec_screenshot(service: &McpService, args: &Value) -> Result<ToolCallResult, String> {
@@ -748,11 +956,13 @@ async fn exec_proxy_rotate(service: &McpService, args: &Value) -> Result<ToolCal
             w.name = new_p.window_id.clone();
             w
         });
+    let hi = build_human_input(&new_p.session);
     leases.insert(
         new_p.lease_id.clone(),
         ActiveLeaseEntry {
             window: prev_win,
             pooled: new_p,
+            human_input: hi,
         },
     );
     Ok(ok_json(summary))
@@ -799,6 +1009,7 @@ async fn exec_handover(
     if let Some(ref lid) = lease_id {
         if let Some(entry) = service.lock_leases().get_mut(lid) {
             entry.pooled.session = state.session.clone();
+            entry.human_input = build_human_input(&state.session);
         }
         service.pool.replace_session(lid, state.session.clone());
     }

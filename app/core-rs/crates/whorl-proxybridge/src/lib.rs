@@ -1,17 +1,18 @@
-//! 本机回环 HTTP 代理认证桥（生产零 CDP 路径）。
+//! 本机回环代理认证桥（生产零 CDP 路径）。
 //!
 //! Chromium 的 `--proxy-server` 不接受 in-URL 凭据，而零 CDP 路径没有 CDP Fetch
-//! 通道去拦 407。这里在本机 `127.0.0.1:0` 起一个只做一件事的 HTTP 代理入口：
-//! 接收浏览器发来的普通 HTTP 请求（absolute-form）与 `CONNECT` 隧道请求，
-//! 逐条向上游代理（`http://`、`https://`、`socks5://` / `socks5h://`）转发，
-//! 并为每条连接按上游协议完成认证。
+//! 通道去拦 407。这里在本机 `127.0.0.1:0` 起一个本地代理入口：
+//! - `http` / `https` 上游：本地提供 HTTP 代理入口（absolute-form 与 `CONNECT`），
+//!   `url()` 返回 `http://127.0.0.1:<port>`，按上游协议完成 Basic 认证。
+//! - `socks5` / `socks5h` 上游：本地提供无认证 SOCKS5 入口（`CONNECT` 与 `UDP ASSOCIATE`），
+//!   `url()` 返回 `socks5://127.0.0.1:<port>`，上游侧完成 RFC1929 认证，保留原生 SOCKS5 UDP 中继。
 //!
 //! 关键约束：
 //! - 只监听回环，不对外暴露。
-//! - 客户端自带的 `Proxy-Authorization` / `Proxy-Connection` 一律剥离，客户端无法伪造或覆盖凭据。
-//! - HTTP/HTTPS 上游补 `Proxy-Authorization: Basic`；SOCKS5 上游走 RFC1929 用户名/密码。
+//! - HTTP 入口剥离客户端自带的 `Proxy-Authorization` / `Proxy-Connection`，客户端无法伪造或覆盖凭据。
+//! - SOCKS5 上游目标域名按客户端 ATYP=0x03 原样透传，不在本地解析；UDP ASSOCIATE 上游不支持时回 `0x07`，绝不直连。
 //! - 不引入日志；凭据只存在内存里，错误信息不回显用户名或密码。
-//! - 缓存的 `url()` 只含 `http://127.0.0.1:<port>`，内核命令行看不到上游地址与凭据。
+//! - 内核命令行只看到本机回环地址，看不到上游地址与凭据。
 
 use std::io;
 use std::net::SocketAddr;
@@ -24,7 +25,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::watch;
 use tokio::time::timeout;
 use tokio_rustls::client::TlsStream;
@@ -35,7 +36,7 @@ const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 /// 单条请求/响应头最大字节数（超过即断开，防止内存被无界 header 撑爆）。
 const MAX_HEADER: usize = 64 * 1024;
 
-/// 上游代理协议。浏览器侧始终看到普通 HTTP 代理。
+/// 上游代理协议。HTTP(S) 上游对应本地 HTTP 入口，SOCKS5 上游对应本地 SOCKS5 入口。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Scheme {
     Http,
@@ -86,6 +87,17 @@ impl std::fmt::Debug for Bridge {
             )
             .field("auth", &self.inner.creds.is_some())
             .finish()
+    }
+}
+
+async fn shutdown_signal(rx: &mut watch::Receiver<bool>) {
+    loop {
+        if *rx.borrow_and_update() {
+            return;
+        }
+        if rx.changed().await.is_err() {
+            return;
+        }
     }
 }
 
@@ -224,10 +236,15 @@ impl Bridge {
         self.inner.addr.port()
     }
 
-    /// 可直接塞进 `--proxy-server` 的值：`http://127.0.0.1:<port>`。
+    /// 可直接塞进 `--proxy-server` 的值：HTTP(S) 上游为 `http://127.0.0.1:<port>`，
+    /// SOCKS5 上游为 `socks5://127.0.0.1:<port>`。
     #[must_use]
     pub fn url(&self) -> String {
-        format!("http://127.0.0.1:{}", self.inner.addr.port())
+        let scheme = match self.inner.scheme {
+            Scheme::Http | Scheme::Https => "http",
+            Scheme::Socks5 => "socks5",
+        };
+        format!("{scheme}://127.0.0.1:{}", self.inner.addr.port())
     }
 
     /// 停止监听并断开所有在途连接（含 CONNECT 隧道）。可重复调用。
@@ -273,9 +290,20 @@ async fn accept_loop(weak: std::sync::Weak<Inner>, ln: TcpListener, mut rx: watc
 
 async fn serve(inner: Arc<Inner>, mut client: TcpStream, mut rx: watch::Receiver<bool>) {
     let _ = client.set_nodelay(true);
-    tokio::select! {
-        _ = rx.wait_for(|v| *v) => {}
-        _ = handle(&inner, &mut client) => {}
+    match inner.scheme {
+        Scheme::Http | Scheme::Https => {
+            tokio::select! {
+                _ = rx.wait_for(|v| *v) => {}
+                _ = handle(&inner, &mut client) => {}
+            }
+        }
+        Scheme::Socks5 => {
+            let local_rx = rx.clone();
+            tokio::select! {
+                _ = shutdown_signal(&mut rx) => {}
+                _ = serve_local_socks5(&inner, &mut client, local_rx) => {}
+            }
+        }
     }
 }
 
@@ -336,6 +364,14 @@ impl Conn {
                 prefix,
                 inner: Box::new(inner),
             }
+        }
+    }
+
+    fn tcp_peer_addr(&self) -> Option<SocketAddr> {
+        match self {
+            Conn::Plain(s) => s.peer_addr().ok(),
+            Conn::Tls(t) => t.get_ref().0.peer_addr().ok(),
+            Conn::Prefixed { inner, .. } => inner.tcp_peer_addr(),
         }
     }
 
@@ -699,19 +735,70 @@ fn host_port(target: &str) -> Option<(String, u16)> {
     Some((host.to_string(), port))
 }
 
-/// SOCKS5 客户端握手（RFC1928 + RFC1929）：问候 → 认证 → CONNECT → 读完整个应答。
-///
-/// 目标域名走 ATYP=0x03 原样透传，不在本地解析；只有客户端给的目标本来就是 IP 字面量时
-/// 才用 ATYP=0x01/0x04。返回带前缀缓冲的隧道流，CONNECT 应答后第一段数据不会丢。
-async fn socks5_connect(inner: &Inner, host: &str, port: u16) -> Result<Conn, ()> {
-    let work = socks5_connect_inner(inner, host, port);
-    match timeout(DIAL_TIMEOUT, work).await {
-        Ok(Ok(conn)) => Ok(conn),
-        _ => Err(()),
+/// 从已连接流读满 `n` 字节；多读到的字节留在 `pending`，由调用方转交隧道前缀缓冲。
+async fn sock_read_vec<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    pending: &mut Vec<u8>,
+    n: usize,
+) -> Result<Vec<u8>, ()> {
+    if n > MAX_HEADER {
+        return Err(());
+    }
+    let mut tmp = [0u8; 2048];
+    while pending.len() < n {
+        let got = stream.read(&mut tmp).await.map_err(|_| ())?;
+        if got == 0 {
+            return Err(());
+        }
+        pending.extend_from_slice(&tmp[..got]);
+    }
+    Ok(pending.drain(..n).collect())
+}
+
+fn bad_socks_target(addr: &[u8], atyp: u8) -> bool {
+    match atyp {
+        0x01 => addr.len() != 4,
+        0x04 => addr.len() != 16,
+        0x03 => addr.is_empty() || addr.len() > 255 || addr.contains(&0),
+        _ => true,
     }
 }
 
-async fn socks5_connect_inner(inner: &Inner, host: &str, port: u16) -> Result<Conn, ()> {
+async fn read_socks_addr<S: AsyncRead + Unpin>(stream: &mut S, atyp: u8) -> io::Result<Vec<u8>> {
+    match atyp {
+        0x01 => {
+            let mut a = [0u8; 4];
+            stream.read_exact(&mut a).await?;
+            Ok(a.to_vec())
+        }
+        0x04 => {
+            let mut a = [0u8; 16];
+            stream.read_exact(&mut a).await?;
+            Ok(a.to_vec())
+        }
+        0x03 => {
+            let mut l = [0u8; 1];
+            stream.read_exact(&mut l).await?;
+            let mut a = vec![0u8; usize::from(l[0])];
+            stream.read_exact(&mut a).await?;
+            Ok(a)
+        }
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unsupported ATYP",
+        )),
+    }
+}
+
+/// 上游 SOCKS5 握手（RFC1928 + RFC1929 认证），返回已认证控制连接与未消费的前缀字节。
+async fn socks5_upstream_handshake(inner: &Inner) -> Result<(Conn, Vec<u8>), ()> {
+    match timeout(DIAL_TIMEOUT, socks5_upstream_handshake_inner(inner)).await {
+        Ok(r) => r,
+        Err(_) => Err(()),
+    }
+}
+
+async fn socks5_upstream_handshake_inner(inner: &Inner) -> Result<(Conn, Vec<u8>), ()> {
     let mut stream = dial(inner).await.ok_or(())?;
     // 问候：空凭据只提 0x00；有凭据只提 0x02，不向代理暴露可降级到免认证的选项。
     let greet: &[u8] = if inner.creds.is_some() {
@@ -720,8 +807,6 @@ async fn socks5_connect_inner(inner: &Inner, host: &str, port: u16) -> Result<Co
         &[0x05, 0x01, 0x00]
     };
     stream.write_all(greet).await.map_err(|_| ())?;
-    // 所有握手读取共用 pending 缓冲：一次 read 可能把应答与隧道首段字节一起读进来，
-    // 握手只消费自己需要的字节，余下的作为前缀带回隧道，绝不丢弃。
     let mut pending: Vec<u8> = Vec::new();
     let sel = sock_read_vec(&mut stream, &mut pending, 2).await?;
     if sel[0] != 0x05 {
@@ -746,71 +831,357 @@ async fn socks5_connect_inner(inner: &Inner, host: &str, port: u16) -> Result<Co
         }
         _ => return Err(()),
     }
+    Ok((stream, pending))
+}
 
-    // CONNECT 请求：VER=5 CMD=1 RSV=0 ATYP...
-    let mut req = Vec::with_capacity(7 + host.len());
-    req.extend_from_slice(&[0x05, 0x01, 0x00]);
+/// 向上游发命令并读完整个应答，返回 `(rep, bnd_atyp, bnd_addr_raw, bnd_port)`。
+async fn socks5_upstream_request(
+    stream: &mut Conn,
+    pending: &mut Vec<u8>,
+    cmd: u8,
+    atyp: u8,
+    addr: &[u8],
+    port: u16,
+) -> Result<(u8, u8, Vec<u8>, u16), u8> {
+    let mut req = Vec::with_capacity(addr.len() + 7);
+    req.extend_from_slice(&[0x05, cmd, 0x00, atyp]);
+    if atyp == 0x03 {
+        req.push(addr.len() as u8);
+    }
+    req.extend_from_slice(addr);
+    req.extend_from_slice(&port.to_be_bytes());
+    stream.write_all(&req).await.map_err(|_| 0x06u8)?;
+
+    let head = sock_read_vec(stream, pending, 4)
+        .await
+        .map_err(|_| 0x06u8)?;
+    if head[0] != 0x05 || head[2] != 0x00 {
+        return Err(0x06);
+    }
+    let rep = head[1];
+    let bnd_atyp = head[3];
+    let addr_len = match bnd_atyp {
+        0x01 => 4,
+        0x04 => 16,
+        0x03 => {
+            let l = sock_read_vec(stream, pending, 1)
+                .await
+                .map_err(|_| 0x06u8)?;
+            usize::from(l[0])
+        }
+        _ => return Err(0x06),
+    };
+    let bnd_addr = sock_read_vec(stream, pending, addr_len)
+        .await
+        .map_err(|_| 0x06u8)?;
+    let pb = sock_read_vec(stream, pending, 2)
+        .await
+        .map_err(|_| 0x06u8)?;
+    Ok((rep, bnd_atyp, bnd_addr, u16::from_be_bytes([pb[0], pb[1]])))
+}
+
+fn map_socks_rep(rep: u8) -> u8 {
+    match rep {
+        0x01..=0x08 => rep,
+        _ => 0x01,
+    }
+}
+
+async fn write_socks_reply(client: &mut TcpStream, rep: u8) -> io::Result<()> {
+    client
+        .write_all(&[0x05, rep, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+        .await
+}
+
+/// SOCKS5 上游 CONNECT（供 HTTP 入口分支与内部复用）：返回带前缀缓冲的隧道流。
+async fn socks5_connect(inner: &Inner, host: &str, port: u16) -> Result<Conn, ()> {
+    let (mut up, mut pending) = socks5_upstream_handshake(inner).await?;
+    let (atyp, addr) = socks_addr_bytes(host);
+    if bad_socks_target(&addr, atyp) {
+        return Err(());
+    }
+    let (rep, _, _, _) = socks5_upstream_request(&mut up, &mut pending, 0x01, atyp, &addr, port)
+        .await
+        .map_err(|_| ())?;
+    if rep != 0x00 {
+        return Err(());
+    }
+    Ok(Conn::with_prefix(up, pending))
+}
+
+fn socks_addr_bytes(host: &str) -> (u8, Vec<u8>) {
     let bare = strip_brackets(host);
     if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
         match ip {
-            std::net::IpAddr::V4(v4) => {
-                req.push(0x01);
-                req.extend_from_slice(&v4.octets());
-            }
-            std::net::IpAddr::V6(v6) => {
-                req.push(0x04);
-                req.extend_from_slice(&v6.octets());
-            }
+            std::net::IpAddr::V4(v4) => (0x01, v4.octets().to_vec()),
+            std::net::IpAddr::V6(v6) => (0x04, v6.octets().to_vec()),
         }
     } else {
-        let bytes = bare.as_bytes();
-        if bytes.is_empty() || bytes.len() > 255 {
-            return Err(());
-        }
-        req.push(0x03);
-        req.push(bytes.len() as u8);
-        req.extend_from_slice(bytes);
+        (0x03, bare.as_bytes().to_vec())
     }
-    req.extend_from_slice(&port.to_be_bytes());
-    stream.write_all(&req).await.map_err(|_| ())?;
-
-    // 应答：VER REP RSV ATYP BND.ADDR BND.PORT。BND.ADDR/PORT 必须读完，否则会被当成隧道数据。
-    let head = sock_read_vec(&mut stream, &mut pending, 4).await?;
-    if head[0] != 0x05 || head[1] != 0x00 || head[2] != 0x00 {
-        return Err(());
-    }
-    match head[3] {
-        0x01 => {
-            sock_read_vec(&mut stream, &mut pending, 4).await?;
-        }
-        0x04 => {
-            sock_read_vec(&mut stream, &mut pending, 16).await?;
-        }
-        0x03 => {
-            let l = sock_read_vec(&mut stream, &mut pending, 1).await?;
-            sock_read_vec(&mut stream, &mut pending, l[0] as usize).await?;
-        }
-        _ => return Err(()),
-    }
-    sock_read_vec(&mut stream, &mut pending, 2).await?;
-
-    Ok(Conn::with_prefix(stream, pending))
 }
 
-/// 从已连接流读满 `n` 字节；多读到的字节留在 `pending`，由调用方转交隧道前缀缓冲。
-async fn sock_read_vec(stream: &mut Conn, pending: &mut Vec<u8>, n: usize) -> Result<Vec<u8>, ()> {
-    if n > MAX_HEADER {
-        return Err(());
+/// 本地无认证 SOCKS5 服务端（RFC1928）：CONNECT 透传目标地址到上游，UDP ASSOCIATE 建上游 UDP 中继。
+async fn serve_local_socks5(
+    inner: &Inner,
+    client: &mut TcpStream,
+    rx: watch::Receiver<bool>,
+) -> io::Result<()> {
+    let mut greet = [0u8; 2];
+    client.read_exact(&mut greet).await?;
+    if greet[0] != 0x05 {
+        return Ok(());
     }
-    let mut tmp = [0u8; 2048];
-    while pending.len() < n {
-        let got = stream.read(&mut tmp).await.map_err(|_| ())?;
-        if got == 0 {
-            return Err(());
+    let mut methods = vec![0u8; usize::from(greet[1])];
+    client.read_exact(&mut methods).await?;
+    if !methods.contains(&0x00) {
+        client.write_all(&[0x05, 0xFF]).await?;
+        let _ = client.shutdown().await;
+        return Ok(());
+    }
+    client.write_all(&[0x05, 0x00]).await?;
+
+    let mut req = [0u8; 4];
+    client.read_exact(&mut req).await?;
+    if req[0] != 0x05 {
+        return Ok(());
+    }
+    let cmd = req[1];
+    let atyp = req[3];
+    let addr = match read_socks_addr(client, atyp).await {
+        Ok(a) => a,
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+            let _ = write_socks_reply(client, 0x08).await;
+            let _ = client.shutdown().await;
+            return Ok(());
         }
-        pending.extend_from_slice(&tmp[..got]);
+        Err(e) => return Err(e),
+    };
+    let mut pb = [0u8; 2];
+    client.read_exact(&mut pb).await?;
+    let port = u16::from_be_bytes(pb);
+
+    match cmd {
+        0x01 => {
+            if bad_socks_target(&addr, atyp) {
+                let _ = write_socks_reply(client, 0x08).await;
+                let _ = client.shutdown().await;
+                return Ok(());
+            }
+            local_socks5_connect(inner, client, (atyp, addr, port), rx).await
+        }
+        0x03 => local_socks5_udp_associate(inner, client, rx).await,
+        _ => {
+            write_socks_reply(client, 0x07).await?;
+            let _ = client.shutdown().await;
+            Ok(())
+        }
     }
-    Ok(pending.drain(..n).collect())
+}
+
+async fn local_socks5_connect(
+    inner: &Inner,
+    client: &mut TcpStream,
+    (atyp, addr, port): (u8, Vec<u8>, u16),
+    mut rx: watch::Receiver<bool>,
+) -> io::Result<()> {
+    let Ok((mut up_stream, mut pending)) = socks5_upstream_handshake(inner).await else {
+        let _ = write_socks_reply(client, 0x05).await;
+        let _ = client.shutdown().await;
+        return Ok(());
+    };
+    let reply = tokio::time::timeout(
+        DIAL_TIMEOUT,
+        socks5_upstream_request(&mut up_stream, &mut pending, 0x01, atyp, &addr, port),
+    )
+    .await;
+    let rep = match reply {
+        Ok(Ok((rep, _, _, _))) => rep,
+        _ => 0x05,
+    };
+    if rep != 0x00 {
+        let _ = write_socks_reply(client, map_socks_rep(rep)).await;
+        let _ = client.shutdown().await;
+        return Ok(());
+    }
+    if client
+        .write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+        .await
+        .is_err()
+    {
+        return Ok(());
+    }
+    let mut tunnel = Conn::with_prefix(up_stream, pending);
+    tokio::select! {
+        _ = shutdown_signal(&mut rx) => {}
+        _ = tokio::io::copy_bidirectional(client, &mut tunnel) => {}
+    }
+    Ok(())
+}
+
+/// 把上游应答的 `BND.ADDR:BND.PORT` 解析成 UDP 中继 `SocketAddr`。
+/// `0.0.0.0` / `::` 按 RFC1928 用上游 TCP 对端 IP 替代。
+async fn resolve_udp_relay_addr(
+    up_stream: &Conn,
+    bnd_atyp: u8,
+    bnd_addr: &[u8],
+    bnd_port: u16,
+) -> Option<SocketAddr> {
+    let peer = up_stream.tcp_peer_addr()?;
+    let port = if bnd_port == 0 { peer.port() } else { bnd_port };
+    let ip = match bnd_atyp {
+        0x01 if bnd_addr.len() == 4 => std::net::IpAddr::V4(std::net::Ipv4Addr::new(
+            bnd_addr[0],
+            bnd_addr[1],
+            bnd_addr[2],
+            bnd_addr[3],
+        )),
+        0x04 if bnd_addr.len() == 16 => {
+            let mut o = [0u8; 16];
+            o.copy_from_slice(bnd_addr);
+            std::net::IpAddr::V6(std::net::Ipv6Addr::from(o))
+        }
+        0x03 => {
+            let name = std::str::from_utf8(bnd_addr).ok()?.to_string();
+            let mut addrs = tokio::net::lookup_host((name.as_str(), port)).await.ok()?;
+            addrs.next().map(|a| a.ip()).unwrap_or(peer.ip())
+        }
+        _ => peer.ip(),
+    };
+    let ip = if ip.is_unspecified() { peer.ip() } else { ip };
+    Some(SocketAddr::new(ip, port))
+}
+
+/// 校验 SOCKS5 UDP 数据报头 `RSV(2) FRAG(1) ATYP ADDR PORT` 并返回载荷偏移（分片包不支持）。
+#[cfg(test)]
+fn socks_udp_payload_offset(pkt: &[u8]) -> Option<usize> {
+    if pkt.len() < 4 || pkt[0] != 0x00 || pkt[1] != 0x00 || pkt[2] != 0x00 {
+        return None;
+    }
+    let atyp = pkt[3];
+    let (addr_len, off) = match atyp {
+        0x01 => (4usize, 4usize),
+        0x04 => (16usize, 4usize),
+        0x03 => (usize::from(*pkt.get(4)?), 5usize),
+        _ => return None,
+    };
+    let end = off.checked_add(addr_len)?.checked_add(2)?;
+    (pkt.len() >= end).then_some(end)
+}
+
+async fn local_socks5_udp_associate(
+    inner: &Inner,
+    client: &mut TcpStream,
+    mut rx: watch::Receiver<bool>,
+) -> io::Result<()> {
+    // 先建上游 TCP 控制连接并认证，再向上游申请 UDP ASSOCIATE；失败绝不退回本地直连。
+    let Ok((mut up_stream, mut up_pending)) = socks5_upstream_handshake(inner).await else {
+        let _ = write_socks_reply(client, 0x07).await;
+        let _ = client.shutdown().await;
+        return Ok(());
+    };
+    let associate = tokio::time::timeout(
+        DIAL_TIMEOUT,
+        socks5_upstream_request(
+            &mut up_stream,
+            &mut up_pending,
+            0x03,
+            0x01,
+            &[0, 0, 0, 0],
+            0,
+        ),
+    )
+    .await;
+    let Ok(Ok((0x00, bnd_atyp, bnd_addr, bnd_port))) = associate else {
+        let _ = write_socks_reply(client, 0x07).await;
+        let _ = client.shutdown().await;
+        return Ok(());
+    };
+    let Some(relay_addr) = resolve_udp_relay_addr(&up_stream, bnd_atyp, &bnd_addr, bnd_port).await
+    else {
+        let _ = write_socks_reply(client, 0x07).await;
+        let _ = client.shutdown().await;
+        return Ok(());
+    };
+
+    let upstream_sock = match relay_addr {
+        SocketAddr::V4(_) => UdpSocket::bind("0.0.0.0:0").await,
+        SocketAddr::V6(_) => UdpSocket::bind("[::]:0").await,
+    };
+    let Ok(upstream_sock) = upstream_sock else {
+        let _ = write_socks_reply(client, 0x07).await;
+        let _ = client.shutdown().await;
+        return Ok(());
+    };
+    if upstream_sock.connect(relay_addr).await.is_err() {
+        let _ = write_socks_reply(client, 0x07).await;
+        let _ = client.shutdown().await;
+        return Ok(());
+    }
+
+    let local_sock = match UdpSocket::bind("127.0.0.1:0").await {
+        Ok(s) => s,
+        Err(_) => {
+            let _ = write_socks_reply(client, 0x07).await;
+            let _ = client.shutdown().await;
+            return Ok(());
+        }
+    };
+    let Ok(local_addr) = local_sock.local_addr() else {
+        return Ok(());
+    };
+    let mut reply = Vec::with_capacity(10);
+    reply.extend_from_slice(&[0x05, 0x00, 0x00]);
+    match local_addr.ip() {
+        std::net::IpAddr::V4(v4) => {
+            reply.push(0x01);
+            reply.extend_from_slice(&v4.octets());
+        }
+        std::net::IpAddr::V6(v6) => {
+            reply.push(0x04);
+            reply.extend_from_slice(&v6.octets());
+        }
+    }
+    reply.extend_from_slice(&local_addr.port().to_be_bytes());
+    client.write_all(&reply).await?;
+
+    let mut client_src: Option<SocketAddr> = None;
+    let mut buf_to_up = vec![0u8; 65536];
+    let mut buf_to_client = vec![0u8; 65536];
+    let mut ctrl_buf = [0u8; 256];
+    loop {
+        tokio::select! {
+            _ = shutdown_signal(&mut rx) => break,
+            r = client.read(&mut ctrl_buf) => {
+                // TCP 控制连接收到 EOF 或错误立即释放 UDP socket。
+                match r {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+            r = local_sock.recv_from(&mut buf_to_up) => {
+                let Ok((n, src)) = r else { break };
+                if !src.ip().is_loopback() {
+                    continue;
+                }
+                match client_src {
+                    Some(known) if known != src => continue,
+                    None => client_src = Some(src),
+                    _ => {}
+                }
+                let _ = upstream_sock.send(&buf_to_up[..n]).await;
+            }
+            r = upstream_sock.recv(&mut buf_to_client) => {
+                let Ok(n) = r else { break };
+                if let Some(dst) = client_src {
+                    let _ = local_sock.send_to(&buf_to_client[..n], dst).await;
+                }
+            }
+        }
+    }
+    drop(local_sock);
+    drop(upstream_sock);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1038,11 +1409,18 @@ mod proxybridge_tests {
                 .unwrap();
             assert!(!err.contains(p), "{err}");
         }
-        for scheme in ["HTTP", "HTTPS", "SOCKS5", "Socks5H", "socks5h"] {
+        for scheme in ["HTTP", "HTTPS"] {
             let b = Bridge::start_with_scheme(scheme, "127.0.0.1", 8080, "u", p)
                 .await
                 .unwrap();
             assert_eq!(b.url(), format!("http://127.0.0.1:{}", b.port()));
+            b.close().await;
+        }
+        for scheme in ["SOCKS5", "Socks5H", "socks5h"] {
+            let b = Bridge::start_with_scheme(scheme, "127.0.0.1", 8080, "u", p)
+                .await
+                .unwrap();
+            assert_eq!(b.url(), format!("socks5://127.0.0.1:{}", b.port()));
             b.close().await;
         }
         let err = Bridge::start("127.0.0.1", 8080, "u", "p\r\nX-Inject: 1")
@@ -1127,55 +1505,102 @@ mod proxybridge_upstream_tests {
         Arc::new(builder.with_root_certificates(roots).with_no_client_auth())
     }
 
+    /// 本地无认证 SOCKS5 客户端：握手 + 发请求并读完应答，返回 `(TcpStream, rep, 剩余预读字节)`。
+    async fn local_socks5_request(
+        port: u16,
+        cmd: u8,
+        atyp: u8,
+        addr: &[u8],
+        dest_port: u16,
+    ) -> (TcpStream, u8, SocketAddr, Vec<u8>) {
+        let mut c = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        c.write_all(&[0x05, 0x01, 0x00]).await.unwrap();
+        let mut sel = [0u8; 2];
+        c.read_exact(&mut sel).await.unwrap();
+        assert_eq!(sel, [0x05, 0x00]);
+        let mut req = vec![0x05, cmd, 0x00, atyp];
+        if atyp == 0x03 {
+            req.push(addr.len() as u8);
+        }
+        req.extend_from_slice(addr);
+        req.extend_from_slice(&dest_port.to_be_bytes());
+        c.write_all(&req).await.unwrap();
+
+        let mut pending = Vec::new();
+        let head = sock_read_vec(&mut c, &mut pending, 4).await.unwrap();
+        assert_eq!(head[0], 0x05);
+        assert_eq!(head[2], 0x00);
+        let bnd_ip: std::net::IpAddr = match head[3] {
+            0x01 => {
+                let a = sock_read_vec(&mut c, &mut pending, 4).await.unwrap();
+                std::net::Ipv4Addr::new(a[0], a[1], a[2], a[3]).into()
+            }
+            0x04 => {
+                let a = sock_read_vec(&mut c, &mut pending, 16).await.unwrap();
+                let mut o = [0u8; 16];
+                o.copy_from_slice(&a);
+                std::net::Ipv6Addr::from(o).into()
+            }
+            0x03 => {
+                let l = sock_read_vec(&mut c, &mut pending, 1).await.unwrap();
+                let name = sock_read_vec(&mut c, &mut pending, usize::from(l[0]))
+                    .await
+                    .unwrap();
+                String::from_utf8_lossy(&name)
+                    .parse()
+                    .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
+            }
+            _ => panic!("unexpected ATYP in reply: {}", head[3]),
+        };
+        let pb = sock_read_vec(&mut c, &mut pending, 2).await.unwrap();
+        let bnd_port = u16::from_be_bytes([pb[0], pb[1]]);
+        (c, head[1], SocketAddr::new(bnd_ip, bnd_port), pending)
+    }
+
+    fn domain_bytes(d: &str) -> &[u8] {
+        d.as_bytes()
+    }
+
+    async fn read_upstream_greeting_and_auth(s: &mut TcpStream, user: &str, pass: &str) -> bool {
+        let mut g = [0u8; 2];
+        s.read_exact(&mut g).await.unwrap();
+        let mut m = vec![0u8; usize::from(g[1])];
+        s.read_exact(&mut m).await.unwrap();
+        assert_eq!(g[0], 0x05);
+        assert!(!m.contains(&0x00), "有凭据上游不应允许免认证降级");
+        s.write_all(&[0x05, 0x02]).await.unwrap();
+        let mut av = [0u8; 2];
+        s.read_exact(&mut av).await.unwrap();
+        let mut u = vec![0u8; usize::from(av[1])];
+        s.read_exact(&mut u).await.unwrap();
+        let mut pl = [0u8; 1];
+        s.read_exact(&mut pl).await.unwrap();
+        let mut p = vec![0u8; usize::from(pl[0])];
+        s.read_exact(&mut p).await.unwrap();
+        let ok = av[0] == 0x01 && u == user.as_bytes() && p == pass.as_bytes();
+        if ok {
+            s.write_all(&[0x01, 0x00]).await.unwrap();
+        } else {
+            s.write_all(&[0x01, 0x01]).await.unwrap();
+        }
+        ok
+    }
+
     #[tokio::test]
     async fn socks5_connect_authenticates_rfc1929_and_relays_domain_name() {
         let pad = "socks-secret";
-        let echo_port = {
-            let ln = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let port = ln.local_addr().unwrap().port();
-            tokio::spawn(async move {
-                while let Ok((mut s, _)) = ln.accept().await {
-                    tokio::spawn(async move {
-                        let (mut r, mut w) = s.split();
-                        let _ = tokio::io::copy(&mut r, &mut w).await;
-                    });
-                }
-            });
-            port
-        };
         let ln = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let up_port = ln.local_addr().unwrap().port();
         let (tx, rx) = oneshot::channel::<String>();
         tokio::spawn(async move {
             let (mut s, _) = ln.accept().await.unwrap();
-            let mut greet = [0u8; 2];
-            s.read_exact(&mut greet).await.unwrap();
-            let mut methods = vec![0u8; greet[1] as usize];
-            s.read_exact(&mut methods).await.unwrap();
-            assert_eq!(greet[0], 0x05);
-            assert!(methods.contains(&0x02), "methods {methods:?}");
-            assert!(!methods.contains(&0x00), "should not offer noauth");
-            s.write_all(&[0x05, 0x02]).await.unwrap();
-            let mut av = [0u8; 2];
-            s.read_exact(&mut av).await.unwrap();
-            assert_eq!(av[0], 0x01);
-            let mut u = vec![0u8; av[1] as usize];
-            s.read_exact(&mut u).await.unwrap();
-            let mut pl = [0u8; 1];
-            s.read_exact(&mut pl).await.unwrap();
-            let mut p = vec![0u8; pl[0] as usize];
-            s.read_exact(&mut p).await.unwrap();
-            assert_eq!(
-                (u.as_slice(), p.as_slice()),
-                (&b"alice"[..], pad.as_bytes())
-            );
-            s.write_all(&[0x01, 0x00]).await.unwrap();
+            assert!(read_upstream_greeting_and_auth(&mut s, "alice", pad).await);
             let mut req = [0u8; 4];
             s.read_exact(&mut req).await.unwrap();
             assert_eq!(&req[..3], &[0x05, 0x01, 0x00]);
             let mut l = [0u8; 1];
             s.read_exact(&mut l).await.unwrap();
-            let mut host = vec![0u8; l[0] as usize];
+            let mut host = vec![0u8; usize::from(l[0])];
             s.read_exact(&mut host).await.unwrap();
             let mut pb = [0u8; 2];
             s.read_exact(&mut pb).await.unwrap();
@@ -1192,44 +1617,89 @@ mod proxybridge_upstream_tests {
                 .await
                 .unwrap();
             let mut b = [0u8; 16];
-            let mut got = Vec::new();
             loop {
                 let n = s.read(&mut b).await.unwrap();
                 if n == 0 {
                     break;
                 }
-                got.extend_from_slice(&b[..n]);
                 s.write_all(&b[..n]).await.unwrap();
             }
         });
         let b = Bridge::start_with_scheme("socks5", "127.0.0.1", up_port, "alice", pad)
             .await
             .unwrap();
-        assert_eq!(b.url(), format!("http://127.0.0.1:{}", b.port()));
-        let mut c = TcpStream::connect(("127.0.0.1", b.port())).await.unwrap();
-        c.write_all(b"CONNECT example.invalid:443 HTTP/1.1\r\nHost: example.invalid:443\r\nProxy-Authorization: Basic FORGED\r\n\r\n").await.unwrap();
-        let (head, _) = read_header(&mut c, MAX_HEADER).await.unwrap().unwrap();
-        assert!(
-            String::from_utf8_lossy(&head).starts_with("HTTP/1.1 200"),
-            "{}",
-            String::from_utf8_lossy(&head)
-        );
+        assert_eq!(b.url(), format!("socks5://127.0.0.1:{}", b.port()));
+        let (mut c, rep, _, _) =
+            local_socks5_request(b.port(), 0x01, 0x03, domain_bytes("example.invalid"), 443).await;
+        assert_eq!(rep, 0x00, "本地无认证 SOCKS5 客户端 CONNECT 应成功");
         c.write_all(b"tunnel ping").await.unwrap();
         let mut buf = [0u8; 11];
         c.read_exact(&mut buf).await.unwrap();
         assert_eq!(&buf, b"tunnel ping");
         let seen = rx.await.unwrap();
         assert!(seen.contains("example.invalid"), "{seen}");
-        // error text must not leak the password
         let err = Bridge::start_with_scheme("socks5", "127.0.0.1", up_port, "", pad)
             .await
             .err()
             .unwrap();
         assert!(!err.contains(pad), "{err}");
-        let err =
-            Bridge::start_with_scheme("socks5", "127.0.0.1", up_port, "alice", "bad-secret").await;
-        assert!(err.is_ok());
-        let _ = echo_port;
+        b.close().await;
+    }
+
+    #[tokio::test]
+    async fn socks5_wrong_upstream_password_replies_error_without_leaking_password() {
+        let secret = "wrong-pass-secret-9f2a";
+        let ln = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_port = ln.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = ln.accept().await {
+                tokio::spawn(async move {
+                    let _ = read_upstream_greeting_and_auth(&mut s, "alice", "expected-pass").await;
+                });
+            }
+        });
+        let b = Bridge::start_with_scheme("socks5h", "127.0.0.1", up_port, "alice", secret)
+            .await
+            .unwrap();
+        assert_eq!(b.url(), format!("socks5://127.0.0.1:{}", b.port()));
+        let mut c = TcpStream::connect(("127.0.0.1", b.port())).await.unwrap();
+        c.write_all(&[0x05, 0x01, 0x00]).await.unwrap();
+        let mut sel = [0u8; 2];
+        c.read_exact(&mut sel).await.unwrap();
+        assert_eq!(sel, [0x05, 0x00]);
+        let mut req = vec![0x05, 0x01, 0x00, 0x03, 7];
+        req.extend_from_slice(b"example");
+        req.extend_from_slice(&443u16.to_be_bytes());
+        c.write_all(&req).await.unwrap();
+        let mut reply = [0u8; 10];
+        timeout(Duration::from_secs(3), c.read_exact(&mut reply))
+            .await
+            .expect("应收到错误应答")
+            .unwrap();
+        assert_eq!(reply[0], 0x05);
+        assert_ne!(reply[1], 0x00, "上游认证失败必须向客户端返回非 0 REP");
+        let mut tail = String::new();
+        let _ = c.read_to_string(&mut tail).await;
+        assert!(!tail.contains(secret), "错误尾部不能泄露密码: {tail}");
+        assert!(!format!("{b:?}").contains(secret));
+        b.close().await;
+    }
+
+    #[tokio::test]
+    async fn local_socks5_rejects_non_noauth_methods_and_unsupported_cmd() {
+        let b = Bridge::start_with_scheme("socks5", "127.0.0.1", 9, "", "")
+            .await
+            .unwrap();
+        let mut c = TcpStream::connect(("127.0.0.1", b.port())).await.unwrap();
+        c.write_all(&[0x05, 0x01, 0x02]).await.unwrap();
+        let mut sel = [0u8; 2];
+        c.read_exact(&mut sel).await.unwrap();
+        assert_eq!(sel, [0x05, 0xFF]);
+        let mut eof = [0u8; 1];
+        assert_eq!(c.read(&mut eof).await.unwrap(), 0);
+
+        let (_c, rep, _, _) = local_socks5_request(b.port(), 0x02, 0x01, &[127, 0, 0, 1], 80).await;
+        assert_eq!(rep, 0x07);
         b.close().await;
     }
 
@@ -1283,16 +1753,10 @@ mod proxybridge_upstream_tests {
         let b = Bridge::start_with_scheme("socks5h", "127.0.0.1", up_port, "u", pad)
             .await
             .unwrap();
-        let mut c = TcpStream::connect(("127.0.0.1", b.port())).await.unwrap();
-        c.write_all(b"CONNECT foo.example:443 HTTP/1.1\r\nHost: foo.example:443\r\n\r\n")
-            .await
-            .unwrap();
-        let (head, mut prefetched) = read_header(&mut c, MAX_HEADER).await.unwrap().unwrap();
-        assert!(
-            String::from_utf8_lossy(&head).starts_with("HTTP/1.1 200"),
-            "{}",
-            String::from_utf8_lossy(&head)
-        );
+        assert_eq!(b.url(), format!("socks5://127.0.0.1:{}", b.port()));
+        let (mut c, rep, _, mut prefetched) =
+            local_socks5_request(b.port(), 0x01, 0x03, b"foo.example", 443).await;
+        assert_eq!(rep, 0x00);
         let banner = b"hello-after-connect";
         assert!(prefetched.len() <= banner.len());
         assert_eq!(&prefetched[..], &banner[..prefetched.len()]);
@@ -1356,12 +1820,9 @@ mod proxybridge_upstream_tests {
         let b = Bridge::start_with_scheme("socks5", "127.0.0.1", up_port, "", "")
             .await
             .unwrap();
-        let mut c = TcpStream::connect(("127.0.0.1", b.port())).await.unwrap();
-        c.write_all(b"CONNECT x.invalid:443 HTTP/1.1\r\nHost: x.invalid:443\r\n\r\n")
-            .await
-            .unwrap();
-        let (head, _) = read_header(&mut c, MAX_HEADER).await.unwrap().unwrap();
-        assert!(String::from_utf8_lossy(&head).starts_with("HTTP/1.1 200"));
+        let (mut c, rep, _, _) =
+            local_socks5_request(b.port(), 0x01, 0x03, b"x.invalid", 443).await;
+        assert_eq!(rep, 0x00);
         b.close().await;
         let mut t = Vec::new();
         assert!(
@@ -1373,7 +1834,147 @@ mod proxybridge_upstream_tests {
     }
 
     #[tokio::test]
-    async fn socks5_regular_http_request_is_forwarded_through_connect() {
+    async fn socks5_udp_associate_relays_packets_via_authenticated_upstream() {
+        let pad = "udp-pass";
+        // 1) Mock 上游 UDP relay：解 SOCKS5 UDP 头后回显载荷并包回 SOCKS5 UDP 头。
+        let relay = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let relay_port = relay.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 65536];
+            loop {
+                let Ok((n, from)) = relay.recv_from(&mut buf).await else {
+                    break;
+                };
+                let Some(off) = socks_udp_payload_offset(&buf[..n]) else {
+                    continue;
+                };
+                let mut out = Vec::with_capacity(n - off + 10);
+                out.extend_from_slice(&[0x00, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0x20, 0xfb]);
+                out.extend_from_slice(&buf[off..n]);
+                let _ = relay.send_to(&out, from).await;
+            }
+        });
+
+        // 2) Mock 上游 SOCKS5 TCP：RFC1929 认证，返回 BND.ADDR=0.0.0.0（测试回退到 peer IP）。
+        let ln = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_port = ln.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = ln.accept().await {
+                tokio::spawn(async move {
+                    if !read_upstream_greeting_and_auth(&mut s, "udp-user", pad).await {
+                        return;
+                    }
+                    let mut r = [0u8; 4];
+                    if s.read_exact(&mut r).await.is_err() {
+                        return;
+                    }
+                    let mut rest = [0u8; 6];
+                    let _ = s.read_exact(&mut rest).await;
+                    assert_eq!(r[1], 0x03, "期望上游收到 UDP ASSOCIATE");
+                    let reply = [
+                        0x05,
+                        0x00,
+                        0x00,
+                        0x01,
+                        0,
+                        0,
+                        0,
+                        0,
+                        (relay_port >> 8) as u8,
+                        (relay_port & 0xff) as u8,
+                    ];
+                    let _ = s.write_all(&reply).await;
+                    // 挂住控制连接直到客户端关闭。
+                    let mut b = [0u8; 16];
+                    while let Ok(n) = s.read(&mut b).await {
+                        if n == 0 {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+
+        let b = Bridge::start_with_scheme("socks5", "127.0.0.1", up_port, "udp-user", pad)
+            .await
+            .unwrap();
+        let (raw, rep, bnd, _) = local_socks5_request(b.port(), 0x03, 0x01, &[0, 0, 0, 0], 0).await;
+        assert_eq!(rep, 0x00, "UDP ASSOCIATE 应成功");
+        assert!(bnd.ip().is_loopback());
+        let local_port = bnd.port();
+        assert_ne!(local_port, 0);
+
+        let client_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut pkt = vec![0x00, 0x00, 0x00, 0x01, 1, 2, 3, 4, 0x1f, 0x90];
+        pkt.extend_from_slice(b"stun-binding-request");
+        client_sock
+            .send_to(&pkt, ("127.0.0.1", local_port))
+            .await
+            .unwrap();
+        let mut buf = [0u8; 2048];
+        let (n, from) = timeout(Duration::from_secs(3), client_sock.recv_from(&mut buf))
+            .await
+            .expect("应收到 UDP 回包")
+            .unwrap();
+        assert_eq!(from.ip(), std::net::Ipv4Addr::LOCALHOST);
+        assert_eq!(socks_udp_payload_offset(&buf[..n]), Some(10));
+        assert_eq!(&buf[10..n], b"stun-binding-request");
+
+        // 关闭 TCP 控制连接后桥应立即释放本地 UDP socket。
+        drop(raw);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // 原端口不再应答（UDP socket 已释放）。
+        client_sock
+            .send_to(
+                b"\x00\x00\x00\x01\x7f\x00\x00\x01\x00\x35ping",
+                ("127.0.0.1", local_port),
+            )
+            .await
+            .unwrap();
+        assert!(
+            match timeout(Duration::from_millis(300), client_sock.recv_from(&mut buf)).await {
+                Err(_) | Ok(Err(_)) => true,
+                Ok(Ok(_)) => false,
+            },
+            "控制连接关闭后本地 UDP 中继必须停止转发"
+        );
+        b.close().await;
+    }
+
+    #[tokio::test]
+    async fn socks5_udp_associate_upstream_refusal_returns_command_not_supported() {
+        let ln = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_port = ln.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = ln.accept().await {
+                tokio::spawn(async move {
+                    let mut g = [0u8; 2];
+                    if s.read_exact(&mut g).await.is_err() {
+                        return;
+                    }
+                    let mut m = vec![0u8; usize::from(g[1])];
+                    let _ = s.read_exact(&mut m).await;
+                    let _ = s.write_all(&[0x05, 0x00]).await;
+                    let mut r = [0u8; 10];
+                    if s.read_exact(&mut r).await.is_ok() {
+                        assert_eq!(r[1], 0x03);
+                        let _ = s
+                            .write_all(&[0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                            .await;
+                    }
+                });
+            }
+        });
+        let b = Bridge::start_with_scheme("socks5", "127.0.0.1", up_port, "", "")
+            .await
+            .unwrap();
+        let (_c, rep, _, _) = local_socks5_request(b.port(), 0x03, 0x01, &[0, 0, 0, 0], 0).await;
+        assert_eq!(rep, 0x07, "上游拒绝 UDP 时桥必须回 0x07，绝不回退本地直连");
+        b.close().await;
+    }
+
+    #[tokio::test]
+    async fn socks5_ipv4_connect_tunnels_origin_bytes() {
         let ln = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let up_port = ln.local_addr().unwrap().port();
         let (tx, rx) = oneshot::channel::<String>();
@@ -1451,8 +2052,11 @@ mod proxybridge_upstream_tests {
         let b = Bridge::start_with_scheme("socks5", "127.0.0.1", up_port, "u", "pw")
             .await
             .unwrap();
-        let mut c = TcpStream::connect(("127.0.0.1", b.port())).await.unwrap();
-        c.write_all(b"POST http://neverssl.invalid/path?q=1 HTTP/1.1\r\nHost: neverssl.invalid\r\nProxy-Authorization: Basic FORGED\r\nContent-Length: 4\r\n\r\nBODY").await.unwrap();
+        let (mut c, rep, _, prefetched) =
+            local_socks5_request(b.port(), 0x01, 0x03, b"neverssl.invalid", 80).await;
+        assert_eq!(rep, 0x00);
+        assert!(prefetched.is_empty());
+        c.write_all(b"POST /path?q=1 HTTP/1.1\r\nHost: neverssl.invalid\r\nContent-Length: 4\r\nConnection: close\r\n\r\nBODY").await.unwrap();
         let mut resp = Vec::new();
         c.read_to_end(&mut resp).await.unwrap();
         assert!(

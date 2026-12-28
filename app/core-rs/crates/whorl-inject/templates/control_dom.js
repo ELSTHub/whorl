@@ -33,6 +33,11 @@
 
   const ok = (result) => ({ ok: true, result });
   const fail = (code, message) => ({ ok: false, error: { code, message: String(message || 'error') } });
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const randRange = (min, max) => min + Math.random() * (max - min);
+  const randInt = (min, max) => Math.floor(randRange(min, max + 1));
+  const supportsWeakRef = typeof WeakRef === 'function';
+  const refStore = new Map();
   const cleanText = (s, limit) => {
     const t = String(s || '').replace(/\s+/g, ' ').trim();
     return limit && t.length > limit ? t.slice(0, limit) : t;
@@ -128,11 +133,15 @@
   }
 
   function findByRef(refId) {
-    const all = document.querySelectorAll('[data-whorl-ref]');
-    for (let i = 0; i < all.length; i++) {
-      if (all[i].getAttribute('data-whorl-ref') === refId) return all[i];
+    if (typeof refId !== 'string' || !refId) return null;
+    const entry = refStore.get(refId);
+    if (!entry) return null;
+    const el = supportsWeakRef ? entry.deref() : entry;
+    if (!el || !el.isConnected) {
+      refStore.delete(refId);
+      return null;
     }
-    return null;
+    return el;
   }
 
   function renderMarkdown(url, title, tree, nodeCount, truncated) {
@@ -158,8 +167,7 @@
   function snapshot(maxNodes) {
     const limit = (typeof maxNodes === 'number' && maxNodes > 0)
       ? Math.min(Math.floor(maxNodes), 5000) : 400;
-    const stale = document.querySelectorAll('[data-whorl-ref]');
-    for (let i = 0; i < stale.length; i++) stale[i].removeAttribute('data-whorl-ref');
+    refStore.clear();
 
     let nodeCount = 0;
     let refSeq = 0;
@@ -187,7 +195,7 @@
         };
         if (interactive) {
           const refId = 'e' + (++refSeq);
-          el.setAttribute('data-whorl-ref', refId);
+          refStore.set(refId, supportsWeakRef ? new WeakRef(el) : el);
           node.ref = refId;
         }
       }
@@ -213,60 +221,278 @@
     });
   }
 
-  function clickRef(refId) {
-    if (typeof refId !== 'string' || !refId) return fail('invalidParams', 'ref must be non-empty');
-    const el = findByRef(refId);
-    if (!el) return fail('execution', 'ref not found: ' + refId);
-    if (isDisabled(el)) return fail('execution', 'element is disabled: ' + refId);
-    try { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); } catch (_) {}
-    try { if (typeof el.focus === 'function') el.focus({ preventScroll: true }); } catch (_) {}
-    const r = el.getBoundingClientRect();
-    const opts = {
-      bubbles: true, cancelable: true, composed: true, button: 0,
-      clientX: r.left + r.width / 2, clientY: r.top + r.height / 2
+  function viewportSize() {
+    const docEl = document.documentElement || {};
+    return {
+      width: window.innerWidth || docEl.clientWidth || 0,
+      height: window.innerHeight || docEl.clientHeight || 0
     };
-    try { el.dispatchEvent(new PointerEvent('pointerdown', opts)); } catch (_) {}
-    el.dispatchEvent(new MouseEvent('mousedown', opts));
-    try { el.dispatchEvent(new PointerEvent('pointerup', opts)); } catch (_) {}
-    el.dispatchEvent(new MouseEvent('mouseup', opts));
-    if (typeof el.click === 'function') el.click();
-    else el.dispatchEvent(new MouseEvent('click', opts));
-    return ok({ ref: refId, clicked: true });
   }
 
-  function typeRef(refId, text) {
+  function isFullyInViewport(rect, vp) {
+    return rect.top >= 0 && rect.left >= 0 &&
+      rect.bottom <= vp.height && rect.right <= vp.width;
+  }
+
+  async function scrollIntoViewSmooth(el) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const vp = viewportSize();
+      let rect = el.getBoundingClientRect();
+      if (isFullyInViewport(rect, vp)) return;
+      let dy = 0;
+      let dx = 0;
+      if (rect.height >= vp.height || rect.top < 0) dy = rect.top;
+      else if (rect.bottom > vp.height) dy = rect.bottom - vp.height;
+      if (rect.width >= vp.width || rect.left < 0) dx = rect.left;
+      else if (rect.right > vp.width) dx = rect.right - vp.width;
+      if (rect.height < vp.height * 0.6 && rect.width < vp.width * 0.6) {
+        dy = (rect.top + rect.height / 2) - vp.height / 2;
+        dx = (rect.left + rect.width / 2) - vp.width / 2;
+      }
+      const steps = Math.max(4, Math.min(10, Math.ceil(Math.hypot(dx, dy) / 120)));
+      let prevX = 0;
+      let prevY = 0;
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps;
+        const ease = 1 - Math.pow(1 - t, 2);
+        const curX = i === steps ? dx : dx * ease;
+        const curY = i === steps ? dy : dy * ease;
+        try { window.scrollBy(curX - prevX, curY - prevY); } catch (_) {}
+        prevX = curX;
+        prevY = curY;
+        await sleep(randRange(12, 28));
+      }
+      await waitLayoutStable(el);
+    }
+  }
+
+  async function waitLayoutStable(el) {
+    let last = el.getBoundingClientRect();
+    for (let i = 0; i < 4; i++) {
+      await sleep(randRange(16, 32));
+      const cur = el.getBoundingClientRect();
+      const moved = Math.abs(cur.left - last.left) + Math.abs(cur.top - last.top);
+      last = cur;
+      if (moved < 0.5 && i >= 1) return;
+    }
+  }
+
+  async function locateElement(refId) {
+    const el = findByRef(refId);
+    if (!el) throw { code: 'execution', message: 'ref not found: ' + refId };
+    if (isDisabled(el)) throw { code: 'execution', message: 'element is disabled: ' + refId };
+    await scrollIntoViewSmooth(el);
+    if (!isVisible(el)) throw { code: 'execution', message: 'element is not visible: ' + refId };
+    if (isDisabled(el)) throw { code: 'execution', message: 'element is disabled: ' + refId };
+    return el;
+  }
+
+  function samplePoint(rect) {
+    const width = Math.max(rect.width, 1);
+    const height = Math.max(rect.height, 1);
+    const u = (Math.random() + Math.random()) / 2 - 0.5;
+    const v = (Math.random() + Math.random()) / 2 - 0.5;
+    const ox = Math.max(-0.25, Math.min(0.25, u)) * width;
+    const oy = Math.max(-0.25, Math.min(0.25, v)) * height;
+    return {
+      x: rect.left + rect.width / 2 + ox,
+      y: rect.top + rect.height / 2 + oy
+    };
+  }
+
+  function pointerInit(x, y, extra) {
+    return Object.assign({
+      bubbles: true, cancelable: true, composed: true,
+      clientX: x, clientY: y, button: 0, buttons: 0, view: window
+    }, extra || {});
+  }
+
+  function firePointer(target, type, x, y, extra) {
+    const init = pointerInit(x, y, extra);
+    try {
+      if (typeof PointerEvent === 'function') {
+        target.dispatchEvent(new PointerEvent(type, Object.assign({ pointerId: 1, pointerType: 'mouse', isPrimary: true }, init)));
+        return;
+      }
+    } catch (_) {}
+    if (type.indexOf('pointer') === 0) {
+      try { target.dispatchEvent(new MouseEvent(type, init)); } catch (_) {}
+    }
+  }
+
+  function fireMouse(target, type, x, y, extra) {
+    try { target.dispatchEvent(new MouseEvent(type, pointerInit(x, y, extra))); } catch (_) {}
+  }
+
+  async function movePointerTo(target, x, y, steps) {
+    const n = Math.max(1, steps);
+    const fromX = x - randRange(-18, 18);
+    const fromY = y - randRange(-18, 18);
+    for (let i = 1; i <= n; i++) {
+      const t = i / n;
+      const ease = t * t * (3 - 2 * t);
+      const jitter = i === n ? 0 : 1.2;
+      const px = fromX + (x - fromX) * ease + randRange(-jitter, jitter);
+      const py = fromY + (y - fromY) * ease + randRange(-jitter, jitter);
+      firePointer(target, 'pointermove', px, py);
+      fireMouse(target, 'mousemove', px, py);
+      await sleep(randRange(8, 20));
+    }
+    firePointer(target, 'pointerover', x, y);
+    firePointer(target, 'pointerenter', x, y, { bubbles: false });
+    fireMouse(target, 'mouseover', x, y);
+    fireMouse(target, 'mouseenter', x, y, { bubbles: false });
+  }
+
+  async function locateRef(refId) {
+    if (typeof refId !== 'string' || !refId) return fail('invalidParams', 'ref must be non-empty');
+    try {
+      const el = await locateElement(refId);
+      const r = el.getBoundingClientRect();
+      const vp = viewportSize();
+      const tag = String(el.tagName || '').toLowerCase();
+      return ok({
+        ref: refId,
+        rect: { left: r.left, top: r.top, width: r.width, height: r.height },
+        viewport: { width: vp.width, height: vp.height },
+        tag,
+        isInput: tag === 'input' || tag === 'textarea' || tag === 'select',
+        isContentEditable: Boolean(el.isContentEditable)
+      });
+    } catch (e) {
+      return fail((e && e.code) || 'execution', (e && e.message) || String(e));
+    }
+  }
+
+  async function hoverRef(refId) {
+    if (typeof refId !== 'string' || !refId) return fail('invalidParams', 'ref must be non-empty');
+    try {
+      const el = await locateElement(refId);
+      const r = el.getBoundingClientRect();
+      const p = samplePoint(r);
+      const steps = randInt(5, 10);
+      await movePointerTo(el, p.x, p.y, steps);
+      return ok({ ref: refId, x: p.x, y: p.y, hovered: true });
+    } catch (e) {
+      return fail((e && e.code) || 'execution', (e && e.message) || String(e));
+    }
+  }
+
+  async function scrollPage(deltaX, deltaY) {
+    const dx = (typeof deltaX === 'number' && Number.isFinite(deltaX)) ? deltaX : 0;
+    const dy = (typeof deltaY === 'number' && Number.isFinite(deltaY)) ? deltaY : 0;
+    const steps = randInt(4, 10);
+    let prevX = 0;
+    let prevY = 0;
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      const ease = 1 - Math.pow(1 - t, 2);
+      const curX = i === steps ? dx : dx * ease;
+      const curY = i === steps ? dy : dy * ease;
+      try { window.scrollBy(curX - prevX, curY - prevY); } catch (_) {}
+      prevX = curX;
+      prevY = curY;
+      if (i < steps) await sleep(randRange(12, 28));
+    }
+    return ok({
+      scrolled: true, deltaX: dx, deltaY: dy,
+      scrollX: window.scrollX, scrollY: window.scrollY
+    });
+  }
+
+  async function clickRef(refId) {
+    if (typeof refId !== 'string' || !refId) return fail('invalidParams', 'ref must be non-empty');
+    try {
+      const el = await locateElement(refId);
+      try { if (typeof el.focus === 'function') el.focus({ preventScroll: true }); } catch (_) {}
+      const r = el.getBoundingClientRect();
+      const p = samplePoint(r);
+      await movePointerTo(el, p.x, p.y, randInt(5, 9));
+      firePointer(el, 'pointerdown', p.x, p.y, { buttons: 1 });
+      fireMouse(el, 'mousedown', p.x, p.y, { buttons: 1 });
+      await sleep(randRange(45, 110));
+      firePointer(el, 'pointerup', p.x, p.y, { buttons: 0 });
+      fireMouse(el, 'mouseup', p.x, p.y, { buttons: 0 });
+      if (!isDisabled(el)) fireMouse(el, 'click', p.x, p.y, { detail: 1 });
+      return ok({ ref: refId, clicked: true });
+    } catch (e) {
+      return fail((e && e.code) || 'execution', (e && e.message) || String(e));
+    }
+  }
+
+  function keyMeta(key) {
+    const found = KEY_CODES[key];
+    if (found) return found;
+    if (key.length === 1) {
+      const up = key.toUpperCase();
+      const code = /^[a-z]$/i.test(key) ? 'Key' + up : (/^[0-9]$/.test(key) ? 'Digit' + key : '');
+      return { code, keyCode: key.toUpperCase().charCodeAt(0) };
+    }
+    return { code: key, keyCode: 0 };
+  }
+
+  function setNativeValue(el, value) {
+    const tag = el.tagName;
+    if (tag === 'SELECT') {
+      el.value = value;
+      return;
+    }
+    const proto = tag === 'TEXTAREA'
+      ? (window.HTMLTextAreaElement && window.HTMLTextAreaElement.prototype)
+      : (window.HTMLInputElement && window.HTMLInputElement.prototype);
+    const desc = proto ? Object.getOwnPropertyDescriptor(proto, 'value') : null;
+    if (desc && typeof desc.set === 'function') desc.set.call(el, value);
+    else el.value = value;
+  }
+
+  async function typeRef(refId, text) {
     if (typeof refId !== 'string' || !refId || typeof text !== 'string') {
       return fail('invalidParams', 'typeRef requires ref and text');
     }
-    const el = findByRef(refId);
-    if (!el) return fail('execution', 'ref not found: ' + refId);
-    if (isDisabled(el)) return fail('execution', 'element is disabled: ' + refId);
-    try { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); } catch (_) {}
-    try { if (typeof el.focus === 'function') el.focus({ preventScroll: true }); } catch (_) {}
-    if (el.isContentEditable) {
-      el.textContent = text;
-    } else if (el.tagName === 'SELECT') {
-      el.value = text;
-    } else {
-      const proto = el.tagName === 'TEXTAREA'
-        ? (window.HTMLTextAreaElement && window.HTMLTextAreaElement.prototype)
-        : (window.HTMLInputElement && window.HTMLInputElement.prototype);
-      const desc = proto ? Object.getOwnPropertyDescriptor(proto, 'value') : null;
-      if (desc && typeof desc.set === 'function') desc.set.call(el, text);
-      else el.value = text;
-    }
     try {
-      el.dispatchEvent(new InputEvent('input', {
-        bubbles: true, composed: true, inputType: 'insertText', data: text
-      }));
-    } catch (_) {
-      el.dispatchEvent(new Event('input', { bubbles: true }));
+      const el = await locateElement(refId);
+      try { el.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (_) {}
+      try { if (typeof el.focus === 'function') el.focus({ preventScroll: true }); } catch (_) {}
+      const isEditable = Boolean(el.isContentEditable);
+      let cur = el.tagName === 'SELECT' ? el.value : (isEditable ? String(el.textContent || '') : String(el.value || ''));
+      for (const ch of text) {
+        const meta = keyMeta(ch);
+        const kInit = {
+          key: ch, code: meta.code, keyCode: meta.keyCode, which: meta.keyCode,
+          bubbles: true, cancelable: true, composed: true
+        };
+        const notPrevented = el.dispatchEvent(new KeyboardEvent('keydown', kInit));
+        if (notPrevented) {
+          if (ch.length === 1) el.dispatchEvent(new KeyboardEvent('keypress', kInit));
+          if (el.tagName === 'SELECT') {
+            cur = text;
+            setNativeValue(el, cur);
+          } else if (isEditable) {
+            cur += ch;
+            el.textContent = cur;
+          } else {
+            cur += ch;
+            setNativeValue(el, cur);
+          }
+          try {
+            el.dispatchEvent(new InputEvent('input', {
+              bubbles: true, composed: true, inputType: 'insertText', data: ch
+            }));
+          } catch (_) {
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+        }
+        el.dispatchEvent(new KeyboardEvent('keyup', kInit));
+        await sleep(randRange(35, 115));
+      }
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return ok({ ref: refId, typed: true });
+    } catch (e) {
+      return fail((e && e.code) || 'execution', (e && e.message) || String(e));
     }
-    el.dispatchEvent(new Event('change', { bubbles: true }));
-    return ok({ ref: refId, typed: true });
   }
 
-  function pressKey(key) {
+  async function pressKey(key) {
     if (typeof key !== 'string' || !key) return fail('invalidParams', 'key must be non-empty');
     const target = (document.activeElement && document.activeElement !== document.body)
       ? document.activeElement : (document.body || document.documentElement);
@@ -283,6 +509,7 @@
     if (notPrevented && (key === 'Enter' || key.length === 1)) {
       target.dispatchEvent(new KeyboardEvent('keypress', init));
     }
+    await sleep(randRange(30, 75));
     target.dispatchEvent(new KeyboardEvent('keyup', init));
     if (key === 'Enter' && notPrevented) {
       const form = target.form || (target.closest ? target.closest('form') : null);
@@ -343,5 +570,7 @@
     }
   }
 
-  globalThis.__whorlDomOps = { __v: 1, snapshot, clickRef, typeRef, pressKey, waitFor };
+  globalThis.__whorlDomOps = {
+    __v: 1, snapshot, clickRef, typeRef, pressKey, waitFor, locateRef, hoverRef, scrollPage
+  };
 })();

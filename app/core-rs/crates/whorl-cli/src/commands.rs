@@ -147,6 +147,16 @@ pub fn cmd_create(args: &CreateArgs) -> Result<()> {
         }
         let fp = whorl_fpgen::generate(&args.os_type, s);
         whorl_fpgen::apply(&mut w, &fp);
+        if args.seed == 0 {
+            let (nw, nh) = whorl_fpgen::natural_window_dims(
+                s,
+                fp.screen_width,
+                fp.screen_height,
+                fp.avail_height,
+            );
+            w.window_width = nw;
+            w.window_height = nh;
+        }
         if !args.locale.is_empty() {
             w.language_view = args.locale.clone();
             w.language_manual = true;
@@ -502,9 +512,18 @@ pub async fn cmd_fingerprint(args: &FingerprintArgs) -> Result<()> {
     } else {
         None
     };
+    let ignored_fields = if flavor == whorl_kernel::KernelFlavor::AliasModeChromium {
+        whorl_kernel::ignored_window_fields_for_aliasmode(&w)
+    } else {
+        Vec::new()
+    };
     let result = if args.json {
         let mut payload = serde_json::Map::new();
         payload.insert("argsCore".to_string(), serde_json::to_value(&core)?);
+        payload.insert(
+            "ignoredFields".to_string(),
+            serde_json::to_value(&ignored_fields)?,
+        );
         if let Some(p) = &native_persona {
             payload.insert("nativePersona".to_string(), serde_json::to_value(p)?);
         }
@@ -616,6 +635,12 @@ pub async fn cmd_fingerprint(args: &FingerprintArgs) -> Result<()> {
             }
             if !p.limitations.is_empty() {
                 let _ = writeln!(text, "  限制          {}", p.limitations.join("；"));
+            }
+        }
+        if !ignored_fields.is_empty() {
+            let _ = writeln!(text, "\n内核忽略字段告警:");
+            for item in &ignored_fields {
+                let _ = writeln!(text, "  - {item}");
             }
         }
         let _ = writeln!(text, "\n=== 环境变量 ===");
@@ -797,6 +822,52 @@ pub async fn cmd_check(_args: &CheckArgs) -> Result<()> {
             data.seq
         ),
     );
+    let sim = a.st.with_data(|d| {
+        whorl_consistency::check_window_similarity(
+            &d.windows,
+            whorl_consistency::DEFAULT_SIMILARITY_THRESHOLD,
+        )
+    });
+    if !sim.high_risk_pairs.is_empty() {
+        let details: Vec<String> = sim
+            .high_risk_pairs
+            .iter()
+            .take(5)
+            .map(|p| {
+                format!(
+                    "{}↔{}(score={:.2}, same_seed={}, shared_axes=[{}])",
+                    p.window_a,
+                    p.window_b,
+                    p.score,
+                    p.same_seed,
+                    p.shared_axes.join(",")
+                )
+            })
+            .collect();
+        let more = if sim.high_risk_pairs.len() > 5 {
+            format!(" 等 {} 对", sim.high_risk_pairs.len())
+        } else {
+            String::new()
+        };
+        warn(
+            "指纹相似度",
+            &format!(
+                "发现 {} 对高相似环境（阈值 {:.2}）: {}{}",
+                sim.high_risk_pairs.len(),
+                sim.threshold,
+                details.join("; "),
+                more
+            ),
+        );
+    } else if sim.checked_pairs > 0 {
+        ok(
+            "指纹相似度",
+            &format!(
+                "已检 {} 对，无高风险对，最大相似度 {:.2}（阈值 {:.2}）",
+                sim.checked_pairs, sim.max_similarity, sim.threshold
+            ),
+        );
+    }
     println!("\n依赖:");
     match crate::app::look_path("node") {
         Some(p) => ok("node", &p.to_string_lossy()),
@@ -1247,31 +1318,48 @@ pub async fn cmd_open(args: &OpenArgs) -> Result<()> {
     let w = {
         let mut cfg = whorl_server::Config::new(a.st.clone(), String::new());
         cfg.kernel_path.clear();
+        cfg.preopen_locale_align = true;
         let app = whorl_server::App::new(cfg);
-        let mut w = w.clone();
-        w.geolocation_override =
-            whorl_server::risk::resolve_launch_geolocation(&app, &w, px.as_ref()).await;
-        w
+        whorl_server::risk::align_for_launch_checked(&app, &w, px.as_ref(), Some(&res), None)
+            .await
+            .map_err(|e| anyhow!("{e}"))?
     };
     #[cfg(not(feature = "server-runtime"))]
     let w = {
         let mut w = w.clone();
-        if w.geolocation_override.is_none()
-            && w.location == whorl_model::location::AUTO_IP
-            && px.is_some()
-        {
-            let endpoint = std::env::var("WHORL_IPCHECK_URL")
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-                .unwrap_or_else(|| whorl_net::exit_probe::DEFAULT_EXIT_PROBE_URL.to_string());
-            let exit = whorl_net::exit_probe::probe_exit_coordinates(
-                px.as_ref(),
-                &endpoint,
-                std::time::Duration::from_millis(3200),
-            )
-            .await;
-            w.geolocation_override = whorl_model::location::launch_geolocation(&w, true, exit);
+        let endpoint = std::env::var("WHORL_IPCHECK_URL")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| whorl_net::exit_probe::DEFAULT_EXIT_PROBE_URL.to_string());
+        let route_proxy = if res.no_proxy || res.proxy_server.trim().is_empty() {
+            None
+        } else {
+            Some(res.proxy_server.trim())
+        };
+        let details = whorl_net::exit_probe::probe_exit_details(
+            route_proxy,
+            px.as_ref().map(|p| p.username.as_str()),
+            px.as_ref().map(|p| p.password.as_str()),
+            &endpoint,
+            std::time::Duration::from_millis(3200),
+        )
+        .await;
+        if let Some(d) = &details {
+            let base_px = px.clone().unwrap_or_default();
+            let probe_px = whorl_model::Proxy {
+                timezone: d.timezone.clone(),
+                exit_ip: d.exit_ip.clone(),
+                country: d.country.clone(),
+                city: d.city.clone(),
+                isp: d.isp.clone(),
+                ..base_px
+            };
+            let _ = whorl_consistency::align(&mut w, Some(&probe_px));
         }
+        let exit_coords = details.as_ref().and_then(|d| d.latitude.zip(d.longitude));
+        let has_proxy_exit = route_proxy.is_some();
+        w.geolocation_override =
+            whorl_model::location::launch_geolocation(&w, has_proxy_exit, exit_coords);
         w
     };
     let (start, end) = port_range_for(a.st.settings().start_port);

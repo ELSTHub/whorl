@@ -10,11 +10,11 @@
   "fullVersionList": [
     {
       "brand": "Chromium",
-      "version": "159.0.8154.34"
+      "version": "159.0.8154.113"
     },
     {
       "brand": "Google Chrome",
-      "version": "159.0.8154.34"
+      "version": "159.0.8154.113"
     }
   ],
   "cpuCores": 8,

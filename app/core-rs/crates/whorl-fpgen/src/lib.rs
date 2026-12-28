@@ -17,7 +17,9 @@ mod voices;
 mod webgpu;
 
 pub use fonts::{font_families_for, fonts_for};
-pub use generate::{apply, from_window, generate, next_seed, regenerate, touch_device_of};
+pub use generate::{
+    apply, from_window, generate, natural_window_dims, next_seed, regenerate, touch_device_of,
+};
 pub use gputable::{
     GPU_LINUX_KERNEL_PASS_THROUGH, KERNEL_GPU_MACOS, KERNEL_GPU_WINDOWS, KernelGpuTier,
     kernel_gpu_for, kernel_gpu_table,

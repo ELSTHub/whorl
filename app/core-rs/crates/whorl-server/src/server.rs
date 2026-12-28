@@ -665,8 +665,22 @@ pub async fn create_window(State(app): State<SharedApp>, req: Request) -> Respon
                 seed = 10000;
             }
         }
-        whorl_fpgen::apply(&mut win, &whorl_fpgen::generate(&os_val, seed));
+        let fp = whorl_fpgen::generate(&os_val, seed);
+        whorl_fpgen::apply(&mut win, &fp);
         apply_patch(&mut win, &in_map);
+        if explicit_seed == 0
+            && !in_map.contains_key("windowWidth")
+            && !in_map.contains_key("windowHeight")
+        {
+            let (nw, nh) = whorl_fpgen::natural_window_dims(
+                seed,
+                fp.screen_width,
+                fp.screen_height,
+                fp.avail_height,
+            );
+            win.window_width = nw;
+            win.window_height = nh;
+        }
         if count > 1 && names.is_none() {
             win.name = name;
         }

@@ -46,6 +46,11 @@ pub fn port_range_for(start: i64) -> (i64, i64) {
     (start, end)
 }
 
+/// 是否使用浏览器级 `--remote-debugging-pipe`：仅 `!debug_cdp && !detach && (enable_control || enable_pipe)`。
+pub(crate) fn should_use_pipe_cdp(cfg: &OpenOptions) -> bool {
+    !cfg.debug_cdp && !cfg.detach && (cfg.enable_control || cfg.enable_pipe)
+}
+
 /// 受限启动页判定：浏览器内部页、扩展页、应用商店等页面不允许注入扩展内容脚本，
 /// `chrome.scripting.executeScript` 也无法在 MAIN world 执行，零 CDP 路径必然失败。
 /// 返回原因（用于拒绝文案）；普通 http/https/file 页面返回 `None`。
@@ -153,6 +158,8 @@ pub struct OpenOptions {
     /// 按需启用增强型零 CDP 控制面扩展（`tabs/cookies/downloads/alarms` + 本地 WS 保活）。
     /// 默认 false：保持现行极薄单次握手扩展（仅 `scripting`），不改变日常窗口特征。
     pub enable_control: bool,
+    /// 显式启用浏览器级 `--remote-debugging-pipe`（无 TCP 端口；日常浏览窗口默认关闭以保持真零 CDP，自动化控制面或显式按需场景才开启）。
+    pub enable_pipe: bool,
     /// 有头窗口启动后不抢桌面焦点（默认 false）。
     pub no_activate: bool,
     /// 一次性临时 profile 目录覆盖（`Some` 时使用该目录并在会话关闭时彻底清理；默认 `None`）。
@@ -183,6 +190,7 @@ impl Default for OpenOptions {
             no_sandbox: false,
             swiftshader: false,
             enable_control: false,
+            enable_pipe: false,
             no_activate: false,
             ephemeral_profile_dir: None,
             miniblink_host_bin: None,
@@ -261,6 +269,12 @@ impl OpenOptions {
         self.enable_control = v;
         self
     }
+    /// 显式启用浏览器级 `--remote-debugging-pipe`（默认 false，日常窗口保持真零 CDP）。
+    #[must_use]
+    pub fn with_pipe(mut self, v: bool) -> Self {
+        self.enable_pipe = v;
+        self
+    }
     /// 有头模式下不抢桌面焦点启动（默认 false）。
     #[must_use]
     pub fn with_no_activate(mut self, v: bool) -> Self {
@@ -318,7 +332,7 @@ pub struct Session {
     pub warnings: Vec<String>,
     #[serde(skip)]
     pub(crate) cdp: Option<Client>,
-    /// 零端口浏览器级管道 CDP（非 `debug_cdp` 启动持有；不写入 runtime.json 或 JSON 导出）。
+    /// 零端口浏览器级管道 CDP（仅 `enable_control` 或 `enable_pipe` 且非 `debug_cdp`/`detach` 时持有；不写入 runtime.json 或 JSON 导出）。
     #[serde(skip)]
     pub(crate) pipe_cdp: Option<PipeCdp>,
     #[serde(skip)]
@@ -340,7 +354,7 @@ pub struct Session {
     /// 生产零 CDP 路径的本机就绪通道（调试路径为 None）；关闭时必须释放。
     #[serde(skip)]
     pub(crate) ext_ctl: Option<Arc<whorl_extctl::Server>>,
-    /// 生产零 CDP 路径的本地代理认证桥（带凭据的 http 上游才起；调试路径为 None）。
+    /// 生产零 CDP 路径的本地代理认证桥（带凭据的 http/https/socks5/socks5h 上游才起；调试路径为 None）。
     #[serde(skip)]
     pub(crate) proxy_bridge: Option<Arc<whorl_proxybridge::Bridge>>,
     /// 实际启动的内核二进制（verify 查询 native persona 用）。
@@ -366,7 +380,7 @@ impl Session {
         self.cdp.clone()
     }
 
-    /// 取浏览器级管道 CDP（非调试启动且未随 serve 重启时存在）。
+    /// 取浏览器级管道 CDP（`enable_control` 或 `enable_pipe` 且非 `debug_cdp`/`detach` 启动且未随 serve 重启时存在）。
     #[must_use]
     pub fn pipe_cdp(&self) -> Option<PipeCdp> {
         self.pipe_cdp.clone()
@@ -1188,7 +1202,8 @@ impl Manager {
         } else {
             cfg.font_shield.clone()
         };
-        // 生产零 CDP：带认证的 http 上游起本机认证桥，内核只看到 127.0.0.1:<port>。
+        // 生产零 CDP：带认证的 http/https/socks5/socks5h 上游起本机认证桥，内核只看到本地回环入口
+        //（http/https 上游为 http://127.0.0.1:<port>，socks5/socks5h 上游为 socks5://127.0.0.1:<port>）。
         // 调试路径保留旧的 CDP Fetch 407 拦截。
         let mut launch_route = cfg.route.clone();
         let mut proxy_bridge: Option<Arc<whorl_proxybridge::Bridge>> = None;
@@ -1291,18 +1306,9 @@ impl Manager {
         .stderr(PathBuf::from(&log_path_s))
         .detach(cfg.detach);
         let mut pipe_cdp: Option<PipeCdp> = None;
+        // 日常浏览窗口（默认）与 debug_cdp / detach 都不附带 --remote-debugging-pipe；
         // detach 时 CLI 立即退出并关闭管道，Chromium 会因 --remote-debugging-pipe 断开而退出。
-        let guard = if cfg.debug_cdp || cfg.detach {
-            match ChildGuard::spawn(spec, Duration::from_secs(5)).await {
-                Ok(g) => g,
-                Err(e) => {
-                    if let Some(c) = &claim_opt {
-                        c.release();
-                    }
-                    return Err(LauncherError::Other(format!("启动内核失败: {e}")));
-                }
-            }
-        } else {
+        let guard = if should_use_pipe_cdp(&cfg) {
             match spawn_pipe_child(spec.clone(), args.clone(), Duration::from_secs(5)).await {
                 Ok(ps) => {
                     let PipeSpawned {
@@ -1320,8 +1326,18 @@ impl Manager {
                     return Err(LauncherError::Other(format!("启动内核失败: {e}")));
                 }
             }
+        } else {
+            match ChildGuard::spawn(spec, Duration::from_secs(5)).await {
+                Ok(g) => g,
+                Err(e) => {
+                    if let Some(c) = &claim_opt {
+                        c.release();
+                    }
+                    return Err(LauncherError::Other(format!("启动内核失败: {e}")));
+                }
+            }
         };
-        let s_args: Vec<String> = if cfg.debug_cdp || pipe_cdp.is_none() {
+        let s_args: Vec<String> = if pipe_cdp.is_none() {
             args.clone()
         } else {
             let mut a = args.clone();
@@ -3127,6 +3143,150 @@ mod tests {
             ..whorl_extctl::Report::default()
         };
         assert_eq!(zero_cdp_ready_decision(&rep), Ok(()));
+    }
+
+    #[test]
+    fn open_options_default_disables_control_and_pipe() {
+        let opts = OpenOptions::default();
+        assert!(!opts.enable_pipe);
+        assert!(!opts.enable_control);
+        assert!(!should_use_pipe_cdp(&opts));
+        assert!(OpenOptions::default().with_pipe(true).enable_pipe);
+        assert!(
+            !OpenOptions::default()
+                .with_pipe(true)
+                .with_pipe(false)
+                .enable_pipe
+        );
+        assert!(OpenOptions::default().with_control(true).enable_control);
+    }
+
+    #[test]
+    fn should_use_pipe_cdp_truth_table() {
+        // 日常默认 false
+        assert!(!should_use_pipe_cdp(&OpenOptions::default()));
+        // detach false（即使显式 enable_pipe）
+        assert!(!should_use_pipe_cdp(
+            &OpenOptions::default().with_detach(true).with_pipe(true)
+        ));
+        // debug_cdp false（即使显式 enable_pipe）
+        assert!(!should_use_pipe_cdp(
+            &OpenOptions::default().with_debug_cdp(true).with_pipe(true)
+        ));
+        // enable_control true
+        assert!(should_use_pipe_cdp(
+            &OpenOptions::default().with_control(true)
+        ));
+        // enable_pipe true
+        assert!(should_use_pipe_cdp(&OpenOptions::default().with_pipe(true)));
+        // debug_cdp + enable_control false
+        assert!(!should_use_pipe_cdp(
+            &OpenOptions::default()
+                .with_debug_cdp(true)
+                .with_control(true)
+        ));
+        // detach + enable_control false
+        assert!(!should_use_pipe_cdp(
+            &OpenOptions::default().with_detach(true).with_control(true)
+        ));
+    }
+
+    #[tokio::test]
+    async fn authenticated_socks5_bridge_keeps_socks5_scheme_in_launch_args() {
+        for upstream_scheme in ["socks5", "socks5h"] {
+            let px = Proxy {
+                protocol: upstream_scheme.to_string(),
+                host: "upstream-socks.internal.example".to_string(),
+                port: 11080,
+                username: "socks-user-secret".to_string(),
+                password: "socks-pass-secret".to_string(),
+                ..Proxy::default()
+            };
+            let bp = crate::proxybridge::plan_for(Some(&px), None, false, false, false)
+                .expect("plan_for")
+                .expect("authenticated socks5 needs bridge");
+            assert_eq!(bp.scheme, upstream_scheme);
+            let bridge = whorl_proxybridge::Bridge::start_with_scheme(
+                &bp.scheme,
+                &bp.host,
+                bp.port,
+                &bp.username,
+                &bp.password,
+            )
+            .await
+            .expect("start socks bridge");
+            let bridge_url = bridge.url();
+            assert!(
+                bridge_url.starts_with("socks5://127.0.0.1:"),
+                "{upstream_scheme} 本地桥入口必须是 socks5://127.0.0.1:<port>: {bridge_url}"
+            );
+            assert_ne!(bridge_url, px.url());
+
+            let mut route = whorl_kernel::Route {
+                mode: "system".to_string(),
+                proxy_server: bridge_url.clone(),
+                source: "proxybridge-local".to_string(),
+                no_proxy: false,
+            };
+            assert_eq!(route.proxy_server, bridge_url);
+            route.source = "proxybridge-local".to_string();
+
+            let w = Window {
+                id: format!("win_socks_bridge_{upstream_scheme}"),
+                ..Window::default()
+            };
+            let home = tempfile::tempdir().expect("home");
+            let plan = crate::launchargs::plan_launch(
+                home.path(),
+                &w,
+                &crate::LaunchOpts {
+                    proxy: Some(&px),
+                    port: 0,
+                    headless: true,
+                    route: Some(route),
+                    bin: Some(home.path().join("chrome")),
+                    extctl_port: 54321,
+                    debug_cdp: false,
+                    ..crate::LaunchOpts::default()
+                },
+            )
+            .expect("plan_launch");
+
+            let expected_proxy = format!("--proxy-server={bridge_url}");
+            assert!(plan.args.contains(&expected_proxy), "args: {:?}", plan.args);
+            assert!(
+                plan.args
+                    .iter()
+                    .any(|a| a.starts_with("--host-resolver-rules=MAP * ~NOTFOUND"))
+            );
+            assert!(
+                plan.args
+                    .iter()
+                    .any(|a| a == "--proxy-bypass-list=<-loopback>;127.0.0.1:54321")
+            );
+            assert!(
+                plan.args
+                    .iter()
+                    .any(|a| a == "--proxy-server" || a.starts_with("--proxy-server="))
+                    && !plan.args.iter().any(|a| a.contains("proxy-server=http://")),
+                "不得把本地 socks5 入口改写成 http://"
+            );
+            for a in &plan.args {
+                assert!(
+                    !a.contains("upstream-socks.internal.example"),
+                    "泄漏上游主机: {a}"
+                );
+                assert!(!a.contains("11080"), "泄漏上游端口: {a}");
+                assert!(!a.contains("socks-user-secret"), "泄漏用户名: {a}");
+                assert!(!a.contains("socks-pass-secret"), "泄漏密码: {a}");
+            }
+            // 直连参数路径（未经桥）仍是上游原始 scheme，但带凭据零 CDP 生产路径一定走桥。
+            assert_eq!(
+                whorl_kernel::host_resolver_rules(&bridge_url),
+                "MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"
+            );
+            bridge.close().await;
+        }
     }
 
     #[test]

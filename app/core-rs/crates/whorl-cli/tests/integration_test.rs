@@ -694,3 +694,116 @@ fn cli_open_and_verify_fail_closed_on_missing_proxy_and_relay_error() {
         );
     }
 }
+
+#[test]
+fn fingerprint_ignored_fields_and_check_similarity_warnings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let mut created: Vec<Value> = Vec::new();
+    for _ in 0..2 {
+        let arr = ok_json(&run_in(
+            home,
+            &["create", "--name", "sim", "--seed", "880303", "--json"],
+        ));
+        for v in arr.as_array().unwrap() {
+            created.push(v.clone());
+        }
+    }
+    assert_eq!(created.len(), 2);
+    let id1 = created[0]["id"].as_str().unwrap().to_string();
+
+    let st = whorl_store::Store::open(home).expect("open store");
+    st.patch_window(&id1, |w| {
+        w.user_agent = "Custom UA/1.0".into();
+        w.user_agent_manual = true;
+        w.brand = "Edge".into();
+    })
+    .expect("patch manual fields");
+
+    let o = run_in(home, &["fingerprint", "1"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let text = stdout(&o);
+    assert!(
+        text.contains("内核忽略字段告警:"),
+        "缺忽略字段小节:\n{text}"
+    );
+    assert!(text.contains("userAgent"), "缺 userAgent 告警:\n{text}");
+    assert!(text.contains("brand"), "缺 brand 告警:\n{text}");
+
+    let v = ok_json(&run_in(home, &["fingerprint", "1", "--json"]));
+    let ignored = v["ignoredFields"].as_array().expect("ignoredFields array");
+    assert!(
+        ignored
+            .iter()
+            .any(|s| s.as_str().unwrap_or("").contains("userAgent"))
+    );
+    assert!(
+        ignored
+            .iter()
+            .any(|s| s.as_str().unwrap_or("").contains("brand"))
+    );
+
+    let clean = ok_json(&run_in(home, &["fingerprint", "2", "--json"]));
+    assert_eq!(clean["ignoredFields"], serde_json::json!([]));
+
+    let chk = run_in_without_kernel(home, &["check"]);
+    let chk_out = stdout(&chk);
+    assert!(
+        chk_out.contains("[WARN] 指纹相似度"),
+        "缺指纹相似度告警:\n{chk_out}"
+    );
+    assert!(
+        chk_out.contains("same_seed=true"),
+        "告警未含 same_seed=true:\n{chk_out}"
+    );
+
+    st.patch_window(&id1, |w| {
+        w.seed = 123456;
+        w.user_agent_manual = false;
+        w.brand = "Chrome".into();
+        w.max_touch_points = whorl_fpgen::generate("windows", 123456).max_touch_points;
+        w.max_touch_points_set = false;
+        w.timezone = "Asia/Tokyo".into();
+        w.language_view = "ja-JP".into();
+        w.device_cpu = 8;
+        w.web_rtc = "webRtcDisabled".into();
+    })
+    .expect("patch clean");
+    let clean2 = ok_json(&run_in(home, &["fingerprint", "1", "--json"]));
+    assert_eq!(clean2["ignoredFields"], serde_json::json!([]));
+    let chk2 = run_in_without_kernel(home, &["check"]);
+    let chk2_out = stdout(&chk2);
+    assert!(
+        !chk2_out.contains("[WARN] 指纹相似度"),
+        "清除同 seed 后不应报相似度 WARN:\n{chk2_out}"
+    );
+}
+
+#[test]
+fn create_without_seed_uses_natural_window_dims() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let created = ok_json(&run_in(
+        home,
+        &["create", "--name", "nat", "--count", "6", "--json"],
+    ));
+    let mut dims = std::collections::HashSet::new();
+    for item in created.as_array().unwrap() {
+        let seed = item["seed"].as_i64().unwrap();
+        let w = item["windowWidth"].as_i64().unwrap();
+        let h = item["windowHeight"].as_i64().unwrap();
+        let fp = whorl_fpgen::generate("windows", seed);
+        let (nw, nh) = whorl_fpgen::natural_window_dims(
+            seed,
+            fp.screen_width,
+            fp.screen_height,
+            fp.avail_height,
+        );
+        assert_eq!((w, h), (nw, nh), "非显式 seed 应使用自然窗宽");
+        dims.insert((w, h));
+    }
+    assert!(
+        dims.len() > 1,
+        "多窗口自然窗宽不应全部为 1280x800: {dims:?}"
+    );
+}

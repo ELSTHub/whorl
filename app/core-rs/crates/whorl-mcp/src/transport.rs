@@ -27,6 +27,124 @@ struct HttpState {
     sessions: Arc<Mutex<HashSet<String>>>,
 }
 
+/// 401/403/404 等 HTTP 层的简单 JSON 错误响应。
+fn json_error_response(status: StatusCode, message: &str) -> Response {
+    (
+        status,
+        [(
+            HeaderName::from_static("content-type"),
+            HeaderValue::from_static("application/json"),
+        )],
+        json!({ "error": message }).to_string(),
+    )
+        .into_response()
+}
+
+/// 可嵌入其他 Axum 服务的 Streamable HTTP 端点（不创建独立端口、不校验 Bearer/Origin）。
+///
+/// 会话表（`Mcp-Session-Id`）与 [`serve_streamable_http`] 共享同一套实现；鉴权与 Origin 校验
+/// 由宿主负责（如 `whorl-server` 的 `/mcp` 路由：统一 Bearer api-key + 回环 Host + CORS 白名单）。
+#[derive(Clone)]
+pub struct StreamableHttpEndpoint {
+    state: HttpState,
+}
+
+impl StreamableHttpEndpoint {
+    /// 绑定到一个 [`McpService`]（会话表初始为空）。
+    #[must_use]
+    pub fn new(service: Arc<McpService>) -> Self {
+        Self {
+            state: HttpState {
+                service,
+                sessions: Arc::new(Mutex::new(HashSet::new())),
+            },
+        }
+    }
+
+    /// 处理一次 `POST /mcp`（JSON-RPC 2.0）。
+    ///
+    /// 返回 `(HTTP 状态码, 额外响应头, JSON 响应体)`：通知/响应类消息返回 `202 Accepted` 且体为空；
+    /// `initialize` 成功时额外头包含 `Mcp-Session-Id`。
+    pub async fn handle_post(
+        &self,
+        headers: HeaderMap,
+        body: &[u8],
+    ) -> (StatusCode, HeaderMap, Option<String>) {
+        let state = &self.state;
+        let payload: Value = match serde_json::from_slice(body) {
+            Ok(v) => v,
+            Err(_) => {
+                let err_body = serde_json::to_string(&JsonRpcResponse::err(
+                    Some(Value::Null),
+                    JsonRpcError::parse_error(),
+                ))
+                .unwrap_or_else(|_| "{}".to_string());
+                return (StatusCode::BAD_REQUEST, HeaderMap::new(), Some(err_body));
+            }
+        };
+        if let Some(sid) = extract_session_id(&headers) {
+            let known = state
+                .sessions
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .contains(&sid);
+            if !known {
+                return (
+                    StatusCode::NOT_FOUND,
+                    HeaderMap::new(),
+                    Some(json!({ "error": "session not found" }).to_string()),
+                );
+            }
+        }
+        let is_init = is_initialize_payload(&payload);
+        let Some(resp_value) = state.service.handle_value(payload).await else {
+            return (StatusCode::ACCEPTED, HeaderMap::new(), None);
+        };
+        let mut resp_headers = HeaderMap::new();
+        if is_init && resp_value.get("result").is_some() && resp_value.get("error").is_none() {
+            let sid = new_session_id();
+            state
+                .sessions
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(sid.clone());
+            if let Ok(hv) = HeaderValue::from_str(&sid) {
+                resp_headers.insert(HeaderName::from_static(HEADER_MCP_SESSION_ID), hv);
+            }
+        }
+        let resp_text = serde_json::to_string(&resp_value).unwrap_or_else(|_| "{}".to_string());
+        (StatusCode::OK, resp_headers, Some(resp_text))
+    }
+
+    /// 处理一次 `DELETE /mcp`（按 `Mcp-Session-Id` 结束会话）。
+    ///
+    /// 返回 `(HTTP 状态码, 额外响应头, 响应体)`；成功删除为 `204 No Content`。
+    pub async fn handle_delete(&self, headers: HeaderMap) -> (StatusCode, HeaderMap, String) {
+        let state = &self.state;
+        let Some(sid) = extract_session_id(&headers) else {
+            return (
+                StatusCode::NOT_FOUND,
+                HeaderMap::new(),
+                json!({ "error": "missing Mcp-Session-Id" }).to_string(),
+            );
+        };
+        let removed = state
+            .sessions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&sid);
+        if removed {
+            (StatusCode::NO_CONTENT, HeaderMap::new(), String::new())
+        } else {
+            (
+                StatusCode::NOT_FOUND,
+                HeaderMap::new(),
+                json!({ "error": "session not found" }).to_string(),
+            )
+        }
+    }
+}
+
 /// 在 `stdin`/`stdout` 上跑 MCP `stdio` 传输：stdout 只写 JSON-RPC 响应（每行一条），日志一律写 `stderr`。
 ///
 /// # Errors
@@ -151,63 +269,18 @@ async fn handle_mcp_post(
     if !check_origin(&state.service, &headers) {
         return json_error_response(StatusCode::FORBIDDEN, "forbidden origin");
     }
-
-    let payload: Value = match serde_json::from_slice(&body) {
-        Ok(v) => v,
-        Err(_) => {
-            let err_body = serde_json::to_string(&JsonRpcResponse::err(
-                Some(Value::Null),
-                JsonRpcError::parse_error(),
-            ))
-            .unwrap_or_else(|_| "{}".to_string());
-            return (
-                StatusCode::BAD_REQUEST,
-                [(
-                    HeaderName::from_static("content-type"),
-                    HeaderValue::from_static("application/json"),
-                )],
-                err_body,
-            )
-                .into_response();
-        }
-    };
-
-    if let Some(sid) = extract_session_id(&headers) {
-        let known = state
-            .sessions
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .contains(&sid);
-        if !known {
-            return json_error_response(StatusCode::NOT_FOUND, "session not found");
-        }
+    let endpoint = StreamableHttpEndpoint { state };
+    let (status, headers, body) = endpoint.handle_post(headers, &body).await;
+    let mut response = Response::new(axum::body::Body::from(body.unwrap_or_default()));
+    *response.status_mut() = status;
+    for (k, v) in headers.iter() {
+        response.headers_mut().insert(k.clone(), v.clone());
     }
-
-    let is_init = is_initialize_payload(&payload);
-    let Some(resp_value) = state.service.handle_value(payload).await else {
-        return StatusCode::ACCEPTED.into_response();
-    };
-
-    let mut resp_headers = HeaderMap::new();
-    resp_headers.insert(
+    response.headers_mut().insert(
         HeaderName::from_static("content-type"),
         HeaderValue::from_static("application/json"),
     );
-
-    if is_init && resp_value.get("result").is_some() && resp_value.get("error").is_none() {
-        let sid = new_session_id();
-        state
-            .sessions
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(sid.clone());
-        if let Ok(hv) = HeaderValue::from_str(&sid) {
-            resp_headers.insert(HeaderName::from_static(HEADER_MCP_SESSION_ID), hv);
-        }
-    }
-
-    let resp_text = serde_json::to_string(&resp_value).unwrap_or_else(|_| "{}".to_string());
-    (StatusCode::OK, resp_headers, resp_text).into_response()
+    response
 }
 
 async fn handle_mcp_delete(State(state): State<HttpState>, headers: HeaderMap) -> Response {
@@ -217,31 +290,18 @@ async fn handle_mcp_delete(State(state): State<HttpState>, headers: HeaderMap) -
     if !check_origin(&state.service, &headers) {
         return json_error_response(StatusCode::FORBIDDEN, "forbidden origin");
     }
-    let Some(sid) = extract_session_id(&headers) else {
-        return json_error_response(StatusCode::NOT_FOUND, "missing Mcp-Session-Id");
-    };
-    let removed = state
-        .sessions
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .remove(&sid);
-    if removed {
-        StatusCode::NO_CONTENT.into_response()
-    } else {
-        json_error_response(StatusCode::NOT_FOUND, "session not found")
+    let endpoint = StreamableHttpEndpoint { state };
+    let (status, headers, body) = endpoint.handle_delete(headers).await;
+    let mut response = Response::new(axum::body::Body::from(body));
+    *response.status_mut() = status;
+    for (k, v) in headers.iter() {
+        response.headers_mut().insert(k.clone(), v.clone());
     }
-}
-
-fn json_error_response(status: StatusCode, message: &str) -> Response {
-    (
-        status,
-        [(
-            HeaderName::from_static("content-type"),
-            HeaderValue::from_static("application/json"),
-        )],
-        json!({ "error": message }).to_string(),
-    )
-        .into_response()
+    response.headers_mut().insert(
+        HeaderName::from_static("content-type"),
+        HeaderValue::from_static("application/json"),
+    );
+    response
 }
 
 fn extract_session_id(headers: &HeaderMap) -> Option<String> {

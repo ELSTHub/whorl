@@ -19,7 +19,6 @@ whorl-kernel = { workspace = true }
 whorl-consistency = { workspace = true }
 whorl-net = { workspace = true }
 whorl-miniblink = { workspace = true }
-whorl-server = { workspace = true }
 getrandom = { workspace = true }
 tokio = { workspace = true }
 axum = { workspace = true }

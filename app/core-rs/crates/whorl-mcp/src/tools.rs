@@ -348,7 +348,7 @@ async fn exec_open(service: &McpService, args: &Value) -> Result<ToolCallResult,
         window.startup_url = url.to_string();
     }
     if let Some(original) = locked_window.as_ref() {
-        use whorl_server::lock_guard;
+        use whorl_model::lock as lock_guard;
         if arg_str(args, "proxyId").is_some_and(|id| id != original.proxy_id) {
             return Err(lock_guard::PROXY_LOCK_MESSAGE.to_string());
         }
@@ -906,7 +906,7 @@ fn exec_proxy_list_health(
 
 async fn exec_proxy_rotate(service: &McpService, args: &Value) -> Result<ToolCallResult, String> {
     if service.store.settings().lock_proxy_fingerprint() {
-        return Err(whorl_server::lock_guard::PROXY_LOCK_MESSAGE.to_string());
+        return Err(whorl_model::lock::PROXY_LOCK_MESSAGE.to_string());
     }
     let lease_id = {
         let leases = service.lock_leases();

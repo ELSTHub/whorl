@@ -1,4 +1,4 @@
-//! HTTP API：71 条路由、Bearer 鉴权、CORS、错误信封、/openapi.json。
+//! HTTP API：73 条路由（含内嵌 MCP Streamable HTTP 端点 `/mcp`）、Bearer 鉴权、CORS、错误信封、/openapi.json。
 //!
 //! 对应 Go `internal/server`。路由表与 Go `server.go` 的 `m.HandleFunc` 一一对应：
 //! 本轮完整实现的处理器见 [`router::IMPLEMENTED_ROUTES`]，其余挂 501 `not_implemented` 占位，
@@ -15,6 +15,7 @@ pub mod extwatch;
 pub mod groups;
 pub mod kernel_jobs;
 pub mod lock_guard;
+pub mod mcp;
 pub mod model_ext;
 pub mod openapi;
 pub mod proxies;

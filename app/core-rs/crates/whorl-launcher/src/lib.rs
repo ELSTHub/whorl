@@ -31,11 +31,13 @@ pub(crate) mod paths;
 pub mod prefs;
 pub mod proxyauth;
 pub(crate) mod proxybridge;
+pub mod risk;
 pub mod runtime;
 pub mod selfcheck;
 pub mod store_guard;
 pub mod targetlock;
 pub mod verify;
+pub mod window_patch;
 pub mod zerocdp;
 
 use std::path::PathBuf;

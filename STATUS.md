@@ -7,7 +7,7 @@
 | 项目 | 现状 |
 |---|---|
 | 协议 | `AGPL-3.0-only`（`LICENSE`，后端与桌面壳 Cargo.toml 同步声明） |
-| 后端 | Rust workspace（`app/core-rs`），MSRV `1.88`，edition `2024`，**20 个 crate**，**71 条路由**（`router.rs` 中 `ROUTES`），OpenAPI **56 个 path**（`openapi_spec.json`，`spec()` 再经 `enrich` 补充 schema） |
+| 后端 | Rust workspace（`app/core-rs`），MSRV `1.88`，edition `2024`，**20 个 crate**，**73 条路由**（`router.rs` 中 `ROUTES`，含内嵌 MCP `POST /mcp` / `DELETE /mcp`），OpenAPI **56 个 path**（`openapi_spec.json`，`spec()` 再经 `enrich` 补充 schema） |
 | 前端 | React 19 + TypeScript + Tailwind + Vite。3 个主视图（窗口管理、扩展管理、系统设置），新建/编辑窗口是 `WindowFormModal` 弹窗。设置页分「浏览器内核」「常规偏好」「软件更新」「关于 Whorl」4 张卡片 |
 | 桌面壳 | 单个 `Whorl`（Windows 为 `Whorl.exe`）包含 Tauri v2 壳、前端和后端，没有独立 sidecar。无参数启动桌面模式，壳拉起自身的 `Whorl CLI serve --ipc <endpoint>` 走命名管道或 Unix Socket；首参数 `CLI`（大小写不敏感）进入命令行模式 |
 | 默认内核 | `aliasmode-chromium 159.0.8154.113`（`manifest.rs` 中 `DEFAULT_KERNEL_VERSION`），清单内提供 Windows x64 `.zip` 和 Linux x64 `.tar.zst`；保留 `159.0.8154.34` 供老窗口重装。`KernelFlavor` 有 `AliasModeChromium`（默认）和 `MiniBlink`（Windows 嵌入式 DLL 回退）两种 |
@@ -64,6 +64,7 @@
 ## 4. 近期落地的改动（按时间倒序）
 
 - **2026-12-28**：
+  - 内嵌 MCP HTTP 端点 `/mcp`：`whorl-server` 路由表新增 `POST /mcp` 与 `DELETE /mcp`（Streamable HTTP，复用主 API 的 Host → CORS → Bearer api-key 鉴权），本地 AI Agent 直接连接 `http://127.0.0.1:52800/mcp` 即可用 MCP 协议操作浏览器，无需额外启动 `whorl mcp`；为消除循环依赖，将 `whorl-mcp` 原先对 `whorl-server` 的依赖下沉为共享模块（`whorl-model::lock` / `country` / `proxyvalidate`、`whorl-launcher::risk` / `window_patch`、`whorl-net::worker`），`whorl-mcp` 不再依赖 `whorl-server`。
   - 默认内核定为 `159.0.8154.113`，老窗口保持原版本、手动确认升级（`dcd6d40`）。同一提交移除了 macOS CI job 和发布 tag 在 `fingerprint-verify.yml` 上的重复触发。
   - 原子绑定窗口代理、加固导入导出/内核/发布流程（`d90c39c`）。
   - 内核下载改为暂存后替换、支持取消与失败常驻提示；出口 IP 变化二次确认并对齐时区语言；「打开数据目录」失败时回退服务端打开（`3ca40b2`）。

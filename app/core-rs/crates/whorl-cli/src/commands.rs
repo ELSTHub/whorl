@@ -1791,9 +1791,11 @@ pub async fn cmd_serve(args: &crate::cli::ServeArgs) -> Result<()> {
         println!("  地址      本地 IPC");
         if args.ipc_http_addr.is_some() {
             println!("  本地 API  http://{addr}");
+            println!("  MCP 端点  http://{addr}/mcp");
         }
     } else {
         println!("  地址      http://{addr}");
+        println!("  MCP 端点  http://{addr}/mcp");
         println!("  api-key   {key}");
     }
     println!("  数据目录  {}", a.home);

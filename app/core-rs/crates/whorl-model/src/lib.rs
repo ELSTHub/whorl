@@ -17,10 +17,13 @@ pub mod generated;
 
 pub use generated::*;
 
+pub mod country;
 pub mod defaults;
 pub mod error;
 pub mod ids;
 pub mod keys;
+pub mod lock;
+pub mod proxyvalidate;
 pub mod relay;
 pub mod validate;
 pub mod workspace;

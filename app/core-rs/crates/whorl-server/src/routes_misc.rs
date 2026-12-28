@@ -313,10 +313,10 @@ pub async fn import_all(State(app): State<SharedApp>, req: Request) -> Response 
     // 顶层计数只用于校验，实际替换内容始终来自 data 内的数组。
     for name in ["windows", "proxies", "groups"] {
         if let Some(count) = obj.get(name)
-            && !data_value
+            && data_value
                 .get(name)
                 .and_then(Value::as_array)
-                .is_some_and(|items| count.as_u64() == Some(items.len() as u64))
+                .is_none_or(|items| count.as_u64() != Some(items.len() as u64))
         {
             return AppError::invalid(format!("{name} 计数与 data.{name} 不符")).into_response();
         }

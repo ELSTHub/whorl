@@ -357,6 +357,11 @@ pub type AdoptOk = (SessionView, RuntimeOwnership, Option<String>);
 ///
 /// 同步方法只在内存上取快照；会碰进程 / 网络的都是返回 boxed future 的异步方法。
 pub trait WindowRuntime: Send + Sync {
+    /// 共享的启动器管理器（默认 `None`；`LauncherRuntime` 返回其内部句柄，供内嵌 MCP 复用同一实例表）。
+    fn manager(&self) -> Option<Manager> {
+        None
+    }
+
     /// 热更新运行时使用的内核路径（默认空实现，便于测试替身无需关心）。
     fn set_kernel_path(&self, _path: &str) {}
 
@@ -593,6 +598,10 @@ impl LauncherRuntime {
 }
 
 impl WindowRuntime for LauncherRuntime {
+    fn manager(&self) -> Option<Manager> {
+        Some(self.manager.clone())
+    }
+
     fn add_extension_event_hook(&self, f: WindowExtensionHook) {
         self.manager.add_extension_event_hook(f);
     }
@@ -1344,103 +1353,20 @@ async fn auto_open_waits_for_bundle_lock_before_reading_the_window() {
 /// 常驻 `whorl-netroute` 线程持有自己的 current-thread runtime，所有 `ensure` 调用经
 /// 无界 channel 投递并在该 runtime 上执行；relay 模式起的本地 listener 任务因此持续
 /// 被驱动（进程级单例注册表 + 常驻 runtime），不会随单次调用结束而丢失。
-type NetJob = (
-    whorl_model::NetworkState,
-    Option<Proxy>,
-    tokio::sync::oneshot::Sender<Result<whorl_net::Resolution, (whorl_net::Resolution, String)>>,
-);
-
-fn net_worker() -> Option<&'static tokio::sync::mpsc::UnboundedSender<NetJob>> {
-    static WORKER: std::sync::OnceLock<Option<tokio::sync::mpsc::UnboundedSender<NetJob>>> =
-        std::sync::OnceLock::new();
-    WORKER
-        .get_or_init(|| {
-            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<NetJob>();
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .ok()?;
-            let spawned = std::thread::Builder::new()
-                .name("whorl-netroute".to_string())
-                .spawn(move || {
-                    rt.block_on(async move {
-                        while let Some((state, px, reply)) = rx.recv().await {
-                            let out = match whorl_net::default_registry()
-                                .ensure(state, px.as_ref(), None)
-                                .await
-                            {
-                                Ok(r) => Ok(r),
-                                Err((r, e)) => Err((r, e.to_string())),
-                            };
-                            let _ = reply.send(out);
-                        }
-                    });
-                });
-            if spawned.is_err() {
-                return None;
-            }
-            Some(tx)
-        })
-        .as_ref()
-}
-
-/// 窗口绑了有效代理时优先走窗口代理：旧版遗留或误设的 `network.mode=direct` 不得把
-/// 已绑定代理的窗口强行走 `--no-proxy-server` 直连而泄露真实 IP。只有未绑定代理的
-/// 窗口才受全局 `direct` 直连模式约束。
-fn network_state_for_window(
-    state: whorl_model::NetworkState,
-    px: Option<&Proxy>,
-) -> whorl_model::NetworkState {
-    if state.mode == whorl_model::network::DIRECT
-        && px.is_some_and(|p| !p.host.trim().is_empty() && p.port > 0)
-    {
-        return whorl_model::NetworkState {
-            mode: whorl_model::network::SYSTEM.to_string(),
-            ..state
-        };
-    }
-    state
-}
-
+/// 窗口绑了有效代理时优先走窗口代理（实现已下沉到 [`whorl_net::ensure_network_for`]）。
 pub async fn ensure_network_for(
     state: whorl_model::NetworkState,
     px: Option<Proxy>,
 ) -> (whorl_net::Resolution, Option<String>) {
-    let state = network_state_for_window(state, px.as_ref());
-    ensure_network(state, px).await
+    whorl_net::ensure_network_for(state, px).await
 }
 
-/// `netroute.Default().Ensure(store.Network(), px, os.Getenv)` 的 server 侧入口。
-///
-/// 返回 `(Resolution, Option<err>)`：`Err((res, err))` 时 `res` 是回落结论，调用方照样使用
-/// （Go 的双返回值语义）。
+/// `netroute.Default().Ensure(store.Network(), px, os.Getenv)` 的异步入口（实现已下沉到 [`whorl_net::ensure_network`]）。
 pub async fn ensure_network(
     state: whorl_model::NetworkState,
     px: Option<Proxy>,
 ) -> (whorl_net::Resolution, Option<String>) {
-    let Some(tx) = net_worker() else {
-        return (
-            whorl_net::Resolution::default(),
-            Some("网络链路线程未能启动".to_string()),
-        );
-    };
-    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel::<
-        Result<whorl_net::Resolution, (whorl_net::Resolution, String)>,
-    >();
-    if tx.send((state, px, reply_tx)).is_err() {
-        return (
-            whorl_net::Resolution::default(),
-            Some("网络链路线程已退出".to_string()),
-        );
-    }
-    match reply_rx.await {
-        Ok(Ok(r)) => (r, None),
-        Ok(Err((r, e))) => (r, Some(e)),
-        Err(_) => (
-            whorl_net::Resolution::default(),
-            Some("网络链路任务失败".to_string()),
-        ),
-    }
+    whorl_net::ensure_network(state, px).await
 }
 
 // ---- 小型公开辅助（handler 与测试共用） ----

@@ -1236,6 +1236,7 @@ fn load_local_locale(dir: &Path, mf: &Manifest) -> Option<Locale> {
     None
 }
 
+#[derive(Debug)]
 pub struct LocalImport {
     pub extension: Extension,
     pub files: usize,

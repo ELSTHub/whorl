@@ -100,17 +100,17 @@ async fn fingerprint_lock_applies_to_mcp_edits_and_launch_overrides() {
         (
             "update_window",
             json!({"windowId": window.id, "patch": {"seed": window.seed + 1}}),
-            whorl_server::lock_guard::FINGERPRINT_LOCK_MESSAGE,
+            whorl_model::lock::FINGERPRINT_LOCK_MESSAGE,
         ),
         (
             "browser_open",
             json!({"windowId": window.id, "proxyId": "other-proxy"}),
-            whorl_server::lock_guard::PROXY_LOCK_MESSAGE,
+            whorl_model::lock::PROXY_LOCK_MESSAGE,
         ),
         (
             "proxy_rotate",
             json!({"leaseId": "ignored"}),
-            whorl_server::lock_guard::PROXY_LOCK_MESSAGE,
+            whorl_model::lock::PROXY_LOCK_MESSAGE,
         ),
     ] {
         let result = rpc_call(

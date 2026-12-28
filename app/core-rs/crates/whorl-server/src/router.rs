@@ -1,4 +1,4 @@
-//! 路由表（69 条：核心窗口/代理/分组/网络/扩展/内核/设置/导入导出/更新 + 账号池 CRUD）与分发。
+//! 路由表（73 条：核心窗口/代理/分组/网络/扩展/内核/设置/导入导出/更新 + 账号池 CRUD + 内嵌 MCP `/mcp`）与分发。
 //!
 //! axum 0.8 的 `matchit` 对 `{id}` 与 `{*rest}` 在同一层级混用有限制，这里用**单条兜底路由**
 //! `Router::fallback(dispatch)`，按 [`ROUTES`] 的"方法 + 路径形状"匹配后分发到处理器或
@@ -6,6 +6,7 @@
 //! Host → CORS → auth → dispatch。
 
 use axum::Router;
+use axum::body::Bytes;
 use axum::extract::{Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -18,10 +19,11 @@ use crate::{
     server,
 };
 
-/// 全部 71 条路由（`METHOD`, 路径形状），按「方法 + 路径」排序。
+/// 全部 73 条路由（`METHOD`, 路径形状），按「方法 + 路径」排序。
 use crate::webstore_browser;
-pub const ROUTES: [(&str, &str); 71] = [
+pub const ROUTES: [(&str, &str); 73] = [
     ("DELETE", "/accounts/{id}"),
+    ("DELETE", "/mcp"),
     ("DELETE", "/extensions/{id}"),
     ("DELETE", "/groups/{id}"),
     ("DELETE", "/kernel"),
@@ -67,6 +69,7 @@ pub const ROUTES: [(&str, &str); 71] = [
     ("POST", "/kernel/download"),
     ("POST", "/kernel/integrity"),
     ("POST", "/kernel/download/{jobId}/cancel"),
+    ("POST", "/mcp"),
     ("POST", "/system/open-data-dir"),
     ("POST", "/proxies"),
     ("POST", "/proxies/import"),
@@ -94,10 +97,12 @@ pub const ROUTES: [(&str, &str); 71] = [
     ("PUT", "/windows/{id}/with-proxy"),
 ];
 
-/// 本轮完整实现的 71 条路由（"METHOD /path"）。
-pub const IMPLEMENTED_ROUTES: [&str; 71] = [
+/// 本轮完整实现的 73 条路由（"METHOD /path"）。
+pub const IMPLEMENTED_ROUTES: [&str; 73] = [
     "GET /health",
     "GET /openapi.json",
+    "DELETE /mcp",
+    "POST /mcp",
     "GET /windows",
     "POST /windows",
     "POST /windows/batch-create",
@@ -308,6 +313,10 @@ pub async fn dispatch(State(app): State<SharedApp>, req: Request) -> Response {
     match key.as_str() {
         "GET /health" => server::health(State(app)).await,
         "GET /openapi.json" => crate::util::ok(crate::openapi::spec()),
+        "POST /mcp" => {
+            crate::mcp::mcp_post(State(app), req.headers().clone(), body_bytes(req).await).await
+        }
+        "DELETE /mcp" => crate::mcp::mcp_delete(State(app), req.headers().clone()).await,
         "GET /windows" => server::list_windows(State(app), req).await,
         "POST /windows" | "POST /windows/batch-create" | "POST /windows/with-proxy" => {
             server::create_window(State(app), req).await
@@ -404,6 +413,19 @@ pub async fn dispatch(State(app): State<SharedApp>, req: Request) -> Response {
             r.headers_mut()
                 .insert("x-whorl-not-implemented", HeaderValue::from_static("1"));
             r
+        }
+    }
+}
+
+/// 读取 `/mcp` 请求体（上限 16 MiB，足够大型 JSON-RPC 批量请求）。
+async fn body_bytes(req: Request) -> Bytes {
+    use axum::body::to_bytes;
+    const MCP_BODY_LIMIT: usize = 16 << 20;
+    match to_bytes(req.into_body(), MCP_BODY_LIMIT).await {
+        Ok(b) => b,
+        Err(e) => {
+            tracing::warn!(error = %e, "读取 /mcp 请求体失败");
+            Bytes::new()
         }
     }
 }

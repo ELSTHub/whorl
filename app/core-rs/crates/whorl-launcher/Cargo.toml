@@ -18,6 +18,9 @@ whorl-proc = { workspace = true }
 whorl-extctl = { workspace = true }
 whorl-proxybridge = { workspace = true }
 whorl-miniblink = { workspace = true }
+whorl-net = { workspace = true }
+whorl-consistency = { workspace = true }
+reqwest = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

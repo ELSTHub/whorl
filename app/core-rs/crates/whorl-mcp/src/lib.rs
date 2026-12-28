@@ -1,6 +1,6 @@
 //! `whorl-mcp`：凭据隔离的原生 MCP Server（stdio 与独立端口 Streamable HTTP 双传输）。
 //!
-//! 极窄门面（FROZEN，Wave B T-05 禁止修改本文件）：对外仅导出 4 个符号。
+//! 对外导出：stdio / 独立端口 Streamable HTTP 入口，以及可嵌入宿主路由的 [`StreamableHttpEndpoint`]。
 #![recursion_limit = "256"]
 
 pub mod profile;
@@ -12,4 +12,4 @@ mod tools;
 mod transport;
 
 pub use service::{McpConfig, McpService};
-pub use transport::{serve_stdio, serve_streamable_http};
+pub use transport::{StreamableHttpEndpoint, serve_stdio, serve_streamable_http};

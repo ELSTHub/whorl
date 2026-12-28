@@ -41,6 +41,8 @@ const API_PREFIXES: &[&str] = &[
     "/updates",
     "/agent",
     "/mail",
+    // 内嵌 MCP Streamable HTTP 端点（与主 API 同样走 Host → CORS → Bearer 鉴权）。
+    "/mcp",
 ];
 
 /// 判定一个路径是不是 API（需要鉴权、不能被 SPA fallback 吞掉）。

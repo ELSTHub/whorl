@@ -1,6 +1,11 @@
 # Whorl MCP 服务（Agent 控制面 + AI 定义指纹参数）
 
-Whorl 在 `whorl-mcp` crate 中原生内置了 MCP 服务器。用统一可执行文件启动是 `Whorl CLI mcp`（独立后端二进制则是 `whorl mcp`），不依赖外部 MCP SDK。同一个服务提供 **32 个工具**：
+Whorl 在 `whorl-mcp` crate 中原生内置了 MCP 服务器，不依赖外部 MCP SDK。提供两种接入方式，共用同一套工具与会话实现：
+
+- **内嵌 HTTP 端点（推荐，零额外进程）**：`whorl serve` / 桌面端（开启 `WHORL_DESKTOP_HTTP_ADDR` 或统一 `Whorl CLI serve`）的主 HTTP 服务直接挂载 `/mcp` 路由（Streamable HTTP，`POST /mcp` + `DELETE /mcp`）。本地 AI Agent 只需把 MCP 服务器地址填成 `http://127.0.0.1:52800/mcp` 并携带与主 API 相同的 `Authorization: Bearer <api-key>`，即可用 MCP 协议操作浏览器，**无需单独启动 `whorl mcp` 服务**。内嵌端点直接复用主服务的 Store、Launcher 运行时和按需初始化的爬虫会话池，窗口/代理/会话与 HTTP API、桌面端完全一致。详见下文「二、内嵌 `/mcp` 路由接入（无需额外 MCP 服务）」。
+- **独立 `mcp` 子命令**：`Whorl CLI mcp`（独立 `whorl mcp`）默认 stdio，`--http <ADDR>` 开独立 Streamable HTTP 端口；适合 Claude Desktop / Cursor 等仅支持 stdio 的客户端，或需要隔离爬虫池参数的场景。
+
+同一个服务提供 **32 个工具**：
 
 1. **Agent 控制面（18 个，`browser_*` / `proxy_*`）**：零 CDP 控制扩展驱动的浏览器操作——会话租约、导航、A11y/DOM 快照、ref 点击/输入/按键、截图、Cookie/下载、代理健康与轮换、人机协同（HITL）在无头/有头之间交接。
 2. **指纹参数定义与验收（14 个，`get_capabilities` / `preview_fingerprint` / `create_window` 等）**：用语义化参数定义、预览、校验、保存、修改、启动与验收指纹环境；写库前统一经 `whorl_fpgen` 派生、`whorl_consistency` 对齐与 `Window::validate` 校验，并返回真实下发内核的 `launchArgs`。
@@ -31,7 +36,50 @@ Whorl.exe CLI mcp --help
 
 ---
 
-## 二、接入 AI 客户端（stdio 配置）
+## 二、内嵌 `/mcp` 路由接入（无需额外 MCP 服务）
+
+`whorl serve`（统一可执行文件用 `Whorl CLI serve`；桌面模式可通过 `WHORL_DESKTOP_HTTP_ADDR=127.0.0.1:52800` 同时开本机回环监听）的主 HTTP 路由表新增：
+
+| 路由 | 说明 |
+|---|---|
+| `POST /mcp` | MCP Streamable HTTP JSON-RPC 2.0 入口（`initialize` / `notifications/initialized` / `tools/list` / `tools/call` / `resources/list` / `resources/read` / `ping`），`initialize` 返回 `Mcp-Session-Id` 响应头 |
+| `DELETE /mcp` | 按 `Mcp-Session-Id` 结束会话，成功 `204 No Content` |
+
+- **鉴权**：与主 API 共用同一套中间件（回环 Host 校验 → CORS 精确白名单 → Bearer api-key）。MCP 客户端配置请求头 `Authorization: Bearer <api-key>`（`whorl apikey` 或设置页可查看）；无需 `--token` 或 `WHORL_MCP_TOKEN`。`GET /mcp` 返回 `405`（仅支持 `POST` / `DELETE`）。
+- **与主服务共享状态**：内嵌端点的 `McpService` 直接使用主 `App` 的加密 Store、`LauncherRuntime` 的同一个 `Manager`，爬虫池首次收到 `/mcp` 请求时惰性初始化一次（`CrawlerPool::default()`：并发 8、预热 2、后台健康巡检开启）。通过 `/mcp` 调用 `create_window` 创建的窗口立即出现在 `GET /windows` 与桌面 UI；`browser_open` 等工具共享运行态。反向地，桌面/HTTP API 启动的窗口也可被 MCP 工具看到。
+- **`--ui` 静态托管**：`/mcp` 属于 API 路径前缀，不会被 SPA fallback 吞成 `index.html`；无 api-key 直接 `401`。
+- **CORS**：`Access-Control-Expose-Headers` 额外暴露 `Mcp-Session-Id`，`Access-Control-Allow-Headers` 允许 `Mcp-Session-Id`，方便浏览器内本地 Agent 读取/回传会话头。跨源写请求仍需命中精确白名单或与回环 Host 同源。
+- **启动问候**：`whorl serve` 启动横幅会打印 `MCP 端点 http://<addr>/mcp`（`--ui` 模式同样可用）。
+
+本机客户端配置示例（Streamable HTTP / HTTP MCP）：
+
+```json
+{
+  "mcpServers": {
+    "whorl": {
+      "type": "http",
+      "url": "http://127.0.0.1:52800/mcp",
+      "headers": { "Authorization": "Bearer <WHORL_API_KEY>" }
+    }
+  }
+}
+```
+
+命令行自检（PowerShell）：
+
+```powershell
+$key = (Whorl.exe CLI apikey) -replace "\s+", ""
+$init = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"local-agent","version":"1"}}}'
+$r = Invoke-WebRequest -Uri http://127.0.0.1:52800/mcp -Method Post -ContentType 'application/json' -Headers @{ Authorization = "Bearer $key" } -Body $init
+$session = $r.Headers['Mcp-Session-Id']
+# 之后每个 POST/DELETE 带 -Headers @{ Authorization = "Bearer $key"; 'Mcp-Session-Id' = $session }
+```
+
+客户端若声明 `2024-11-05` 协议版本会按旧版协商，其余保持 `2025-03-26`。通知 / 响应类消息（无 `id` 或 `notifications/*`）返回 `202 Accepted` 空体；未知 `Mcp-Session-Id` 返回 `404`（主 API 错误信封，`code: not_found`）；非法 JSON 返回 `400` + JSON-RPC `-32700`；未知方法返回 `200` + JSON-RPC `-32601`。
+
+---
+
+## 三、接入 AI 客户端（stdio 配置）
 
 MCP 服务器通过 **标准输入/输出** 与客户端通信（stdout 只输出 JSON-RPC 消息，诊断信息写 stderr，绝不污染协议流）。默认数据目录按 Whorl 标准规则解析（`--home` > `WHORL_HOME` > 便携模式 > 系统目录）；建议通过 `--home` 显式指向与桌面端/CLI 一致的数据目录。
 
@@ -65,7 +113,7 @@ MCP 服务器通过 **标准输入/输出** 与客户端通信（stdout 只输�
 
 ---
 
-## 三、工具一览（32 个）
+## 四、工具一览（32 个）
 
 ### A. 指纹参数定义与管理（14 个）
 

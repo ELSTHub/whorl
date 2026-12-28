@@ -686,7 +686,7 @@ pub fn compile_profile(
             }
             normalized.insert(canon.to_string(), v.clone());
         }
-        whorl_server::server::apply_patch(&mut w, &normalized);
+        whorl_launcher::window_patch::apply_patch(&mut w, &normalized);
     }
 
     w.validate_in_place().map_err(|e| SpecError {
@@ -754,7 +754,7 @@ pub fn finalize_with_proxy(
                     password: ps.password.clone().unwrap_or_default(),
                     ..Proxy::default()
                 };
-                whorl_server::proxyvalidate::validate_proxy(&mut p).map_err(|e| SpecError {
+                whorl_model::proxyvalidate::validate_proxy(&mut p).map_err(|e| SpecError {
                     field: "proxy".into(),
                     message: e,
                 })?;

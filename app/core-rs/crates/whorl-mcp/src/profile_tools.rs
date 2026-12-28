@@ -576,7 +576,7 @@ impl<'a> ProfileCtx<'a> {
         )
         .map_err(|e| format!("{e}（未落盘）"))?;
         if self.service.store.settings().lock_proxy_fingerprint() {
-            use whorl_server::lock_guard;
+            use whorl_model::lock as lock_guard;
             if compiled.inline_proxy.is_some() || compiled.window.proxy_id != cur.proxy_id {
                 return Err(lock_guard::PROXY_LOCK_MESSAGE.to_string());
             }
@@ -764,7 +764,7 @@ impl<'a> ProfileCtx<'a> {
         if p.name.trim().is_empty() {
             p.name = format!("Proxy-{}:{}", p.host.trim(), p.port);
         }
-        whorl_server::proxyvalidate::validate_proxy(&mut p).map_err(|e| e.to_string())?;
+        whorl_model::proxyvalidate::validate_proxy(&mut p).map_err(|e| e.to_string())?;
         let saved = self.service.store.add_proxy(p).map_err(|e| e.to_string())?;
         Ok(json!({ "proxy": proxy_summary(&saved) }))
     }
@@ -860,8 +860,7 @@ impl<'a> ProfileCtx<'a> {
         // 网络链路：经 server 的网络线程执行 registry.ensure，真正启动本地 relay 转发器，
         // 避免 plan 产生 socks5://127.0.0.1:auto，同时保持 async future 为 Send。
         let st_net = self.service.store.network_state();
-        let (res, net_err) =
-            whorl_server::runtime::ensure_network(st_net.clone(), px.clone()).await;
+        let (res, net_err) = whorl_net::ensure_network(st_net.clone(), px.clone()).await;
         if net_err.is_some() && (st_net.mode == whorl_model::network::RELAY || px.is_some()) {
             return Err(format!(
                 "网络链路未就绪，拒绝启动以防泄露真实 IP: {}",
@@ -885,14 +884,12 @@ impl<'a> ProfileCtx<'a> {
         }
         opts.route = Some(res.kernel_route());
 
-        let geo_cfg = {
-            let mut cfg = whorl_server::Config::new(self.service.store.clone(), String::new());
-            cfg.kernel_path.clear();
-            cfg.preopen_locale_align = true;
-            whorl_server::App::new(cfg)
+        let geo_env = whorl_launcher::risk::RiskEnv {
+            preopen_locale_align: true,
+            ..whorl_launcher::risk::RiskEnv::new(self.service.store.clone())
         };
-        w = whorl_server::risk::align_for_launch_checked(
-            &geo_cfg,
+        w = whorl_launcher::risk::align_for_launch_checked(
+            &geo_env,
             &w,
             px.as_ref(),
             Some(&res),
@@ -1046,7 +1043,7 @@ fn default_notes_for(w: &whorl_model::Window) -> Vec<String> {
 }
 
 fn changed_launch_fields(old: &whorl_model::Window, new: &whorl_model::Window) -> Vec<String> {
-    whorl_server::server::LAUNCH_FIELD_NAMES
+    whorl_launcher::window_patch::LAUNCH_FIELD_NAMES
         .iter()
         .filter(|k| {
             let a = serde_json::to_value(old)

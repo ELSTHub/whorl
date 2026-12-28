@@ -93,7 +93,9 @@ async fn serves_on_loopback_only_and_answers_http() {
     assert!(resp.starts_with("HTTP/1.1 204 No Content"), "{resp}");
     let lower = resp.to_ascii_lowercase();
     assert!(
-        lower.contains("access-control-allow-headers: authorization,content-type,x-workspace\r\n"),
+        lower.contains(
+            "access-control-allow-headers: authorization,content-type,x-workspace,mcp-session-id\r\n"
+        ),
         "{resp}"
     );
     assert!(!lower.contains("x-role"), "X-Role 不应再被广告: {resp}");

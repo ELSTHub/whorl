@@ -88,6 +88,8 @@ pub struct App {
     pub preopen_locale_align: bool,
     pub preopen_align_endpoint: String,
     pub risk_check_endpoint: String,
+    /// 内嵌 MCP 服务的 Streamable HTTP 端点（首次 `/mcp` 请求时惰性装配，进程内单例）。
+    mcp: std::sync::OnceLock<Result<whorl_mcp::StreamableHttpEndpoint, String>>,
 }
 
 impl App {
@@ -121,6 +123,7 @@ impl App {
             preopen_locale_align: cfg.preopen_locale_align,
             preopen_align_endpoint: cfg.preopen_align_endpoint,
             risk_check_endpoint: cfg.risk_check_endpoint,
+            mcp: std::sync::OnceLock::new(),
         }
     }
 
@@ -128,6 +131,17 @@ impl App {
     #[must_use]
     pub fn runtime(&self) -> &Arc<dyn WindowRuntime> {
         &self.runtime
+    }
+
+    /// 内嵌 MCP 端点（惰性初始化一次；同一 `App` 的所有 `/mcp` 请求共享会话表与租约）。
+    ///
+    /// # Errors
+    /// 爬虫会话池初始化失败时返回原因（该失败会被缓存，后续请求复用同一错误）。
+    pub fn mcp_endpoint(&self) -> Result<&whorl_mcp::StreamableHttpEndpoint, String> {
+        self.mcp
+            .get_or_init(|| crate::mcp::build_endpoint(self))
+            .as_ref()
+            .map_err(Clone::clone)
     }
 
     /// 某窗口的 verify 互斥表（Go `Server.verifyLocks`）。
@@ -340,7 +354,7 @@ pub async fn host_mw(req: Request, next: Next) -> Response {
 // ---- 中间件 ----
 
 const EXPOSE_HEADERS: &str = "Content-Disposition, Content-Type, X-Whorl-Types, X-Whorl-Skipped, \
-X-Whorl-Note, X-Whorl-Files, X-Whorl-Dirs, X-Whorl-Bytes, X-Whorl-Symlinks-Skipped";
+X-Whorl-Note, X-Whorl-Files, X-Whorl-Dirs, X-Whorl-Bytes, X-Whorl-Symlinks-Skipped, Mcp-Session-Id";
 
 /// 写默认（同源）响应头：不发 `Access-Control-Allow-Origin`，也不广告 `X-Role`。
 /// OPTIONS 仍返回 204。
@@ -352,7 +366,7 @@ pub(crate) fn set_cors_headers(resp: &mut Response) {
     );
     h.insert(
         header::ACCESS_CONTROL_ALLOW_HEADERS,
-        HeaderValue::from_static("Authorization,Content-Type,X-Workspace"),
+        HeaderValue::from_static("Authorization,Content-Type,X-Workspace,Mcp-Session-Id"),
     );
     h.insert(
         header::ACCESS_CONTROL_EXPOSE_HEADERS,

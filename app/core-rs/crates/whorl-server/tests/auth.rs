@@ -53,7 +53,7 @@ async fn unauthorized_body_and_headers() {
     );
     assert_eq!(
         r.header("access-control-allow-headers"),
-        "Authorization,Content-Type,X-Workspace"
+        "Authorization,Content-Type,X-Workspace,Mcp-Session-Id"
     );
     assert_eq!(r.header("access-control-max-age"), "600");
     assert_eq!(r.header("x-content-type-options"), "nosniff");

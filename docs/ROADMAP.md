@@ -1,7 +1,7 @@
 # Whorl 路线图与内核选型（ROADMAP）
 
 > 本文记录 Whorl 的产品定位、内核怎么选、已经完成了哪些改造，以及接下来打算做什么。
-> 当前基线：Rust 20-crate 工作区（`app/core-rs`，71 条 HTTP 路由 / 56 个 OpenAPI path）+ React 19 + Vite 前端（`app/ui`）+ Tauri v2 桌面壳（`app/desktop-tauri`）+ 默认内核 `aliasmode-chromium 159.0.8154.113`（Windows / Linux），协议 `AGPL-3.0-only`。
+> 当前基线：Rust 20-crate 工作区（`app/core-rs`，73 条 HTTP 路由 / 56 个 OpenAPI path）+ React 19 + Vite 前端（`app/ui`）+ Tauri v2 桌面壳（`app/desktop-tauri`）+ 默认内核 `aliasmode-chromium 159.0.8154.113`（Windows / Linux），协议 `AGPL-3.0-only`。
 > 精简前的完整版（19 crates / 99 路由 / 15 视图 / Electron 壳 / `native/` C++ 补丁）在 `origin/archive/full-v1` 分支。当前工程状态和未闭合项见 [STATUS.md](../STATUS.md)。
 
 ## 一、产品定位
@@ -42,7 +42,7 @@ Whorl 是**本地优先的个人指纹浏览器工作台**，没有自有云端�
 ## 三、已经落地的基线改造
 
 1. **开源合规与卫生**：统一 `AGPL-3.0-only`；二进制产物只走 GitHub Releases 不进仓库；示例代理统一用 RFC 5737 / RFC 2606 保留段；有 `check-repo-hygiene.mjs` 扫描密钥、路径和二进制文件。
-2. **精简与收口**：移除 Mail / RPA 模块和旧 Electron 壳，后端收敛到 20 个 crate、71 条路由；前端收敛到 3 个主视图（窗口管理、扩展管理、系统设置）加表单/导入导出/升级等弹窗；桌面壳收敛为单个 Tauri v2 壳，与后端、前端一起编译成单个 `Whorl` 可执行文件，无 sidecar。
+2. **精简与收口**：移除 Mail / RPA 模块和旧 Electron 壳，后端收敛到 20 个 crate、73 条路由；前端收敛到 3 个主视图（窗口管理、扩展管理、系统设置）加表单/导入导出/升级等弹窗；桌面壳收敛为单个 Tauri v2 壳，与后端、前端一起编译成单个 `Whorl` 可执行文件，无 sidecar。
 3. **存储和进程安全**：`main-store.json` AES-256-GCM 加密 + DPAPI/`0600` 密钥保护 + 跨进程文件锁；`runtime.json` 文件锁；Windows Job Object 进程树管理；导出备份与启动窗口互斥；代理和指纹默认防误改锁定（可单窗口临时解锁代理）。
 4. **内核升级与出口安全**：默认内核 `159.0.8154.113`；下载先写暂存目录、可取消、成功后替换；打开窗口检测到出口 IP 变化先弹二次确认再对齐时区语言；新建窗口默认开指纹噪声；屏幕几何一致性修正。
 5. **验证与 CI 门禁**：Windows + Linux 跑 fmt/clippy/test/前端 typecheck+vitest/卫生门禁（macOS CI 已移除）；`fingerprint-verify.yml` 跑 L1 真内核 E2E + 离线基准门禁（`verify-benchmark-gate.mjs`）和 L2 五站硬门禁，并新增每周上游基准规则漂移检查（自动开 Issue）；本地 `pre-commit` 在改指纹相关文件时自动跑无头基准门禁，`pre-push` 跑 L1+L2；中文 Changelog 由 `commit-msg` 钩子和 CI 双重强制。

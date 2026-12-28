@@ -2,7 +2,7 @@
 
 Whorl 是本地优先的个人指纹浏览器工作台（`AGPL-3.0-only`），代码分三块：
 
-- `app/core-rs`：Rust 后端，20 个 crate、71 条 HTTP 路由。
+- `app/core-rs`：Rust 后端，20 个 crate、73 条 HTTP 路由。
 - `app/ui`：React 19 + Vite 前端。
 - `app/desktop-tauri`：Tauri v2 桌面壳。
 
@@ -68,7 +68,7 @@ cargo build --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --locked --re
 | [README.md](README.md) | 产品简介、安装包和快速开始 |
 | [SETUP.md](SETUP.md) | 依赖、内核校验、参数与桌面联调 |
 | [STATUS.md](STATUS.md) | 当前工程状态、CI 和未完成项 |
-| [app/core-rs/ARCHITECTURE.md](app/core-rs/ARCHITECTURE.md) | 后端架构、71 条路由和存储格式 |
+| [app/core-rs/ARCHITECTURE.md](app/core-rs/ARCHITECTURE.md) | 后端架构、73 条路由和存储格式 |
 | [app/ui/README.md](app/ui/README.md) | 前端目录、视图和开发命令 |
 | [app/desktop-tauri/README.md](app/desktop-tauri/README.md) | 桌面壳模块、更新和打包 |
 | [docs/VERIFICATION.md](docs/VERIFICATION.md) | L0–L3 指纹验证和基准门禁 |
@@ -82,7 +82,7 @@ Whorl(.exe)（桌面壳 + 前端 + 后端/CLI 同一个文件）
   ├─ 无参数（桌面模式）→ Tauri v2 桌面壳 (app/desktop-tauri)
   │       │ 拉起自身子进程：Whorl CLI serve --ipc <命名管道 / Unix Socket>
   │       ▼
-  ├─ Whorl CLI <命令>（命令行模式）→ Rust 后端 (app/core-rs，20 crates，71 条路由)
+  ├─ Whorl CLI <命令>（命令行模式）→ Rust 后端 (app/core-rs，20 crates，73 条路由)
   │       │ 桌面模式走命名管道 / Unix Socket；单独 serve 走 127.0.0.1 回环 HTTP + Bearer Key
   │       ▼
   └─ aliasmode-chromium 159.0.8154.113（原生 C++ 指纹内核，默认零 CDP 握手）

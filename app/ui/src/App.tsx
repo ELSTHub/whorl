@@ -83,6 +83,7 @@ function WorkbenchApp() {
   const [deleteTarget, setDeleteTarget] = useState<WindowModel | null>(null);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [updateVersion, setUpdateVersion] = useState<string | null>(null);
+  const [updateFocusToken, setUpdateFocusToken] = useState(0);
   const [kernelUpgradeOpen, setKernelUpgradeOpen] = useState(false);
   const kernelUpgradeCheckedRef = useRef(false);
   const onboardingCheckedRef = useRef(false);
@@ -159,7 +160,9 @@ function WorkbenchApp() {
     if (!hasAnyKernel) setOnboardingOpen(true);
   }, [kernelsQuery.isSuccess, kernelsQuery.data, settingsQuery.isSuccess, settingsQuery.data, onboardingOpen, kernelUpgradeOpen]);
 
-  useEffect(() => onUpdateAvailable((p) => setUpdateVersion(p.version)), []);
+  useEffect(() => onUpdateAvailable((p) => {
+    setUpdateVersion(p.version);
+  }), []);
 
   const navigate = useCallback((next: RouteId) => {
     setRouteState(next);
@@ -201,7 +204,10 @@ function WorkbenchApp() {
           resolvedDark={resolvedDark}
           updateVersion={updateVersion}
           onNavigate={navigate}
-          onClickUpdatePill={() => navigate('settings')}
+          onClickUpdatePill={() => {
+            setUpdateFocusToken((n) => n + 1);
+            navigate('settings');
+          }}
           onSelectTheme={selectTheme}
           onToggleLightDark={toggleLightDark}
         />
@@ -258,6 +264,7 @@ function WorkbenchApp() {
                 <SettingsView
                   runningCount={runningCount}
                   updateVersion={updateVersion}
+                  focusUpdateToken={updateFocusToken}
                   onUpdateVersionChange={setUpdateVersion}
                   onBack={() => navigate('windows')}
                 />

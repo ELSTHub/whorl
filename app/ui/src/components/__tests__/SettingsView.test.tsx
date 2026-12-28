@@ -64,12 +64,14 @@ describe('SettingsView 真实接线', () => {
     mockedHost.openExternalUrl.mockResolvedValue(true);
   });
 
-  it('严格只渲染 3 张卡片且不包含任何 Demo 调试按钮', async () => {
+  it('按内核、常规偏好、软件更新、关于顺序渲染 4 张卡片且不包含任何 Demo 调试按钮', async () => {
     mockedHost.getHostVersions.mockResolvedValue({ app: 'v0.1.0-20261225.abc1234', dev: false, shell: 'tauri' });
     const { container } = wrap(<SettingsView onBack={() => {}} />);
     await screen.findByText('v0.1.0');
     const cards = container.querySelectorAll('section.v01-card');
-    expect(cards.length).toBe(3);
+    expect(cards.length).toBe(4);
+    const headings = Array.from(cards).map((c) => c.querySelector('h2')?.textContent);
+    expect(headings).toEqual(['浏览器内核', '常规偏好', '软件更新', '关于 Whorl']);
     expect(screen.getByRole('heading', { name: '关于 Whorl' })).toBeInTheDocument();
     expect(screen.getByText(/本地优先的个人指纹浏览器工作台/)).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: '软件更新' })).toBeInTheDocument();

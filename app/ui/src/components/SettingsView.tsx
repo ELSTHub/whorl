@@ -42,6 +42,7 @@ export const GITHUB_RELEASES_URL = 'https://github.com/ELSTHub/whorl/releases/la
 export interface SettingsViewProps {
   runningCount?: number;
   updateVersion?: string | null;
+  focusUpdateToken?: number;
   onUpdateVersionChange?: (version: string | null) => void;
   onBack?: () => void;
 }
@@ -49,6 +50,7 @@ export interface SettingsViewProps {
 export function SettingsView({
   runningCount: controlledRunningCount,
   updateVersion: controlledUpdateVersion,
+  focusUpdateToken = 0,
   onUpdateVersionChange,
   onBack
 }: SettingsViewProps = {}) {
@@ -160,7 +162,7 @@ export function SettingsView({
   const [proxyError, setProxyError] = useState<string | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [localUpdateVersion, setLocalUpdateVersion] = useState<string | null>(null);
-  const [updateBody, setUpdateBody] = useState('');
+  const updateSectionRef = useRef<HTMLElement | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [updateGuardOpen, setUpdateGuardOpen] = useState(false);
   const [updateInstalling, setUpdateInstalling] = useState(false);
@@ -172,6 +174,26 @@ export function SettingsView({
     setLocalUpdateVersion(v);
     onUpdateVersionChange?.(v);
   }, [onUpdateVersionChange]);
+
+  useEffect(() => {
+    if (!focusUpdateToken) return;
+    const timer = window.setTimeout(() => {
+      const el = updateSectionRef.current;
+      const scroller = el?.closest('main');
+      if (!el || !scroller) return;
+      const scrollerRect = scroller.getBoundingClientRect();
+      const rect = el.getBoundingClientRect();
+      const topInScroll = rect.top - scrollerRect.top + scroller.scrollTop;
+      const bottomReserve = 88;
+      const available = Math.max(200, scroller.clientHeight - bottomReserve - 16);
+      let target = topInScroll - 12;
+      if (rect.height > available) {
+        target = Math.max(0, topInScroll + rect.height - (scroller.clientHeight - bottomReserve));
+      }
+      scroller.scrollTo({ top: Math.max(0, target), behavior: 'smooth' });
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [focusUpdateToken]);
 
   useEffect(() => {
     let alive = true;
@@ -197,7 +219,6 @@ export function SettingsView({
     const unsubAvail = onUpdateAvailable((payload) => {
       if (!alive) return;
       setUpdateVersion(payload.version);
-      setUpdateBody(payload.body || '');
       setUpdateError(null);
     });
 
@@ -292,7 +313,6 @@ export function SettingsView({
       }
       if (res?.available && res.version) {
         setUpdateVersion(res.version);
-        setUpdateBody(res.body || '');
         message.info(`发现新版本 ${splitVersionTag(res.version).short}`);
         return;
       }
@@ -664,18 +684,21 @@ export function SettingsView({
         initial={{ opacity: 0, y: 8 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.22, delay: 0.04, ease: EASE_OUT }}
-        className="v01-card flex flex-col gap-4 p-5"
+        className="v01-card p-5"
       >
         <h2 className="text-[15px] font-semibold">常规偏好</h2>
+        <div className="mt-1 divide-y divide-[var(--w-border)]">
 
         {/* Close Action */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <span className="text-[13px]">关闭主窗口时</span>
+        <div className="flex flex-wrap items-center justify-between gap-3 py-3">
+          <div>
+            <p className="text-[13px] font-medium">关闭主窗口时</p>
+          </div>
           <div className="inline-flex items-center gap-0.5 rounded-[9px] p-0.5" style={{ background: 'var(--w-surface-subtle)' }}>
             {(
               [
-                { id: 'tray', label: '最小化到系统托盘', val: true },
-                { id: 'exit', label: '直接退出应用', val: false }
+                { id: 'tray', label: '最小化到托盘', val: true },
+                { id: 'exit', label: '直接退出', val: false }
               ] as const
             ).map((opt) => {
               const active = closeAction === opt.id;
@@ -703,12 +726,12 @@ export function SettingsView({
         </div>
 
         {/* Default Display Mode */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <span className="text-[13px]">默认显示模式</span>
+        <div className="flex flex-wrap items-center justify-between gap-3 py-3">
+          <p className="text-[13px] font-medium">默认显示模式</p>
           <div className="inline-flex items-center gap-0.5 rounded-[9px] p-0.5" style={{ background: 'var(--w-surface-subtle)' }}>
             {(
               [
-                { id: 'headful', label: '有头窗口（推荐）', val: false },
+                { id: 'headful', label: '有头窗口', val: false },
                 { id: 'headless', label: '无头模式', val: true }
               ] as const
             ).map((opt) => {
@@ -737,11 +760,11 @@ export function SettingsView({
         </div>
 
         {/* Lock Proxy & Fingerprint Switching */}
-        <div className="flex items-center justify-between gap-4">
-          <div>
+        <div className="flex items-center justify-between gap-4 py-3">
+          <div className="min-w-0">
             <p className="text-[13px] font-medium">禁止切换代理与指纹</p>
-            <p className="text-[12px]" style={{ color: 'var(--w-text-muted)' }}>
-              默认开启：锁定窗口代理与指纹参数，网络出口对齐不受影响；关闭需二次确认
+            <p className="mt-0.5 text-[12px]" style={{ color: 'var(--w-text-muted)' }}>
+              锁定窗口代理与指纹，出口对齐不受影响
             </p>
           </div>
           <button
@@ -764,12 +787,12 @@ export function SettingsView({
         </div>
 
         {/* Default Proxy (independent from window proxy; used by store browser) */}
-        <div className="flex flex-col gap-3 rounded-[12px] p-3.5" style={{ background: 'var(--w-surface-subtle)', border: '1px solid var(--w-border)' }}>
+        <div className="flex flex-col gap-3 py-3">
           <div className="flex items-center justify-between gap-4">
-            <div>
+            <div className="min-w-0">
               <p className="text-[13px] font-medium">默认代理</p>
-              <p className="text-[12px]" style={{ color: 'var(--w-text-muted)' }}>
-                用于扩展管理页打开应用商店的独立浏览器，不影响窗口代理；默认不开启
+              <p className="mt-0.5 text-[12px]" style={{ color: 'var(--w-text-muted)' }}>
+                供扩展商店临时浏览器使用，不影响窗口代理
               </p>
             </div>
             <button
@@ -792,7 +815,7 @@ export function SettingsView({
           </div>
 
           {defaultProxyEnabled && (
-            <div className="flex flex-col gap-2.5">
+            <div className="flex flex-col gap-2.5 rounded-[10px] p-3" style={{ background: 'var(--w-surface-subtle)' }}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>代理方式</span>
                 <div className="inline-flex items-center gap-0.5 rounded-[9px] p-0.5" style={{ background: 'var(--w-surface)', border: '1px solid var(--w-border)' }}>
@@ -892,67 +915,19 @@ export function SettingsView({
             <p role="alert" className="text-[11.5px]" style={{ color: 'var(--w-danger)' }}>{defaultProxyError}</p>
           )}
         </div>
+        </div>
       </motion.section>
 
-      {/* Card 3: About Whorl (software intro + online updates) */}
       <motion.section
+        ref={updateSectionRef}
         initial={{ opacity: 0, y: 8 }}
         animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.22, delay: 0.08, ease: EASE_OUT }}
-        className="v01-card flex flex-col gap-5 p-5"
+        transition={{ duration: 0.22, delay: 0.07, ease: EASE_OUT }}
+        className="v01-card flex flex-col gap-4 p-5"
       >
-        <div className="flex items-start gap-3.5">
-          <img
-            src="/logo.png"
-            alt="Whorl"
-            width={52}
-            height={52}
-            draggable={false}
-            className="size-[52px] shrink-0 object-contain"
-          />
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-baseline gap-2">
-              <h2 className="text-[16px] font-semibold">关于 Whorl</h2>
-              <span className="t-mono text-[12.5px] font-semibold" style={{ color: 'var(--w-text-secondary)' }}>
-                {curVer.short || '…'}
-              </span>
-              {curVer.build && (
-                <button
-                  type="button"
-                  onClick={handleCopyVersion}
-                  title={`点击复制完整版本号：${curVer.full}`}
-                  className="t-mono inline-flex items-center gap-1.5 rounded-[6px] px-2 py-0.5 text-[11px] transition-colors hover:brightness-95"
-                  style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text-secondary)', border: '1px solid var(--w-border)' }}
-                >
-                  <span>{curVer.build}</span>
-                  <AnimatedCopyCheckIcon copied={copiedVer} className="size-3 opacity-75" />
-                </button>
-              )}
-            </div>
-            <p className="mt-1 text-[12.5px] leading-relaxed" style={{ color: 'var(--w-text-secondary)' }}>
-              本地优先的个人指纹浏览器工作台：为每个窗口提供独立的浏览器 Profile、代理网络与软硬件指纹隔离，支持代理出口 IP / 时区 / 语言自动对齐与数据本地加密存储，保护个人隐私与多账号环境互不串号。
-            </p>
-            <div className="mt-2 flex flex-wrap items-center gap-3 text-[12px]">
-              <button
-                type="button"
-                onClick={() => void openExternalUrl(GITHUB_RELEASES_URL)}
-                className="inline-flex items-center gap-1 font-medium hover:underline underline-offset-2"
-                style={{ color: 'var(--w-brand)' }}
-              >
-                <span>GitHub Releases</span>
-                <ExternalLink className="size-3" />
-              </button>
-              <span style={{ color: 'var(--w-text-faint)' }}>AGPL-3.0 开源许可</span>
-            </div>
-          </div>
-        </div>
-
-        <div className="h-px w-full" style={{ background: 'var(--w-border)' }} />
-
-        <div className="flex flex-col gap-4">
           <div className="flex items-center justify-between gap-3">
             <div>
-              <h3 className="text-[13.5px] font-semibold">软件更新</h3>
+              <h2 className="text-[15px] font-semibold">软件更新</h2>
               <p className="mt-0.5 text-[12px]" style={{ color: 'var(--w-text-muted)' }}>通过 GitHub Releases 检查与安装新版本</p>
             </div>
             <motion.button
@@ -1044,6 +1019,7 @@ export function SettingsView({
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[13px] font-medium">发现新版本</span>
                       <span className="t-mono text-[13.5px] font-semibold">Whorl {nextVer.short}</span>
                       {nextVer.build && (
                         <span
@@ -1054,9 +1030,6 @@ export function SettingsView({
                         </span>
                       )}
                     </div>
-                    {updateBody && (
-                      <p className="mt-1 line-clamp-3 whitespace-pre-wrap text-[12px]" style={{ color: 'var(--w-text-muted)' }}>{updateBody}</p>
-                    )}
                   </div>
                   <motion.button
                     type="button"
@@ -1125,7 +1098,61 @@ export function SettingsView({
             </motion.div>
           )}
         </AnimatePresence>
+      </motion.section>
+
+      {/* Card 4: About Whorl */}
+      <motion.section
+        initial={{ opacity: 0, y: 8 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.22, delay: 0.1, ease: EASE_OUT }}
+        className="v01-card flex flex-col gap-5 p-5"
+      >
+        <div className="flex items-start gap-3.5">
+          <img
+            src="/logo.png"
+            alt="Whorl"
+            width={52}
+            height={52}
+            draggable={false}
+            className="size-[52px] shrink-0 object-contain"
+          />
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-baseline gap-2">
+              <h2 className="text-[16px] font-semibold">关于 Whorl</h2>
+              <span className="t-mono text-[12.5px] font-semibold" style={{ color: 'var(--w-text-secondary)' }}>
+                {curVer.short || '…'}
+              </span>
+              {curVer.build && (
+                <button
+                  type="button"
+                  onClick={handleCopyVersion}
+                  title={`点击复制完整版本号：${curVer.full}`}
+                  className="t-mono inline-flex items-center gap-1.5 rounded-[6px] px-2 py-0.5 text-[11px] transition-colors hover:brightness-95"
+                  style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text-secondary)', border: '1px solid var(--w-border)' }}
+                >
+                  <span>{curVer.build}</span>
+                  <AnimatedCopyCheckIcon copied={copiedVer} className="size-3 opacity-75" />
+                </button>
+              )}
+            </div>
+            <p className="mt-1 text-[12.5px] leading-relaxed" style={{ color: 'var(--w-text-secondary)' }}>
+              本地优先的个人指纹浏览器工作台：为每个窗口提供独立的浏览器 Profile、代理网络与软硬件指纹隔离，支持代理出口 IP / 时区 / 语言自动对齐与数据本地加密存储，保护个人隐私与多账号环境互不串号。
+            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-3 text-[12px]">
+              <button
+                type="button"
+                onClick={() => void openExternalUrl(GITHUB_RELEASES_URL)}
+                className="inline-flex items-center gap-1 font-medium hover:underline underline-offset-2"
+                style={{ color: 'var(--w-brand)' }}
+              >
+                <span>GitHub Releases</span>
+                <ExternalLink className="size-3" />
+              </button>
+              <span style={{ color: 'var(--w-text-faint)' }}>AGPL-3.0 开源许可</span>
+            </div>
+          </div>
         </div>
+
       </motion.section>
 
       <UpdateGuardModal

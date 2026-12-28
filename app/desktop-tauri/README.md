@@ -1,221 +1,109 @@
-# Whorl unified executable (Tauri v2 desktop + embedded backend/CLI)
+# Whorl 桌面壳（Tauri v2 + 内嵌后端/CLI）
 
-`app/desktop-tauri` builds the single `Whorl` executable (Windows: `Whorl.exe`).
-It contains the Tauri v2 desktop host, the embedded React frontend and the Rust
-backend/CLI (`whorl-cli` + `whorl-server`), so there is **no separate `whorl`
-sidecar binary**.
+`app/desktop-tauri` 负责把桌面壳、React 前端和后端/CLI 编译成**同一个可执行文件** `Whorl`（Windows 为 `Whorl.exe`）。里面没有独立的 `whorl` sidecar 二进制。
 
-The project is an independent Cargo project outside the `app/core-rs` workspace
-(the backend workspace still builds a standalone `whorl` binary for headless /
-CI use, which also accepts the `CLI` marker).
+它是一个独立于 `app/core-rs` workspace 的 Cargo 工程，通过 Cargo 依赖直接链接 `whorl-cli`。（`app/core-rs` 单独构建出的 `whorl` 二进制只给无头/CI 场景用，桌面壳不会去启动它。）
 
-## Modes
+## 运行模式
 
-| Invocation | Mode | Behaviour |
+| 启动方式 | 模式 | 行为 |
 |---|---|---|
-| `Whorl` (no arguments) | **Desktop (default)** | Opens the native window, tray and updater. The shell re-launches *its own image* with `CLI` as child process: `Whorl.exe CLI serve --ipc \\.\pipe\whorl-<hash>` (Unix: `Whorl CLI serve --ipc /tmp/whorl-<uid>/<hash>.sock`). |
-| `Whorl CLI <command> [args...]` (marker case-insensitive) | **CLI** | Runs the backend CLI in-process and exits with its exit code. Examples: `Whorl CLI --help`, `Whorl CLI version`, `Whorl CLI list --json`, `Whorl CLI create --name demo`, `Whorl CLI serve --port 52800`, `Whorl CLI kernel install 159.0.8154.34`. |
-| `Whorl __miniblink-host --config <json>` | internal CLI | Hidden launcher subcommand, routed to CLI without the `CLI` marker. |
+| `Whorl`（无参数，或首参数不是 `CLI`） | **桌面模式（默认）** | 打开主窗口、托盘，按需启动更新检查。壳会把自己的镜像再拉一个子进程：`Whorl.exe CLI serve --ipc \\.\pipe\whorl-<hash>`（Unix 上是 `Whorl CLI serve --ipc /tmp/whorl-<uid>/<hash>.sock`）。 |
+| `Whorl CLI <command> [args...]`（`CLI` 大小写不敏感） | **命令行模式** | 在本进程直接跑 `whorl_cli::run_main_blocking` 并以它的退出码退出。例如 `Whorl CLI --help`、`Whorl CLI version`、`Whorl CLI list`、`Whorl CLI kernel install 159.0.8154.113`、`Whorl CLI serve --port 52800`。 |
+| `Whorl __miniblink-host --config <json>` | 内部子命令 | MiniBlink 宿主入口，不带 `CLI` 也会路由到 CLI。 |
 
-Anything other than `CLI` in `argv[1]` (or the hidden internal subcommands) is
-treated as a desktop launch.
+Windows 上 `Whorl.exe` 用控制台子系统编译，所以在 cmd/PowerShell 里跑 CLI 命令能正常等待、走管道、拿退出码；桌面模式启动后会立刻调 `FreeConsole` 关掉黑框。
 
-On Windows the image uses the console subsystem so CLI output behaves natively
-in cmd/PowerShell (the shell waits, pipes receive stdout/stderr, exit codes
-propagate). Desktop mode releases its console immediately via `FreeConsole`, so
-no console window remains while the GUI runs.
+## 代码模块
 
-## Modules
+都在 `src-tauri/src/` 下：
 
-| Module | Capability |
+| 文件 | 职责 |
 |---|---|
-| `src/main.rs` | Thin entry: collects argv and calls `whorl_desktop_lib::run_unified`. |
-| `src/lib.rs` | Mode dispatch (`wants_cli` → `whorl_cli::run_main_blocking`, otherwise `run()`), desktop startup, single instance lock, close-to-tray policy, exit policy, updater plugin. |
-| `src/sidecar.rs` | Starts the embedded backend by re-launching the current executable in CLI mode, checks `/health` over IPC, fetches the API key through `Whorl CLI apikey --json`, redacts logs, and manages restart and shutdown. |
-| `src/backend_proxy.rs` | Forwards the webview HTTP requests over a Windows named pipe or Unix domain socket. |
-| `src/tray.rs` | Native tray icon and menu: show main window, new control window, minimize to tray, restart core service, quit. Left click restores the main window. |
-| `src/config.rs` | Persists shell UI preferences (`minimizeToTray`, `stopBackendOnExit`, `autoUpdate`) in `<app_config_dir>/shell-config.json`. Existing `port` values are retained for config compatibility. |
-| `src/commands.rs` | Thin IPC commands aligned with `app/ui/src/lib/host.ts`: `ui_config`, `set_ui_config`, `backend_info`, `backend_restart`, `open_data_dir`, `host_versions`, `open_aux_window`, `check_update`, `install_update`, plus frameless title-bar commands `window_minimize`, `window_toggle_maximize`, `window_is_maximized`, `window_close`, `window_start_dragging`. |
-| `tests/unified_cli.rs` | End-to-end checks of the built `Whorl` image in CLI mode: version/help/exit codes, `apikey`/`create`/`list`, `CLI serve` loopback HTTP, hidden MiniBlink routing. |
+| `main.rs` | 瘦入口，收集 argv 后调 `whorl_desktop_lib::run_unified` |
+| `lib.rs` | 模式分发（`wants_cli` → CLI，否则桌面 `run()`）、启动流程、单实例锁、关窗最小化到托盘策略、退出策略、Updater 插件注册（启动时调用 `commands::spawn_auto_update_if_enabled`） |
+| `sidecar.rs` | 内嵌后端子进程管理（名字是历史遗留）：拉自身 `CLI serve` 子进程、通过 IPC 轮询 `/health`、执行 `Whorl CLI apikey --json` 拿 API Key、日志脱敏、重启和退出清理 |
+| `backend_proxy.rs` | 把 WebView 的 HTTP 请求转发到命名管道或 Unix Socket |
+| `tray.rs` | 托盘图标与菜单（显示主窗口、新建控制窗口、最小化到托盘、重启核心服务、退出） |
+| `config.rs` | 读写 `<app_config_dir>/shell-config.json`：`minimizeToTray`、`stopBackendOnExit`（默认 `true`）、`autoUpdate`（默认 `false`，现在含义是「启动时自动检查更新并提示」，不再自动安装）、`updaterProxy`（可选更新代理） |
+| `commands.rs` | IPC 命令与更新逻辑：`ui_config`、`set_ui_config`、`backend_info`、`backend_restart`、`open_data_dir`（失败时前端回退到服务端打开并提示原因）、`host_versions`、`open_aux_window`、`check_update`、`install_update`，以及无边框标题栏的 `window_minimize` / `window_toggle_maximize` / `window_is_maximized` / `window_close` / `window_start_dragging` |
+| `tests/unified_cli.rs` | 针对编译出的 `Whorl` 二进制的端到端测试：CLI 分发与退出码、`apikey`/`create`/`list`（隔离 `WHORL_HOME`）、`CLI serve` 回环 HTTP、MiniBlink 路由 |
 
-## Layout
+## 编译与本地联调
 
-```text
-app/desktop-tauri/
-  README.md
-  scripts/gen-icons.mjs            # regenerates src-tauri/icons (pure Node)
-  src-tauri/
-    Cargo.toml                     # independent crate, AGPL-3.0-only, MSRV 1.88; depends on whorl-cli
-    build.rs                       # tauri-build metadata (icons, app manifest, ACL)
-    tauri.conf.json                # default config: mainBinaryName=Whorl, no externalBin
-    tauri.bundle.conf.json         # packaging overlay: updater pubkey/endpoints (+ createUpdaterArtifacts)
-    capabilities/default.json      # core IPC permissions for main and aux-* windows
-    icons/                         # 32x32, 128x128, 128x128@2x, icon.png/ico/icns
-    src/
-    tests/unified_cli.rs
-```
-
-## Building
-
-The frontend must be built first: `tauri::generate_context!()` embeds
-`app/ui/dist` at compile time.
+前端必须先构建，因为 `tauri::generate_context!()` 在编译期把 `app/ui/dist` 嵌进二进制：
 
 ```sh
 npm --prefix app/ui ci && npm --prefix app/ui run build
-# Production image: embeds the frontend, ignores devUrl, enables the custom protocol.
+
+# 正式形态：嵌入前端，启用自定义协议
 cargo build --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --release --locked --features tauri/custom-protocol
-# Output: app/desktop-tauri/src-tauri/target/release/Whorl.exe  (macOS/Linux: Whorl)
+# 输出：app/desktop-tauri/src-tauri/target/release/Whorl.exe（Linux 为 Whorl）
 ```
 
-`cargo build` without `--features tauri/custom-protocol` produces a debug/dev
-build that uses Tauri's dev behaviour (`devUrl` when present); `tauri dev` and
-`tauri build` add the `custom-protocol` feature automatically. `tauri build`
-renames the Cargo output to the `mainBinaryName` (`Whorl`).
+不加 `--features tauri/custom-protocol` 时是开发形态（使用 Tauri 默认 dev 行为和 `devUrl`）。`tauri dev` 和 `tauri build` 会自动带上 `custom-protocol`。`tauri build` 会把二进制改名为 `mainBinaryName`（`Whorl`）。
 
-## Local development (Vite HMR)
+### Vite HMR 联调
 
-1. Install the dev dependencies once: `npm --prefix app/desktop-tauri install` and `npm --prefix app/ui ci`.
-2. Start Vite + desktop shell: `npm run dev --prefix app/desktop-tauri` (equivalent to `npm --prefix app/desktop-tauri run tauri -- dev`).
+```bash
+npm --prefix app/desktop-tauri install
+npm --prefix app/ui ci
+npm run dev --prefix app/desktop-tauri
+```
 
-No backend binary has to be built or copied first — the unified executable
-already contains it and spawns itself in CLI mode.
+`tauri.conf.json` 把 `devUrl` 指向 `http://localhost:5173`，`beforeDevCommand` 在 `app/ui` 跑 `npm run dev`。改 `app/ui/src` 下的代码会热更新。Debug 构建会把 `localhost:5173` 和 `127.0.0.1:5173` 加进后端的 `WHORL_ALLOW_ORIGINS`。不需要提前编译或复制后端二进制，桌面壳直接拉起自身镜像。
 
-`tauri.conf.json` sets `build.devUrl` to `http://localhost:5173` and `beforeDevCommand`
-to `npm run dev` with `cwd: "../../ui"`, so edits in `app/ui/src` hot-reload in the desktop
-window. Debug builds (`cfg!(dev)`) also add `http://localhost:5173` and
-`http://127.0.0.1:5173` to the backend's `WHORL_ALLOW_ORIGINS` for Vite
-cross-origin calls; production builds (`custom-protocol`) ignore `devUrl` and
-keep only Tauri protocol origins.
+## 通信与数据目录
 
-## Desktop transport and data directory
+- 后端子进程的环境变量 `WHORL_ALLOW_ORIGINS` 设为 `tauri://localhost,http://tauri.localhost,https://tauri.localhost`（Debug 构建再加 Vite 地址）。
+- 桌面 API 默认走私有命名管道（Windows）或 Unix Socket（Linux），WebView 用 `http://whorl-api.localhost`（Windows）或 `whorl-api://localhost`（其它平台）发起请求，由 Tauri 拦截后经本地流转发。
+- 外部 Local API 客户端想直接连桌面版后端时，启动壳之前设 `WHORL_DESKTOP_HTTP_ADDR=127.0.0.1:52800`，壳会把子进程启动参数变成 `Whorl CLI serve --ipc <endpoint> --ipc-http-addr 127.0.0.1:52800`。这个监听只接受回环地址，鉴权方式同样是 Bearer API Key。不需要桌面窗口时直接跑 `Whorl CLI serve --port 52800`。
+- 数据目录优先级：`WHORL_HOME` > `<exe_dir>/whorl.portable` 便携标记 > `<exe_dir>/data` > 开发仓库 `data/` > 系统默认目录（Windows `%LOCALAPPDATA%\Whorl`，Linux `$XDG_DATA_HOME/whorl`）。`WHORL_BIN` 只是遗留变量，不会用来找外部后端。
+- Profile 备份包单次导入上限 512 MiB（外加 multipart 开销），桌面边界一次缓冲一个包。需要流式大文件时用独立 HTTP API。
+- 后端子进程不挂在关闭即杀的 Job Object 下，壳退出时只处理自己拉起的那个 PID。浏览器窗口在壳退出后可以继续存活；`shell-config.json` 的 `stopBackendOnExit` 决定真正退出时是否停掉内嵌后端。
 
-The backend child receives `WHORL_ALLOW_ORIGINS=tauri://localhost,http://tauri.localhost,https://tauri.localhost`,
-which matches the webview origins Tauri uses on Windows, macOS, and Linux.
+## 测试门禁
 
-The desktop API uses a private named pipe on Windows and a private Unix domain
-socket on Linux and macOS. The webview uses `http://whorl-api.localhost` on
-Windows and `whorl-api://localhost` elsewhere. Tauri handles these addresses in
-the app and sends the requests over the local stream. To give external Local API
-clients access to the same desktop backend, launch the shell with
-`WHORL_DESKTOP_HTTP_ADDR=127.0.0.1:52800`; the child is then started as
-`Whorl CLI serve --ipc <endpoint> --ipc-http-addr 127.0.0.1:52800`. The listener
-accepts only loopback addresses and uses the same Bearer API key and runtime
-state. For headless use without the desktop, run `Whorl CLI serve --port 52800`
-directly (or the standalone `whorl` binary).
-
-Data directory precedence: `WHORL_HOME` > `<exe_dir>/whorl.portable` → `<exe_dir>/data`
-> dev repo `data/` > OS standard (`%LOCALAPPDATA%\Whorl`, macOS Application
-Support, `$XDG_DATA_HOME/whorl`). `WHORL_BIN` is a legacy variable only; the
-unified executable never spawns an external backend.
-
-Profile bundle import still accepts up to 512 MiB, plus the multipart envelope.
-The desktop buffers one bundle transfer at a time at the webview boundary. The
-standalone HTTP API supports streaming when a caller needs to avoid this buffer.
-
-The shell never attaches the backend child to a kill-on-close Job Object and kills
-only the PID it spawned. Browser windows started by the backend survive a shell
-exit. `shell-config.json` field `stopBackendOnExit` decides whether a real quit
-stops the tracked child.
-
-## Gates
-
-`tauri.conf.json` sets `frontendDist` to `../../ui/dist`. `tauri::generate_context!()`
-panics at compile time if `app/ui/dist` does not exist (an empty directory is
-enough; `index.html` is not checked). Build the UI first (`npm --prefix app/ui run build`)
-or create `app/ui/dist` temporarily before running `clippy` / `test`.
+跑壳的 `clippy` / `test` 前确保 `app/ui/dist` 存在（没有就先 `npm --prefix app/ui run build`，或者临时建一个空目录也行，编译期宏只检查目录存在）：
 
 ```sh
+npm --prefix app/ui run build
 cd app/desktop-tauri/src-tauri
 cargo fmt --all -- --check
-cargo clippy --all-targets --features tauri/custom-protocol -- -D warnings
-cargo test --features tauri/custom-protocol
-node ../../../scripts/check-repo-hygiene.mjs
+cargo clippy --all-targets --locked --features tauri/custom-protocol -- -D warnings
+cargo test --locked --features tauri/custom-protocol
 ```
 
-`cargo test` also runs the `unified_cli` integration suite, which executes the
-built `Whorl` image in CLI mode against a temporary `WHORL_HOME`.
+`cargo test` 会连同 `tests/unified_cli.rs` 集成测试一起跑（会实际执行编译出的 `Whorl` 二进制）。Linux 下跑这些命令前需要安装 `ci.yml` 里列出的 WebKitGTK 等系统依赖。
 
-## Frameless window close policy
+## 无边框窗口关闭策略
 
-All windows are created with `.decorations(false)` and share the `BACKGROUND`
-color `#F8F9FF` (`Color(248, 249, 255, 255)`). Custom title bars can call either
-the built-in `core:window:*` IPC permissions in `capabilities/default.json` or the
-`window_*` commands above. `window_close` calls `WebviewWindow::close()`, which
-emits `WindowEvent::CloseRequested` and therefore still honors
-`handle_close_request` (`minimize_to_tray` hides `main`, otherwise it quits).
+所有窗口 `.decorations(false)`，背景色 `#F8F9FF`。自定义标题栏可以调 `core:window:*` 权限或上面的 `window_*` 命令。`window_close` 调 `WebviewWindow::close()`，仍然触发 `CloseRequested`，因此 `handle_close_request`（比如 `minimizeToTray` 开启时隐藏主窗口而不是退出）照常生效。
 
-## Packaging
+## 打包
 
-`tauri.conf.json` and `tauri.bundle.conf.json` no longer declare
-`bundle.externalBin`: the single `Whorl` executable is the whole application.
-The release workflow `.github/workflows/release.yml` builds it once per target
-with `--features tauri/custom-protocol` and reuses the same image for:
+`tauri.conf.json` 和 `tauri.bundle.conf.json` 都不声明 `externalBin`。CI 的 `.github/workflows/release.yml` 每个平台只编译一次统一 `Whorl`（`--features tauri/custom-protocol`），然后用同一份产物生成：
 
-- the CLI slim package (`Whorl_<ver>_<time>_cli_<platform>`): single `Whorl(.exe)` + `LICENSE` + `README.md`;
-- the desktop installers (Windows NSIS `.exe`, Linux AppImage / `.deb`), produced by `tauri build` with `tauri.bundle.conf.json` (macOS `.dmg` / `.app.tar.gz` package builds were removed; the release pipeline only targets Windows and Linux);
-- the Windows portable zip (`Whorl_<ver>_<time>_desktop_windows-x64.zip`): single `Whorl.exe` + `LICENSE` + `README.md`.
+- CLI 瘦包（`Whorl_<ver>_<time>_cli_<platform>`）：只有 `Whorl(.exe)` + `LICENSE` + `README.md`；
+- Windows 便携版（`..._desktop_windows-x64.zip`）：同样只有这三个文件；
+- 桌面安装包：Windows NSIS `.exe` 和 Linux AppImage / `.deb`（由 `tauri build` 加 `tauri.bundle.conf.json` 与 `tauri.ci.conf.json` 打包）。macOS 打包任务已移除。
 
-A local packaging run mirrors CI:
+## 软件更新（Tauri Updater）
 
-```sh
-npm --prefix app/ui ci && npm --prefix app/ui run build
-cargo build --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --release --locked --features tauri/custom-protocol
-```
+Updater 用 minisign 验签更新包，与 Windows Authenticode 代码签名是两回事：
 
-## Automatic updates (Tauri Updater)
+- `tauri.bundle.conf.json` 配了 `plugins.updater.pubkey` 和端点 `https://github.com/ELSTHub/whorl/releases/latest/download/latest.json`。CI 打包时还会合并 `tauri.ci.conf.json`（写入 tag 版本号并按 Secrets 情况设置 `pubkey` / `endpoints`）。
+- 签名私钥在 GitHub Secrets `TAURI_SIGNING_PRIVATE_KEY` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`，`tauri build` 时生成 `.sig` 文件，Release 的 `publish` 阶段汇总生成签名的 `latest.json`。仓库变量 `WHORL_UPDATER_PUBKEY` 提供公钥。
+- `tauri.conf.json` 本身保持空 `pubkey` 和 `endpoints`，这样直接 `cargo run` / `cargo test` 不会去查更新。如果运行时配置的 `pubkey` 或 `endpoints` 为空（或 Updater 插件初始化失败），`check_update` 返回 `{ "available": false, "reason": "updater_not_configured" }`。
 
-The Tauri Updater minisign key pair is configured:
+### 版本号与开发模式
 
-- `tauri.bundle.conf.json` sets `plugins.updater.pubkey` and
-  `plugins.updater.endpoints`
-  (`https://github.com/ELSTHub/whorl/releases/latest/download/latest.json`).
-  Packaging with `--config app/desktop-tauri/src-tauri/tauri.bundle.conf.json`
-  produces a shell that checks that endpoint and verifies update signatures.
-- GitHub Repository Variable `WHORL_UPDATER_PUBKEY` holds the same public key.
-- GitHub Secrets `TAURI_SIGNING_PRIVATE_KEY` and
-  `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` hold the signing key. On tag builds,
-  `.github/workflows/release.yml` sets `createUpdaterArtifacts: true` when
-  `TAURI_SIGNING_PRIVATE_KEY` is present, collects `.sig` files, and publishes a
-  signed `latest.json`.
-- `tauri.conf.json` intentionally keeps `pubkey` and `endpoints` empty for plain
-  `cargo run` / `cargo test`. Packaging via CI merges `tauri.bundle.conf.json` and
-  `tauri.ci.conf.json` so release installers always carry the pubkey and endpoint.
-  When an active config has an empty pubkey or empty endpoints (or the updater plugin
-  cannot initialize), `check_update` returns
-  `{ "available": false, "reason": "updater_not_configured" }`.
+- 版本号来自 release tag：CI 去掉开头的 `v` 后把完整字符串（如 `0.1.7-20261228.d90c39c`）写进 `tauri.ci.conf.json` 的 `version`。`host_versions` 读 `app.package_info().version`，所以标题栏/关于卡片显示的版本和 Updater 的 `current_version` 一致。
+- 开发构建（`tauri::is_dev()`，即 `tauri dev` / 不带 `custom-protocol` 的 `cargo run`）下 `host_versions.dev` 为 `true`，界面显示「开发模式」，`check_update` 和 `install_update` 返回 `reason: "dev_mode"`，启动时也不会检查更新。
 
-### Version numbers and dev mode
+### 更新行为（注意：不会自动下载安装）
 
-- Version source is the release tag: `.github/workflows/release.yml` strips the
-  leading `v` from `v0.0.1-YYYYMMDD.<sha>` and writes it to `tauri.ci.conf.json`
-  `version`. `host_versions` reads `app.package_info().version` (which Tauri derives
-  from `tauri.conf` `version`, falling back to `CARGO_PKG_VERSION`), so the titlebar
-  badge (`v0.0.1-YYYYMMDD.<sha>`) and the updater's `current_version` match the tag
-  without hardcoded `0.1.0` values.
-- In development builds (`tauri::is_dev()`, i.e. `tauri dev` / `cargo run` without
-  `custom-protocol`), `host_versions.dev` is `true`. The titlebar and Settings page
-  show `开发模式` instead of a version number, `check_update` and `install_update`
-  return `reason: "dev_mode"`, and launch-time auto-update never runs.
-
-### Auto-update behavior
-
-- Manual update: in a release build, **设置 → 内核与更新 → 检查更新** queries
-  `latest.json` and, when a newer tag exists, shows **下载并更新至 v...** backed by
-  the `install_update` command. Progress is emitted on the Tauri event
-  `whorl://update-progress` (`downloading` with `downloaded`/`total`, `installing`,
-  `error` with `message`) and surfaced as in-app toasts by `UpdateProgressBridge`.
-- Automatic update: **自动更新桌面客户端** toggles `autoUpdate` in
-  `shell-config.json` (persisted immediately via `set_ui_config`, independent of
-  the backend's `保存设置` button). When enabled, a release build checks
-  `latest.json` 5 seconds after startup; if a newer signed tag is found, it
-  downloads, verifies the minisign signature, installs and relaunches.
-- Restart safety: Windows NSIS `Update::install` exits the process directly via
-  `std::process::exit(0)` after launching the installer, bypassing Tauri's
-  `RunEvent::Exit` handler. `download_and_install_inner` therefore stops the
-  embedded backend child (`Whorl CLI serve`) explicitly before calling `install`
-  on every platform. Non-Windows platforms call `app.restart()` after installation
-  completes.
-
-OS-level Windows Authenticode and Apple code signing / notarization are separate
-from Updater signatures and remain deferred unless `WINDOWS_CERTIFICATE` /
-`APPLE_*` secrets are configured.
+- **启动时自动检查更新**（「软件更新」卡片里的开关，对应 `shell-config.json` 的 `autoUpdate`，**默认关闭**）：打开后，正式版启动 5 秒后在后台查一次 `latest.json`。发现新版本只发 `whorl://update-available` 事件（含 `version`、`body`、`currentVersion`），前端在标题栏显示新版本提示胶囊，**不会自动下载、安装或重启**。查询失败会发 `whorl://update-progress`（`phase: "error"`）。
+- **手动检查与安装**：设置页「软件更新」卡片的「检查更新」调 `check_update`，发现新版本后提示胶囊出现。点击胶囊（或直接进设置）会切到设置页并定位到「软件更新」卡片，确认后触发下载安装（若当前还有运行中的浏览器窗口，会先弹 `UpdateGuardModal` 二次确认）。`install_update` 在事件 `whorl://update-progress` 上推送进度（`downloading` 带 `downloaded`/`total`、`installing`、`error` 带 `message`）。
+- **更新代理**：`shell-config.json` 的 `updaterProxy`（界面「更新代理地址（可选）」）支持 `http://`、`https://`、`socks5://`、`socks5h://`，单独用于 Updater 的检查与下载，不影响窗口代理。注意软件更新卡里的这个输入框在全局「禁止切换代理与指纹」开启时处于禁用状态，需要先关掉全局锁才能改它。
+- **重启与安装安全**：Windows NSIS `Update::install` 启动安装器后会直接 `std::process::exit(0)`，绕过 Tauri 的 `RunEvent::Exit`，所以 `download_and_install_inner` 在调 `install` 之前会先显式停掉内嵌后端子进程（`Whorl CLI serve`）。非 Windows 平台装完后调 `app.restart()` 重启应用。

@@ -1,22 +1,24 @@
 # Whorl MCP 服务（Agent 控制面 + AI 定义指纹参数）
 
-Whorl 在 `whorl-mcp` crate 中原生内置了 **Model Context Protocol（MCP）** 服务器，通过 `whorl mcp` 子命令启动，集成在 `whorl` 单二进制里（不依赖外部 MCP SDK）。同一个 MCP 服务同时提供两套能力，共 **32 个工具**：
+Whorl 在 `whorl-mcp` crate 中原生内置了 MCP 服务器。用统一可执行文件启动是 `Whorl CLI mcp`（独立后端二进制则是 `whorl mcp`），不依赖外部 MCP SDK。同一个服务提供 **32 个工具**：
 
 1. **Agent 控制面（18 个，`browser_*` / `proxy_*`）**：零 CDP 控制扩展驱动的浏览器操作——会话租约、导航、A11y/DOM 快照、ref 点击/输入/按键、截图、Cookie/下载、代理健康与轮换、人机协同（HITL）在无头/有头之间交接。
 2. **指纹参数定义与验收（14 个，`get_capabilities` / `preview_fingerprint` / `create_window` 等）**：用语义化参数定义、预览、校验、保存、修改、启动与验收指纹环境；写库前统一经 `whorl_fpgen` 派生、`whorl_consistency` 对齐与 `Window::validate` 校验，并返回真实下发内核的 `launchArgs`。
 
-无需先手动运行 `whorl serve`：MCP 直接读写同一个本地加密存储（`main-store.json`），与 HTTP 服务、桌面端和 Web UI 共享环境数据。（需要 HTTP 端并发/流式接入时也可用 `whorl mcp --http 127.0.0.1:52801` 走 Streamable HTTP 传输。）
-
----
+无需先手动运行 `whorl serve`：MCP 直接读写同一个本地加密存储（`main-store.json`），与 HTTP 服务、桌面端和 Web UI 共享环境数据。需要 HTTP 端接入时加 `--http 127.0.0.1:52801`（端点 `/mcp`）。注意别在桌面端正在使用同一数据目录时让 MCP 并发执行大量写操作，加密库本身有跨进程文件锁保护。
 
 ## 一、构建与快速自检
 
 ```powershell
+# 方式 A：单独的后端二进制
 cargo build --manifest-path app/core-rs/Cargo.toml --locked --release --bin whorl
 .\app\core-rs\target\release\whorl.exe mcp --help
+
+# 方式 B：直接用发布版统一可执行文件
+Whorl.exe CLI mcp --help
 ```
 
-`whorl mcp` 参数：
+`mcp` 子命令参数：
 
 | 参数 | 说明 |
 |---|---|
@@ -43,26 +45,23 @@ MCP 服务器通过 **标准输入/输出** 与客户端通信（stdout 只输�
 {
   "mcpServers": {
     "whorl": {
-      "command": "C:\\path\\to\\whorl.exe",
-      "args": ["mcp", "--home", "C:\\path\\to\\whorl\\data"],
-      "env": {
-        "WHORL_MINIBLINK_DLL": "C:\\path\\to\\mb132_x64.dll"
-      }
+      "command": "C:\\path\\to\\Whorl.exe",
+      "args": ["CLI", "mcp", "--home", "C:\\path\\to\\whorl\\data"]
     }
   }
 }
 ```
 
-保存后重启 Claude Desktop，在工具列表里应能看到 `whorl` 下的 32 个工具。
+如果用单独编译的 `whorl.exe`，把 `command` 指向它并把 `args` 首项改成 `"mcp"` 即可。保存后重启客户端，工具列表里会出现 32 个工具。
 
 ### 2. Cursor / Windsurf / 其它兼容 stdio 的 MCP 客户端
 
-在 MCP 配置（Cursor 为 `.cursor/mcp.json` 或全局 `~/.cursor/mcp.json`）中加入同样结构即可。
+在客户端的 MCP 配置文件（如 Cursor 的 `.cursor/mcp.json`）里加同样的 JSON 结构即可。
 
-- `env` 为可选。只有要用 **MiniBlink 内核** 时才需要 `WHORL_MINIBLINK_DLL`（或把 `mb132_x64.dll` 放到 `<home>/kernel/<目录>/`）。
-- 用 **aliasmode-chromium（`chrome`）** 启动真实浏览器前，需已安装 Chromium 内核（`whorl kernel install 159.0.8154.113` 或 `WHORL_KERNEL` 指定）；`preview_fingerprint`、`create_window` 等参数定义类工具不依赖本地已装内核。
-- Agent 控制面工具（`browser_open/navigate/snapshot/...`）需要可用的 Chromium 内核与爬虫池；遇到验证码可调用 `browser_handover_human` 转人工，或 `proxy_rotate` 轮换代理。注意：`settings.lockProxyFingerprint` 默认开启，开启期间 `update_window` 改代理或指纹参数、对已有窗口调用 `browser_open` 时覆盖不同的 `proxyId` 或指纹参数、以及 `proxy_rotate` 都会被拒绝（`isError: true`），需先在桌面端「系统设置 → 常规偏好」关闭该开关；改名等非指纹/非代理修改不受影响。
-- 也可选 `whorl mcp --http 127.0.0.1:52801 --token <TOKEN>` 走 Streamable HTTP（`/mcp` 端点），便于远程/多客户端共用。
+- `env` 为可选。只有要用 **MiniBlink 内核** 时才需要配 `WHORL_MINIBLINK_DLL`（或把 `mb132_x64.dll` 放到 `<home>/kernel/<目录>/`）。
+- 用默认 aliasmode-chromium 启动真实浏览器前，需要已装内核（例如 `Whorl CLI kernel install 159.0.8154.113` 或设 `WHORL_KERNEL`）；`preview_fingerprint`、`create_window` 这类参数定义工具不要求本机已装内核。
+- 注意 `settings.lockProxyFingerprint` 默认开启：期间 `update_window` 改代理或指纹字段、对已有窗口 `browser_open` 时覆盖不同的代理/指纹参数、以及 `proxy_rotate` 都会被拒绝（`isError: true`）。改代理可以在窗口表单里临时解锁单次保存，或在桌面端「系统设置 → 常规偏好」关闭该开关；改名称、备注不受影响。
+- 也可加 `--http 127.0.0.1:52801 --token <TOKEN>` 走 Streamable HTTP（`/mcp` 端点）。
 
 ---
 
@@ -101,7 +100,9 @@ MCP 服务器通过 **标准输入/输出** 与客户端通信（stdout 只输�
 | `close_window` | 关闭环境并清理运行记录（幂等）。 |
 | `verify_window` | **仅 `chrome` 内核**：临时拉起 → CDP 读回真实指纹 → 与期望比对硬指标 → 关闭临时实例，返回 `pass`/`hardPass`/`hardFail` 与失败项。MiniBlink 会明确返回不支持（无 CDP）。 |
 
-### B. Agent 控制面（18 个，远端团队提供）
+### B. Agent 控制面（18 个）
+
+基于 `whorl-pool` 和 `whorl-extctl` 零 CDP 扩展通道操作浏览器，不需要 CDP 调试端口：
 
 | 类别 | 工具 |
 |---|---|
@@ -134,13 +135,13 @@ MCP Resources：`whorl://guide/agent`（Agent 控制面指南）、`whorl://guid
 | `userAgent` | string | 手动 UA 覆盖（见下方「生效边界」） |
 | `cpuCores` | 1..128 | 逻辑核数覆盖 |
 | `deviceMemory` | `1` / `2` / `4` / `8` | 内存档位 GB |
-| `screenPreset` | `1920x1080` / `1536x864` / `2560x1440` / `3840x2160` | **直接下发 `--fingerprint-screen-width/height` 的屏幕档位** |
+| `screenPreset` | `1920x1080` / `2560x1440` / `2048x1152` / `3840x2160` / `3840x2160@2` | 固定屏幕档位（键名是物理档位名，逻辑分辨率分别为 1920×1080@1、2560×1440@1、2048×1152@1.25、2560×1440@1.5、1920×1080@2） |
 | `windowWidth` / `windowHeight` / `screenLocation` / `windowX` / `windowY` | 数值 / 锚点枚举 | 窗口外框几何与起始位置 |
 | `language` | 如 `en-US`、`de-DE` | `--fingerprint-locale`（提供即视为手动锁定 `languageManual`） |
 | `timezone` | IANA 名（如 `Asia/Shanghai`） | `--fingerprint-timezone`（显式给时默认锁定 `timezoneManual`） |
 | `autoTimezoneFromProxy` | boolean | 是否按代理出口自动对齐时区（默认 true） |
 | `webRtc` | `proxy`（默认）/ `disabled` / `real` | WebRTC 策略 |
-| `fingerprintNoise` | boolean | `aliasmode` `--fingerprint-noise` 裸开关 |
+| `fingerprintNoise` | boolean | 是否下发裸开关 `--fingerprint-noise`。新建窗口缺省为 `true`；环境变量 `WHORL_KERNEL_NOISE` 优先于它。开启隐藏媒体设备或字体白名单时不能与它同时开启 |
 | `maxTouchPoints` / `touchDeviceType` | 0..10 / `auto` `laptop` `tablet` | 触控参数记录 |
 | `locationMode` / `latitude` / `longitude` | `ask`（默认）/ `autoIp` / `manual` / `deny` | 地理定位策略与手动坐标 |
 | `webGlEnabled` | boolean | false 时 `--disable-webgl` |
@@ -165,9 +166,10 @@ MCP 工具**不会把「写进了数据库」误报成「改变了浏览器指�
    - `preview_fingerprint` 返回的 `launchArgs` 就是**真正启动时会传给内核的参数**，`notes` 会明确指出哪些手动覆盖项不会下发。
    - AI 想换一套真实不同的浏览器指纹，应优先调整 **`seed`**（或 `screenPreset`），而不是只改 `userAgent` 字符串。
 3. **数据安全与失败原子性**：
-   - 所有写库前都做 `Window.validate` 校验；非法参数返回错误且**不修改 store**。
+   - 所有写库前都做 `Window.validate` 校验；非法参数返回错误且不修改 store。
    - `dryRun: true` 与 `preview_fingerprint` 不写任何窗口或代理。
-   - 所有工具输出都会过滤代理 `password`；`open_window` 若发现窗口绑定的 `proxyId` 已不存在会拒绝无代理启动，防止泄露真实 IP。Agent 控制面工具输出同样经过统一的凭据脱敏。
+   - 所有工具输出都会过滤代理密码。`open_window` 若发现窗口绑定的 `proxyId` 已不存在会拒绝启动，防止无代理直连泄露真实 IP。
+4. **出口 IP 变化确认**：`POST /windows/{id}/open` 那条带二次确认的流程主要面向桌面端 UI；MCP 的 `open_window` 走 launcher 直接拉起，不会弹桌面确认框，因此自动化调用时要自己确认当前出口 IP 符合预期。
 
 ---
 

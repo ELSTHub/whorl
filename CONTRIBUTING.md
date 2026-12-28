@@ -1,98 +1,123 @@
 # Contributing to Whorl
 
-感谢你对 Whorl 的关注与贡献！本项目以 **GNU AGPL-3.0-only** 协议开源（见 [LICENSE](LICENSE)）。提交 PR 前请先阅读本指南并跑通本地门禁检查。
+感谢参与 Whorl。项目使用 **AGPL-3.0-only** 协议开源（见 [LICENSE](LICENSE)），提 PR 前请读完本文并在本地跑过对应门禁。
 
-## 1. 开发环境要求
+## 1. 开发环境
 
-- **Rust**：`stable` 工具链，MSRV **1.88**（`edition = 2024`，见 `app/core-rs/rust-toolchain.toml`）
-- **Node.js**：24+（运行仓库卫生与 JS 语法检查脚本）
-- **PowerShell 7**（Windows 下运行脚本与 AST 检查）
-- **浏览器内核**（可选，仅活体内核测试需要）：按 [SETUP.md](SETUP.md) 通过 `whorl kernel install 159.0.8154.113` 获取（不进 Git）
+- **Rust**：`stable`，MSRV **1.88**（`edition = 2024`）
+- **Node.js**：**24+**
+- **PowerShell 7（`pwsh`）**：`pre-push` 钩子、指纹测试脚本和 PowerShell AST 检查都需要
+- **浏览器内核**：只有跑真内核测试或推送时触发 `pre-push` 才需要，安装方法见 [SETUP.md](SETUP.md)
 
-## 2. 仓库结构
+## 2. 目录结构
 
-| 目录 | 职责 |
+| 目录 | 内容 |
 |---|---|
-| `app/core-rs/` | Rust 后端工作区（20 个 crate：CLI / HTTP API / Store / Fpgen / Kernel / Inject / Launcher / Net / ExtMgr / DetectProbe / ExtCtl / ProxyBridge / Consistency 等）；`whorl-cli` 同时被桌面壳依赖，输出统一可执行文件的 CLI 模式 |
-| `app/ui/` | React 19 + TypeScript + Tailwind + Vite 前端控制台 |
-| `app/desktop-tauri/` | Tauri v2 原生桌面壳 + 内嵌后端/CLI → 单一可执行文件 `Whorl`（默认桌面模式；`Whorl CLI ...` 进入命令行模式；托盘、单实例锁、Updater 自动更新、自镜像内嵌后端守护） |
-| `scripts/` | 开源卫生门禁、指纹验证与基线采集脚本 |
-| `docs/` | 演进路线图、分层验证指南与架构调研笔记 |
+| `app/core-rs/` | Rust 后端 workspace（20 个 crate：model / store / fpgen / consistency / kernel / miniblink / pool / mcp / inject / cdp / proc / extctl / proxybridge / launcher / net / extmgr / detectprobe / server / cli / golden）。`whorl-cli` 同时被桌面壳依赖 |
+| `app/ui/` | React 19 + TypeScript + Tailwind + Vite 前端，主代码在 `src/components/`、`src/lib/`、`src/queries/` |
+| `app/desktop-tauri/` | Tauri v2 桌面壳（独立 Cargo 工程），和前端、`whorl-cli` 一起编成单个 `Whorl` 可执行文件 |
+| `scripts/` | 卫生门禁、Changelog 生成与检查、基准门禁、L1/L2 指纹验证脚本 |
+| `docs/` | 路线图、MCP、同步、指纹验证指南和调研笔记（`/docs/*` 默认被 `.gitignore` 忽略，只放行顶层 `*.md` 和 `*.json`） |
+| `.githooks/` | 版本化的 `pre-commit`、`commit-msg`、`pre-push` |
 
-> 精简前完整版（旧 Electron 壳、Native 补丁源包及已移除的 Mail/RPA 等模块）归档保留在 `origin/archive/full-v1`。
+精简前的 Electron 壳和自编译补丁在 `origin/archive/full-v1`。
 
 ## 3. 代码约定
 
-- **Rust**：
-  - 遵循 workspace 统一依赖管理：新增第三方依赖只在 `app/core-rs/Cargo.toml` 的 `[workspace.dependencies]` 声明版本，各 crate 用 `workspace = true`。
-  - 工作区默认 `unsafe_code = "deny"`，仅平台 FFI 模块允许显式 `#![allow(unsafe_code)]`，且每处 `unsafe` 必须附带 `// SAFETY:` 注释。
-  - 库代码禁止随意 `unwrap()`/`expect()`（测试除外）。
-- **脱敏与开源卫生**：
-  - 严禁提交真实代理地址、账号密钥、个人本机绝对路径（如 `C:\Users\<name>\...`、`F:\...`、内部服务器路径）或未授权的第三方二进制产物。
-  - 示例 IP 一律使用 RFC 5737 保留网段（`192.0.2.0/24`、`198.51.100.0/24`、`203.0.113.0/24`），示例域名使用 RFC 2606（`*.example.com`）。
-  - 发布二进制产物走 GitHub Releases，不直接提交至 `dist/`。
+- **Rust**：第三方依赖版本统一写在 `app/core-rs/Cargo.toml` 的 `[workspace.dependencies]`，各 crate 用 `{ workspace = true }`。workspace 默认 `unsafe_code = "deny"`，只有平台 FFI 模块允许局部放开且每处 `unsafe` 带 `// SAFETY:` 说明。库代码（非测试）不要随手 `unwrap()`/`expect()`。
+- **前端**：改组件逻辑配 `__tests__/` 下的 Vitest 测试；PR 前 `typecheck` 和 `test` 必须过。二次确认统一用独立的 `ConfirmModal`，按钮文案尽量短。
+- **脱敏**：不要提交真实代理地址、账号密码、API Key、个人绝对路径（如 `C:\Users\<名字>\...`）或二进制产物。示例 IP 用 RFC 5737 网段（`192.0.2.0/24`、`198.51.100.0/24`、`203.0.113.0/24`），示例域名用 `*.example.com`。
+- **发布产物**：只传 GitHub Releases，不要提交进仓库。
 
-## 4. 提交前必跑门禁（与 CI 一致）
+## 4. Git 钩子与提交规范
 
-### 启用本地 `pre-commit` 与 `pre-push` 自动门禁
+### 启用钩子
 
-仓库内置了版本化的 [`.githooks/pre-commit`](.githooks/pre-commit) 与 [`.githooks/pre-push`](.githooks/pre-push)：
-`pre-commit` 在每次 `git commit` 前拦截敏感密钥、禁止入库的二进制/运行时数据、JS/Rust/PowerShell 格式问题；
-`pre-push` 在每次 `git push` 前强制运行 L1 离线真内核 E2E + L2 第三方 5 站指纹门禁（调用
-[`scripts/verify-fingerprint-gate.ps1`](scripts/verify-fingerprint-gate.ps1)，需要本机已装默认内核 `159.0.8154.113`、
-`pwsh` 7、Node.js 及已构建的 `whorl.exe` / `whorl-detectprobe.exe`），任一失败直接拒绝 push：
+在仓库根目录（或 `app/ui`）执行 `npm install` 会自动运行 `scripts/setup-git-hooks.mjs`，设置 `core.hooksPath=.githooks` 和 `commit.template=.gitmessage.txt`。手动配置：
 
 ```bash
-git config core.hooksPath .githooks
-# 首次启用前确保 release 二进制和内核已就绪
+node scripts/setup-git-hooks.mjs
+```
+
+### `commit-msg` 与中文 Changelog（CI 强制）
+
+1. 标题用英文 Conventional Commits：`type(scope): english subject`。允许的类型：`feat`、`fix`、`perf`、`security`、`refactor`、`docs`、`chore`、`ci`、`test`、`style`、`build`。
+2. `feat` / `fix` / `perf` / `security` 必须在正文写 1～5 行 `Changelog: <中文>`，描述用户能感知的变化，8～80 字、含中文、结尾不加句号。`Merge` 和 `Revert` 提交豁免。
+3. 其他类型（`docs` 等）不强制写 `Changelog:`，写了会进更新日志的「其他变更」。
+4. **不要加 `Claude` 或 `Co-Authored-By: Claude` 尾注。**
+
+示例：
+
+```text
+fix(window): bind proxy atomically on window creation
+
+Changelog: 修复创建窗口失败时遗留孤立代理记录的问题
+```
+
+CI 的 `changelog` job 会对 push 区间或 PR 提交跑同一套校验，历史存量提交的中文映射在 `scripts/changelog-legacy.json`。
+
+### `pre-commit`
+
+每次 `git commit` 前执行：
+
+1. `node scripts/check-repo-hygiene.mjs --staged`：拦截密钥、禁止入库的文件和 JS 语法错误。
+2. 暂存了 `app/core-rs` 的 `.rs` 文件：跑 `cargo fmt --all -- --check`。
+3. 暂存了 `.ps1`：跑 PowerShell AST 语法检查。
+4. **暂存了指纹相关文件**（`whorl-kernel`、`whorl-launcher`、`whorl-fpgen`、`whorl-model`、`whorl-proc` 目录下的文件，`app/core-rs/Cargo.toml` 或 `Cargo.lock`，`app/ui/src/components/WindowFormModal.tsx`，或 `scripts/verify-benchmark-gate.mjs`）：
+   - 如果改了 Rust 部分，先 `cargo build --manifest-path app/core-rs/Cargo.toml -p whorl-cli` 编出 debug `whorl`，再跑 `node scripts/verify-benchmark-gate.mjs --whorl <debug二进制>`；只改了前端或门禁脚本时直接跑 `node scripts/verify-benchmark-gate.mjs`。
+   - 门禁默认无头运行（脚本里设 `WHORL_WINDOWS_HEADFUL=0`），不会弹浏览器窗口。内核查找顺序为：命令行 `--kernel`（或环境变量 `WHORL_KERNEL`）> `data/kernel/aliasmode-chromium-159.0.8154.113-<platform>/` > `vendor/aliasmode-chromium-159.0.8154.113-<platform>/` > `kernel/...` > Windows 上已安装 Whorl 目录下的 `kernel/`。注意它**不会**去 `<home>/kernel/159.0.8154.113/...` 这种默认 `kernel install` 目录找，不在上述位置时用 `--kernel <chrome.exe>` 或 `WHORL_KERNEL` 指一下路径。
+
+单独手动跑基准门禁：
+
+```bash
+node scripts/verify-benchmark-gate.mjs
+# 指定内核路径（支持可执行文件、版本目录，或 <版本目录> 的上一层目录）：
+node scripts/verify-benchmark-gate.mjs --whorl app/core-rs/target/debug/whorl.exe --kernel "<...>/aliasmode-chromium-159.0.8154.113-windows-x64/chrome.exe"
+```
+
+### `pre-push`
+
+`git push` 前（删除分支/标签的推送除外）执行 `scripts/verify-fingerprint-gate.ps1 -Mode all`，即 L1 离线真内核 E2E（full 模式）加 L2 第三方 5 站门禁，全程无头。需要提前准备好：
+
+```powershell
 cargo build --manifest-path app/core-rs/Cargo.toml --release --locked -p whorl-cli -p whorl-detectprobe
 ./app/core-rs/target/release/whorl.exe kernel install 159.0.8154.113
 ```
 
-手动单独运行指纹门禁：
+手动单独运行：
 
 ```powershell
 pwsh -NoProfile -File .\scripts\verify-fingerprint-gate.ps1 -Mode all   # all | l1 | l2
 ```
 
-> `git push --no-verify` 可以跳过本地钩子，但 GitHub Actions 在 `push`（main）、所有 `pull_request` 和 `release.yml`
-> 发布流程中同样强制执行 L1 + L2（`.github/workflows/fingerprint-verify.yml`），失败不会发布任何产物。
+`--no-verify` 能跳过本地钩子，但跳不过 CI。CI 在 `push` 到 `main` 和所有 `pull_request` 上都会跑 `fingerprint-verify.yml` 的 L1（含基准门禁）和 L2（五站）。
 
-### 中文 Changelog 门禁（`commit-msg` + CI）
+## 5. 提交前必跑检查
 
-- 启用方式：在仓库根目录或 `app/ui` 运行 `npm install` 会自动配置 `core.hooksPath=.githooks` 和提交模板 `.gitmessage.txt`；也可手动执行 `node scripts/setup-git-hooks.mjs`。
-- 提交标题写英文 Conventional Commits（`feat` / `fix` / `perf` / `security` / `refactor` / `docs` / `chore` 等）。
-- `feat` / `fix` / `perf` / `security` 必须在正文写 1～5 行 `Changelog: <中文说明>`（8～80 字、含中文、末尾不加句号），例如：
-
-  ```text
-  fix(window): bind proxy atomically on window creation
-
-  Changelog: 修复创建窗口失败时遗留孤立代理记录的问题
-  ```
-
-- CI 的 `changelog` job 会对 push 区间或 PR 提交执行同一校验；`--no-verify` 只能绕过本地，绕不过 CI。
-- 发版时在打 tag 前执行 `node scripts/changelog.mjs --version vX.Y.Z-YYYYMMDD.<sha7> --write` 生成 `CHANGELOG.md` 中文段落，Release 工作流强制检查该版本条目存在。
-
-### 全量门禁命令
-
-在仓库根目录执行：
+前端有改动时：
 
 ```powershell
-# 1. Rust 后端门禁
+npm --prefix app/ui run typecheck
+npm --prefix app/ui run test
+npm --prefix app/ui run build
+```
+
+Rust 和桌面壳（`app/ui/dist` 已构建）：
+
+```powershell
 cargo fmt --manifest-path app/core-rs/Cargo.toml --all -- --check
 cargo clippy --manifest-path app/core-rs/Cargo.toml --workspace --all-targets --locked -- -D warnings
 cargo test --manifest-path app/core-rs/Cargo.toml --workspace --no-fail-fast --locked
 
-# 2. 统一可执行文件（Tauri v2 桌面壳 + 内嵌后端）门禁；前端 app/ui/dist 需先构建
 cargo fmt --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --all -- --check
 cargo clippy --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --all-targets --locked --features tauri/custom-protocol -- -D warnings
 cargo test --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --locked --features tauri/custom-protocol
 
-# 3. 开源卫生与静态契约门禁（含 JS/MJS 语法检查）
 node scripts/check-repo-hygiene.mjs
+node --test scripts/changelog.test.mjs
 ```
 
-Windows 下同时检查全部 PowerShell 脚本语法：
+Windows 下顺手做一次全部 PowerShell 脚本 AST 检查：
 
 ```powershell
 Get-ChildItem -Path .\start.ps1, .\stop.ps1, .\scripts\*.ps1 | ForEach-Object {
@@ -102,8 +127,9 @@ Get-ChildItem -Path .\start.ps1, .\stop.ps1, .\scripts\*.ps1 | ForEach-Object {
 }
 ```
 
-## 5. PR 验收标准
+## 6. PR 验收与发版约定
 
-- 所有普通 push 必跑的 CI job（Windows + Linux）全绿；涉及 macOS 跨平台路径/FFI 时同时触发或关注 `macos` job（PR / tag / 手动 `workflow_dispatch` 运行，`continue-on-error: true`）。
-- 若改动接口契约或指纹行为，同步补充单测并更新对应文档。
-- 涉及第三方检测站结果的表述必须附带原始采集证据与对照组说明，不预置或手改分数。
+- CI `windows`、`linux`、`changelog` 以及 `fingerprint-verify.yml` 的相关 job 全绿。仓库已没有 macOS CI job，涉及跨平台 FFI 时请自行在本机或交叉编译环境确认。
+- 改了 API 路由或请求响应契约，同步更新 `openapi_spec.json`、`testdata/server/openapi.json` 和 golden 测试，并更新 `app/core-rs/ARCHITECTURE.md`。
+- 引用第三方检测站结果时附采集条件和原始证据说明，不要手改分数。
+- **平时只提交代码，绝不主动打 tag 或发版**。只有用户明确要求发版时才打 `vX.Y.Z-YYYYMMDD.<shortsha>` tag。发版前在 `CHANGELOG.md` 顶部写好对应基础版本号（如 `## 0.1.7`）的中文段落，可用 `node scripts/changelog.mjs --version 0.1.7 --write` 生成再润色，`release.yml` 会强制检查非空。

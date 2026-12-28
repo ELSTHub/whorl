@@ -23,10 +23,13 @@
 | 15 | 窗口运行时导出历史、IndexedDB 或全部数据，再分别导出配置和 Cookie | 离线数据返回 409，原窗口保持运行。配置可以导出，Cookie 需要可用的控制会话 | `bundle_routes.rs` |
 | 16 | 模拟独立 CLI 启动期间持有窗口文件锁，在锁释放前写入运行记录 | 导出等待启动完成，再检查进程状态，拒绝读取运行中的 Profile | `bundle_routes.rs` |
 | 17 | 用统一版 `Whorl CLI serve` 启动本机服务，持续读取输出并轮询健康检查 | 服务启动后 `/health` 返回 200，测试退出时回收子进程及输出读取线程 | `unified_cli.rs` |
+| 18 | 内核下载/安装过程中取消任务，或同时取消多个任务 | 只有运行中的任务被取消；暂存目录的 `.part` 和临时解压目录被清理，已安装的旧内核目录保持完整可用 | `whorl-server/src/kernel_jobs.rs`（`cancel_during_download_keeps_old_kernel_and_cleans_staging` 等） |
+| 19 | 有历史出口记录的窗口，探测到本次出口 IP 变化时请求 `POST /windows/{id}/open` | 首次返回 `409 exit_change_confirm` 并附变化前后 IP，不启动窗口；带 `confirmExitChange: true` 重试后按新出口对齐时区语言再打开 | `whorl-server/tests/routes_windows_runtime.rs`、`whorl-server/src/risk.rs` |
+| 20 | 未设 `screenPreset` 的默认窗口、显式设预设的窗口，以及开启宿主设备画像（字体白名单/隐藏媒体设备）的窗口分别生成启动参数 | 屏幕宽高与 DPR 来自同一组数值，下发配对的 `--fingerprint-screen-width/height` 与 `--force-device-scale-factor`，窗口位置不超出屏幕边界；宿主设备画像把宿主屏幕写入 `--apostate-profile` 且不强加 DPR flag | `whorl-kernel/src/args.rs`、`whorl-kernel/tests/flavor.rs`、`whorl-launcher` golden 测试 |
 
 ## 执行自动化测试
 
-在仓库根目录使用已安装的前端依赖和 Rust 工具链运行。网络集成测试需要允许本机回环连接。
+在仓库根目录使用已安装的前端依赖和 Rust 工具链运行。跑桌面壳的 `cargo test` 前先执行 `npm --prefix app/ui run build` 生成 `app/ui/dist`（或者临时建一个空的 `app/ui/dist` 目录，编译期宏只检查目录存在）。网络集成测试需要允许本机回环连接。改了 `whorl-kernel` / `whorl-launcher` 等指纹相关 crate 时，`git commit` 的 `pre-commit` 钩子还会自动跑无头的 `verify-benchmark-gate.mjs` 基准门禁（本机需已装默认内核，必要时用 `--kernel` 指定路径）。
 
 ```powershell
 npm --prefix app/ui run typecheck

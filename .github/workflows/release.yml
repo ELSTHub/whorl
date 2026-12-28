@@ -1187,7 +1187,7 @@ jobs:
 
           const versionKey = version.split('-')[0];
           const content = fs.existsSync('CHANGELOG.md') ? fs.readFileSync('CHANGELOG.md', 'utf8').replace(/\r\n/g, '\n') : '';
-          const matchHeader = (pattern) => content.match(new RegExp(`^##\\s+${pattern}\\n[\\s\\S]*?(?=^##\\s+|(?![\\s\\S]))`, 'm'))?.[0];
+          const matchHeader = (pattern) => content.match(new RegExp(`^##\\s+${pattern}[^\\n]*\\n[\\s\\S]*?(?=^##\\s+|(?![\\s\\S]))`, 'm'))?.[0];
           const rawSection = matchHeader(`${version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\s|\\()[^\\n]*`)
             || matchHeader(`${versionKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\s|$)`)
             || '';

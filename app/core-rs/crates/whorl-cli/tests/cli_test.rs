@@ -421,7 +421,7 @@ fn clap_help_and_version_shapes() {
             stderr: Some(s),
             ..
         } => {
-            assert!(s.starts_with("whorl 0.1.0 —— 指纹浏览器环境管理器"));
+            assert!(s.starts_with(&format!("whorl {VERSION} —— 指纹浏览器环境管理器")));
             assert!(!s.contains("usage"));
         }
         other => panic!("{other:?}"),

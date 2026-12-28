@@ -1,6 +1,6 @@
 [package]
 name = "whorl-desktop-tauri"
-version = "0.1.0"
+version = "0.1.10-20261228.73dc0c9"
 description = "Whorl unified executable (Tauri v2 desktop host + embedded backend/CLI)"
 edition = "2024"
 rust-version = "1.88"

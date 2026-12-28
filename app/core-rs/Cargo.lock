@@ -2107,7 +2107,7 @@ dependencies = [
 
 [[package]]
 name = "whorl-cdp"
-version = "0.1.0"
+version = "0.1.10-20261228.73dc0c9"
 dependencies = [
  "futures-util",
  "reqwest",
@@ -2122,7 +2122,7 @@ dependencies = [
 
 [[package]]
 name = "whorl-cli"
-version = "0.1.0"
+version = "0.1.10-20261228.73dc0c9"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2151,7 +2151,7 @@ dependencies = [
 
 [[package]]
 name = "whorl-consistency"
-version = "0.1.0"
+version = "0.1.10-20261228.73dc0c9"
 dependencies = [
  "chrono-tz",
  "serde",
@@ -2164,7 +2164,7 @@ dependencies = [
 
 [[package]]
 name = "whorl-detectprobe"
-version = "0.1.0"
+version = "0.1.10-20261228.73dc0c9"
 dependencies = [
  "chrono",
  "futures-util",
@@ -2179,7 +2179,7 @@ dependencies = [
 
 [[package]]
 name = "whorl-extctl"
-version = "0.1.0"
+version = "0.1.10-20261228.73dc0c9"
 dependencies = [
  "futures-util",
  "getrandom 0.4.4",
@@ -2192,7 +2192,7 @@ dependencies = [
 
 [[package]]
 name = "whorl-extmgr"
-version = "0.1.0"
+version = "0.1.10-20261228.73dc0c9"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.4.4",
@@ -2212,7 +2212,7 @@ dependencies = [
 
 [[package]]
 name = "whorl-fpgen"
-version = "0.1.0"
+version = "0.1.10-20261228.73dc0c9"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -2226,7 +2226,7 @@ dependencies = [
 
 [[package]]
 name = "whorl-golden"
-version = "0.1.0"
+version = "0.1.10-20261228.73dc0c9"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -2234,7 +2234,7 @@ dependencies = [
 
 [[package]]
 name = "whorl-inject"
-version = "0.1.0"
+version = "0.1.10-20261228.73dc0c9"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -2248,7 +2248,7 @@ dependencies = [
 
 [[package]]
 name = "whorl-kernel"
-version = "0.1.0"
+version = "0.1.10-20261228.73dc0c9"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2270,7 +2270,7 @@ dependencies = [
 
 [[package]]
 name = "whorl-launcher"
-version = "0.1.0"
+version = "0.1.10-20261228.73dc0c9"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -2301,7 +2301,7 @@ dependencies = [
 
 [[package]]
 name = "whorl-mcp"
-version = "0.1.0"
+version = "0.1.10-20261228.73dc0c9"
 dependencies = [
  "anyhow",
  "axum",
@@ -2333,7 +2333,7 @@ dependencies = [
 
 [[package]]
 name = "whorl-miniblink"
-version = "0.1.0"
+version = "0.1.10-20261228.73dc0c9"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -2343,7 +2343,7 @@ dependencies = [
 
 [[package]]
 name = "whorl-model"
-version = "0.1.0"
+version = "0.1.10-20261228.73dc0c9"
 dependencies = [
  "chrono-tz",
  "getrandom 0.4.4",
@@ -2354,7 +2354,7 @@ dependencies = [
 
 [[package]]
 name = "whorl-net"
-version = "0.1.0"
+version = "0.1.10-20261228.73dc0c9"
 dependencies = [
  "base64 0.22.1",
  "regex",
@@ -2374,7 +2374,7 @@ dependencies = [
 
 [[package]]
 name = "whorl-pool"
-version = "0.1.0"
+version = "0.1.10-20261228.73dc0c9"
 dependencies = [
  "serde",
  "serde_json",
@@ -2391,7 +2391,7 @@ dependencies = [
 
 [[package]]
 name = "whorl-proc"
-version = "0.1.0"
+version = "0.1.10-20261228.73dc0c9"
 dependencies = [
  "libc",
  "tempfile",
@@ -2404,7 +2404,7 @@ dependencies = [
 
 [[package]]
 name = "whorl-proxybridge"
-version = "0.1.0"
+version = "0.1.10-20261228.73dc0c9"
 dependencies = [
  "base64 0.22.1",
  "tokio",
@@ -2414,7 +2414,7 @@ dependencies = [
 
 [[package]]
 name = "whorl-server"
-version = "0.1.0"
+version = "0.1.10-20261228.73dc0c9"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -2459,7 +2459,7 @@ dependencies = [
 
 [[package]]
 name = "whorl-store"
-version = "0.1.0"
+version = "0.1.10-20261228.73dc0c9"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",

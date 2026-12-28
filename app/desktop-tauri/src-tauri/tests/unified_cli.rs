@@ -40,6 +40,11 @@ fn free_loopback_port() -> u16 {
     listener.local_addr().expect("local addr").port()
 }
 
+/// 桌面壳、CLI 与 installer 共用的包版本，必须与仓库 tag 一致。
+fn app_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
 #[test]
 fn cli_marker_prints_version_and_propagates_exit_codes() {
     for argv in [
@@ -55,7 +60,10 @@ fn cli_marker_prints_version_and_propagates_exit_codes() {
             started.elapsed()
         );
         assert_eq!(out.status.code(), Some(0), "argv={argv:?}");
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "whorl 0.1.0\n");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            format!("whorl {}\n", app_version())
+        );
         assert!(
             out.stderr.is_empty(),
             "unexpected stderr: {}",

@@ -1,7 +1,7 @@
 {
   "name": "whorl-desktop",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.10-20261228.73dc0c9",
   "license": "AGPL-3.0-only",
   "scripts": {
     "tauri": "tauri",

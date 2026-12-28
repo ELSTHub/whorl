@@ -488,7 +488,7 @@ async fn updates_shape_and_local_manifests() {
             assert!(!it["current"].as_str().unwrap().is_empty());
             assert!(it["checkedAt"].as_i64().unwrap() > 0);
         }
-        assert_eq!(items[0]["current"], "0.1.0");
+        assert_eq!(items[0]["current"], env!("CARGO_PKG_VERSION"));
         assert_eq!(items[0]["source"], "binary");
         assert_eq!(
             items[1]["current"], "159.0.0.0",
@@ -504,7 +504,7 @@ async fn updates_shape_and_local_manifests() {
     std::fs::write(
         home.join("client-versions.json"),
         serde_json::to_vec(&json!({"versions": [
-            {"version": "0.1.0", "notes": "当前"},
+            {"version": env!("CARGO_PKG_VERSION"), "notes": "当前"},
             {"version": "9.9.9", "notes": "手工清单", "downloaded": true},
             {"version": "0.2.0", "notes": "更低"}
         ]}))

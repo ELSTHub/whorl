@@ -5,6 +5,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 use serde_json::Value;
+use whorl_cli::cli::VERSION;
 
 fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_whorl")
@@ -67,7 +68,7 @@ fn version_help_and_errors_top_level() {
     for alias in ["version", "-v", "--version"] {
         let o = run_in(tmp.path(), &[alias]);
         assert_eq!(o.status.code(), Some(0));
-        assert_eq!(stdout(&o), "whorl 0.1.0\n");
+        assert_eq!(stdout(&o), format!("whorl {VERSION}\n"));
         assert!(stderr(&o).is_empty());
     }
     for alias in ["help", "-h", "--help"] {
@@ -75,9 +76,9 @@ fn version_help_and_errors_top_level() {
         assert_eq!(o.status.code(), Some(0));
         assert!(stdout(&o).is_empty());
         let err = stderr(&o);
-        assert!(
-            err.starts_with("whorl 0.1.0 —— 指纹浏览器环境管理器\n\n用法: whorl <命令> [参数]\n")
-        );
+        assert!(err.starts_with(&format!(
+            "whorl {VERSION} —— 指纹浏览器环境管理器\n\n用法: whorl <命令> [参数]\n"
+        )));
         assert!(err.contains("统一可执行文件 Whorl 默认进入桌面模式"));
         assert!(err.contains("Whorl CLI <命令> [参数]"));
         assert!(err.contains("WHORL_KERNEL_DIR 内核目录（含 chrome 或 <版本>/chrome），次高"));
@@ -85,7 +86,7 @@ fn version_help_and_errors_top_level() {
     let o = run_in(tmp.path(), &[]);
     assert_eq!(o.status.code(), Some(2));
     assert_eq!(stderr(&o), {
-        let mut s = String::from("whorl 0.1.0 —— 指纹浏览器环境管理器");
+        let mut s = format!("whorl {VERSION} —— 指纹浏览器环境管理器");
         let full = stderr(&run_in(tmp.path(), &["--help"]));
         assert!(full.contains(&s));
         s = full;
@@ -93,7 +94,9 @@ fn version_help_and_errors_top_level() {
     });
     let o = run_in(tmp.path(), &["bogus"]);
     assert_eq!(o.status.code(), Some(2));
-    assert!(stderr(&o).starts_with("未知子命令: bogus\n\nwhorl 0.1.0 —— 指纹浏览器环境管理器"));
+    assert!(stderr(&o).starts_with(&format!(
+        "未知子命令: bogus\n\nwhorl {VERSION} —— 指纹浏览器环境管理器"
+    )));
     assert!(stdout(&o).is_empty());
 }
 
@@ -474,7 +477,7 @@ fn check_prints_all_sections_and_returns_match() {
         .output()
         .unwrap();
     let out = stdout(&o);
-    assert!(out.starts_with("whorl 0.1.0 自检\n\n内核:\n"));
+    assert!(out.starts_with(&format!("whorl {VERSION} 自检\n\n内核:\n")));
     for section in [
         "内核:",
         "\n数据目录:",

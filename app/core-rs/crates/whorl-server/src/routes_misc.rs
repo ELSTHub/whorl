@@ -563,7 +563,7 @@ mod tests {
 
 // ---- updates ----
 
-const CLIENT_VERSION: &str = "0.1.0";
+const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn leading_int(s: &str) -> i64 {
     let end = s.bytes().take_while(u8::is_ascii_digit).count();

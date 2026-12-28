@@ -266,7 +266,7 @@ pub fn apply_patch(w: &mut Window, in_map: &Map<String, Value>) {
     // 3. 没显式给、coreType 未变、但记录里的版本还是另一套内核的旧默认值 → 纠正为新内核默认版本
     //    （兼容修复前保存的 `coreType=miniblink` + `159.0.8154.34` 记录）；
     // 4. 其余情况保持原版本（不覆盖用户自定义版本）。
-    const CHROME_CORE_VERSION: &str = "159.0.8154.34";
+    let chrome_core_version = whorl_kernel::default_version();
     let prev_core_type = w.core_type.clone();
     let explicit_core_version = in_map
         .get("coreVersion")
@@ -278,14 +278,14 @@ pub fn apply_patch(w: &mut Window, in_map: &Map<String, Value>) {
     if !explicit_core_version {
         let type_changed = prev_core_type != w.core_type;
         let stale_foreign_default = match w.core_type.as_str() {
-            whorl_model::core_type::MINIBLINK => w.core_version == CHROME_CORE_VERSION,
+            whorl_model::core_type::MINIBLINK => w.core_version == chrome_core_version,
             _ => w.core_version == whorl_miniblink::MINIBLINK_VERSION,
         };
         if type_changed || w.core_version.is_empty() || stale_foreign_default {
             w.core_version = if w.core_type == whorl_model::core_type::MINIBLINK {
                 whorl_miniblink::MINIBLINK_VERSION.to_string()
             } else {
-                CHROME_CORE_VERSION.to_string()
+                chrome_core_version.to_string()
             };
         }
     }
@@ -933,6 +933,7 @@ pub fn settings_view(app: &SharedApp) -> Value {
         "developerMode": st.developer_mode,
         "apiAddr": api_addr,
         "kernelPath": kernel_path,
+        "kernelUpdate": app.kernel_update_info(),
         "defaultOsType": default_os,
         "defaultCore": default_core,
         "headless": st.headless,

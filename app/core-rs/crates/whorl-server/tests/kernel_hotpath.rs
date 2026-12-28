@@ -418,3 +418,48 @@ async fn open_missing_kernel_maps_to_kernel_not_found() {
         assert_eq!(r.err_code(), want_code, "msg={msg}: {}", r.raw);
     }
 }
+
+#[tokio::test]
+async fn kernel_update_info_reports_available_without_switching_until_user_installs() {
+    if whorl_kernel::default_version() != "159.0.8154.113" {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let old_root = home.join("kernel/aliasmode-chromium-159.0.8154.34-windows-x64");
+    std::fs::create_dir_all(&old_root).unwrap();
+    let old_exe = old_root.join("chrome.exe");
+    std::fs::write(&old_exe, b"old").unwrap();
+
+    let store = Store::open(home).expect("store open");
+    store
+        .patch_settings(|st| st.kernel_path = old_exe.to_string_lossy().into_owned())
+        .unwrap();
+    let app = Arc::new(App::new(Config::new(store, "k".to_string())));
+
+    // 未同意升级：effective_kernel_path 必须保持 .34，但 kernel_update_info 报告有可用更新
+    assert_eq!(
+        std::fs::canonicalize(app.effective_kernel_path()).unwrap(),
+        std::fs::canonicalize(&old_exe).unwrap()
+    );
+    let info = app.kernel_update_info();
+    assert_eq!(info["available"], true);
+    assert_eq!(info["currentVersion"], "159.0.8154.34");
+    assert_eq!(info["targetVersion"], "159.0.8154.113");
+    assert_eq!(info["downloaded"], false);
+
+    // 用户下载完新版后：downloaded=true，但在用户确认前仍用旧内核
+    let new_root = home.join("kernel/aliasmode-chromium-159.0.8154.113-windows-x64");
+    std::fs::create_dir_all(&new_root).unwrap();
+    let new_exe = new_root.join("chrome.exe");
+    std::fs::write(&new_exe, b"new").unwrap();
+    assert_eq!(app.kernel_update_info()["downloaded"], true);
+    assert_eq!(
+        std::fs::canonicalize(app.effective_kernel_path()).unwrap(),
+        std::fs::canonicalize(&old_exe).unwrap()
+    );
+
+    // 用户确认后（下载流程写入路径）：切到新内核并持久化
+    app.set_kernel_path(&new_exe.to_string_lossy().into_owned());
+    assert_eq!(app.kernel_update_info()["available"], false);
+}

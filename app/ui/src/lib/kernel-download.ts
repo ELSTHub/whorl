@@ -1,7 +1,11 @@
 import { api } from './api';
 import type { KernelDownloadJob, KernelVersion, SettingsModel } from './types';
 
-export const DEFAULT_KERNEL_VERSION = '159.0.8154.34';
+export const DEFAULT_KERNEL_VERSION = '159.0.8154.113';
+export function defaultKernelVersion(): string {
+  return DEFAULT_KERNEL_VERSION;
+}
+
 export const DEFAULT_KERNEL_LABEL = `aliasmode-chromium ${DEFAULT_KERNEL_VERSION}`;
 
 const POLL_MS = 500;
@@ -14,14 +18,14 @@ export function isKernelRowInstalled(k: Partial<KernelVersion> | null | undefine
   return true;
 }
 
-/** 默认 aliasmode-chromium 159.0.8154.34 是否已就绪（结合 kernelVersions 与 settings.kernelPath）。 */
+/** 默认内核版本 159.0.8154.113 是否已就绪。 */
 export function isDefaultKernelReady(
   rows: Array<Partial<KernelVersion>> | null | undefined,
   settings?: SettingsModel | Record<string, unknown> | null
 ): boolean {
   if (rows && rows.length > 0) {
     const hit = rows.some(
-      (k) => Boolean(k && (k.version === DEFAULT_KERNEL_VERSION || k.id === DEFAULT_KERNEL_VERSION) && isKernelRowInstalled(k))
+      (k) => Boolean(k && (k.version === defaultKernelVersion() || k.id === defaultKernelVersion()) && isKernelRowInstalled(k))
     );
     if (hit) return true;
   }
@@ -86,7 +90,7 @@ export async function downloadDefaultKernel(
   onProgress?.(0, '下载中 · 0%');
   let initial: KernelDownloadJob;
   try {
-    initial = (await api.kernelDownload(DEFAULT_KERNEL_VERSION, force, signal || null)) as KernelDownloadJob;
+    initial = (await api.kernelDownload(defaultKernelVersion(), force, signal || null)) as KernelDownloadJob;
   } catch (err) {
     const jobId = (err as { jobId?: string } | null)?.jobId;
     if (jobId) {
@@ -102,4 +106,115 @@ export async function downloadDefaultKernel(
   }
   if (!initial?.jobId) throw new Error('后端未返回下载任务 jobId');
   await pollJob(initial.jobId);
+}
+
+export interface KernelUpdateInfo {
+  currentVersion: string;
+  targetVersion: string;
+  available: boolean;
+  downloaded: boolean;
+}
+
+/** 从 /kernel/versions 与 /settings 计算是否有内核版本更新；不触发任何内核切换。 */
+export function getKernelUpdateInfo(
+  kernelRows: Array<Partial<KernelVersion>> | null | undefined,
+  settings?: (SettingsModel & { kernelUpdate?: Partial<KernelUpdateInfo> }) | Record<string, unknown> | null
+): KernelUpdateInfo {
+  const ku = (settings as { kernelUpdate?: Partial<KernelUpdateInfo> } | null | undefined)?.kernelUpdate;
+  if (ku && typeof ku === 'object') {
+    return {
+      currentVersion: String(ku.currentVersion || ''),
+      targetVersion: String(ku.targetVersion || DEFAULT_KERNEL_VERSION),
+      available: Boolean(ku.available),
+      downloaded: Boolean(ku.downloaded)
+    };
+  }
+  // 兜底（mock 或旧后端无 kernelUpdate 字段）：当前版本低于默认版本且有可下载的新版
+  const currentRow = kernelRows?.[0];
+  const curVer = String(currentRow?.version || '');
+  const hit = kernelRows?.some(
+    (k) => k && k.version === DEFAULT_KERNEL_VERSION && isKernelRowInstalled(k)
+  );
+  const available = Boolean(curVer && curVer !== DEFAULT_KERNEL_VERSION && (hit || kernelRows?.some((k) => k.version === DEFAULT_KERNEL_VERSION && k.available)));
+  return {
+    currentVersion: curVer,
+    targetVersion: DEFAULT_KERNEL_VERSION,
+    available,
+    downloaded: Boolean(hit)
+  };
+}
+
+/** 用户同意后：本地已有新版直接切换 kernelPath，否则下载后由后端自动切换。 */
+export async function upgradeDefaultKernel(opts: {
+  alreadyDownloaded?: boolean;
+  onProgress?: (percent: number, note: string) => void;
+} = {}): Promise<void> {
+  opts.onProgress?.(10, '检查本地内核…');
+  const rows = await api.kernelVersions();
+  const list = (Array.isArray(rows) ? rows : ((rows as { items?: Array<Record<string, unknown>> })?.items || [])) as Array<Record<string, unknown>>;
+  const target = list.find(
+    (r) => r && r.version === DEFAULT_KERNEL_VERSION && r.path && (isKernelRowInstalled(r as Partial<KernelVersion>) || r.status === 'installed')
+  );
+  if (target && typeof target.path === 'string') {
+    opts.onProgress?.(50, '正在启用新版内核…');
+    await api.saveSettings({ kernelPath: target.path });
+    opts.onProgress?.(100, '内核已切换');
+    return;
+  }
+  await downloadDefaultKernel(false, { onProgress: opts.onProgress });
+}
+
+export interface KernelUpgradeResult {
+  closed: number;
+  reopened: number;
+  reopenFailed: number;
+}
+
+/** 优雅关闭全部运行中窗口 → 升级并切换内核 → 用新内核重开原窗口。 */
+export async function upgradeKernelWithRestart(opts: {
+  onProgress?: (percent: number, note: string) => void;
+} = {}): Promise<KernelUpgradeResult> {
+  const report = opts.onProgress ?? (() => {});
+  report(2, '检查运行中的窗口…');
+  const all = await api.listWindows();
+  const runningIds = (Array.isArray(all) ? all : [])
+    .filter((w) => w && (w.status === 'running' || w.running === true))
+    .map((w) => String(w.id));
+
+  const reopenAll = async (offsetPct: number, spanPct: number): Promise<{ reopened: number; reopenFailed: number }> => {
+    let reopened = 0;
+    let reopenFailed = 0;
+    for (let i = 0; i < runningIds.length; i += 1) {
+      report(offsetPct + Math.round(((i + 1) / runningIds.length) * spanPct), `正在重开窗口 ${i + 1}/${runningIds.length}…`);
+      try {
+        await api.openWindow(runningIds[i]);
+        reopened += 1;
+      } catch {
+        reopenFailed += 1;
+      }
+    }
+    return { reopened, reopenFailed };
+  };
+
+  if (runningIds.length > 0) {
+    report(5, `正在关闭 ${runningIds.length} 个运行中的窗口…`);
+    const stopRes = (await api.stopAllWindows(runningIds)) as { failed?: Array<unknown> } | null | undefined;
+    const failedClose = Array.isArray(stopRes?.failed) ? stopRes.failed.length : 0;
+    if (failedClose > 0) {
+      throw new Error(`${failedClose} 个窗口未能正常关闭，已取消升级`);
+    }
+  }
+
+  try {
+    await upgradeDefaultKernel({
+      onProgress: (pct, note) => report(10 + Math.round(pct * 0.8), note)
+    });
+  } catch (err) {
+    if (runningIds.length > 0) await reopenAll(90, 10);
+    throw err;
+  }
+
+  const { reopened, reopenFailed } = await reopenAll(90, 10);
+  report(100, '内核升级完成');
+  return { closed: runningIds.length, reopened, reopenFailed };
 }

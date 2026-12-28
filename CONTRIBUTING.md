@@ -7,7 +7,7 @@
 - **Rust**：`stable` 工具链，MSRV **1.88**（`edition = 2024`，见 `app/core-rs/rust-toolchain.toml`）
 - **Node.js**：24+（运行仓库卫生与 JS 语法检查脚本）
 - **PowerShell 7**（Windows 下运行脚本与 AST 检查）
-- **浏览器内核**（可选，仅活体内核测试需要）：按 [SETUP.md](SETUP.md) 通过 `whorl kernel install 159.0.8154.34` 获取（不进 Git）
+- **浏览器内核**（可选，仅活体内核测试需要）：按 [SETUP.md](SETUP.md) 通过 `whorl kernel install 159.0.8154.113` 获取（不进 Git）
 
 ## 2. 仓库结构
 
@@ -39,14 +39,14 @@
 仓库内置了版本化的 [`.githooks/pre-commit`](.githooks/pre-commit) 与 [`.githooks/pre-push`](.githooks/pre-push)：
 `pre-commit` 在每次 `git commit` 前拦截敏感密钥、禁止入库的二进制/运行时数据、JS/Rust/PowerShell 格式问题；
 `pre-push` 在每次 `git push` 前强制运行 L1 离线真内核 E2E + L2 第三方 5 站指纹门禁（调用
-[`scripts/verify-fingerprint-gate.ps1`](scripts/verify-fingerprint-gate.ps1)，需要本机已装默认内核 `159.0.8154.34`、
+[`scripts/verify-fingerprint-gate.ps1`](scripts/verify-fingerprint-gate.ps1)，需要本机已装默认内核 `159.0.8154.113`、
 `pwsh` 7、Node.js 及已构建的 `whorl.exe` / `whorl-detectprobe.exe`），任一失败直接拒绝 push：
 
 ```bash
 git config core.hooksPath .githooks
 # 首次启用前确保 release 二进制和内核已就绪
 cargo build --manifest-path app/core-rs/Cargo.toml --release --locked -p whorl-cli -p whorl-detectprobe
-./app/core-rs/target/release/whorl.exe kernel install 159.0.8154.34
+./app/core-rs/target/release/whorl.exe kernel install 159.0.8154.113
 ```
 
 手动单独运行指纹门禁：

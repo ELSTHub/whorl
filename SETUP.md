@@ -10,7 +10,7 @@
 
 | 组件 | 本地预期路径 | 获取方式 |
 |---|---|---|
-| **指纹内核** `aliasmode-chromium 159.0.8154.34` | `<home>/kernel/159.0.8154.34/` 或 `vendor/` | `whorl kernel install 159.0.8154.34`（内置四平台清单与 SHA256） |
+| **指纹内核** `aliasmode-chromium 159.0.8154.113` | `<home>/kernel/<版本>/` 或 `vendor/` | `whorl kernel install 159.0.8154.113`（内置平台清单与 SHA256） |
 | **前端控制台** | `app/ui` | React 19 + TypeScript + Vite：`npm install` 后 `npm run build` 产出 `dist/`（或由 `tauri dev` 自动拉起 `npm run dev`） |
 | **Rust 工具链** | `rustup` stable（MSRV **1.88**，`edition = 2024`） | `rustup default stable` |
 | **Node.js** | 24+ | 前端 `npm install` / Vite 构建与测试、`scripts/check-repo-hygiene.mjs` 卫生门禁、`tauri dev` 开发联调 |
@@ -20,16 +20,14 @@
 
 ## 二、内核获取与校验
 
-### 1. 内置清单（`aliasmode/aliasmode-chromium v159.0.8154.34-aliasmode.1`）
+### 1. 内置清单（`v159.0.8154.113-aliasmode.1`）
 
-校验值钉死在 `app/core-rs/crates/whorl-kernel/src/manifest.rs`：
+校验值钉死在 `app/core-rs/crates/whorl-kernel/src/manifest.rs`。当前仅支持 Windows 和 Linux；同时保留 `159.0.8154.34` 条目用于重装旧窗口指定版本。
 
-| 目标 | 归档名 | 入口相对路径 | 大小（字节） |
+| 目标 | 默认版本 | 归档名 | 大小（字节） |
 |---|---|---|---|
-| `windows-x64` | `aliasmode-chromium-159.0.8154.34-windows-x64.zip` | `chrome.exe` | `214,909,917` |
-| `linux-x64` | `aliasmode-chromium-159.0.8154.34-linux-x64.tar.zst` | `chrome` | `175,301,010` |
-| `macos-arm64` | `aliasmode-chromium-159.0.8154.34-macos-arm64.zip` | `Chromium.app/Contents/MacOS/Chromium` | `167,691,557` |
-| `macos-x64` | `aliasmode-chromium-159.0.8154.34-macos-x64.zip` | `Chromium.app/Contents/MacOS/Chromium` | `177,481,569` |
+| `windows-x64` | `159.0.8154.113` | `aliasmode-chromium-159.0.8154.113-windows-x64.zip` | `215,743,913` |
+| `linux-x64` | `159.0.8154.113` | `aliasmode-chromium-159.0.8154.113-linux-x64.tar.zst` | `175,288,528` |
 
 - Linux `.tar.zst` 解压依赖系统 `tar --zstd -xf`（Windows 自带 `bsdtar`/libzstd 亦支持）。
 - macOS 包为 ad-hoc 签名，`whorl kernel install` 会自动尝试执行 `xattr -cr <app_path>`；若手动放入 `vendor/`，请自行执行一次 `xattr -cr /path/to/Chromium.app`。
@@ -41,7 +39,7 @@
 
 ```bash
 whorl kernel list                     # 查看可安装版本
-whorl kernel install 159.0.8154.34    # 下载、SHA256 校验并安装到 <home>/kernel/159.0.8154.34/
+whorl kernel install 159.0.8154.113   # 下载、SHA256 校验并安装到 <home>/kernel/159.0.8154.113/
 whorl kernel path                     # 打印当前解析到的内核路径
 whorl check                           # 运行环境与内核自检
 ```

@@ -505,74 +505,97 @@ fn entry_platform(e: &Entry) -> &str {
     }
 }
 
-/// 内置清单：aliasmode/aliasmode-chromium `v159.0.8154.34-aliasmode.1`（2026-11-29）
-/// 的四平台已验证条目。只内置当前主线清单
-/// 向后兼容。
+/// 默认内核版本：`159.0.8154.113`（修复字宽与已知答案绘图；当前仅支持 Windows / Linux）。
+pub const DEFAULT_KERNEL_VERSION: &str = "159.0.8154.113";
+/// 上一版内核版本（保留用于已安装窗口重装原版本）。
+pub const LEGACY_KERNEL_VERSION: &str = "159.0.8154.34";
+
+/// 当前默认内核版本。
+#[must_use]
+pub fn default_version() -> &'static str {
+    DEFAULT_KERNEL_VERSION
+}
+
+fn entry_win113() -> Entry {
+    Entry {
+        version: DEFAULT_KERNEL_VERSION.into(),
+        platform: PLATFORM_WINDOWS.into(),
+        url: "https://github.com/aliasmode/aliasmode-chromium/releases/download/v159.0.8154.113-aliasmode.1/aliasmode-chromium-159.0.8154.113-windows-x64.zip".into(),
+        sha256: "dddc9f673a6acae1a00e5880fa202e474288ecaed7069d3ed3080daa28615274".into(),
+        size_bytes: 215_743_913,
+        dir_name: "aliasmode-chromium-159.0.8154.113-windows-x64".into(),
+        archive_name: "aliasmode-chromium-159.0.8154.113-windows-x64.zip".into(),
+        published_at: "2026-12-24".into(),
+        min_major: 159,
+        kind_type: "chrome".into(),
+        arch: "x64".into(),
+        target: TARGET_WINDOWS_X64.into(),
+        exec_rel_path: "chrome.exe".into(),
+    }
+}
+
+fn entry_linux113() -> Entry {
+    Entry {
+        version: DEFAULT_KERNEL_VERSION.into(),
+        platform: PLATFORM_LINUX.into(),
+        url: "https://github.com/aliasmode/aliasmode-chromium/releases/download/v159.0.8154.113-aliasmode.1/aliasmode-chromium-159.0.8154.113-linux-x64.tar.zst".into(),
+        sha256: "b9a1c12c79291af87f0292566b69fa5ee208aa37f15a8ce7b509f6960ee25c6e".into(),
+        size_bytes: 175_288_528,
+        dir_name: "aliasmode-chromium-159.0.8154.113-linux-x64".into(),
+        archive_name: "aliasmode-chromium-159.0.8154.113-linux-x64.tar.zst".into(),
+        published_at: "2026-12-24".into(),
+        min_major: 159,
+        kind_type: "chrome".into(),
+        arch: "x64".into(),
+        target: TARGET_LINUX_X64.into(),
+        exec_rel_path: "chrome".into(),
+    }
+}
+
+fn entry_win34() -> Entry {
+    Entry {
+        version: LEGACY_KERNEL_VERSION.into(),
+        platform: PLATFORM_WINDOWS.into(),
+        url: "https://github.com/aliasmode/aliasmode-chromium/releases/download/v159.0.8154.34-aliasmode.1/aliasmode-chromium-159.0.8154.34-windows-x64.zip".into(),
+        sha256: "eb6eb8dc1f11d728f7e4546fefd3433e23e367878c203ab4f2099a41d113b9c3".into(),
+        size_bytes: 214_909_917,
+        dir_name: "aliasmode-chromium-159.0.8154.34-windows-x64".into(),
+        archive_name: "aliasmode-chromium-159.0.8154.34-windows-x64.zip".into(),
+        published_at: "2026-11-29".into(),
+        min_major: 159,
+        kind_type: "chrome".into(),
+        arch: "x64".into(),
+        target: TARGET_WINDOWS_X64.into(),
+        exec_rel_path: "chrome.exe".into(),
+    }
+}
+
+fn entry_linux34() -> Entry {
+    Entry {
+        version: LEGACY_KERNEL_VERSION.into(),
+        platform: PLATFORM_LINUX.into(),
+        url: "https://github.com/aliasmode/aliasmode-chromium/releases/download/v159.0.8154.34-aliasmode.1/aliasmode-chromium-159.0.8154.34-linux-x64.tar.zst".into(),
+        sha256: "bbc9a86fe2a0632fa79ba898e8834ec75769222c6bb31cee49191e2c3b864982".into(),
+        size_bytes: 175_301_010,
+        dir_name: "aliasmode-chromium-159.0.8154.34-linux-x64".into(),
+        archive_name: "aliasmode-chromium-159.0.8154.34-linux-x64.tar.zst".into(),
+        published_at: "2026-11-29".into(),
+        min_major: 159,
+        kind_type: "chrome".into(),
+        arch: "x64".into(),
+        target: TARGET_LINUX_X64.into(),
+        exec_rel_path: "chrome".into(),
+    }
+}
+
+/// 内置清单：默认 `159.0.8154.113`（2026-12-24），并保留 `159.0.8154.34` 供旧窗口重装。
 #[must_use]
 pub fn manifest_entries() -> Vec<Entry> {
-    const BASE: &str = "https://github.com/aliasmode/aliasmode-chromium/releases/download/v159.0.8154.34-aliasmode.1/";
-    const VERSION: &str = "159.0.8154.34";
     vec![
-        Entry {
-            version: VERSION.into(),
-            platform: PLATFORM_WINDOWS.into(),
-            url: format!("{BASE}aliasmode-chromium-159.0.8154.34-windows-x64.zip"),
-            sha256: "eb6eb8dc1f11d728f7e4546fefd3433e23e367878c203ab4f2099a41d113b9c3".into(),
-            size_bytes: 214_909_917,
-            dir_name: "aliasmode-chromium-159.0.8154.34-windows-x64".into(),
-            archive_name: "aliasmode-chromium-159.0.8154.34-windows-x64.zip".into(),
-            published_at: "2026-11-29".into(),
-            min_major: 159,
-            kind_type: "chrome".into(),
-            arch: "x64".into(),
-            target: TARGET_WINDOWS_X64.into(),
-            exec_rel_path: "chrome.exe".into(),
-        },
-        Entry {
-            version: VERSION.into(),
-            platform: PLATFORM_LINUX.into(),
-            url: format!("{BASE}aliasmode-chromium-159.0.8154.34-linux-x64.tar.zst"),
-            sha256: "bbc9a86fe2a0632fa79ba898e8834ec75769222c6bb31cee49191e2c3b864982".into(),
-            size_bytes: 175_301_010,
-            dir_name: "aliasmode-chromium-159.0.8154.34-linux-x64".into(),
-            archive_name: "aliasmode-chromium-159.0.8154.34-linux-x64.tar.zst".into(),
-            published_at: "2026-11-29".into(),
-            min_major: 159,
-            kind_type: "chrome".into(),
-            arch: "x64".into(),
-            target: TARGET_LINUX_X64.into(),
-            exec_rel_path: "chrome".into(),
-        },
-        Entry {
-            version: VERSION.into(),
-            platform: PLATFORM_MACOS.into(),
-            url: format!("{BASE}aliasmode-chromium-159.0.8154.34-macos-arm64.zip"),
-            sha256: "03e4fb374a39159ed83cfc8248cec119ad94cc5669d3f33a3e99aa5f1da2f04c".into(),
-            size_bytes: 167_691_557,
-            dir_name: "aliasmode-chromium-159.0.8154.34-macos-arm64".into(),
-            archive_name: "aliasmode-chromium-159.0.8154.34-macos-arm64.zip".into(),
-            published_at: "2026-11-29".into(),
-            min_major: 159,
-            kind_type: "chrome".into(),
-            arch: "arm64".into(),
-            target: TARGET_MACOS_ARM64.into(),
-            exec_rel_path: "Chromium.app/Contents/MacOS/Chromium".into(),
-        },
-        Entry {
-            version: VERSION.into(),
-            platform: PLATFORM_MACOS.into(),
-            url: format!("{BASE}aliasmode-chromium-159.0.8154.34-macos-x64.zip"),
-            sha256: "efb777e3dcaf9692bc6c79ff627b39380421ca18a0145631056bb2c65a2b7cd8".into(),
-            size_bytes: 177_481_569,
-            dir_name: "aliasmode-chromium-159.0.8154.34-macos-x64".into(),
-            archive_name: "aliasmode-chromium-159.0.8154.34-macos-x64.zip".into(),
-            published_at: "2026-11-29".into(),
-            min_major: 159,
-            kind_type: "chrome".into(),
-            arch: "x64".into(),
-            target: TARGET_MACOS_X64.into(),
-            exec_rel_path: "Chromium.app/Contents/MacOS/Chromium".into(),
-        },
+        entry_win113(),
+        entry_linux113(),
+        entry_win34(),
+        entry_linux34(),
     ]
 }
 
@@ -588,13 +611,8 @@ pub fn lookup(version: &str) -> Option<Entry> {
     if let Some(e) = select_entry_for_target(&all, Some(v), current_target()) {
         return Some(e.clone());
     }
-    if let Some(e) = all
-        .iter()
+    all.into_iter()
         .find(|e| e.version == v && entry_platform(e) == want)
-    {
-        return Some(e.clone());
-    }
-    all.into_iter().find(|e| e.version == v)
 }
 
 /// 按平台 + 版本精确匹配（不依赖当前构建目标）。
@@ -637,9 +655,13 @@ pub fn entries_for_target(target: &str) -> Vec<Entry> {
     if t.is_empty() {
         return Vec::new();
     }
+    let default_ver = default_version();
     manifest_entries()
         .into_iter()
-        .filter(|e| select_entry_for_target(std::slice::from_ref(e), None, t).is_some())
+        .filter(|e| {
+            e.version == default_ver
+                && select_entry_for_target(std::slice::from_ref(e), None, t).is_some()
+        })
         .collect()
 }
 
@@ -647,8 +669,9 @@ pub fn entries_for_target(target: &str) -> Vec<Entry> {
 #[must_use]
 pub fn entries_for(platform: &str) -> Vec<Entry> {
     let p = platform_for(platform);
+    let default_ver = default_version();
     manifest_entries()
         .into_iter()
-        .filter(|e| entry_platform(e) == p)
+        .filter(|e| entry_platform(e) == p && e.version == default_ver)
         .collect()
 }

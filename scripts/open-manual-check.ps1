@@ -92,7 +92,7 @@ function Resolve-KernelExe([string]$Explicit) {
             Select-Object -First 1
         if ($hit) { return (Resolve-Path -LiteralPath $hit).Path }
     }
-    throw '未找到可用内核。请先执行 whorl kernel install 159.0.8154.34 或传入 -Kernel <chrome.exe>'
+    throw '未找到可用内核。请先执行 whorl kernel install 159.0.8154.113 或传入 -Kernel <chrome.exe>'
 }
 
 $origHome = $env:WHORL_HOME

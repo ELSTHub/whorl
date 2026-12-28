@@ -820,7 +820,8 @@ fn manifest_matches_go() {
         assert_eq!(platform(), m["platform"].as_str().unwrap());
         assert_eq!(exec_name(), m["execName"].as_str().unwrap());
         assert_eq!(conv(entries()), m["entries"]);
-        let got_lookup = lookup("159.0.8154.34").map(|e| serde_json::to_value(e).unwrap());
+        let got_lookup =
+            lookup(whorl_kernel::default_version()).map(|e| serde_json::to_value(e).unwrap());
         assert_eq!(got_lookup.as_ref(), Some(&m["lookup"]["entry"]));
         assert_eq!(m["lookup"]["ok"].as_bool(), Some(got_lookup.is_some()));
     } else {
@@ -843,11 +844,11 @@ fn manifest_matches_go() {
         } else {
             assert!(!entries().is_empty());
         }
-        assert!(lookup("159.0.8154.34").is_some());
+        assert!(lookup(whorl_kernel::default_version()).is_some());
     }
-    let got_for = lookup_for("windows", "159.0.8154.34").map(|e| serde_json::to_value(e).unwrap());
+    let got_for = lookup_for("windows", "159.0.8154.113").map(|e| serde_json::to_value(e).unwrap());
     assert_eq!(got_for.as_ref(), Some(&m["lookupFor"]["entry"]));
-    let got_dir = lookup_dir("aliasmode-chromium-159.0.8154.34-linux-x64")
+    let got_dir = lookup_dir("aliasmode-chromium-159.0.8154.113-linux-x64")
         .map(|e| serde_json::to_value(e).unwrap());
     assert_eq!(got_dir.as_ref(), Some(&m["lookupDir"]["entry"]));
     assert!(lookup("0").is_none());

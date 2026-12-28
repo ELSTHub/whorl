@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use whorl_kernel::download::{FETCH_TIMEOUT, TMP_PREFIX};
 use whorl_kernel::{
     Cancel, Entry, InstallOptions, InstallResult, KernelError, ProgressFn, StageFn, install,
-    integrity_of, lookup, lookup_dir,
+    integrity_of, lookup_dir,
 };
 
 use crate::app::App;
@@ -486,6 +486,10 @@ pub fn spawn_kernel_install(app: std::sync::Arc<App>, job_id: String, entry: Ent
         match install_kernel(&app, &job_id, entry, force, Arc::clone(&cancel), sweep).await {
             Ok(res) => {
                 app.set_kernel_path(&res.chrome_path);
+                let chrome_path_for_store = res.chrome_path.clone();
+                let _ = app
+                    .store
+                    .patch_settings(|st| st.kernel_path = chrome_path_for_store);
                 finish_job(&job_id, state::DONE, "", |j| {
                     j.computed_sha256 = res.sha256.clone();
                     j.installed_path = res.dir.clone();
@@ -635,7 +639,7 @@ pub fn start_download(
     version: &str,
     force: bool,
 ) -> Option<(KernelJob, bool)> {
-    let entry = lookup(version)?;
+    let entry = whorl_kernel::lookup_for(whorl_kernel::platform(), version)?;
     let (job, created) = add_job(
         version,
         &entry.url,

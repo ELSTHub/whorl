@@ -4,12 +4,12 @@
   <p>开源、本地优先的个人指纹浏览器工作台</p>
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--only-blue.svg" alt="License: AGPL-3.0-only" /></a>
-    <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg" alt="Platforms" />
+    <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey.svg" alt="Platforms" />
     <img src="https://img.shields.io/badge/kernel-AliasMode%20Chromium%20159-blue.svg" alt="Kernel: AliasMode Chromium 159" />
   </p>
 </div>
 
-Whorl 支持 Windows、macOS 和 Linux，无自有云端，零遥测。
+Whorl 当前支持 Windows 和 Linux（暂不支持 macOS 打包与分发），无自有云端，零遥测。
 
 Whorl 基于 [`aliasmode-chromium`](https://github.com/aliasmode/aliasmode-chromium) 原生 C++ 指纹内核运行，使用 Rust 单二进制后端、React 19 控制台和 Tauri v2 桌面壳。发布版把桌面壳、内嵌前端与后端/CLI 合并为**同一个可执行文件 `Whorl`（Windows 为 `Whorl.exe`）**：默认启动桌面模式，携带 `CLI` 参数（如 `Whorl CLI list`）进入命令行模式。环境配置与代理凭据保存在本机加密库中，各窗口拥有独立的浏览器 Profile 和代理出口。
 
@@ -34,14 +34,14 @@ Whorl 基于 [`aliasmode-chromium`](https://github.com/aliasmode/aliasmode-chrom
 
 ## 快速开始
 
-安装桌面版后打开应用，在首次启动引导中安装内置清单校验的 `aliasmode-chromium 159.0.8154.34` 内核，然后新建窗口即可启动。
+安装桌面版后打开应用，在首次启动引导中安装内置清单校验的 `aliasmode-chromium 159.0.8154.113` 内核，然后新建窗口即可启动。
 
 默认桌面模式与 CLI 模式（同一个 `Whorl.exe`；Linux / macOS 为 `Whorl`）：
 
 ```bash
 Whorl                                   # 默认：桌面模式（无参数）
 Whorl CLI --help                        # CLI 模式：列出全部命令
-Whorl CLI kernel install 159.0.8154.34
+Whorl CLI kernel install 159.0.8154.113   # macOS 使用 159.0.8154.34
 Whorl CLI check
 Whorl CLI create --name demo --os windows
 Whorl CLI open 1 --detach
@@ -59,7 +59,7 @@ npm --prefix app/ui ci && npm --prefix app/ui run build
 cargo build --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --release --locked --features tauri/custom-protocol
 # 3) 默认桌面模式 / CLI 模式
 .\app\desktop-tauri\src-tauri\target\release\Whorl.exe
-.\app\desktop-tauri\src-tauri\target\release\Whorl.exe CLI kernel install 159.0.8154.34
+.\app\desktop-tauri\src-tauri\target\release\Whorl.exe CLI kernel install 159.0.8154.113
 .\start.ps1 -Mode desktop
 ```
 
@@ -74,7 +74,7 @@ Linux / macOS 使用 `./app/desktop-tauri/src-tauri/target/release/Whorl`（桌�
 
 ## 已知限制
 
-- 已在 Windows x64 真机验证；macOS 实机与 Linux 编解码尚未完整实测。
+- 已在 Windows x64 真机验证；Linux 编解码尚未完整实测，macOS 暂不支持。
 - 第三方检测站全量基线尚未闭合，`whorl verify` 验证的是内部自洽与参数落地，不等同于外部检测站全绿。
 - 部分上游能力受预编译内核限制（媒体设备部分限制、动态电池事件、WebGPU 逐项限额），详见 [VERIFICATION.md](docs/VERIFICATION.md#aliasmode-159-预编译内核的三项边界)。
 

@@ -407,7 +407,7 @@ export function WindowFormModal({
         osType: hostOs,
         osVersion: hostOsVersion(hostOs),
         coreType: 'chrome',
-        coreVersion: '159.0.8154.34',
+        coreVersion: '159.0.8154.113',
         profileMode: 'stealth',
         fingerprintNoise: false,
         hostGpu: draft.hostGpu,

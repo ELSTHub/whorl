@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::Path;
 
 use whorl_kernel::{
-    TARGET_MACOS_ARM64, TARGET_MACOS_X64, current_target, entries, entries_for_target, extract_zip,
+    TARGET_MACOS_ARM64, TARGET_MACOS_X64, entries_for_target, extract_zip,
     kernel_root_dir_from_exec, lookup,
 };
 
@@ -216,24 +216,13 @@ fn kernel_root_dir_from_exec_handles_app_bundles_and_plain_bins() {
 }
 
 #[test]
-fn entries_for_target_and_lookup_distinguish_macos_arches() {
-    let arm = entries_for_target(TARGET_MACOS_ARM64);
-    assert_eq!(arm.len(), 1);
-    assert_eq!(arm[0].target, TARGET_MACOS_ARM64);
-    assert_eq!(arm[0].arch, "arm64");
-    assert!(arm[0].dir_name.ends_with("macos-arm64"));
-
-    let x64 = entries_for_target(TARGET_MACOS_X64);
-    assert_eq!(x64.len(), 1);
-    assert_eq!(x64[0].target, TARGET_MACOS_X64);
-    assert_eq!(x64[0].arch, "x64");
+fn entries_for_target_lists_default_and_skips_unsupported_macos() {
+    assert!(entries_for_target(TARGET_MACOS_ARM64).is_empty());
+    assert!(entries_for_target(TARGET_MACOS_X64).is_empty());
 
     assert_eq!(entries_for_target("windows-x64").len(), 1);
     assert!(entries_for_target("").is_empty());
 
-    // entries() 与 current_target() 对齐：macOS 上只会有当前架构那一条。
-    let cur = entries();
-    assert_eq!(cur.len(), 1, "同一平台架构只应列 1 条");
-    let l = lookup("159.0.8154.34").expect("lookup current version");
-    assert_eq!(l.target, current_target(), "lookup 优先命中当前构建目标");
+    let l = lookup(whorl_kernel::default_version()).expect("lookup current default version");
+    assert_eq!(l.version, "159.0.8154.113");
 }

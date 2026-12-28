@@ -841,19 +841,21 @@ fn entry_for_kernel_path(kernel_path: &str, current_version: &str) -> whorl_kern
             return e;
         }
     }
-    whorl_kernel::lookup(current_version).unwrap_or_else(|| whorl_kernel::Entry {
-        version: String::new(),
-        platform: String::new(),
-        url: String::new(),
-        sha256: String::new(),
-        size_bytes: 0,
-        dir_name: String::new(),
-        archive_name: String::new(),
-        published_at: String::new(),
-        min_major: 0,
-        kind_type: String::new(),
-        ..whorl_kernel::Entry::default()
-    })
+    whorl_kernel::lookup_for(whorl_kernel::platform(), current_version)
+        .or_else(|| whorl_kernel::lookup(current_version))
+        .unwrap_or_else(|| whorl_kernel::Entry {
+            version: String::new(),
+            platform: String::new(),
+            url: String::new(),
+            sha256: String::new(),
+            size_bytes: 0,
+            dir_name: String::new(),
+            archive_name: String::new(),
+            published_at: String::new(),
+            min_major: 0,
+            kind_type: String::new(),
+            ..whorl_kernel::Entry::default()
+        })
 }
 
 fn entry_downloadable(e: &whorl_kernel::Entry) -> bool {
@@ -1138,7 +1140,7 @@ pub async fn kernel_download(State(app): State<SharedApp>, req: Request) -> Resp
     if version.is_empty() {
         return AppError::invalid("缺 version").into_response();
     }
-    let Some(entry) = whorl_kernel::lookup(&version) else {
+    let Some(entry) = whorl_kernel::lookup_for(whorl_kernel::platform(), &version) else {
         return AppError::not_found(format!(
             "版本 {version} 不在内置清单里（可下载版本见 GET /kernel/versions 的 available:true 行）"
         ))

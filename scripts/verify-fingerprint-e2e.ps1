@@ -137,7 +137,7 @@ function Resolve-KernelPath([string]$Explicit) {
             Select-Object -First 1
         if ($hit) { return (Resolve-Path -LiteralPath $hit).Path }
     }
-    throw "未找到可用 Chromium 内核。请先安装默认内核: whorl kernel install 159.0.8154.34（或通过 -Kernel / WHORL_KERNEL 指定 chrome.exe）"
+    throw "未找到可用 Chromium 内核。请先安装默认内核: whorl kernel install 159.0.8154.113（或通过 -Kernel / WHORL_KERNEL 指定 chrome.exe）"
 }
 
 function Get-ExeVersion([string]$Path) {

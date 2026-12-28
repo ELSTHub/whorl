@@ -7,6 +7,12 @@ use crate::{
     webrtc,
 };
 
+/// 默认内核版本（统一 `159.0.8154.113`）。
+#[must_use]
+pub fn default_core_version(_os: &str) -> &'static str {
+    "159.0.8154.113"
+}
+
 /// Go `DefaultWindowFingerprint`：三个 OS 分支、所有布尔默认和固定 UA 逐字照抄。
 #[must_use]
 pub fn default_window_fingerprint(os: &str) -> Window {
@@ -14,7 +20,7 @@ pub fn default_window_fingerprint(os: &str) -> Window {
     let mut w = Window {
         os_type: os.to_string(),
         core_type: core_type::CHROME.to_string(),
-        core_version: "159.0.8154.34".to_string(),
+        core_version: default_core_version(os).to_string(),
         status: status::IDLE.to_string(),
         screen_location: screen_location::CENTER.to_string(),
         window_width: 1280,
@@ -88,7 +94,7 @@ pub fn normalize_window_defaults(w: &mut Window) {
         w.timezone = "America/New_York".to_string();
     }
     if w.core_version.is_empty() {
-        w.core_version = "159.0.8154.34".to_string();
+        w.core_version = default_core_version(&w.os_type).to_string();
     }
     if w.link_engine.is_empty() {
         w.link_engine = link_engine::GOOGLE.to_string();

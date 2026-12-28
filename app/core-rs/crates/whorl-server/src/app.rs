@@ -225,6 +225,48 @@ impl App {
         String::new()
     }
 
+    /// 查询默认内核版本相对当前生效内核的升级状态（纯只读，绝不修改当前内核路径）：
+    /// - 当前路径不是可识别的托管内核（外部自定义路径 / 未安装）时不提示升级；
+    /// - `installed` 为 true 表示新版内核已下载到本地，只差用户确认切换。
+    pub fn kernel_update_info(&self) -> serde_json::Value {
+        let default_ver = whorl_kernel::default_version();
+        let cur = self.effective_kernel_path();
+        let mut current_ver = String::new();
+        let mut managed = false;
+        if !cur.is_empty() {
+            let root_dir = whorl_kernel::kernel_root_dir_from_exec(std::path::Path::new(&cur));
+            current_ver = root_dir
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .and_then(|name| whorl_kernel::lookup_dir(&name).map(|e| e.version))
+                .unwrap_or_default();
+            if !current_ver.is_empty() {
+                let managed_root =
+                    std::fs::canonicalize(whorl_kernel::kernel_root_dir(self.home()))
+                        .unwrap_or_else(|_| whorl_kernel::kernel_root_dir(self.home()));
+                managed = root_dir
+                    .parent()
+                    .and_then(|p| std::fs::canonicalize(p).ok())
+                    .is_some_and(|p| p == managed_root);
+            }
+        }
+        let available = managed && !current_ver.is_empty() && current_ver != default_ver;
+        let mut downloaded = false;
+        if available {
+            if let Some(entry) = whorl_kernel::lookup_for(whorl_kernel::platform(), default_ver) {
+                let dir = whorl_kernel::kernel_root_dir(self.home()).join(&entry.dir_name);
+                downloaded = whorl_kernel::find_installed_exec_for(&entry.target, &dir)
+                    .is_some_and(|p| p.is_file());
+            }
+        }
+        serde_json::json!({
+            "currentVersion": current_ver,
+            "targetVersion": default_ver,
+            "available": available,
+            "downloaded": downloaded,
+        })
+    }
+
     fn scan_home_kernel(&self) -> String {
         let root = whorl_kernel::kernel_root_dir(self.home())
             .to_string_lossy()

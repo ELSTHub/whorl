@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api';
-import { DEFAULT_KERNEL_LABEL, DEFAULT_KERNEL_VERSION, downloadDefaultKernel, isDefaultKernelReady } from '../kernel-download';
+import { DEFAULT_KERNEL_LABEL, DEFAULT_KERNEL_VERSION, downloadDefaultKernel, isDefaultKernelReady, upgradeKernelWithRestart } from '../kernel-download';
 import type { KernelVersion } from '../types';
 
 afterEach(() => {
@@ -43,7 +43,7 @@ describe('kernel-download 默认内核就绪判定', () => {
   });
 
   it('标签常量保持稳定', () => {
-    expect(DEFAULT_KERNEL_LABEL).toBe('aliasmode-chromium 159.0.8154.34');
+    expect(DEFAULT_KERNEL_LABEL).toBe('aliasmode-chromium 159.0.8154.113');
   });
 });
 
@@ -77,5 +77,50 @@ describe('downloadDefaultKernel 进度文案', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('upgradeKernelWithRestart', () => {
+  it('先优雅停止全部运行窗口，切换已下载的新内核后重开这些窗口', async () => {
+    const calls: string[] = [];
+    vi.spyOn(api, 'listWindows').mockResolvedValue([
+      { id: 'w1', status: 'running' },
+      { id: 'w2', status: 'idle' },
+      { id: 'w3', status: 'running' }
+    ] as never);
+    vi.spyOn(api, 'stopAllWindows').mockImplementation(async (ids) => {
+      calls.push(`stop:${(ids || []).join(',')}`);
+      return { ok: true, closed: ids || [], failed: [], total: (ids || []).length } as never;
+    });
+    vi.spyOn(api, 'kernelVersions').mockResolvedValue([
+      { id: 'k1', version: '159.0.8154.34', installed: true, status: 'installed', path: '/k/34/chrome', sizeBytes: 100 },
+      { id: 'k2', version: DEFAULT_KERNEL_VERSION, installed: true, status: 'installed', path: '/k/113/chrome', sizeBytes: 100 }
+    ] as never);
+    vi.spyOn(api, 'saveSettings').mockImplementation(async (p) => {
+      calls.push(`save:${String(p.kernelPath)}`);
+      return {} as never;
+    });
+    vi.spyOn(api, 'openWindow').mockImplementation(async (id) => {
+      calls.push(`open:${id}`);
+      return { ok: true } as never;
+    });
+
+    const res = await upgradeKernelWithRestart();
+
+    expect(calls[0]).toBe('stop:w1,w3');
+    expect(calls[1]).toBe('save:/k/113/chrome');
+    expect(calls.slice(2).sort()).toEqual(['open:w1', 'open:w3']);
+    expect(res).toEqual({ closed: 2, reopened: 2, reopenFailed: 0 });
+  });
+
+  it('关闭失败时不切内核也不重开', async () => {
+    vi.spyOn(api, 'listWindows').mockResolvedValue([{ id: 'w1', status: 'running' }] as never);
+    vi.spyOn(api, 'stopAllWindows').mockResolvedValue({ ok: true, closed: [], failed: [{ id: 'w1', error: 'timeout' }], total: 1 } as never);
+    const kv = vi.spyOn(api, 'kernelVersions');
+    const open = vi.spyOn(api, 'openWindow');
+
+    await expect(upgradeKernelWithRestart()).rejects.toThrow('未能正常关闭');
+    expect(kv).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
   });
 });

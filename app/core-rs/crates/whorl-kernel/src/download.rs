@@ -23,7 +23,7 @@ use thiserror::Error;
 use zip::read::ZipFile;
 
 use crate::{
-    Entry, PLATFORM_WINDOWS, alt_exec_name, exec_name, lookup, lookup_dir, parse_version, platform,
+    Entry, PLATFORM_WINDOWS, alt_exec_name, exec_name, lookup_dir, parse_version, platform,
 };
 
 /// 进度回调（Go `Progress func(done, total int64)`）；`Arc` 便于在 job / 安装流程里共享。
@@ -1352,8 +1352,13 @@ pub fn install(opt: &InstallOptions) -> Result<InstallResult, KernelError> {
         };
         looked = crate::select_entry_for_target(&m.entries, version, &target_id).cloned();
     }
-    if looked.is_none() {
-        looked = lookup(&opt.version);
+    if looked.is_none() && !opt.version.trim().is_empty() {
+        looked = crate::select_entry_for_target(
+            &crate::manifest_entries(),
+            Some(opt.version.trim()),
+            &target_id,
+        )
+        .cloned();
     }
     if looked.is_none() && (opt.url.is_empty() || opt.sha256.is_empty()) {
         return Err(KernelError::Other(format!(

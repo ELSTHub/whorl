@@ -60,7 +60,7 @@ MCP 服务器通过 **标准输入/输出** 与客户端通信（stdout 只输�
 在 MCP 配置（Cursor 为 `.cursor/mcp.json` 或全局 `~/.cursor/mcp.json`）中加入同样结构即可。
 
 - `env` 为可选。只有要用 **MiniBlink 内核** 时才需要 `WHORL_MINIBLINK_DLL`（或把 `mb132_x64.dll` 放到 `<home>/kernel/<目录>/`）。
-- 用 **aliasmode-chromium（`chrome`）** 启动真实浏览器前，需已安装 Chromium 内核（`whorl kernel install 159.0.8154.34` 或 `WHORL_KERNEL` 指定）；`preview_fingerprint`、`create_window` 等参数定义类工具不依赖本地已装内核。
+- 用 **aliasmode-chromium（`chrome`）** 启动真实浏览器前，需已安装 Chromium 内核（`whorl kernel install 159.0.8154.113` 或 `WHORL_KERNEL` 指定）；`preview_fingerprint`、`create_window` 等参数定义类工具不依赖本地已装内核。
 - Agent 控制面工具（`browser_open/navigate/snapshot/...`）需要可用的 Chromium 内核与爬虫池；遇到验证码可调用 `browser_handover_human` 转人工，或 `proxy_rotate` 轮换代理。注意：`settings.lockProxyFingerprint` 默认开启，开启期间 `update_window` 改代理或指纹参数、对已有窗口调用 `browser_open` 时覆盖不同的 `proxyId` 或指纹参数、以及 `proxy_rotate` 都会被拒绝（`isError: true`），需先在桌面端「系统设置 → 常规偏好」关闭该开关；改名等非指纹/非代理修改不受影响。
 - 也可选 `whorl mcp --http 127.0.0.1:52801 --token <TOKEN>` 走 Streamable HTTP（`/mcp` 端点），便于远程/多客户端共用。
 

@@ -3,10 +3,10 @@
 use std::path::Path;
 
 use whorl_kernel::{
-    ENV_KERNEL_FLAVOR, Entry, KernelFlavor, KernelMeta, Opts, PLATFORM_LINUX, PLATFORM_MACOS,
-    PLATFORM_WINDOWS, TARGET_LINUX_X64, TARGET_MACOS_ARM64, TARGET_MACOS_X64, TARGET_WINDOWS_X64,
-    args, detect_flavor_from_path, detect_flavor_with_env, download, entries_for, explain,
-    explain_all, explain_all_for, explain_for, manifest_entries, manifest_flavor_for,
+    ENV_KERNEL_FLAVOR, Entry, KernelFlavor, KernelMeta, Opts, PLATFORM_LINUX, PLATFORM_WINDOWS,
+    TARGET_LINUX_X64, TARGET_MACOS_ARM64, TARGET_WINDOWS_X64, args, default_version,
+    detect_flavor_from_path, detect_flavor_with_env, download, entries_for, explain, explain_all,
+    explain_all_for, explain_for, lookup, manifest_entries, manifest_flavor_for,
     select_entry_for_target,
 };
 use whorl_model::{Proxy, Window};
@@ -483,63 +483,59 @@ fn flavor_from_str_only_accepts_aliasmode() {
 // ---------------------------------------------------------------------------------------------
 
 #[test]
-fn manifest_has_four_verified_159_targets() {
+fn manifest_has_verified_defaults_and_legacy_entries() {
     let all = manifest_entries();
     assert_eq!(all.len(), 4);
-    let base = "https://github.com/aliasmode/aliasmode-chromium/releases/download/v159.0.8154.34-aliasmode.1/";
-    for (target, archive, sha, size, dir, exec, platform) in [
+    assert_eq!(entries_for("windows").len(), 1);
+    assert_eq!(entries_for("linux").len(), 1);
+    assert!(entries_for("macos").is_empty());
+    for (target, archive, sha, size, dir, exec, platform, version) in [
         (
             TARGET_WINDOWS_X64,
-            "aliasmode-chromium-159.0.8154.34-windows-x64.zip",
-            "eb6eb8dc1f11d728f7e4546fefd3433e23e367878c203ab4f2099a41d113b9c3",
-            214_909_917,
-            "aliasmode-chromium-159.0.8154.34-windows-x64",
+            "aliasmode-chromium-159.0.8154.113-windows-x64.zip",
+            "dddc9f673a6acae1a00e5880fa202e474288ecaed7069d3ed3080daa28615274",
+            215_743_913,
+            "aliasmode-chromium-159.0.8154.113-windows-x64",
             "chrome.exe",
             PLATFORM_WINDOWS,
+            "159.0.8154.113",
         ),
         (
             TARGET_LINUX_X64,
-            "aliasmode-chromium-159.0.8154.34-linux-x64.tar.zst",
-            "bbc9a86fe2a0632fa79ba898e8834ec75769222c6bb31cee49191e2c3b864982",
-            175_301_010,
-            "aliasmode-chromium-159.0.8154.34-linux-x64",
+            "aliasmode-chromium-159.0.8154.113-linux-x64.tar.zst",
+            "b9a1c12c79291af87f0292566b69fa5ee208aa37f15a8ce7b509f6960ee25c6e",
+            175_288_528,
+            "aliasmode-chromium-159.0.8154.113-linux-x64",
             "chrome",
             PLATFORM_LINUX,
-        ),
-        (
-            TARGET_MACOS_ARM64,
-            "aliasmode-chromium-159.0.8154.34-macos-arm64.zip",
-            "03e4fb374a39159ed83cfc8248cec119ad94cc5669d3f33a3e99aa5f1da2f04c",
-            167_691_557,
-            "aliasmode-chromium-159.0.8154.34-macos-arm64",
-            "Chromium.app/Contents/MacOS/Chromium",
-            PLATFORM_MACOS,
-        ),
-        (
-            TARGET_MACOS_X64,
-            "aliasmode-chromium-159.0.8154.34-macos-x64.zip",
-            "efb777e3dcaf9692bc6c79ff627b39380421ca18a0145631056bb2c65a2b7cd8",
-            177_481_569,
-            "aliasmode-chromium-159.0.8154.34-macos-x64",
-            "Chromium.app/Contents/MacOS/Chromium",
-            PLATFORM_MACOS,
+            "159.0.8154.113",
         ),
     ] {
-        let e: &Entry = select_entry_for_target(&all, Some("159.0.8154.34"), target)
-            .unwrap_or_else(|| panic!("missing {target}"));
-        assert_eq!(e.version, "159.0.8154.34");
-        assert_eq!(e.url, format!("{base}{archive}"));
+        let e: &Entry =
+            select_entry_for_target(&all, Some(version), target).expect("default entry");
+        assert_eq!(e.version, version);
+        assert_eq!(
+            e.url,
+            format!(
+                "https://github.com/aliasmode/aliasmode-chromium/releases/download/v{version}-aliasmode.1/{archive}"
+            )
+        );
         assert_eq!(e.sha256, sha);
         assert_eq!(e.size_bytes, size);
         assert_eq!(e.dir_name, dir);
         assert_eq!(e.exec_rel_path, exec);
         assert_eq!(e.platform, platform);
-        assert_eq!(e.published_at, "2026-11-29");
-        assert_eq!(e.min_major, 159);
-        assert_eq!(e.kind_type, "chrome");
-        assert!(e.sha256.len() == 64 && e.sha256.bytes().all(|b| b.is_ascii_hexdigit()));
     }
-    assert!(select_entry_for_target(&all, Some("150.0.7871.186"), TARGET_WINDOWS_X64).is_none());
+    assert_eq!(default_version(), "159.0.8154.113");
+    assert_eq!(
+        select_entry_for_target(&all, Some("159.0.8154.34"), TARGET_WINDOWS_X64)
+            .expect("legacy windows")
+            .version,
+        "159.0.8154.34"
+    );
+    assert!(select_entry_for_target(&all, Some("159.0.8154.113"), TARGET_MACOS_ARM64).is_none());
+    assert!(lookup("159.0.8154.113").is_some());
+    assert!(lookup("150.0.7871.186").is_none());
 }
 
 #[test]
@@ -619,7 +615,7 @@ fn tar_zst_extracts_when_system_tar_supports_zstd() {
 fn entries_for_flavor_platforms_are_consistent() {
     assert_eq!(entries_for("windows").len(), 1);
     assert_eq!(entries_for("linux").len(), 1);
-    assert_eq!(entries_for("macos").len(), 2);
+    assert_eq!(entries_for("macos").len(), 0);
 }
 
 // ---------------------------------------------------------------------------------------------

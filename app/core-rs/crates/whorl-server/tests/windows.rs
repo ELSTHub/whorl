@@ -1519,7 +1519,7 @@ async fn core_type_and_version_stay_in_sync_for_miniblink() {
     .await;
     assert_eq!(r.code(), 200, "{}", r.raw);
     assert_eq!(r.json["coreType"], "chrome");
-    assert_eq!(r.json["coreVersion"], "159.0.8154.34");
+    assert_eq!(r.json["coreVersion"], "159.0.8154.113");
 
     // 普通 chrome 创建不受影响。
     let r = do_req(
@@ -1531,7 +1531,7 @@ async fn core_type_and_version_stay_in_sync_for_miniblink() {
     )
     .await;
     assert_eq!(r.code(), 201, "{}", r.raw);
-    assert_eq!(r.json["coreVersion"], "159.0.8154.34");
+    assert_eq!(r.json["coreVersion"], "159.0.8154.113");
 }
 
 #[tokio::test]

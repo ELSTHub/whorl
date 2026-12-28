@@ -2,8 +2,9 @@
 
 use serde_json::json;
 use whorl_model::defaults::{
-    default_network_state, default_quota, default_sync_state, default_window_fingerprint,
-    normalize_account, normalize_extension, normalize_script, normalize_window_defaults,
+    default_core_version, default_network_state, default_quota, default_sync_state,
+    default_window_fingerprint, normalize_account, normalize_extension, normalize_script,
+    normalize_window_defaults,
 };
 use whorl_model::workspace::role;
 use whorl_model::{
@@ -252,7 +253,7 @@ fn default_window_fingerprint_exact_three_os_matrix() {
     for w in [win, mac, lin] {
         assert_eq!(w.os_type, w.os_type.as_str());
         assert_eq!(w.core_type, core_type::CHROME);
-        assert_eq!(w.core_version, "159.0.8154.34");
+        assert_eq!(w.core_version, default_core_version(w.os_type.as_str()));
         assert_eq!(w.status, status::IDLE);
         assert_eq!(w.screen_location, screen_location::CENTER);
         assert_eq!(w.location_assable, location::ASK);
@@ -585,7 +586,7 @@ fn window_normalize_fills_only_empty_fields() {
     assert_eq!(w.status, status::IDLE);
     assert_eq!(w.language_view, "en-US");
     assert_eq!(w.timezone, "America/New_York");
-    assert_eq!(w.core_version, "159.0.8154.34");
+    assert_eq!(w.core_version, "159.0.8154.113");
     assert_eq!(w.link_engine, link_engine::GOOGLE);
     assert_eq!(w.startup_url, "https://www.google.com");
     assert_eq!(w.search_engine, "google");

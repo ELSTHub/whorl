@@ -28,13 +28,14 @@ import {
   openExternalUrl,
   setUiConfig
 } from '../lib/host';
-import { DEFAULT_KERNEL_LABEL, DEFAULT_KERNEL_VERSION, downloadDefaultKernel, isDefaultKernelReady } from '../lib/kernel-download';
+import { DEFAULT_KERNEL_LABEL, DEFAULT_KERNEL_VERSION, downloadDefaultKernel, getKernelUpdateInfo, isDefaultKernelReady } from '../lib/kernel-download';
 import { splitVersionTag } from '../lib/v01';
 import { queryKeys } from '../queries/keys';
 import { useKernels, useSettings, useWindows } from '../queries/hooks';
 import { AnimatedCheckDraw, AnimatedCopyCheckIcon } from './AnimatedIcons';
 import { EASE_OUT, SPRING_GLIDE } from './motion';
 import { RemoveKernelModal, LockProxyFingerprintConfirmModal, UpdateGuardModal } from './SecondaryModals';
+import { KernelUpgradeModal } from './KernelUpgradeModal';
 
 export const GITHUB_RELEASES_URL = 'https://github.com/ELSTHub/whorl/releases/latest';
 
@@ -67,8 +68,10 @@ export function SettingsView({
   const [kernelError, setKernelError] = useState<string | null>(null);
   const [verifyState, setVerifyState] = useState<'idle' | 'ok' | 'fail'>('idle');
   const [removeKernelOpen, setRemoveKernelOpen] = useState(false);
+  const [kernelUpgradeOpen, setKernelUpgradeOpen] = useState(false);
 
   const kernelReady = isDefaultKernelReady(kernelsQuery.data, settingsQuery.data);
+  const kernelUpdateInfo = getKernelUpdateInfo(kernelsQuery.data, settingsQuery.data);
 
   const handleKernelDownload = async () => {
     if (kernelBusy) return;
@@ -596,7 +599,7 @@ export function SettingsView({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-[15px] font-semibold">浏览器内核</h2>
-            <p className="t-mono mt-0.5 text-[12px]" style={{ color: 'var(--w-text-muted)' }}>{DEFAULT_KERNEL_LABEL}</p>
+            <p className="t-mono mt-0.5 text-[12px]" style={{ color: 'var(--w-text-muted)' }}>{kernelUpdateInfo.currentVersion ? `当前 ${kernelUpdateInfo.currentVersion} · 最新 ${kernelUpdateInfo.targetVersion}` : kernelUpdateInfo.targetVersion}</p>
           </div>
           <span
             className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11.5px] font-medium"
@@ -641,6 +644,22 @@ export function SettingsView({
 
         {kernelError && (
           <p role="alert" className="mt-3 text-[12px]" style={{ color: 'var(--w-danger)' }}>{kernelError}</p>
+        )}
+
+        {kernelUpdateInfo.available && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-[10px] px-3 py-2" style={{ background: 'var(--w-brand-soft)', color: 'var(--w-text)' }}>
+            <span className="text-[12.5px]">发现新版本内核 {kernelUpdateInfo.targetVersion}</span>
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.97 }}
+              disabled={kernelBusy !== null}
+              onClick={() => setKernelUpgradeOpen(true)}
+              className="rounded-[8px] px-3 py-1 text-[12px] font-medium"
+              style={{ background: 'var(--w-brand)', color: 'var(--w-on-brand, #fff)' }}
+            >
+              升级
+            </motion.button>
+          </div>
         )}
 
         <div className="mt-4 flex flex-wrap items-center gap-2">
@@ -1184,6 +1203,12 @@ export function SettingsView({
           await persistLockProxyFingerprint(false);
           setLockConfirmOpen(false);
         }}
+      />
+
+      <KernelUpgradeModal
+        open={kernelUpgradeOpen}
+        targetVersion={kernelUpdateInfo.targetVersion}
+        onClose={() => setKernelUpgradeOpen(false)}
       />
 
       <RemoveKernelModal

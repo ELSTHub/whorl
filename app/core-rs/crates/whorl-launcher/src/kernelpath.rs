@@ -476,8 +476,8 @@ pub fn kernel_search_help_for(platform: &str, root: &str, home: &str) -> String 
     };
 
     // 版本与目录名都从清单里**同一平台**的条目取，不写死。
-    let mut dir_name = String::from("<版本目录>");
-    let mut ver = String::new();
+    let mut ver = kernel::default_version().to_string();
+    let mut dir_name = format!("aliasmode-chromium-{ver}-{platform}-x64");
     let entries = kernel::entries_for(platform);
     if let Some(first) = entries.first() {
         ver = first.version.clone();
@@ -927,6 +927,12 @@ mod tests {
             help.contains("Chromium.app/Contents/MacOS/Chromium"),
             "{help}"
         );
-        assert!(help.contains("aliasmode-chromium-159.0.8154.34"), "{help}");
+        assert!(
+            help.contains(&format!(
+                "aliasmode-chromium-{}",
+                whorl_kernel::default_version()
+            )),
+            "{help}"
+        );
     }
 }

@@ -154,7 +154,7 @@ export function SettingsView({
           <div>
             <h2 className="text-[15px] font-semibold">浏览器内核</h2>
             <p className="t-mono mt-0.5 text-[12px]" style={{ color: 'var(--w-text-muted)' }}>
-              aliasmode-chromium 159.0.8154.34
+              aliasmode-chromium 159.0.8154.113
             </p>
           </div>
           <span

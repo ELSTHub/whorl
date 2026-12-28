@@ -5,17 +5,18 @@ import { Toaster } from 'sonner';
 import { message } from './components/ui/message';
 import { initHostConnection, state as apiState } from './lib/api';
 import { onUpdateAvailable } from './lib/host';
-import { isDefaultKernelReady } from './lib/kernel-download';
+import { getKernelUpdateInfo, isKernelRowInstalled } from './lib/kernel-download';
 import { V01_THEMES, getV01Theme, persistV01Theme, type ThemeId } from './lib/v01';
 import type { WindowModel } from './lib/types';
 import { queryClient } from './queries/client';
 import { queryKeys } from './queries/keys';
-import { useKernels, useWindows } from './queries/hooks';
+import { useKernels, useSettings, useWindows } from './queries/hooks';
 import { AutoHideMagnifyDock, type RouteId } from './components/ModernNavs';
 import { V01Titlebar } from './components/Titlebar';
 import { WindowsWorkbench } from './components/WindowsWorkbench';
 import { ExtensionsView } from './components/ExtensionsView';
 import { SettingsView } from './components/SettingsView';
+import { KernelUpgradeModal } from './components/KernelUpgradeModal';
 import { WindowFormModal } from './components/WindowFormModal';
 import {
   BundleModal,
@@ -82,7 +83,10 @@ function WorkbenchApp() {
   const [deleteTarget, setDeleteTarget] = useState<WindowModel | null>(null);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [updateVersion, setUpdateVersion] = useState<string | null>(null);
+  const [kernelUpgradeOpen, setKernelUpgradeOpen] = useState(false);
+  const kernelUpgradeCheckedRef = useRef(false);
   const onboardingCheckedRef = useRef(false);
+  const settingsQuery = useSettings();
 
   useEffect(() => {
     persistV01Theme(themeId);
@@ -122,6 +126,16 @@ function WorkbenchApp() {
     return () => window.removeEventListener('whorl:toast', handler);
   }, []);
 
+  // 启动检测到旧版内核时提示升级（每会话最多一次；取消后可在设置页手动升级）
+  useEffect(() => {
+    if (kernelUpgradeCheckedRef.current || sessionDismissed() || apiState.mockMode === 'on' || apiState.degraded) return;
+    if (!kernelsQuery.isSuccess || !settingsQuery.isSuccess) return;
+    const info = getKernelUpdateInfo(kernelsQuery.data, settingsQuery.data);
+    if (!info.available) return;
+    kernelUpgradeCheckedRef.current = true;
+    setKernelUpgradeOpen(true);
+  }, [kernelsQuery.isSuccess, kernelsQuery.data, settingsQuery.isSuccess, settingsQuery.data]);
+
   // 启动握手完成后刷新查询
   useEffect(() => {
     void initHostConnection().then((ok) => {
@@ -133,18 +147,17 @@ function WorkbenchApp() {
     }).catch(() => {});
   }, []);
 
-  // 后端连接成功且默认内核未安装时自动弹出首次引导（每会话一次）
+  // 仅当本地没有任何可用内核时才弹出首次下载引导（每会话一次）
   useEffect(() => {
-    if (onboardingCheckedRef.current || onboardingOpen) return;
+    if (onboardingCheckedRef.current || onboardingOpen || kernelUpgradeOpen) return;
     if (sessionDismissed() || apiState.mockMode === 'on' || apiState.degraded) return;
-    if (!kernelsQuery.isSuccess) return;
-    if (isDefaultKernelReady(kernelsQuery.data, undefined)) {
-      onboardingCheckedRef.current = true;
-      return;
-    }
+    if (!kernelsQuery.isSuccess || !settingsQuery.isSuccess) return;
+    const hasAnyKernel =
+      (kernelsQuery.data || []).some((k) => isKernelRowInstalled(k)) ||
+      Boolean(settingsQuery.data?.kernelPath && String(settingsQuery.data.kernelPath).trim());
     onboardingCheckedRef.current = true;
-    setOnboardingOpen(true);
-  }, [kernelsQuery.isSuccess, kernelsQuery.data, windowsQuery.isSuccess, onboardingOpen]);
+    if (!hasAnyKernel) setOnboardingOpen(true);
+  }, [kernelsQuery.isSuccess, kernelsQuery.data, settingsQuery.isSuccess, settingsQuery.data, onboardingOpen, kernelUpgradeOpen]);
 
   useEffect(() => onUpdateAvailable((p) => setUpdateVersion(p.version)), []);
 
@@ -257,6 +270,15 @@ function WorkbenchApp() {
           route={route}
           onSelect={navigate}
           onNewWindow={openNewWindowModal}
+        />
+
+        <KernelUpgradeModal
+          open={kernelUpgradeOpen}
+          targetVersion={getKernelUpdateInfo(kernelsQuery.data, settingsQuery.data).targetVersion}
+          onClose={() => {
+            rememberKernelDismiss();
+            setKernelUpgradeOpen(false);
+          }}
         />
 
         <KernelOnboardingModal

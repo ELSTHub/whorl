@@ -382,7 +382,7 @@ pub fn compile_profile(
         w.core_version = if w.core_type == core_type::MINIBLINK {
             "132.20250707.0.0".to_string()
         } else {
-            "159.0.8154.34".to_string()
+            whorl_kernel::default_version().to_string()
         };
     }
     if w.core_type == core_type::MINIBLINK {

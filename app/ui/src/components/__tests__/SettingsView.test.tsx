@@ -53,7 +53,7 @@ describe('SettingsView 真实接线', () => {
     vi.clearAllMocks();
     mockedApi.listWindows.mockResolvedValue([]);
     mockedApi.kernelVersions.mockResolvedValue([
-      { id: 'k159', version: '159.0.8154.34', coreType: 'chrome', status: 'installed', installed: true, path: '/opt/whorl/chrome', sizeBytes: 180000000 }
+      { id: 'k159', version: '159.0.8154.113', coreType: 'chrome', status: 'installed', installed: true, path: '/opt/whorl/chrome', sizeBytes: 180000000 }
     ]);
     mockedApi.getSettings.mockResolvedValue({ headless: false });
     mockedApi.saveSettings.mockResolvedValue({ headless: true });
@@ -347,7 +347,7 @@ describe('SettingsView 禁止切换代理与指纹', () => {
     vi.clearAllMocks();
     mockedApi.listWindows.mockResolvedValue([]);
     mockedApi.kernelVersions.mockResolvedValue([
-      { id: 'k159', version: '159.0.8154.34', coreType: 'chrome', status: 'installed', installed: true, path: '/opt/whorl/chrome', sizeBytes: 180000000 }
+      { id: 'k159', version: '159.0.8154.113', coreType: 'chrome', status: 'installed', installed: true, path: '/opt/whorl/chrome', sizeBytes: 180000000 }
     ]);
     mockedApi.getSettings.mockResolvedValue({ headless: false });
     mockedApi.saveSettings.mockImplementation(async (patch: Record<string, unknown>) => ({ headless: false, ...patch }));

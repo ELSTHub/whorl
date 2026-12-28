@@ -53,8 +53,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  WHORL_KERNEL_VERSION: '159.0.8154.34'
-  WHORL_KERNEL_DIRNAME: 'aliasmode-chromium-159.0.8154.34-windows-x64'
+  WHORL_KERNEL_VERSION: '159.0.8154.113'
+  WHORL_KERNEL_DIRNAME: 'aliasmode-chromium-159.0.8154.113-windows-x64'
 
 jobs:
   l1-kernel-e2e:
@@ -101,7 +101,7 @@ jobs:
         id: kernel-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: vendor/aliasmode-chromium-159.0.8154.34-windows-x64
+          path: vendor/aliasmode-chromium-159.0.8154.113-windows-x64
           key: whorl-kernel-win-x64-${{ env.WHORL_KERNEL_VERSION }}
 
       - name: Install aliasmode-chromium kernel on cache miss
@@ -185,7 +185,7 @@ jobs:
         id: kernel-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: vendor/aliasmode-chromium-159.0.8154.34-windows-x64
+          path: vendor/aliasmode-chromium-159.0.8154.113-windows-x64
           key: whorl-kernel-win-x64-${{ env.WHORL_KERNEL_VERSION }}
 
       - name: Install aliasmode-chromium kernel on cache miss

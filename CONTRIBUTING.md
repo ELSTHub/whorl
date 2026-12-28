@@ -13,9 +13,9 @@
 
 | 目录 | 职责 |
 |---|---|
-| `app/core-rs/` | Rust 后端工作区（17 个 crate：CLI / HTTP API / Store / Fpgen / Kernel / Inject / Launcher / Net / ExtMgr / DetectProbe / ExtCtl / ProxyBridge / Consistency 等） |
+| `app/core-rs/` | Rust 后端工作区（20 个 crate：CLI / HTTP API / Store / Fpgen / Kernel / Inject / Launcher / Net / ExtMgr / DetectProbe / ExtCtl / ProxyBridge / Consistency 等）；`whorl-cli` 同时被桌面壳依赖，输出统一可执行文件的 CLI 模式 |
 | `app/ui/` | React 19 + TypeScript + Tailwind + Vite 前端控制台 |
-| `app/desktop-tauri/` | Tauri v2 极薄原生桌面壳（Sidecar 守护、托盘、单实例锁、Updater 自动更新） |
+| `app/desktop-tauri/` | Tauri v2 原生桌面壳 + 内嵌后端/CLI → 单一可执行文件 `Whorl`（默认桌面模式；`Whorl CLI ...` 进入命令行模式；托盘、单实例锁、Updater 自动更新、自镜像内嵌后端守护） |
 | `scripts/` | 开源卫生门禁、指纹验证与基线采集脚本 |
 | `docs/` | 演进路线图、分层验证指南与架构调研笔记 |
 
@@ -68,10 +68,10 @@ cargo fmt --manifest-path app/core-rs/Cargo.toml --all -- --check
 cargo clippy --manifest-path app/core-rs/Cargo.toml --workspace --all-targets --locked -- -D warnings
 cargo test --manifest-path app/core-rs/Cargo.toml --workspace --no-fail-fast --locked
 
-# 2. Tauri v2 桌面壳门禁
+# 2. 统一可执行文件（Tauri v2 桌面壳 + 内嵌后端）门禁；前端 app/ui/dist 需先构建
 cargo fmt --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --all -- --check
-cargo clippy --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --all-targets --locked -- -D warnings
-cargo test --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --locked
+cargo clippy --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --all-targets --locked --features tauri/custom-protocol -- -D warnings
+cargo test --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --locked --features tauri/custom-protocol
 
 # 3. 开源卫生与静态契约门禁（含 JS/MJS 语法检查）
 node scripts/check-repo-hygiene.mjs

@@ -78,6 +78,8 @@ fn version_help_and_errors_top_level() {
         assert!(
             err.starts_with("whorl 0.1.0 —— 指纹浏览器环境管理器\n\n用法: whorl <命令> [参数]\n")
         );
+        assert!(err.contains("统一可执行文件 Whorl 默认进入桌面模式"));
+        assert!(err.contains("Whorl CLI <命令> [参数]"));
         assert!(err.contains("WHORL_KERNEL_DIR 内核目录（含 chrome 或 <版本>/chrome），次高"));
     }
     let o = run_in(tmp.path(), &[]);

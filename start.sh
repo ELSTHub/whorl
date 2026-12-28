@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# start.sh —— Whorl 一键启动（Rust 内核 API + 静态前端 + Tauri v2 桌面壳）
+# start.sh —— Whorl 一键启动（统一可执行文件 Whorl：默认桌面模式；可切换 Web 控制台 / 前台服务）
 #
-#   ./start.sh                    # Web 控制台（Rust 服务 + 静态前端）
+#   ./start.sh                    # 默认：桌面模式（Whorl，无参数 = 桌面壳 + 内嵌后端）
 #   ./start.sh --web              # Rust 服务 + 静态站点，打印可点的 URL
-#   ./start.sh --desktop          # Tauri v2 桌面壳（app/desktop-tauri 存在时）
-#   ./start.sh --serve            # 只起 Rust 服务（前台，Ctrl-C 退出）
+#   ./start.sh --desktop          # 桌面模式（统一 Whorl；未构建时回退到独立 whorl 的 Web 控制台）
+#   ./start.sh --serve            # 只起本机服务（前台，Ctrl-C 退出）
 #   ./start.sh --port 52800       # 指定 API 端口（占用则顺延）
 #
 # 退出（Ctrl-C / kill）时清理全部子进程：Rust 服务、静态站、桌面壳、遗留内核 chrome。
@@ -24,7 +24,7 @@ export WHORL_HOME="$DATA_DIR"
 LOG_DIR="$ROOT/logs"
 PID_DIR="$LOG_DIR"
 
-MODE="web"
+MODE="desktop"
 API_PORT_WANT=52800
 WEB_PORT_WANT=8099
 PORT_GIVEN=0
@@ -299,36 +299,55 @@ case "$MODE" in
 
     DESKTOP_BIN=""
     for cand in \
-      "$DESKTOP_DIR/src-tauri/target/release/whorl-desktop-tauri" \
       "$DESKTOP_DIR/src-tauri/target/release/Whorl" \
-      "$DESKTOP_DIR/src-tauri/target/debug/whorl-desktop-tauri"; do
+      "$DESKTOP_DIR/src-tauri/target/debug/Whorl"; do
       [[ -x "$cand" ]] && { DESKTOP_BIN="$cand"; break; }
     done
-    [[ -n "$DESKTOP_BIN" ]] || die "找不到 Tauri 桌面壳（先 cd app/desktop-tauri; cargo build --release --manifest-path src-tauri/Cargo.toml）"
+    if [[ -z "$DESKTOP_BIN" ]]; then
+      warn "未找到统一可执行文件 Whorl（先 npm --prefix app/ui run build && cargo build --release --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --features tauri/custom-protocol）；回退到独立 whorl 的 Web 控制台"
+      MODE="web"
+      # 重新进入 web 分支（独立后端 + 静态站）
+      if [[ ! -f "$UI_DIR/index.html" ]]; then
+        command -v npm >/dev/null 2>&1 || die "缺少前端产物 $UI_DIR/index.html 且本机无 npm；请先安装 Node.js 后执行：npm --prefix app/ui install && npm --prefix app/ui run build"
+        [[ -d "$UI_SRC_DIR/node_modules" ]] || die "缺少前端产物 $UI_DIR/index.html 且未安装前端依赖；请先执行：npm --prefix app/ui install && npm --prefix app/ui run build"
+        npm --prefix "$UI_SRC_DIR" run build || die "前端构建失败"
+      fi
+      export WHORL_WINDOWS_HEADFUL=0
+      start_serve
+      command -v busybox >/dev/null 2>&1 || die "缺少 busybox（静态站点需要它）"
+      : >"$LOG_DIR/web.log"
+      setsid busybox httpd -f -p "127.0.0.1:$WEB_PORT" -h "$UI_DIR" >>"$LOG_DIR/web.log" 2>&1 &
+      track "$!" "静态站" web
+      wait_http "http://127.0.0.1:$WEB_PORT/index.html" 15 || die "静态站没起来（见 $LOG_DIR/web.log）"
+      WEB_URL="http://127.0.0.1:$WEB_PORT/index.html?mock=0&base=$(printf '%s' "$API_BASE" | sed 's|:|%3A|g; s|/|%2F|g')&key=$API_KEY"
+      print_banner "$WEB_URL"
+      say "  ${c_ok}打开这个 URL 就是真后端数据${c_0}"
+      say ""
+      say "${c_dim}Ctrl-C 结束${c_0}"
+      wait -n || true
+      exit 0
+    fi
 
-    # 壳自己会 spawn `whorl serve --port <port>`；这里只交代二进制/端口/目录
-    export WHORL_BIN="$CORE_BIN"
-    export WHORL_CORE_PORT="$API_PORT"
+    # 统一 Whorl 默认进入桌面模式；后端由壳以自身镜像的 CLI 模式（Whorl CLI serve --ipc ...）拉起，
+    # 不再需要 WHORL_BIN，也不传入独立后端。
     export WHORL_HOME="$DATA_DIR"
-    export WHORL_WINDOWS_HEADFUL=0
     : >"$LOG_DIR/desktop.log"
     # setsid --wait 很关键：不带 -w 时 setsid 会 fork 后立刻退出，捕获到的 $!
     # 是一个已经结束的壳 pid —— 随后的 wait 立即返回，脚本会误以为窗口关了，
     # 直接进 cleanup 把刚起来的后端和窗口全杀掉。带 -w 后 $! 与桌面壳同寿。
-    ( cd "$DESKTOP_DIR" && exec setsid --wait "$DESKTOP_BIN" \
+    ( cd "$ROOT" && exec setsid --wait "$DESKTOP_BIN" \
         >>"$LOG_DIR/desktop.log" 2>&1 ) &
     DESKTOP_PID=$!
-    track "$DESKTOP_PID" "Tauri 桌面壳" desktop
+    track "$DESKTOP_PID" "Whorl 桌面" desktop
 
-    # 等壳自己把后端拉起来
-    for i in $(seq 1 120); do
-      curl -fsS -o /dev/null --max-time 1 "$API_BASE/health" 2>/dev/null && break
-      kill -0 "$DESKTOP_PID" 2>/dev/null || { tail -30 "$LOG_DIR/desktop.log" >&2; die "桌面壳提前退出，见 $LOG_DIR/desktop.log"; }
-      sleep 0.25
-    done
+    # 桌面模式的私有 IPC 端点（不开放回环 HTTP 端口），健康检查由壳在内部完成；这里只确认壳仍存活。
+    sleep 2
+    kill -0 "$DESKTOP_PID" 2>/dev/null || { tail -30 "$LOG_DIR/desktop.log" >&2; die "Whorl 桌面模式提前退出，见 $LOG_DIR/desktop.log"; }
 
-    print_banner "（桌面窗口内）$UI_DIR/index.html"
-    say "  ${c_ok}Tauri${c_0} pid $DESKTOP_PID   ${c_dim}日志: $LOG_DIR/desktop.log${c_0}"
+    print_banner "（桌面窗口内，内嵌前端）"
+    say "  ${c_ok}Whorl 桌面模式${c_0} pid $DESKTOP_PID ${c_dim}（内嵌后端经私有 IPC 通信）${c_0}"
+    say "${c_dim}日志: $LOG_DIR/desktop.log${c_0}"
+    say "${c_dim}CLI 模式: \"$DESKTOP_BIN\" CLI --help${c_0}"
     say ""
     say "${c_dim}关窗或 Ctrl-C 结束${c_0}"
     wait "$DESKTOP_PID" 2>/dev/null || true

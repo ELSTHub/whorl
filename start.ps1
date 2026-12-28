@@ -1,8 +1,10 @@
 # start.ps1 —— Whorl Windows 启动脚本（对应 start.sh）
 #
-#   .\start.ps1                 # Web 控制台（whorl serve --ui app\ui\dist）
-#   .\start.ps1 -Mode desktop   # Tauri v2 桌面壳（app\desktop-tauri 存在时）
-#   .\start.ps1 -Mode serve     # 只起 Rust 服务（前台，Ctrl-C 退出）
+# 统一可执行文件 Whorl.exe（桌面 + 内嵌后端/CLI）优先；未构建时退回独立 whorl.exe。
+#
+#   .\start.ps1                 # Web 控制台（Whorl CLI serve --ui app\ui\dist）
+#   .\start.ps1 -Mode desktop   # 默认桌面模式（Whorl.exe，无参数）
+#   .\start.ps1 -Mode serve     # 只起本机服务（前台，Ctrl-C 退出）
 #   .\start.ps1 -Port 52800     # 指定 API 端口（占用则顺延）
 #   .\start.ps1 -DataDir C:\data  # 指定数据目录
 #
@@ -11,7 +13,7 @@
 
 param(
     [ValidateSet("desktop", "web", "serve")]
-    [string]$Mode = "web",
+    [string]$Mode = "desktop",
     [int]$Port = 52800,
     [string]$DataDir = "",
     [switch]$Help
@@ -31,6 +33,7 @@ if (-not (Test-Path $CoreBin)) { $CoreBin = Join-Path $Core "target\debug\whorl.
 $UiSrcDir = Join-Path $Root "app\ui"
 $UiDir = Join-Path $UiSrcDir "dist"
 $DesktopDir = Join-Path $Root "app\desktop-tauri"
+$UnifiedBin = Join-Path $DesktopDir "src-tauri\target\release\Whorl.exe"
 $LogDir = Join-Path $Root "logs"
 $DataDir = if ($DataDir) { $DataDir } elseif ($env:WHORL_HOME) { $env:WHORL_HOME } else { Join-Path $Root "data" }
 
@@ -41,8 +44,15 @@ if (-not (Test-Path $LogDir)) { New-Item -ItemType Directory -Force -Path $LogDi
 if (-not (Test-Path $DataDir)) { New-Item -ItemType Directory -Force -Path $DataDir | Out-Null }
 $env:WHORL_HOME = $DataDir
 
-if (-not (Test-Path $CoreBin)) {
-    Fail "找不到 Rust 后端 $CoreBin（先 cd app\core-rs; cargo build --release --bin whorl）"
+# CLI 后端：优先统一可执行文件（Whorl CLI <cmd>），否则独立 whorl.exe。
+if (Test-Path $UnifiedBin) {
+    $CliExe = $UnifiedBin
+    $CliPrefix = @("CLI")
+} elseif (Test-Path $CoreBin) {
+    $CliExe = $CoreBin
+    $CliPrefix = @()
+} else {
+    Fail "找不到可执行文件 $UnifiedBin 或 $CoreBin（先构建 app\desktop-tauri\src-tauri 或 app\core-rs）"
 }
 
 # 端口：被占就顺延（最多试 20 个）
@@ -59,9 +69,9 @@ $apiPort = Get-FreePort $Port
 if ($apiPort -eq 0) { Fail "端口 $Port..$($Port+19) 全被占用" }
 if ($apiPort -ne $Port) { Write-Host "  ! API 端口 $Port 被占，顺延到 $apiPort" -ForegroundColor Yellow }
 
-# 读 api-key（与 start.sh 同一路径：whorl apikey --home）
-$key = (& $CoreBin apikey --home $DataDir 2>$null | Select-Object -Last 1)
-if (-not $key) { Fail "读不到 api-key（$CoreBin apikey --home $DataDir）" }
+# 读 api-key（与 start.sh 同一路径：Whorl CLI apikey --home / whorl apikey --home）
+$key = (& $CliExe @CliPrefix apikey --home $DataDir 2>$null | Select-Object -Last 1)
+if (-not $key) { Fail "读不到 api-key（$CliExe $($CliPrefix -join ' ') apikey --home $DataDir）" }
 $env:WHORL_CORE_PORT = "$apiPort"
 
 if ($Mode -eq "desktop" -and -not (Test-Path $DesktopDir)) {
@@ -71,8 +81,8 @@ if ($Mode -eq "desktop" -and -not (Test-Path $DesktopDir)) {
 
 switch ($Mode) {
     "serve" {
-        Say "前台运行 Rust 服务，Ctrl-C 退出"
-        & $CoreBin serve --port $apiPort --home $DataDir
+        Say "前台运行 Whorl 服务，Ctrl-C 退出"
+        & $CliExe @CliPrefix serve --port $apiPort --home $DataDir
         exit $LASTEXITCODE
     }
 
@@ -95,12 +105,11 @@ switch ($Mode) {
                 Fail "前端构建后仍未生成 $indexHtml"
             }
         }
-        Say "Rust 服务 + 静态前端"
-        # Rust 服务自己托管静态前端（--ui），不需要额外的静态服务器
+        Say "Whorl 内嵌服务 + 静态前端"
+        # 服务自己托管静态前端（--ui），不需要额外的静态服务器
         $url = "http://127.0.0.1:$apiPort/index.html?base=http%3A%2F%2F127.0.0.1%3A$apiPort&key=$key&mock=0"
-        Start-Process -FilePath $CoreBin -ArgumentList @(
-            "serve", "--port", "$apiPort", "--home", $DataDir, "--ui", $UiDir
-        ) -WorkingDirectory $Core -RedirectStandardOutput (Join-Path $LogDir "serve.log") `
+        $serveArgs = @($CliPrefix) + @("serve", "--port", "$apiPort", "--home", $DataDir, "--ui", $UiDir)
+        Start-Process -FilePath $CliExe -ArgumentList $serveArgs -WorkingDirectory $Root -RedirectStandardOutput (Join-Path $LogDir "serve.log") `
           -RedirectStandardError (Join-Path $LogDir "serve.err.log") -NoNewWindow
         $ok = $false
         for ($i = 0; $i -lt 60; $i++) {
@@ -119,16 +128,11 @@ switch ($Mode) {
     }
 
     "desktop" {
-        $shell = Get-ChildItem -Path (Join-Path $DesktopDir "src-tauri\target\release") -Filter "Whorl.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-        if (-not $shell) {
-            $shell = Get-ChildItem -Path (Join-Path $DesktopDir "src-tauri\target\release") -Filter "whorl-desktop-tauri.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not (Test-Path $UnifiedBin)) {
+            Fail "找不到统一可执行文件 $UnifiedBin（先构建：cargo build --release --manifest-path app\desktop-tauri\src-tauri\Cargo.toml --features tauri/custom-protocol）"
         }
-        if (-not $shell) {
-            Fail "找不到 Tauri 桌面壳（先 cd app\desktop-tauri; cargo build --release --manifest-path src-tauri\Cargo.toml）"
-        }
-        $env:WHORL_BIN = $CoreBin
-        Say "启动 Tauri v2 桌面壳（API 端口 $apiPort）"
-        & $shell.FullName
+        Say "启动 Whorl 桌面模式（默认桌面 + 内嵌后端）"
+        & $UnifiedBin
         exit $LASTEXITCODE
     }
 }

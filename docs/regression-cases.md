@@ -20,6 +20,9 @@
 | 12 | 更换代理端口，密码留空，检查新代理请求 | 明确提示不继承原密码，不自动向新节点发送旧凭据 | `WindowFormModal.test.tsx` |
 | 13 | 向已有窗口连续导入两次包含同一新代理的备份 | 首次返回 `proxyCreated=true`，复用时为 `false` | `bundle_routes.rs` |
 | 14 | 分别准备内容相同、缺文件、同长度不同内容的同名内核目录 | 仅删除完全一致的冗余副本，另外两种情况保留源并报告警告 | `migration.rs` |
+| 15 | 窗口运行时导出历史、IndexedDB 或全部数据，再分别导出配置和 Cookie | 离线数据返回 409，原窗口保持运行。配置可以导出，Cookie 需要可用的控制会话 | `bundle_routes.rs` |
+| 16 | 模拟独立 CLI 启动期间持有窗口文件锁，在锁释放前写入运行记录 | 导出等待启动完成，再检查进程状态，拒绝读取运行中的 Profile | `bundle_routes.rs` |
+| 17 | 用统一版 `Whorl CLI serve` 启动本机服务，持续读取输出并轮询健康检查 | 服务启动后 `/health` 返回 200，测试退出时回收子进程及输出读取线程 | `unified_cli.rs` |
 
 ## 执行自动化测试
 
@@ -29,10 +32,17 @@
 npm --prefix app/ui run typecheck
 npm --prefix app/ui run test
 cargo test --manifest-path app/core-rs/Cargo.toml --workspace --locked --no-fail-fast
-cargo test --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --locked
+npm --prefix app/ui run build
+cargo test --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --locked --features tauri/custom-protocol
 ```
 
 ## 真机补充验收
+
+Windows 跨盘自动化用例需要两个可写卷。将 `WHORL_TEST_OTHER_VOLUME` 设置为与 `TEMP` 不同卷上的现有可写目录。测试只在两个目录下创建独立的临时子目录。
+
+```powershell
+cargo test --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --locked --lib migration::tests::layout_upgrade_across_real_windows_volumes -- --ignored --exact
+```
 
 - 使用临时环境分别选择全局直连和系统代理，启动未绑定窗口，通过受控测试服务核实两次请求的实际出口。
 - 通过 API 启动测试窗口，写入可识别的本地数据，向独立运行的 `serve` 发送 Ctrl+C。确认浏览器退出，运行记录清理，重开后数据可读。

@@ -1,4 +1,4 @@
-﻿# start-gui.ps1 —— 重启并弹出 Whorl 桌面管理窗口（Tauri 桌面壳）
+# start-gui.ps1 —— 重启并弹出 Whorl 桌面管理窗口（Tauri 桌面壳）
 # 用法：双击同目录的 start-gui.cmd，或在 PowerShell 中执行：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\start-gui.ps1
 
@@ -28,34 +28,28 @@ function Show-Fatal($msg) {
 $Root = $PSScriptRoot
 if (-not $Root) { $Root = (Get-Location).Path }
 
-$CoreBin = Join-Path $Root "app\core-rs\target\release\whorl.exe"
-if (-not (Test-Path $CoreBin)) { $CoreBin = Join-Path $Root "app\core-rs\target\debug\whorl.exe" }
-
 $TargetDir = Join-Path $Root "app\desktop-tauri\src-tauri\target"
 $ShellBin = @(
-    (Join-Path $TargetDir "release\whorl-desktop-tauri.exe"),
     (Join-Path $TargetDir "release\Whorl.exe"),
-    (Join-Path $TargetDir "debug\whorl-desktop-tauri.exe")
+    (Join-Path $TargetDir "debug\Whorl.exe")
 ) | Where-Object { Test-Path $_ } | Select-Object -First 1
 
-if (-not $ShellBin) { Show-Fatal "找不到桌面壳程序 whorl-desktop-tauri.exe，请先执行 cargo build --release（app\desktop-tauri\src-tauri）。" }
-if (-not (Test-Path $CoreBin)) { Show-Fatal "找不到后端 whorl.exe，请先编译 app\core-rs。" }
+if (-not $ShellBin) { Show-Fatal "找不到统一可执行文件 Whorl.exe，请先执行 cargo build --release --features tauri/custom-protocol（app\desktop-tauri\src-tauri）。" }
 
-# 1. 彻底退出旧桌面壳（避免关窗进托盘 / 单实例锁拦截新窗口）
-Get-Process whorl-desktop-tauri, Whorl -ErrorAction SilentlyContinue | ForEach-Object {
+# 1. 彻底退出旧 Whorl（统一可执行文件同时承载桌面壳与内嵌后端；避免关窗进托盘 / 单实例锁拦截新窗口）
+Get-Process Whorl -ErrorAction SilentlyContinue | ForEach-Object {
     if ($_.Path -and $_.Path.StartsWith($Root, [System.StringComparison]::OrdinalIgnoreCase)) {
         Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
     }
 }
 Start-Sleep -Milliseconds 500
 
-# 2. 清理旧 whorl serve（stop.ps1 只匹配本项目 app\core-rs 下的 whorl.exe，不误伤其他程序）
+# 2. 清理旧后端（stop.ps1 只匹配本项目产物，不误伤其他程序）
 $StopScript = Join-Path $Root "stop.ps1"
 if (Test-Path $StopScript) { & $StopScript | Out-Null }
 
-# 3. 显式设置数据目录与后端二进制路径。桌面壳通过命名管道检查后端是否就绪。
+# 3. 显式设置数据目录。统一 Whorl.exe 默认进入桌面模式，并以自身镜像的 CLI 模式拉起内嵌后端。
 $env:WHORL_HOME = Join-Path $Root "data"
-$env:WHORL_BIN = $CoreBin
 
 $proc = Start-Process -FilePath $ShellBin -WorkingDirectory $Root -PassThru
 if (-not $proc) { Show-Fatal "启动桌面壳进程失败。" }

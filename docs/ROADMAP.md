@@ -57,7 +57,7 @@ Whorl 定位为**本地优先的个人指纹浏览器工作台**，通过**同�
 以下能力已在当前 `main` 基线落地，并由 CI 硬门禁锁住回归：
 
 1. **开源合规与仓库卫生**：统一 `AGPL-3.0-only` 协议声明；移除随库跟踪的发布二进制（改走 GitHub Releases）；示例代理统一使用 RFC 5737 / RFC 2606 保留地址；清理早期 Node PoC（`nodeenv/`）、手写探针（`app/probe3`、`app/probe4`）、Linux 容器调试脚本与过期规划文档。
-2. **个人精简基线（19 → 17 crates，99 → 62 路由，15 → 8 视图）**：移除 `whorl-mail`、`whorl-rpa`、Electron 壳及非核心视图；桌面壳收敛为单一 Tauri v2 极薄壳 `app/desktop-tauri`（27 项单测），废弃过渡期手工打包脚本，统一由 `.github/workflows/release.yml` 按 `v*.*.*` tag 产出四目标 CLI 瘦包与 Tauri v2 安装包。
+2. **个人精简基线（19 → 17 crates，99 → 62 路由，15 → 8 视图）**：移除 `whorl-mail`、`whorl-rpa`、Electron 壳及非核心视图；桌面壳收敛为单一 Tauri v2 极薄壳 `app/desktop-tauri`，废弃过渡期手工打包脚本，统一由 `.github/workflows/release.yml` 按 `v*.*.*` tag 产出 Windows / Linux CLI 瘦包与 Tauri v2 安装包（macOS `.dmg` / `.app.tar.gz` 打包已移除）。
 3. **存储与进程并发安全**：
    - `whorl-store` 具备 `<home>/main-store.json.lock` 跨进程排它文件锁（Windows `LockFileEx` / Unix `flock`）与 AES-256-GCM + DPAPI / `0600` 密钥保护；
    - `whorl-proc` 暴露 `primary_display_geometry()`（Windows `EnumDisplaySettingsW`）与 `StdInheritGuard`，`whorl-launcher` 具备 `runtime.json` 跨进程锁。
@@ -102,7 +102,7 @@ Whorl 定位为**本地优先的个人指纹浏览器工作台**，通过**同�
 
 ### 阶段 4：分发成熟化与代码健康（持续）
 - [ ] 拆分 `whorl-launcher/src/{open.rs,verify.rs}` 与 `whorl-server/src/routes_misc.rs` 等超大单文件。
-- [x] 补齐 `release.yml` 的 `offline_bundle: true` 对 `.tar.zst` Linux 内核归档的解压支持（已同步覆盖 Windows / macOS）。
+- [x] 补齐 `release.yml` 的 `offline_bundle: true` 对 `.tar.zst` Linux 内核归档的解压支持（覆盖 Windows / Linux）。
 - [x] 桌面壳通过 **Unix Socket / Windows Named Pipe** 访问本地 Rust 后端。同一后端的回环 API 可显式开启。需要独立 HTTP API 或托管 Web UI 时使用 `whorl serve`。
 - [x] 窗口配置与所选浏览数据可手动导出为口令加密的 `.whorl` 文件并在另一台机器上导入。桌面版在本机后端完成加密和解密。
 - [ ] 跨环境指纹相似度/防碰撞策略与模板继承。

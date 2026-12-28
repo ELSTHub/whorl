@@ -82,13 +82,13 @@ jobs:
         shell: pwsh
         env:
           CARGO_BUILD_JOBS: 4
-        run: cargo clippy --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --all-targets --locked -- -D warnings
+        run: cargo clippy --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --all-targets --locked --features tauri/custom-protocol -- -D warnings
 
       - name: Tauri cargo test
         shell: pwsh
         env:
           CARGO_BUILD_JOBS: 4
-        run: cargo test --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --locked
+        run: cargo test --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --locked --features tauri/custom-protocol
 
       - name: Open-source repo hygiene & JS syntax gate
         shell: pwsh
@@ -183,12 +183,12 @@ jobs:
       - name: Tauri clippy gate (-D warnings)
         env:
           CARGO_BUILD_JOBS: 4
-        run: cargo clippy --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --all-targets --locked -- -D warnings
+        run: cargo clippy --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --all-targets --locked --features tauri/custom-protocol -- -D warnings
 
       - name: Tauri cargo test
         env:
           CARGO_BUILD_JOBS: 4
-        run: cargo test --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --locked
+        run: cargo test --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --locked --features tauri/custom-protocol
 
       - name: Open-source repo hygiene & JS syntax gate
         run: node scripts/check-repo-hygiene.mjs
@@ -255,12 +255,12 @@ jobs:
       - name: Tauri clippy gate (-D warnings)
         env:
           CARGO_BUILD_JOBS: 4
-        run: cargo clippy --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --all-targets --locked -- -D warnings
+        run: cargo clippy --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --all-targets --locked --features tauri/custom-protocol -- -D warnings
 
       - name: Tauri cargo test
         env:
           CARGO_BUILD_JOBS: 4
-        run: cargo test --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --locked
+        run: cargo test --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --locked --features tauri/custom-protocol
 
       - name: Open-source repo hygiene & JS syntax gate
         run: node scripts/check-repo-hygiene.mjs

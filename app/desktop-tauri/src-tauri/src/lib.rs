@@ -1,8 +1,12 @@
-//! Whorl desktop shell: a thin Tauri v2 host.
+//! Whorl unified executable: Tauri v2 desktop host + embedded backend/CLI.
 //!
-//! The shell owns only five host capabilities: sidecar lifecycle, native tray,
-//! shell preference persistence, IPC commands aligned with `app/ui/assets/host.js`,
-//! and the updater check. All business logic stays in `whorl serve`.
+//! Default mode is desktop: the shell starts its own image in CLI mode
+//! (`Whorl CLI serve --ipc <endpoint>`) as the backend process. Passing `CLI` as
+//! the first argument (`Whorl CLI list`, `Whorl CLI serve ...`) runs the backend
+//! CLI directly instead of opening the window. All business logic stays in
+//! `whorl-cli` / `whorl serve`; this module only adds the host capabilities:
+//! native tray, shell preference persistence, IPC commands aligned with
+//! `app/ui/src/lib/host.ts`, and the updater check.
 
 mod backend_proxy;
 pub mod commands;
@@ -19,30 +23,69 @@ use tauri::{AppHandle, Manager, RunEvent, Runtime, WebviewUrl, WebviewWindowBuil
 
 use crate::commands::build_ui_entry_path;
 use crate::config::config_path;
-use crate::sidecar::{Sidecar, dev_core_rs_dir, resolve_binary};
+use crate::sidecar::Sidecar;
 use crate::state::AppState;
 
 const MAIN_WINDOW_LABEL: &str = "main";
-const TARGET_TRIPLE: &str = env!("WHORL_TARGET_TRIPLE");
 pub(crate) const BACKGROUND: tauri::window::Color = tauri::window::Color(248, 249, 255, 255);
 
-/// Resolves the sidecar binary from the environment and executable location.
+/// Runs the unified executable.
+///
+/// * `Whorl` with no arguments (or any arguments that do not start with `CLI`)
+///   starts the desktop application, the default mode.
+/// * `Whorl CLI <command> [args...]` enters CLI mode and returns its exit code.
 #[must_use]
-pub fn locate_sidecar_binary() -> Option<PathBuf> {
-    let env_bin = std::env::var_os("WHORL_BIN").map(PathBuf::from);
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from("."));
-    let dev_dir = dev_core_rs_dir(&exe_dir);
-    resolve_binary(
-        env_bin.as_deref(),
-        &exe_dir,
-        TARGET_TRIPLE,
-        std::env::consts::OS,
-        dev_dir.as_deref(),
-        |p| p.is_file(),
-    )
+pub fn run_unified(args: &[String]) -> i32 {
+    if whorl_cli::wants_cli(args) {
+        return whorl_cli::run_main_blocking(args);
+    }
+    detach_console_for_desktop();
+    match run() {
+        Ok(()) => 0,
+        Err(err) => {
+            report_startup_failure(&format!("whorl desktop failed to start: {err}"));
+            1
+        }
+    }
+}
+
+/// Desktop mode detaches from any console so the GUI owns no console window.
+///
+/// The unified binary is a console-subsystem image so `Whorl CLI ...` behaves
+/// like a native CLI when invoked from cmd/PowerShell (the shell waits, pipes
+/// capture output, exit codes propagate). When started as a desktop app the
+/// console created by Explorer (or shared with the launching terminal) is
+/// released immediately and the Tauri window is the only UI.
+#[cfg(windows)]
+fn detach_console_for_desktop() {
+    // SAFETY: FreeConsole only detaches this process from its console.
+    unsafe {
+        windows_sys::Win32::System::Console::FreeConsole();
+    }
+}
+
+#[cfg(not(windows))]
+fn detach_console_for_desktop() {}
+
+/// Best-effort startup error output for the desktop app: reattach to the
+/// launching terminal console (if any) and write the message there.
+#[cfg(not(windows))]
+fn report_startup_failure(message: &str) {
+    eprintln!("{message}");
+}
+
+#[cfg(windows)]
+fn report_startup_failure(message: &str) {
+    use std::io::Write as _;
+    // SAFETY: AttachConsole only attaches this process to the parent console.
+    unsafe {
+        windows_sys::Win32::System::Console::AttachConsole(
+            windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS,
+        );
+    }
+    if let Ok(mut out) = std::fs::OpenOptions::new().write(true).open("CONOUT$") {
+        let _ = writeln!(out, "{message}");
+    }
 }
 
 /// Resolves the backend data directory using `WHORL_HOME` or standard locations.
@@ -423,40 +466,7 @@ pub fn run() -> tauri::Result<()> {
             commands::window_close,
             commands::window_start_dragging,
         ])
-        .setup(|app| {
-            let handle = app.handle().clone();
-            let data_dir = locate_data_dir();
-            let kernel_dir = locate_kernel_dir(&data_dir);
-            #[cfg(windows)]
-            let config_dir = data_dir.join("shell-config");
-            #[cfg(not(windows))]
-            let config_dir = app
-                .path()
-                .app_config_dir()
-                .unwrap_or_else(|_| data_dir.join("shell-config"));
-            #[cfg(windows)]
-            run_windows_legacy_migration(app, &data_dir, &kernel_dir)?;
-            let config_file = config_path(&config_dir);
-            let binary = locate_sidecar_binary();
-            if let Some(bin) = binary.as_deref() {
-                tracing::info!(path = %bin.display(), "sidecar binary resolved");
-            } else {
-                tracing::warn!("sidecar binary not found; backend will stay down");
-            }
-            let sidecar = Arc::new(Sidecar::new(
-                binary,
-                Some(data_dir.clone()),
-                Some(kernel_dir),
-            ));
-            let state = AppState::new(config_file, Arc::clone(&sidecar), data_dir);
-            app.manage(state);
-            if let Err(e) = tray::install(&handle) {
-                tracing::warn!("tray install failed: {e}");
-            }
-            start_backend_and_open_main(handle.clone(), sidecar);
-            commands::spawn_auto_update_if_enabled(&handle);
-            Ok(())
-        })
+        .setup(|app| setup_desktop(app))
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let _ = handle_close_request(window, api);
@@ -469,6 +479,42 @@ pub fn run() -> tauri::Result<()> {
             }
             _ => {}
         });
+    Ok(())
+}
+
+/// Loads shell preferences, wires state, installs the tray, starts the embedded
+/// backend child and opens the main window.
+fn setup_desktop<R: Runtime>(app: &mut tauri::App<R>) -> Result<(), Box<dyn std::error::Error>> {
+    let handle = app.handle().clone();
+    let data_dir = locate_data_dir();
+    let kernel_dir = locate_kernel_dir(&data_dir);
+    #[cfg(windows)]
+    let config_dir = data_dir.join("shell-config");
+    #[cfg(not(windows))]
+    let config_dir = app
+        .path()
+        .app_config_dir()
+        .unwrap_or_else(|_| data_dir.join("shell-config"));
+    #[cfg(windows)]
+    run_windows_legacy_migration(app, &data_dir, &kernel_dir)?;
+    let config_file = config_path(&config_dir);
+    match sidecar::current_executable() {
+        Ok(exe) => tracing::info!(
+            path = %exe.display(),
+            "embedded backend resolved (re-enters this executable in CLI mode)"
+        ),
+        Err(e) => {
+            tracing::warn!("cannot resolve current executable; backend will stay down: {e}")
+        }
+    }
+    let sidecar = Arc::new(Sidecar::new(Some(data_dir.clone()), Some(kernel_dir)));
+    let state = AppState::new(config_file, Arc::clone(&sidecar), data_dir);
+    app.manage(state);
+    if let Err(e) = tray::install(&handle) {
+        tracing::warn!("tray install failed: {e}");
+    }
+    start_backend_and_open_main(handle.clone(), sidecar);
+    commands::spawn_auto_update_if_enabled(&handle);
     Ok(())
 }
 

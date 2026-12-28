@@ -121,6 +121,8 @@ runtime.json*
 # app 内仍需否掉的：依赖、编译产物、证据截图
 /app/**/node_modules/
 /app/**/bin/
+# 前端构建产物（vite build 生成；CI / 发布流水线与统一可执行文件构建时现编）
+/app/ui/dist/
 # Rust 测试 helper 二进制源码（whorl-proc 的 detach_helper）放在 src/bin/ 下；它是 .rs 源码，
 # 被 whorl-proc/tests/proc.rs 的 CARGO_BIN_EXE_detach_helper 引用，必须随仓库走，
 # 否则干净 clone / CI 编不过测试。

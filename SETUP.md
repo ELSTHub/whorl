@@ -117,21 +117,34 @@ whorl fingerprint <id>      # 列出宿主实际 argv（__miniblink-host --confi
 
 ### 1. 本地源码运行
 
+发布形态为**单个可执行文件 `Whorl`（Windows 为 `Whorl.exe`）**：Tauri v2 桌面壳 + 内嵌前端（`app/ui/dist`）+ Rust 后端/CLI 全部编译在同一镜像内，不再需要 sidecar。**默认桌面模式**（无参数），携带首参数 `CLI`（大小写不敏感）进入**命令行模式**：
+
 ```powershell
 # Windows (PowerShell 7)
-cargo build --manifest-path app\core-rs\Cargo.toml --locked --release --bin whorl
-.\start.ps1 -Mode web    # Rust API 自托管 app/ui 静态前端
-.\start.ps1 -Mode serve  # 仅前台运行 API
+npm --prefix app\ui ci; npm --prefix app\ui run build
+cargo build --manifest-path app\desktop-tauri\src-tauri\Cargo.toml --locked --release --features tauri/custom-protocol
+.\app\desktop-tauri\src-tauri\target\release\Whorl.exe                 # 默认：桌面模式（内嵌后端经命名管道通信）
+.\app\desktop-tauri\src-tauri\target\release\Whorl.exe CLI --help      # 命令行模式
+.\app\desktop-tauri\src-tauri\target\release\Whorl.exe CLI serve --port 52800 --home data --ui app/ui/dist
+.\start.ps1 -Mode desktop   # 桌面模式（优先使用统一 Whorl.exe）
+.\start.ps1 -Mode web       # 唤起 Whorl CLI serve 托管静态前端
 .\stop.ps1
 ```
 
 ```bash
 # Linux / macOS
-cargo build --manifest-path app/core-rs/Cargo.toml --locked --release --bin whorl
+npm --prefix app/ui ci && npm --prefix app/ui run build
+cargo build --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --locked --release --features tauri/custom-protocol
+./app/desktop-tauri/src-tauri/target/release/Whorl                      # 默认：桌面模式
+./app/desktop-tauri/src-tauri/target/release/Whorl CLI --help           # 命令行模式
+./app/desktop-tauri/src-tauri/target/release/Whorl CLI serve --port 52800 --home data
+./start.sh --desktop
 ./start.sh --web
 ./start.sh --serve
 ./stop.sh
 ```
+
+> 仅需无头后端（CI、自动化、不装 WebKit/GTK 的环境）时仍可单独构建 `cargo build --manifest-path app/core-rs/Cargo.toml --locked --release --bin whorl`，独立 `whorl` 二进制保留全部历史子命令并同样接受 `whorl CLI ...` 形式；但它不是发布桌面包的一部分，桌面壳也不再查找或启动它。
 
 ### 2. 通过 Git tag 自动构建安装包
 
@@ -143,14 +156,18 @@ git push origin v0.0.0-20261223.<short-hash>
 ```
 
 产出：
-- Windows：`Whorl_<ver>_x64-setup.exe`、`Whorl_<ver>_x64-portable.zip`
-- macOS：`Whorl_<ver>_aarch64.dmg`、`Whorl_<ver>_x64.dmg`（及 `.app.tar.gz`）
-- Linux：`Whorl_<ver>_amd64.AppImage`、`Whorl_<ver>_amd64.deb`
+
+命名规则 `Whorl_<版本>_<构建时间>_<类型>_<平台>.<扩展名>`：`<版本>` 为完整版本号（不含 `v`），`<构建时间>` 为被构建提交的 UTC 时间（分钟精度，取自提交时间戳而非 runner 时钟，因此同一次发布各平台同名、重跑与补发平台时文件名不变），`<类型>` 为 `cli` / `desktop` / `setup`，`<平台>` 为 `windows-x64` / `linux-x64`。发布流水线只构建 Windows 与 Linux 软件包，不再产出 macOS `.dmg` / `.app.tar.gz` 安装包。Tauri Updater 的签名包仍为 `<资产名>.sig`。
+
+每个平台只编译一次统一 `Whorl` 可执行文件（`--features tauri/custom-protocol` 内嵌前端）：`cli` 瘦包与 Windows 便携版只包含单个可执行文件（`Whorl.exe` / `Whorl`）+ `LICENSE` + `README.md`，不再附带 `whorl-<target-triple>` sidecar 或外部 `app/ui/dist`；桌面安装包（NSIS `.exe` / AppImage / deb）由同一次编译结果经 `tauri build` 打包。
+
+- Windows：`Whorl_<ver>_<build>_setup_windows-x64.exe`、`Whorl_<ver>_<build>_desktop_windows-x64.zip`、`Whorl_<ver>_<build>_cli_windows-x64.zip`
+- Linux：`Whorl_<ver>_<build>_desktop_linux-x64.AppImage`、`Whorl_<ver>_<build>_desktop_linux-x64.deb`、`Whorl_<ver>_<build>_cli_linux-x64.tar.gz`
 - 清单：`latest.json`、`SHA256SUMS.txt`
 
-> 未配置 OS 级签名 secrets（`WINDOWS_CERTIFICATE` / `APPLE_*`）也能正常构建未签名的 OS 安装包；macOS 首次打开执行一次 `xattr -cr /Applications/Whorl.app`。Tauri Updater minisign 密钥对已配置（`tauri.bundle.conf.json` 公钥 + Repository Variable `WHORL_UPDATER_PUBKEY` + Secrets `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`），正式 tag 发版会自动生成并签名 `latest.json`。
+> 未配置 OS 级签名 secrets（`WINDOWS_CERTIFICATE`）也能正常构建未签名的 OS 安装包。Tauri Updater minisign 密钥对已配置（`tauri.bundle.conf.json` 公钥 + Repository Variable `WHORL_UPDATER_PUBKEY` + Secrets `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`），正式 tag 发版会自动生成并签名 `latest.json`。
 
-> **平台筛选与补发（防 macOS 排队拖死整次发版）**：`release.yml` 拆为独立的 `build-windows` / `build-linux` / `build-macos` 三个 job，macOS 单台 runner 一次完成 arm64 + x64。若 macOS 排队超时被取消，Windows / Linux 仍会正常发布到 Release（`latest.json` 的 `notes` 与 Step Summary 会列出缺失平台和补发指引）。手动触发（`workflow_dispatch`）选择 `platforms=macos`、填写同一个 `tag`、设 `dry_run=false` 即可只补跑 macOS 并合并进已有 Release 的 `latest.json` 与 `SHA256SUMS.txt`（也可选 `windows` / `linux` / `windows,linux` / `all`）。`offline_bundle=true` 支持 `.zip` / `.tar.gz` / `.tar.xz` / `.tar.zst` 内核包。
+> **平台筛选与补发**：`release.yml` 拆为独立的 `build-windows` / `build-linux` 两个 job（macOS 打包任务已移除，不再生成 `.dmg` / `.app.tar.gz`）。任一平台的构建失败不会阻塞另一平台已成功产物的发布（`latest.json` 的 `notes` 与 Step Summary 会列出已发布/缺失平台及补发指引）。手动触发（`workflow_dispatch`）选择 `platforms=windows` 或 `linux`（或 `windows,linux` / `all`）、填写同一个 `tag`、设 `dry_run=false` 即可只补跑并合并进已有 Release 的 `latest.json` 与 `SHA256SUMS.txt`。`offline_bundle=true` 支持 `.zip` / `.tar.gz` / `.tar.xz` / `.tar.zst` 内核包。
 
 ---
 

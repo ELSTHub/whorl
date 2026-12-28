@@ -40,7 +40,7 @@
 - 触发条件：`push` 到 `main`、所有 `pull_request`（`l1-kernel-e2e` 和 `l2-sites-baseline` 无条件跑，没有路径过滤）、`release.yml` 通过 `workflow_call` 调用（如调用方启用）、每周一 03:00 UTC 定时、手动触发。
 - 内核固定 `159.0.8154.113`，缓存在 runner 的 `vendor/` 下。
 - `l1-kernel-e2e`（`windows-latest`）：构建 `whorl` 和 `whorl-detectprobe`，跑 `verify-fingerprint-e2e.ps1 -Mode full`，再跑离线基准门禁 `node scripts/verify-benchmark-gate.mjs`（`WHORL_WINDOWS_HEADFUL=0` 无头运行）。
-- `l2-sites-baseline`（`windows-latest`）：设置 `WHORL_SWIFTSHADER=1`（GitHub runner 无物理 GPU），调 `verify-fingerprint-gate.ps1 -Mode l2` 跑 5 站硬门禁（除 PixelScan 出口 IP 信誉项外要求全绿，`errors` 必须为空）。`WHORL_TEST_PROXY` secret 可选。
+- `l2-sites-baseline`（`windows-latest`）：设置 `WHORL_SWIFTSHADER=1`（GitHub runner 无物理 GPU），调 `verify-fingerprint-gate.ps1 -Mode l2` 跑 5 站门禁。豁免规则：`pixelscan.proxy`（出口 IP 信誉）恒豁免；`creepjs.fonts` 或 `pixelscan.fingerprint` 红时会现场拉起无指纹裸核对照，若加载字体数不低于裸核、或裸核自身也报 Masking，则对应项豁免（`pixelscan.verdict` 仅由非豁免红项决定）。其余红项或任何 `errors` 都会判失败。`WHORL_TEST_PROXY` secret 可选。
 - `upstream-drift`（`ubuntu-latest`，只在定时或手动触发时跑）：执行 `scripts/verify-benchmark-upstream-drift.mjs` 对比上游公开基准 JSON 和方法页的事实字段（期次、条目 ID、权重、哈希等）。发现规则差异（退出码 2）时自动新建或更新带 `upstream-benchmark-drift` 标签的 Issue，网络失败（退出码 1）直接报错而不误报漂移。
 
 ### `release.yml`（打包发布）

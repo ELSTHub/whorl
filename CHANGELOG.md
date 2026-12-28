@@ -4,10 +4,10 @@
 
 ### 新功能与改进
 
-- 新增内嵌 /mcp 路由，本地 AI Agent 直连 whorl serve 即可通过 MCP 协议操作浏览器，无需单独启动 MCP 服务（`a3d9f64`）
-- 桌面端与独立 HTTP 服务共用内嵌 MCP 能力，窗口与配置状态保持一致（`a3d9f64`）
-- MCP 新增 network_capture、network_requests 抓包工具，支持请求过滤、分页、正文查看与 HAR 导出（`c3fa055`）
-- 抓包复用零端口管道通道且不拦截页面请求，自动覆盖新标签与重定向并脱敏敏感凭据（`c3fa055`）
+- 新增内嵌 /mcp 路由，本地 AI Agent 直连 whorl serve 即可通过 MCP 协议操作浏览器（`a3d9f64`）
+- 解除 whorl-mcp 与 whorl-server 之间的循环依赖，桌面端与独立 HTTP 服务共用内嵌 MCP 能力（`a3d9f64`）
+- MCP 新增 network_capture 和 network_requests 网络抓包工具，支持请求过滤、正文查看与 HAR 导出（`c3fa055`）
+- 抓包复用零端口管道通道且不拦截页面请求，覆盖新标签与重定向并自动脱敏凭据（`c3fa055`）
 
 ### 问题修复
 

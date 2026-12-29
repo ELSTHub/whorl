@@ -20,6 +20,8 @@ vi.mock('../../lib/api', () => ({
     checkProxy: vi.fn(),
     createWindow: vi.fn(),
     updateWindow: vi.fn(),
+    createTemplate: vi.fn(),
+    listTemplates: vi.fn(),
     getSettings: vi.fn(),
     saveSettings: vi.fn()
   },
@@ -774,5 +776,69 @@ describe('WindowFormModal 指纹噪声开关', () => {
     const body = mockedApi.createWindow.mock.calls[0][0] as Record<string, unknown>;
     expect(body.fingerprintNoise).toBe(false);
     expect(body.hideMediaDevices).toBe(false);
+  });
+});
+
+describe('WindowFormModal 模板套用与保存', () => {
+  beforeEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    mockedApi.getSettings.mockResolvedValue({ lockProxyFingerprint: false });
+    mockedApi.createWindow.mockResolvedValue({ id: 'w-new' });
+    mockedApi.listTemplates.mockResolvedValue({
+      items: [
+        {
+          id: 'tpl_ja', name: '日本高配模板', osType: 'macos', screenPreset: '2560x1440',
+          windowWidth: 1440, windowHeight: 900, deviceCpu: 12, deviceMemory: 8,
+          webRtc: 'webRtcDisabled', fingerprintNoise: false, startupUrl: 'https://example.com',
+          timezone: 'Asia/Tokyo', languageView: 'ja-JP'
+        }
+      ],
+      total: 1
+    });
+    mockedApi.createTemplate.mockResolvedValue({ id: 'tpl_saved', name: '已存模板' });
+  });
+
+  it('新建模式显示「套用模板」下拉，填充环境字段但保留已选代理与全新 Seed', async () => {
+    wrap(<WindowFormModal open onClose={() => {}} />);
+    const select = await screen.findByLabelText('套用模板');
+    fireEvent.click(screen.getByRole('radio', { name: 'SOCKS5' }));
+    fireEvent.change(screen.getByLabelText('代理主机'), { target: { value: '198.51.100.8' } });
+    fireEvent.change(screen.getByLabelText('代理端口'), { target: { value: '1080' } });
+
+    fireEvent.change(select, { target: { value: 'tpl_ja' } });
+    fireEvent.click(screen.getByRole('button', { name: '创建窗口' }));
+
+    await waitFor(() => expect(mockedApi.createWindow).toHaveBeenCalledTimes(1));
+    const body = mockedApi.createWindow.mock.calls[0][0] as Record<string, unknown>;
+    expect(body.templateId).toBe('tpl_ja');
+    expect(body.deviceCpu).toBe(12);
+    expect(body.screenPreset).toBe('2560x1440');
+    expect(body.webRtc).toBe('webRtcDisabled');
+    expect(body.fingerprintNoise).toBe(false);
+    expect(body.windowWidth).toBe(1440);
+    expect(body.osType).toBe('macos');
+    expect(body.timezone).toBe('Asia/Tokyo');
+    expect(body.autoTimezoneFromProxy).toBe(false);
+    expect(typeof body.seed).toBe('number');
+    expect(body.seed).not.toBe(123);
+    expect(body.newProxy).toMatchObject({ host: '198.51.100.8', port: 1080 });
+  });
+
+  it('编辑模式「存为模板」调 createTemplate 并 toast 提示', async () => {
+    const editing = { id: 'w-edit', name: '我的窗口', status: 'stopped', osType: 'windows' } as WindowModel;
+    wrap(<WindowFormModal open editing={editing} onClose={() => {}} />);
+
+    const saveBtn = await screen.findByRole('button', { name: '存为模板' });
+    fireEvent.click(saveBtn);
+    fireEvent.change(screen.getByLabelText('新模板名称'), { target: { value: '常用模板' } });
+    fireEvent.change(screen.getByLabelText('新模板描述'), { target: { value: '日常通用' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存模板' }));
+
+    await waitFor(() => expect(mockedApi.createTemplate).toHaveBeenCalledWith({
+      fromWindowId: 'w-edit', name: '常用模板', description: '日常通用'
+    }));
+    await waitFor(() => expect(message.success).toHaveBeenCalledWith('已保存模板'));
+    expect(mockedApi.updateWindow).not.toHaveBeenCalled();
   });
 });

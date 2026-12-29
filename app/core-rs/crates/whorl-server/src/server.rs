@@ -10,9 +10,7 @@ use serde_json::{Map, Value, json};
 use whorl_model::{Proxy, Window, os_type};
 
 use crate::app::SharedApp;
-use crate::archive::{
-    archive_window_profile, profile_info, remove_profile_dir, sanitize_profile_name,
-};
+use crate::archive::sanitize_profile_name;
 use crate::error::{AppError, codes};
 use crate::model_ext::{align, summarize};
 use crate::util::{
@@ -58,6 +56,7 @@ pub async fn list_windows(State(app): State<SharedApp>, req: Request) -> Respons
     // 消除原先 list_windows/list_groups/list_proxies 3 次解密读盘与 200×record_of 查盘。
     let snap = app.store.read_snapshot();
     let mut list = snap.windows.clone();
+    list.retain(|w| w.deleted_at == 0);
     whorl_model::sort_windows(&mut list);
     let d = crate::wire::new_decorator_from(&snap);
     let rt = crate::runtime::ListRuntimeIndex::new(&app);
@@ -220,6 +219,22 @@ pub async fn create_window(State(app): State<SharedApp>, req: Request) -> Respon
         Ok(input) => input,
         Err(e) => return e.into_response(),
     };
+    // 模板继承：仅套用可复用环境配置；每个窗口独立生成 seed，不复制模板来源代理或实例身份。
+    let mut template = None;
+    if let Some(raw_tpl) = in_map.get("templateId") {
+        let tpl_id = raw_tpl.as_str().unwrap_or("").trim().to_string();
+        if raw_tpl.is_string() && !tpl_id.is_empty() {
+            let Some(tpl) = app.store.get_template(&tpl_id) else {
+                return AppError::not_found(format!("模板不存在: {tpl_id}")).into_response();
+            };
+            if let Err(e) = tpl.validate() {
+                return AppError::invalid(e.to_string()).into_response();
+            }
+            template = Some(tpl);
+        } else if !raw_tpl.is_null() && (!raw_tpl.is_string() || !tpl_id.is_empty()) {
+            return AppError::invalid("templateId 必须是非空字符串").into_response();
+        }
+    }
     let mut count = raw_int(&in_map, "count", 1);
     if count < 1 {
         count = 1;
@@ -242,6 +257,17 @@ pub async fn create_window(State(app): State<SharedApp>, req: Request) -> Respon
         os_type::WINDOWS | os_type::MACOS | os_type::LINUX
     ) {
         return AppError::invalid("os/osType 必须是 windows|macos|linux").into_response();
+    }
+    // 模板带有合法 OS 且调用方未显式指定 os/osType 时，以模板 OS 为派生基准，保证 UA 与平台一致。
+    if !in_map.contains_key("osType")
+        && !in_map.contains_key("os")
+        && let Some(tpl) = &template
+        && matches!(
+            tpl.os_type.as_str(),
+            os_type::WINDOWS | os_type::MACOS | os_type::LINUX
+        )
+    {
+        os_val = tpl.os_type.clone();
     }
 
     let names = raw_strings(&in_map, "names");
@@ -285,8 +311,16 @@ pub async fn create_window(State(app): State<SharedApp>, req: Request) -> Respon
         }
         let fp = whorl_fpgen::generate(&os_val, seed);
         whorl_fpgen::apply(&mut win, &fp);
+        if let Some(tpl) = &template {
+            tpl.apply_to(&mut win);
+        }
         apply_patch(&mut win, &in_map);
+        win.seed = seed;
+        let template_dims = template
+            .as_ref()
+            .is_some_and(|t| t.window_width > 0 || t.window_height > 0);
         if explicit_seed == 0
+            && !template_dims
             && !in_map.contains_key("windowWidth")
             && !in_map.contains_key("windowHeight")
         {
@@ -423,7 +457,11 @@ pub async fn update_window(State(app): State<SharedApp>, req: Request) -> Respon
             let now = whorl_model::now_millis();
             let mut next = 0i64;
             for oid in &ordered_ids {
-                if let Some(w) = d.windows.iter_mut().find(|w| &w.id == oid) {
+                if let Some(w) = d
+                    .windows
+                    .iter_mut()
+                    .find(|w| &w.id == oid && w.deleted_at == 0)
+                {
                     next += 1;
                     w.seq = next;
                     w.updated_at = now;
@@ -433,7 +471,7 @@ pub async fn update_window(State(app): State<SharedApp>, req: Request) -> Respon
                 .windows
                 .iter()
                 .enumerate()
-                .filter(|(_, w)| !ordered_ids.contains(&w.id))
+                .filter(|(_, w)| w.deleted_at == 0 && !ordered_ids.contains(&w.id))
                 .map(|(i, _)| i)
                 .collect();
             rest.sort_by_key(|&i| d.windows[i].seq);
@@ -527,63 +565,37 @@ fn live_session_running(app: &SharedApp, id: &str) -> bool {
         .is_some_and(|s| crate::runtime::pid_alive(s.pid))
 }
 
-/// Go `handleDeleteWindow`：关进程 → 归档 profile → 删记录 → 删 profile 目录。
+/// `DELETE /windows/{id}`：默认压缩 profile 进回收站（`trash/<id>.tar.gz`）；`?permanent=true|1` 彻底删除。
 pub async fn delete_window(State(app): State<SharedApp>, req: Request) -> Response {
     let id = path_segment(req.uri().path(), 1);
+    let permanent = matches!(
+        query_get(req.uri().query().unwrap_or(""), "permanent")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
+        "true" | "1"
+    );
     let _profile_guard = crate::bundle_routes::window_lock(app.home(), &id)
         .lock_owned()
         .await;
     if let Err(e) = crate::runtime::profile_window(&app, &id) {
         return e.into_response();
     }
-    // CLI 启动的窗口可能只有磁盘记录。无法确认关闭时不得归档或删除。
+    // CLI 启动的窗口可能只有磁盘记录。无法确认关闭时不得压缩或删除。
     if let Err(e) = app.runtime().close(&id).await
         && !matches!(e, crate::runtime::RuntimeError::WindowNotRunning(_))
     {
         return AppError::new(StatusCode::CONFLICT, "close_failed", e.message()).into_response();
     }
-    let home = app.home().to_path_buf();
-    let profile_dir = home.join("profiles").join(sanitize_profile_name(&id));
-    let mut resp = Map::new();
-    resp.insert("deleted".into(), json!(id));
-    resp.insert("archived".into(), json!(""));
-    resp.insert("profileRemoved".into(), json!(false));
-    resp.insert("profileBytes".into(), json!(0));
-    let (profile_existed, profile_bytes) = profile_info(&profile_dir);
-    resp.insert("profileBytes".into(), json!(profile_bytes));
-    match archive_window_profile(&home, &profile_dir) {
-        Ok(archived) => {
-            if !archived.is_empty() {
-                resp.insert("archived".into(), json!(archived));
-            }
-        }
-        Err(e) => {
-            tracing::warn!("[whorl] 删除 {id}：归档 profile 失败（继续删除）: {e}");
-            resp.insert("archiveError".into(), json!(e));
-        }
-    }
-    match app.store.delete_window(&id) {
-        Err(e) => {
-            return AppError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                codes::STORE_ERROR,
-                e.to_string(),
-            )
-            .into_response();
-        }
-        Ok(false) => return AppError::not_found(format!("窗口不存在: {id}")).into_response(),
-        Ok(true) => {}
-    }
-    let removed = match remove_profile_dir(&profile_dir) {
-        Ok(r) => r,
-        Err(e) => {
-            tracing::warn!("[whorl] 删除 {id}：删 profile 目录失败（记录已删）: {e}");
-            resp.insert("profileError".into(), json!(e));
-            false
-        }
+    let res = if permanent {
+        crate::trash::permanent_delete_response(&app, &id).await
+    } else {
+        crate::trash::soft_delete_response(&app, &id).await
     };
-    resp.insert("profileRemoved".into(), json!(removed && profile_existed));
-    ok(&Value::Object(resp))
+    match res {
+        Ok(v) => ok(&v),
+        Err(e) => e.into_response(),
+    }
 }
 
 // ---- /settings ----

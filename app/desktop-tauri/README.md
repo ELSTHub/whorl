@@ -59,7 +59,7 @@ npm run dev --prefix app/desktop-tauri
 
 - 后端子进程的环境变量 `WHORL_ALLOW_ORIGINS` 设为 `tauri://localhost,http://tauri.localhost,https://tauri.localhost`（开发构建再加 Vite 地址）。
 - 桌面 API 默认走私有命名管道（Windows）或 Unix Socket（Linux），WebView 用 `http://whorl-api.localhost`（Windows）或 `whorl-api://localhost`（其它平台）发起请求，由 Tauri 拦截后经本地流转发。
-- 外部 Local API 客户端想直接连桌面版后端时，启动壳之前设 `WHORL_DESKTOP_HTTP_ADDR=127.0.0.1:52800`，壳会把子进程启动参数变成 `Whorl CLI serve --ipc <endpoint> --ipc-http-addr 127.0.0.1:52800`。这个监听只接受回环地址，鉴权方式同样是 Bearer API Key。不需要桌面窗口时直接跑 `Whorl CLI serve --port 52800`。
+- 外部 Local API / MCP 客户端想直接连桌面版后端时，可在「系统设置 → Local API 与 MCP」卡片图形化开启回环监听（默认 `127.0.0.1:52800`）、查看或重置 API Key 并一键复制 MCP 接入配置；也可在启动壳之前设 `WHORL_DESKTOP_HTTP_ADDR=127.0.0.1:52800`（环境变量覆盖优先级最高），壳会把子进程启动参数变成 `Whorl CLI serve --ipc <endpoint> --ipc-http-addr 127.0.0.1:52800`。这个监听只接受回环地址，鉴权方式同样是 Bearer API Key。不需要桌面窗口时直接跑 `Whorl CLI serve --port 52800`。
 - 数据目录优先级：`WHORL_HOME` > `<exe_dir>/whorl.portable` 便携标记 > `<exe_dir>/data` > 开发仓库 `data/` > 系统默认目录（Windows `%LOCALAPPDATA%\Whorl`，Linux `$XDG_DATA_HOME/whorl`）。`WHORL_BIN` 只是遗留变量，不会用来找外部后端。
 - Profile 备份包单次导入上限 512 MiB（外加 multipart 开销），桌面边界一次缓冲一个包。需要流式大文件时用独立 HTTP API。
 - 后端子进程不挂在关闭即杀的 Job Object 下，壳退出时只处理自己拉起的那个 PID。浏览器窗口在壳退出后可以继续存活；`shell-config.json` 的 `stopBackendOnExit` 决定真正退出时是否停掉内嵌后端。

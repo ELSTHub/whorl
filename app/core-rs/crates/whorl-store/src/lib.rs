@@ -28,7 +28,7 @@ use whorl_model::workspace::role;
 use whorl_model::{
     Account, Extension, Group, LOCAL_OWNER, LogEntry, Member, ModelError, NetworkState, Proxy,
     Quota, Relay, Run, Script, Settings, Step, SyncState, WORKSPACE_DEFAULT_ID,
-    WORKSPACE_DEFAULT_NAME, Window, Workspace, canonicalize_keys, network, status,
+    WORKSPACE_DEFAULT_NAME, Window, WindowTemplate, Workspace, canonicalize_keys, network, status,
 };
 
 mod accounts;
@@ -187,6 +187,7 @@ const DATA_KEYS: &[&str] = &[
     "settings",
     "sync",
     "network",
+    "templates",
     "seq",
     "updatedAt",
 ];
@@ -217,6 +218,7 @@ fn canonicalize_data(v: &mut Value) {
         ("workspaces", Workspace::JSON_KEYS),
         ("members", Member::JSON_KEYS),
         ("quotas", Quota::JSON_KEYS),
+        ("templates", WindowTemplate::JSON_KEYS),
     ] {
         if let Some(Value::Array(items)) = map.get_mut(field) {
             for item in items.iter_mut() {
@@ -275,6 +277,13 @@ pub struct Data {
     /// 分组。
     #[serde(default, deserialize_with = "whorl_model::null_to_empty")]
     pub groups: Vec<Group>,
+    /// 窗口环境模板（旧库缺字段时默认空 Vec，空集合不落盘以保持历史库字节形状兼容）。
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "whorl_model::null_to_empty"
+    )]
+    pub templates: Vec<WindowTemplate>,
     /// 平台账号池。
     #[serde(default, deserialize_with = "whorl_model::null_to_empty")]
     pub accounts: Vec<Account>,
@@ -607,17 +616,57 @@ impl Store {
 
     // ---- 领域辅助（Go store.go 的同名方法；均走 update 闭包）----
 
-    /// 按 `seq` 稳定排序返回窗口副本（对应 Go `ListWindows`）。
+    /// 按 `seq` 稳定排序返回正常窗口副本（对应 Go `ListWindows`；不含回收站窗口）。
     #[must_use]
     pub fn list_windows(&self) -> Vec<Window> {
+        let mut out: Vec<Window> = self.with_data(|d| {
+            d.windows
+                .iter()
+                .filter(|w| w.deleted_at == 0)
+                .cloned()
+                .collect()
+        });
+        whorl_model::sort_windows(&mut out);
+        out
+    }
+
+    /// 按 `seq` 稳定排序返回全部窗口副本（含回收站窗口）。
+    #[must_use]
+    pub fn list_all_windows(&self) -> Vec<Window> {
         let mut out = self.with_data(|d| d.windows.clone());
         whorl_model::sort_windows(&mut out);
         out
     }
 
-    /// 按 id 查窗口。
+    /// 返回回收站窗口（按 `deleted_at` 降序，同值按 `seq` 降序）。
+    #[must_use]
+    pub fn list_trashed_windows(&self) -> Vec<Window> {
+        self.with_data(|d| {
+            let mut out: Vec<Window> = d
+                .windows
+                .iter()
+                .filter(|w| w.deleted_at > 0)
+                .cloned()
+                .collect();
+            out.sort_by(|a, b| b.deleted_at.cmp(&a.deleted_at).then(b.seq.cmp(&a.seq)));
+            out
+        })
+    }
+
+    /// 按 id 查正常窗口（回收站窗口返回 `None`）。
     #[must_use]
     pub fn get_window(&self, id: &str) -> Option<Window> {
+        self.with_data(|d| {
+            d.windows
+                .iter()
+                .find(|w| w.id == id && w.deleted_at == 0)
+                .cloned()
+        })
+    }
+
+    /// 按 id 查窗口（忽略 `deleted_at`，含回收站窗口）。
+    #[must_use]
+    pub fn get_window_any(&self, id: &str) -> Option<Window> {
         self.with_data(|d| d.windows.iter().find(|w| w.id == id).cloned())
     }
 
@@ -713,7 +762,93 @@ impl Store {
         })
     }
 
-    /// 删除窗口；返回是否命中。
+    /// 软删除窗口（移入回收站）：仅对 `deleted_at == 0` 的窗口写入
+    /// `deleted_at` / `updated_at = deleted_at_ms`、`status = status::IDLE`。
+    /// 返回 `(Some(窗口), true)`；已删除或不存在返回 `(None, false)`。
+    ///
+    /// # Errors
+    /// 落盘失败。
+    pub fn trash_window(
+        &self,
+        id: &str,
+        deleted_at_ms: i64,
+    ) -> Result<(Option<Window>, bool), StoreError> {
+        self.update(|d| {
+            if let Some(w) = d
+                .windows
+                .iter_mut()
+                .find(|w| w.id == id && w.deleted_at == 0)
+            {
+                w.deleted_at = deleted_at_ms;
+                w.updated_at = deleted_at_ms;
+                w.status = status::IDLE.to_string();
+                return (Some(w.clone()), true);
+            }
+            (None, false)
+        })
+    }
+
+    /// 从回收站恢复窗口：仅对命中且 `deleted_at > 0` 的窗口清零 `deleted_at`、
+    /// 刷新 `updated_at` 并置 `status = status::IDLE`，保留原 `seq` 与原相对顺序。
+    ///
+    /// # Errors
+    /// 落盘失败。
+    pub fn restore_windows(&self, ids: &[String]) -> Result<Vec<Window>, StoreError> {
+        self.update(|d| {
+            let now = whorl_model::now_millis();
+            let mut restored = Vec::new();
+            for w in &mut d.windows {
+                if w.deleted_at > 0 && ids.iter().any(|id| id == &w.id) {
+                    w.deleted_at = 0;
+                    w.updated_at = now;
+                    w.status = status::IDLE.to_string();
+                    restored.push(w.clone());
+                }
+            }
+            restored
+        })
+    }
+
+    /// 彻底删除指定回收站窗口：仅物理移除 `deleted_at > 0` 且 id 在 `ids` 中的窗口，
+    /// 返回被移除的窗口列表（绝不误删正常窗口）。
+    ///
+    /// # Errors
+    /// 落盘失败。
+    pub fn purge_trashed_windows(&self, ids: &[String]) -> Result<Vec<Window>, StoreError> {
+        self.update(|d| {
+            let mut removed = Vec::new();
+            d.windows.retain(|w| {
+                if w.deleted_at > 0 && ids.iter().any(|id| id == &w.id) {
+                    removed.push(w.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            removed
+        })
+    }
+
+    /// 清空回收站：物理移除全部 `deleted_at > 0` 的窗口，返回被移除的窗口列表。
+    ///
+    /// # Errors
+    /// 落盘失败。
+    pub fn empty_trash(&self) -> Result<Vec<Window>, StoreError> {
+        self.update(|d| {
+            let mut removed = Vec::new();
+            d.windows.retain(|w| {
+                if w.deleted_at > 0 {
+                    removed.push(w.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            removed
+        })
+    }
+
+    /// 物理删除窗口记录（不区分正常或回收站）；返回是否命中。
     ///
     /// # Errors
     /// 落盘失败。
@@ -859,6 +994,75 @@ impl Store {
                 }
             }
             found
+        })
+    }
+
+    /// 返回窗口模板副本。
+    #[must_use]
+    pub fn list_templates(&self) -> Vec<WindowTemplate> {
+        self.with_data(|d| d.templates.clone())
+    }
+
+    /// 按 id 查窗口模板。
+    #[must_use]
+    pub fn get_template(&self, id: &str) -> Option<WindowTemplate> {
+        self.with_data(|d| d.templates.iter().find(|t| t.id == id).cloned())
+    }
+
+    /// 分配 `tpl_<hex>` 并写入模板。
+    ///
+    /// # Errors
+    /// 模板校验失败、id 重复、随机源或落盘失败。
+    pub fn add_template(&self, mut t: WindowTemplate) -> Result<WindowTemplate, StoreError> {
+        self.try_update(|d| -> Result<WindowTemplate, StoreError> {
+            t.name = t.name.trim().to_string();
+            t.validate().map_err(|e| StoreError::Other(e.to_string()))?;
+            if t.id.is_empty() {
+                t.id = whorl_model::new_id("tpl").map_err(|e| StoreError::Other(e.to_string()))?;
+            }
+            if d.templates.iter().any(|existing| existing.id == t.id) {
+                return Err(StoreError::Other("模板 ID 已存在".into()));
+            }
+            let now = whorl_model::now_millis();
+            if t.created_at == 0 {
+                t.created_at = now;
+            }
+            t.updated_at = now;
+            d.templates.push(t.clone());
+            Ok(t)
+        })
+    }
+
+    /// 覆盖模板（不存在则追加；保留已有 `created_at`）。
+    ///
+    /// # Errors
+    /// 模板校验失败或落盘失败。
+    pub fn put_template(&self, mut t: WindowTemplate) -> Result<(), StoreError> {
+        t.name = t.name.trim().to_string();
+        t.validate().map_err(|e| StoreError::Other(e.to_string()))?;
+        t.updated_at = whorl_model::now_millis();
+        self.update(|d| {
+            if let Some(slot) = d.templates.iter_mut().find(|x| x.id == t.id) {
+                t.created_at = slot.created_at;
+                *slot = t.clone();
+            } else {
+                if t.created_at == 0 {
+                    t.created_at = t.updated_at;
+                }
+                d.templates.push(t.clone());
+            }
+        })
+    }
+
+    /// 删除模板（不影响已创建窗口，模板不含代理绑定）。
+    ///
+    /// # Errors
+    /// 落盘失败。
+    pub fn delete_template(&self, id: &str) -> Result<bool, StoreError> {
+        self.update(|d| {
+            let before = d.templates.len();
+            d.templates.retain(|t| t.id != id);
+            d.templates.len() != before
         })
     }
 
@@ -1605,6 +1809,21 @@ mod canonicalize_tests {
         assert_eq!(d.settings.api_key, "whorl_w");
         assert_eq!(d.seq, 9);
         assert_eq!(d.updated_at, 5);
+    }
+
+    #[test]
+    fn uppercase_templates_and_fields_are_normalized() {
+        let mut v = json!({
+            "Templates": [{"ID": "tpl_abc001", "Name": "大写键", "OSType": "macos", "DeviceCPU": 8, "WebRTC": "webRtcProxy"}]
+        });
+        canonicalize_data(&mut v);
+        let d: Data = serde_json::from_value(v).expect("归一后应能解析");
+        assert_eq!(d.templates.len(), 1);
+        assert_eq!(d.templates[0].id, "tpl_abc001");
+        assert_eq!(d.templates[0].name, "大写键");
+        assert_eq!(d.templates[0].os_type, "macos");
+        assert_eq!(d.templates[0].device_cpu, 8);
+        assert_eq!(d.templates[0].web_rtc, "webRtcProxy");
     }
 
     #[test]

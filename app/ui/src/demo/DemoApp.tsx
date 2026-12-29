@@ -5,8 +5,10 @@ import { AutomationPreviewView, ProxiesPreviewView } from './ExtraDemoViews';
 import {
   DEMO_CURRENT_VERSION,
   DEMO_NEXT_VERSION,
+  INITIAL_V01_TRASH_WINDOWS,
   INITIAL_V01_WINDOWS,
   V01_THEMES,
+  fmtDemoBytes,
   pickWeightedDesktopScreen,
   type ThemeId,
   type V01WindowProfile
@@ -21,9 +23,23 @@ import {
   UpdateGuardModal
 } from './SecondaryModals';
 import { SettingsView } from './SettingsView';
+import {
+  PermanentDeleteModal,
+  TrashModal,
+  getWindowProfileBytes,
+  type PermanentDeleteTarget,
+  type TrashOpenMode,
+  type TrashRetention
+} from './TrashDemoPanel';
 import { V01Titlebar } from './Titlebar';
 import { WindowFormModal, type WindowFormDraft } from './WindowFormModal';
 import { WindowsWorkbench } from './WindowsWorkbench';
+
+function toRestoredProfile(w: V01WindowProfile): V01WindowProfile {
+  const next: V01WindowProfile = { ...w, status: 'stopped' };
+  delete next.deletedAt;
+  return next;
+}
 
 export function DemoApp() {
   const [route, setRoute] = useState<DemoRouteId>('windows');
@@ -48,6 +64,15 @@ export function DemoApp() {
     mode: null
   });
   const [deleteTarget, setDeleteTarget] = useState<V01WindowProfile | null>(null);
+
+  // Trash (回收站) state
+  const [trashedWindows, setTrashedWindows] = useState<V01WindowProfile[]>(() =>
+    INITIAL_V01_TRASH_WINDOWS.map((w) => ({ ...w }))
+  );
+  const [trashOpenMode] = useState<TrashOpenMode>('page');
+  const [retentionDays, setRetentionDays] = useState<TrashRetention>('manual');
+  const [trashOpen, setTrashOpen] = useState(false);
+  const [permanentDeleteTarget, setPermanentDeleteTarget] = useState<PermanentDeleteTarget | null>(null);
 
   // Backend & Updater state
   const [backendDown, setBackendDown] = useState(false);
@@ -212,12 +237,121 @@ export function DemoApp() {
     toast.success('已按出口 IP 对齐时区与语言');
   }, []);
 
-  const handleConfirmDelete = useCallback((id: string) => {
+  const handleConfirmDelete = useCallback((id: string, opts?: { skipTrash?: boolean }) => {
     const target = windows.find((w) => w.id === id);
-    setWindows((prev) => prev.filter((w) => w.id !== id));
     setDeleteTarget(null);
-    toast.success(target ? `已删除「${target.name}」` : '已删除窗口');
+    if (!target) return;
+
+    if (opts?.skipTrash) {
+      const freed = getWindowProfileBytes(target);
+      setWindows((prev) => prev.filter((w) => w.id !== id));
+      setPendingIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+      toast.success(`已彻底删除「${target.name}」 · 释放 ${fmtDemoBytes(freed)}`);
+      return;
+    }
+
+    const trashed: V01WindowProfile = {
+      ...target,
+      status: 'stopped',
+      deletedAt: Date.now()
+    };
+    setWindows((prev) => prev.filter((w) => w.id !== id));
+    setPendingIds((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+    setTrashedWindows((prev) => [trashed, ...prev.filter((w) => w.id !== id)]);
+    toast.success(`已将「${target.name}」移入回收站`, {
+      duration: 5000,
+      action: {
+        label: '撤销',
+        onClick: () => {
+          setTrashedWindows((prev) => prev.filter((w) => w.id !== id));
+          setWindows((prev) =>
+            prev.some((w) => w.id === id) ? prev : [...prev, toRestoredProfile(trashed)]
+          );
+          toast.success(`已恢复「${trashed.name}」`);
+        }
+      }
+    });
   }, [windows]);
+
+  const handleRestoreWindow = useCallback((id: string) => {
+    const target = trashedWindows.find((w) => w.id === id);
+    if (!target) return;
+    setTrashedWindows((prev) => prev.filter((w) => w.id !== id));
+    setWindows((prev) =>
+      prev.some((w) => w.id === id) ? prev : [...prev, toRestoredProfile(target)]
+    );
+    toast.success(`已恢复「${target.name}」`);
+  }, [trashedWindows]);
+
+  const handleRestoreBatch = useCallback((ids: string[]) => {
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    const restoring = trashedWindows.filter((w) => idSet.has(w.id));
+    if (restoring.length === 0) return;
+    const restoreMap = new Map(restoring.map((w) => [w.id, toRestoredProfile(w)]));
+    setTrashedWindows((prev) => prev.filter((w) => !idSet.has(w.id)));
+    setWindows((prev) => [
+      ...prev,
+      ...Array.from(restoreMap.values()).filter((r) => !prev.some((w) => w.id === r.id))
+    ]);
+    toast.success(
+      restoring.length === 1
+        ? `已恢复「${restoring[0].name}」`
+        : `已恢复 ${restoring.length} 个窗口`
+    );
+  }, [trashedWindows]);
+
+  const handleRequestPermanentDelete = useCallback((ids: string[]) => {
+    if (ids.length === 0) return;
+    setPermanentDeleteTarget({ mode: ids.length === 1 ? 'single' : 'batch', ids });
+  }, []);
+
+  const handleRequestEmptyTrash = useCallback(() => {
+    setPermanentDeleteTarget({ mode: 'empty', ids: [] });
+  }, []);
+
+  const handleConfirmPermanentDelete = useCallback((payload: PermanentDeleteTarget) => {
+    const idSet =
+      payload.mode === 'empty'
+        ? new Set(trashedWindows.map((w) => w.id))
+        : new Set(payload.ids);
+    const victims = trashedWindows.filter((w) => idSet.has(w.id));
+    const freed = victims.reduce((sum, w) => sum + getWindowProfileBytes(w), 0);
+
+    if (victims.length > 0) {
+      const victimIds = new Set(victims.map((w) => w.id));
+      setTrashedWindows((prev) => prev.filter((w) => !victimIds.has(w.id)));
+      toast.success(
+        payload.mode === 'empty'
+          ? `已清空回收站 · 释放 ${fmtDemoBytes(freed)}`
+          : victims.length === 1
+            ? `已彻底删除「${victims[0].name}」 · 释放 ${fmtDemoBytes(freed)}`
+            : `已彻底删除 ${victims.length} 个窗口 · 释放 ${fmtDemoBytes(freed)}`
+      );
+    }
+    setPermanentDeleteTarget(null);
+  }, [trashedWindows]);
+
+  const handleChangeRetention = useCallback((value: TrashRetention) => {
+    setRetentionDays(value);
+    const label =
+      value === 'manual'
+        ? '手动清理（永久保留）'
+        : value === '7'
+          ? '7 天后提示清理'
+          : '30 天后提示清理';
+    toast.success(`保留策略已设为「${label}」`);
+  }, []);
 
   const handleRestartBackend = () => {
     setRestartingBackend(true);
@@ -284,6 +418,16 @@ export function DemoApp() {
                   onExportBundle={(win) => setBundleState({ mode: 'export', targetName: win.name })}
                   onImportBundle={() => setBundleState({ mode: 'import' })}
                   onRequestDelete={(win) => setDeleteTarget(win)}
+                  trashWindows={trashedWindows}
+                  trashOpenMode={trashOpenMode}
+                  trashOpen={trashOpen}
+                  onChangeTrashOpen={setTrashOpen}
+                  retentionDays={retentionDays}
+                  onChangeRetention={handleChangeRetention}
+                  onRestoreWindow={handleRestoreWindow}
+                  onRestoreBatch={handleRestoreBatch}
+                  onRequestPermanentDelete={handleRequestPermanentDelete}
+                  onRequestEmptyTrash={handleRequestEmptyTrash}
                 />
               </motion.div>
             )}
@@ -405,6 +549,26 @@ export function DemoApp() {
           target={deleteTarget}
           onClose={() => setDeleteTarget(null)}
           onConfirm={handleConfirmDelete}
+        />
+
+        <TrashModal
+          open={trashOpenMode === 'modal' && trashOpen && route === 'windows'}
+          items={trashedWindows}
+          retention={retentionDays}
+          onChangeRetention={handleChangeRetention}
+          onClose={() => setTrashOpen(false)}
+          onRestore={handleRestoreWindow}
+          onRestoreBatch={handleRestoreBatch}
+          onRequestPermanentDelete={handleRequestPermanentDelete}
+          onRequestEmptyTrash={handleRequestEmptyTrash}
+          disableEscape={permanentDeleteTarget !== null}
+        />
+
+        <PermanentDeleteModal
+          target={permanentDeleteTarget}
+          trashWindows={trashedWindows}
+          onClose={() => setPermanentDeleteTarget(null)}
+          onConfirm={handleConfirmPermanentDelete}
         />
 
         <UpdateGuardModal

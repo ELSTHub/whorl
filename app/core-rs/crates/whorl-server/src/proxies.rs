@@ -13,7 +13,10 @@ use crate::util::{decode_struct, json_response, ok, path_segment, read_body, val
 use crate::wire::{new_proxy_view, new_proxy_views};
 
 fn proxy_in_use(app: &App, id: &str) -> bool {
-    app.store.list_windows().iter().any(|w| w.proxy_id == id)
+    app.store
+        .list_all_windows()
+        .iter()
+        .any(|w| w.proxy_id == id)
 }
 
 /// Go `handleListProxies`。

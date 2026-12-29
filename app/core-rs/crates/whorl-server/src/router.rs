@@ -1,4 +1,4 @@
-//! 路由表（73 条：核心窗口/代理/分组/网络/扩展/内核/设置/导入导出/更新 + 账号池 CRUD + 内嵌 MCP `/mcp`）与分发。
+//! 路由表（82 条：核心窗口/代理/分组/网络/扩展/内核/设置/导入导出/更新 + 回收站 + 账号池 CRUD + 模板与相似度 + 内嵌 MCP `/mcp`）与分发。
 //!
 //! axum 0.8 的 `matchit` 对 `{id}` 与 `{*rest}` 在同一层级混用有限制，这里用**单条兜底路由**
 //! `Router::fallback(dispatch)`，按 [`ROUTES`] 的"方法 + 路径形状"匹配后分发到处理器或
@@ -16,18 +16,19 @@ use crate::app::{SharedApp, auth_mw, cors_mw, host_mw};
 use crate::error::AppError;
 use crate::{
     groups, proxies, routes_accounts, routes_extensions, routes_misc, routes_windows_runtime,
-    server,
+    server, templates, trash,
 };
 
-/// 全部 73 条路由（`METHOD`, 路径形状），按「方法 + 路径」排序。
+/// 全部 82 条路由（`METHOD`, 路径形状），按「方法 + 路径」排序。
 use crate::webstore_browser;
-pub const ROUTES: [(&str, &str); 73] = [
+pub const ROUTES: [(&str, &str); 82] = [
     ("DELETE", "/accounts/{id}"),
     ("DELETE", "/mcp"),
     ("DELETE", "/extensions/{id}"),
     ("DELETE", "/groups/{id}"),
     ("DELETE", "/kernel"),
     ("DELETE", "/proxies/{id}"),
+    ("DELETE", "/templates/{id}"),
     ("DELETE", "/windows/{id}"),
     ("GET", "/accounts"),
     ("GET", "/accounts/{id}"),
@@ -44,8 +45,11 @@ pub const ROUTES: [(&str, &str); 73] = [
     ("GET", "/openapi.json"),
     ("GET", "/proxies"),
     ("GET", "/settings"),
+    ("GET", "/templates"),
     ("GET", "/updates"),
     ("GET", "/windows"),
+    ("GET", "/windows/similarity"),
+    ("GET", "/windows/trash"),
     ("GET", "/windows/{id}"),
     ("GET", "/windows/{id}/accounts"),
     ("GET", "/windows/{id}/args"),
@@ -74,12 +78,16 @@ pub const ROUTES: [(&str, &str); 73] = [
     ("POST", "/proxies"),
     ("POST", "/proxies/import"),
     ("POST", "/proxies/{id}/check"),
+    ("POST", "/templates"),
     ("POST", "/updates/check"),
     ("POST", "/windows"),
     ("POST", "/windows/arrange"),
     ("POST", "/windows/bundle/import"),
     ("POST", "/windows/batch-create"),
     ("POST", "/windows/stop-all"),
+    ("POST", "/windows/trash/empty"),
+    ("POST", "/windows/trash/purge"),
+    ("POST", "/windows/trash/restore"),
     ("POST", "/windows/with-proxy"),
     ("POST", "/windows/{id}/bundle/export"),
     ("POST", "/windows/{id}/close"),
@@ -93,12 +101,13 @@ pub const ROUTES: [(&str, &str); 73] = [
     ("PUT", "/network"),
     ("PUT", "/proxies/{id}"),
     ("PUT", "/settings"),
+    ("PUT", "/templates/{id}"),
     ("PUT", "/windows/{id}"),
     ("PUT", "/windows/{id}/with-proxy"),
 ];
 
-/// 本轮完整实现的 73 条路由（"METHOD /path"）。
-pub const IMPLEMENTED_ROUTES: [&str; 73] = [
+/// 本轮完整实现的 82 条路由（"METHOD /path"）。
+pub const IMPLEMENTED_ROUTES: [&str; 82] = [
     "GET /health",
     "GET /openapi.json",
     "DELETE /mcp",
@@ -172,6 +181,15 @@ pub const IMPLEMENTED_ROUTES: [&str; 73] = [
     "POST /windows/{id}/regenerate",
     "POST /windows/{id}/position",
     "POST /windows/stop-all",
+    "GET /windows/similarity",
+    "GET /windows/trash",
+    "POST /windows/trash/restore",
+    "POST /windows/trash/purge",
+    "POST /windows/trash/empty",
+    "GET /templates",
+    "POST /templates",
+    "PUT /templates/{id}",
+    "DELETE /templates/{id}",
 ];
 
 /// 排序后的 "METHOD /path" 清单（供 golden 比对）。
@@ -326,6 +344,15 @@ pub async fn dispatch(State(app): State<SharedApp>, req: Request) -> Response {
             server::update_window(State(app), req).await
         }
         "DELETE /windows/{id}" => server::delete_window(State(app), req).await,
+        "GET /windows/similarity" => templates::window_similarity(State(app), req).await,
+        "GET /windows/trash" => trash::list_trash(State(app), req).await,
+        "POST /windows/trash/restore" => trash::restore_trash(State(app), req).await,
+        "POST /windows/trash/purge" => trash::purge_trash(State(app), req).await,
+        "POST /windows/trash/empty" => trash::empty_trash(State(app), req).await,
+        "GET /templates" => templates::list_templates(State(app), req).await,
+        "POST /templates" => templates::create_template(State(app), req).await,
+        "PUT /templates/{id}" => templates::update_template(State(app), req).await,
+        "DELETE /templates/{id}" => templates::delete_template(State(app), req).await,
         "GET /groups" => groups::list_groups(State(app), req).await,
         "POST /groups" => groups::create_group(State(app), req).await,
         "PUT /groups/{id}" => groups::update_group(State(app), req).await,

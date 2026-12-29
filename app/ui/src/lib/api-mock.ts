@@ -2,9 +2,9 @@
 
 import * as seed from './mock';
 import type {
-  ExtensionModel, ExportBundleOptions, ExportBundleResult, ImportBundleOptions, ImportBundleResult, PositionRect, PositionResult, ProxyModel, StopAllResult, WindowModel
+  ApiKeyInfo, DeleteWindowResult, ExtensionModel, ExportBundleOptions, ExportBundleResult, ImportBundleOptions, ImportBundleResult, PositionRect, PositionResult, ProxyModel, SimilarityReport, StopAllResult, TrashListResponse, TrashPurgeResult, TrashRestoreResult, WindowModel, WindowTemplate
 } from './types';
-import { EXPORT_TYPES } from './api-core';
+import { EXPORT_TYPES, setApiKey } from './api-core';
 import { mockExt } from './api-mock-ext';
 export { toProxyText } from './api-mock-ext';
 const clone = <T,>(v: T): T => structuredClone(v);
@@ -12,15 +12,23 @@ const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const nowIso = () => new Date().toISOString();
 
 export const db = {
-  windows: clone(seed.windows),
+  windows: clone(seed.windows) as WindowModel[],
+  trashedWindows: [] as WindowModel[],
   proxies: clone(seed.proxies),
   groups: clone(seed.groups),
   kernels: clone(seed.kernels),
   settings: clone(seed.settings),
-  apiKey: clone(seed.apiKey),
+  apiKey: clone(seed.apiKey) as ApiKeyInfo,
   networkState: clone(seed.networkState),
-  extensions: clone(seed.extensionsList)
+  extensions: clone(seed.extensionsList),
+  templates: [] as WindowTemplate[]
 };
+
+export const trashedWindows = db.trashedWindows;
+
+function setTrashedWindows(next: WindowModel[]): void {
+  db.trashedWindows.splice(0, db.trashedWindows.length, ...next);
+}
 
 let seqCounter = db.windows.length;
 let activeWorkspace = 'default';
@@ -46,13 +54,24 @@ export function mockEffective(st: { mode?: string } | null | undefined) {
 }
 
 function recomputeGroups(): void {
-  db.groups.forEach((g) => { g.count = db.windows.filter((w) => w.groupId === g.id).length; });
+  db.groups.forEach((g) => { g.count = db.windows.filter((w) => w.groupId === g.id && !isMockTrashed(w)).length; });
 }
 function proxyOf(w: { proxyId?: string }) {
   return db.proxies.find((p) => p.id === w.proxyId) || null;
 }
 function decorate(w: (typeof db.windows)[number]) {
   return Object.assign({}, w, {
+    proxy: proxyOf(w),
+    group: db.groups.find((g) => g.id === w.groupId) || null
+  });
+}
+
+const DEFAULT_MOCK_PROFILE_BYTES = 256 * 1024 * 1024;
+const mockProfileBytes = (w: { profileBytes?: number }) => Number(w.profileBytes ?? DEFAULT_MOCK_PROFILE_BYTES);
+const isMockTrashed = (w: WindowModel) => Number(w.deletedAt || 0) > 0;
+
+function decorateTrash(w: WindowModel): WindowModel {
+  return Object.assign({}, clone(w), { profileBytes: mockProfileBytes(w) }, {
     proxy: proxyOf(w),
     group: db.groups.find((g) => g.id === w.groupId) || null
   });
@@ -85,6 +104,51 @@ function assertMockPassphrase(passphrase: string): void {
   }
 }
 
+function applyTemplateToMockWindow(w: Record<string, unknown>, tpl: WindowTemplate): void {
+  const keepKeys = new Set(['id', 'seq', 'name', 'seed', 'proxyId', 'remark', 'status', 'createdAt', 'lastOpenAt']);
+  for (const [k, v] of Object.entries(tpl)) {
+    if (keepKeys.has(k) || k === 'id' || k === 'createdAt' || k === 'updatedAt' || k === 'description' || k === 'fromWindowId') continue;
+    if (v === undefined || v === null || v === '') continue;
+    if ((k === 'windowWidth' || k === 'windowHeight' || k === 'deviceCpu' || k === 'deviceMemory') && typeof v === 'number' && v <= 0) continue;
+    w[k] = clone(v);
+  }
+  if (w.hideMediaDevices || (Array.isArray(w.allowedLocalFonts) && (w.allowedLocalFonts as string[]).length > 0)) {
+    w.fingerprintNoise = false;
+    if (w.hideMediaDevices) w.screenPreset = null;
+  }
+}
+
+let templateCounter = 0;
+const nextMockSeed = () => Math.floor(100000 + Math.random() * 89999999);
+
+function validateMockTemplate(t: WindowTemplate): void {
+  const name = String(t.name || '').trim();
+  if (!name) throw makeMockError('模板 name 不能为空', { status: 400, code: 'invalid' });
+  if ([...name].length > 80) throw makeMockError('模板 name 最长 80 个字符', { status: 400, code: 'invalid' });
+  if (t.osType && !['windows', 'macos', 'linux'].includes(t.osType)) {
+    throw makeMockError('osType 必须是 windows|macos|linux', { status: 400, code: 'invalid' });
+  }
+  if (t.webRtc && !['webRtcProxy', 'webRtcDisabled', 'webRtcReal'].includes(t.webRtc)) {
+    throw makeMockError('webRtc 取值非法', { status: 400, code: 'invalid' });
+  }
+}
+
+const TEMPLATE_FIELDS = [
+  'osType', 'coreType', 'brand', 'screenPreset', 'windowWidth', 'windowHeight', 'deviceCpu', 'deviceMemory',
+  'languageView', 'timezone', 'autoTimezoneFromProxy', 'webRtc', 'fingerprintNoise', 'location', 'linkEngine',
+  'startupUrl', 'groupId', 'headless', 'hostGpu', 'hideMediaDevices', 'allowedLocalFonts'
+] as const;
+
+function templateFromWindow(name: string, description: string, w: WindowModel): WindowTemplate {
+  const tpl: WindowTemplate = { id: '', name, description };
+  const src = w as unknown as Record<string, unknown>;
+  for (const k of TEMPLATE_FIELDS) {
+    const v = src[k];
+    if (v !== undefined) (tpl as unknown as Record<string, unknown>)[k] = clone(v);
+  }
+  return tpl;
+}
+
 const mockCore = {
   async health() {
     await wait(40);
@@ -94,19 +158,22 @@ const mockCore = {
     await wait(120);
     recomputeGroups();
     return db.windows
-      .filter((w) => (w.workspaceId || 'default') === activeWorkspace)
+      .filter((w) => !isMockTrashed(w) && (w.workspaceId || 'default') === activeWorkspace)
       .slice()
       .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || (a.seq || 0) - (b.seq || 0))
       .map(decorate);
   },
   async getWindow(id: string) {
     await wait(60);
-    const w = db.windows.find((x) => x.id === id);
+    const w = db.windows.find((x) => x.id === id && !isMockTrashed(x));
     return w ? decorate(w) : null;
   },
   async createWindow(payload: Record<string, unknown>) {
     await wait(160);
     seqCounter += 1;
+    const tplId = String(payload.templateId || '').trim();
+    const tpl = tplId ? db.templates.find((t) => t.id === tplId) : undefined;
+    if (tplId && !tpl) throw makeMockError(`模板不存在: ${tplId}`, { status: 404, code: 'not_found' });
     const w = Object.assign({
       id: 'w' + seqCounter, seq: seqCounter, status: 'stopped', lastOpenAt: null,
       osType: 'windows', osVersion: 'Windows 11 23H2', coreVersion: '131.0.6778.86',
@@ -116,6 +183,14 @@ const mockCore = {
       deviceCpu: 12, deviceMemory: 16, maxTouchPoints: 'maxTouchPointsOff', webRtc: 'webRtcProxy',
       proxyId: '', groupId: 'g1', remark: '', pluginId: []
     }, bindWindowProxy(payload));
+    const rec = w as unknown as Record<string, unknown>;
+    if (tpl) {
+      applyTemplateToMockWindow(rec, tpl);
+      rec.seed = nextMockSeed();
+      if (!payload.name && !tpl.name) rec.name = '窗口 ' + seqCounter;
+    } else if (rec.seed === undefined || rec.seed === '') {
+      rec.seed = nextMockSeed();
+    }
     db.windows.push(w as unknown as (typeof db.windows)[number]);
     recomputeGroups();
     return decorate(db.windows[db.windows.length - 1]);
@@ -142,15 +217,100 @@ const mockCore = {
     recomputeGroups();
     return decorate(db.windows[i]);
   },
-  async deleteWindow(id: string) {
+  async deleteWindow(id: string, opts?: { permanent?: boolean }): Promise<DeleteWindowResult> {
     await wait(100);
+    const permanent = Boolean(opts?.permanent);
+    const listIdx = db.windows.findIndex((x) => x.id === id);
+    const trashIdx = db.trashedWindows.findIndex((x) => x.id === id);
+    const existing = listIdx >= 0 ? db.windows[listIdx] : trashIdx >= 0 ? db.trashedWindows[trashIdx] : undefined;
+    if (!existing) throw makeMockError('environment not found: ' + id, { status: 404, code: 'not_found' });
+
+    if (!permanent && !isMockTrashed(existing)) {
+      const ts = Date.now();
+      const trashed: WindowModel = {
+        ...existing, deletedAt: ts, updatedAt: new Date(ts).toISOString(), status: 'stopped', running: false
+      };
+      if (listIdx >= 0) db.windows[listIdx] = trashed;
+      setTrashedWindows([trashed, ...db.trashedWindows.filter((x) => x.id !== id)]);
+      recomputeGroups();
+      return {
+        deleted: id, trashed: true, deletedAt: ts, profileBytes: mockProfileBytes(existing),
+        profileRemoved: false, archived: ''
+      };
+    }
+
+    const profileBytes = mockProfileBytes(existing);
     db.windows = db.windows.filter((x) => x.id !== id);
+    setTrashedWindows(db.trashedWindows.filter((x) => x.id !== id));
     recomputeGroups();
-    return { ok: true };
+    return {
+      deleted: id, trashed: false, archived: 'mock/archives/' + id + '.whorl',
+      profileRemoved: true, profileBytes
+    };
+  },
+  async listTrash(query?: string): Promise<TrashListResponse> {
+    await wait(60);
+    const needle = String(query || '').trim().toLowerCase();
+    const all = db.trashedWindows
+      .filter((w) => (w.workspaceId || 'default') === activeWorkspace)
+      .slice()
+      .sort((a, b) => Number(b.deletedAt || 0) - Number(a.deletedAt || 0));
+    const totalBytes = all.reduce((sum, w) => sum + mockProfileBytes(w), 0);
+    const filtered = needle
+      ? all.filter((w) => {
+          const p = proxyOf(w);
+          return `${w.name} ${w.remark || ''} ${p?.host || ''} ${p?.port || ''} ${p?.protocol || ''}`
+            .toLowerCase().includes(needle);
+        })
+      : all;
+    return { items: filtered.map(decorateTrash), total: all.length, totalBytes };
+  },
+  async restoreTrash(ids: string[]): Promise<TrashRestoreResult> {
+    await wait(80);
+    const wanted = new Set(Array.isArray(ids) ? ids : []);
+    const restored: WindowModel[] = [];
+    const restoredIds: string[] = [];
+    const keep: WindowModel[] = [];
+    for (const w of db.trashedWindows) {
+      if (wanted.has(w.id)) {
+        const next: WindowModel = { ...w, deletedAt: 0, updatedAt: nowIso(), status: 'stopped', running: false };
+        delete next.profileBytes;
+        const i = db.windows.findIndex((x) => x.id === w.id);
+        if (i >= 0) db.windows[i] = next;
+        else db.windows.push(next);
+        restored.push(decorate(next));
+        restoredIds.push(w.id);
+      } else {
+        keep.push(w);
+      }
+    }
+    setTrashedWindows(keep);
+    recomputeGroups();
+    return { restored, restoredIds, count: restoredIds.length };
+  },
+  async purgeTrash(ids: string[]): Promise<TrashPurgeResult> {
+    await wait(100);
+    const wanted = new Set(Array.isArray(ids) ? ids : []);
+    const victims = db.trashedWindows.filter((w) => wanted.has(w.id));
+    const purgedIds = victims.map((w) => w.id);
+    const freedBytes = victims.reduce((sum, w) => sum + mockProfileBytes(w), 0);
+    setTrashedWindows(db.trashedWindows.filter((w) => !wanted.has(w.id)));
+    db.windows = db.windows.filter((w) => !isMockTrashed(w) || !wanted.has(w.id));
+    recomputeGroups();
+    return { purgedIds, freedBytes, failed: [], count: purgedIds.length };
+  },
+  async emptyTrash(): Promise<TrashPurgeResult> {
+    await wait(120);
+    const purgedIds = db.trashedWindows.map((w) => w.id);
+    const freedBytes = db.trashedWindows.reduce((sum, w) => sum + mockProfileBytes(w), 0);
+    setTrashedWindows([]);
+    db.windows = db.windows.filter((w) => !isMockTrashed(w));
+    recomputeGroups();
+    return { purgedIds, freedBytes, failed: [], count: purgedIds.length };
   },
   async openWindow(id: string) {
     await wait(420);
-    const w = db.windows.find((x) => x.id === id);
+    const w = db.windows.find((x) => x.id === id && !isMockTrashed(x));
     if (!w) throw new Error('environment not found: ' + id);
     w.status = 'running';
     w.lastOpenAt = nowIso();
@@ -158,7 +318,7 @@ const mockCore = {
   },
   async closeWindow(id: string) {
     await wait(220);
-    const w = db.windows.find((x) => x.id === id);
+    const w = db.windows.find((x) => x.id === id && !isMockTrashed(x));
     if (!w) throw new Error('environment not found: ' + id);
     w.status = 'stopped';
     return { ok: true };
@@ -198,28 +358,148 @@ const mockCore = {
     const mems = [8, 16, 32];
     w.deviceCpu = cpus[Math.floor(Math.random() * cpus.length)];
     w.deviceMemory = mems[Math.floor(Math.random() * mems.length)];
+    (w as unknown as Record<string, unknown>).seed = nextMockSeed();
     w.webGlRandomSwitch = true;
     w.userAgent = w.osType === 'macos' ? seed.windows[1].userAgent : seed.windows[0].userAgent;
     return decorate(w);
   },
-  async batchCreate({ count, namePrefix, osType }: { count: number; namePrefix: string; osType?: string }) {
+  async batchCreate({ count, namePrefix, osType, templateId }: { count: number; namePrefix: string; osType?: string; templateId?: string }) {
     await wait(600);
+    const tpl = templateId ? db.templates.find((t) => t.id === templateId) : undefined;
+    if (templateId && !tpl) throw makeMockError(`模板不存在: ${templateId}`, { status: 404, code: 'not_found' });
     const out = [];
     for (let i = 0; i < count; i += 1) {
       seqCounter += 1;
       const w = Object.assign({}, seed.windows[0], {
-        id: 'w' + seqCounter, seq: seqCounter, name: `${namePrefix}-${String(seqCounter).padStart(2, '0')}`,
-        status: 'stopped' as const, lastOpenAt: null, osType,
-        userAgent: osType === 'macos' ? seed.windows[1].userAgent : seed.windows[0].userAgent,
-        webGlFirm: osType === 'macos' ? 'Apple Inc.' : 'Google Inc. (NVIDIA)',
-        webGlVersion: osType === 'macos' ? 'Apple M2' : 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)',
+        id: 'w' + seqCounter, seq: seqCounter, name: `${namePrefix || '窗口'}-${String(seqCounter).padStart(2, '0')}`,
+        status: 'stopped' as const, lastOpenAt: null, osType: osType || tpl?.osType || 'windows',
+        userAgent: (osType || tpl?.osType) === 'macos' ? seed.windows[1].userAgent : seed.windows[0].userAgent,
+        webGlFirm: (osType || tpl?.osType) === 'macos' ? 'Apple Inc.' : 'Google Inc. (NVIDIA)',
+        webGlVersion: (osType || tpl?.osType) === 'macos' ? 'Apple M2' : 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)',
         proxyId: ''
-      });
-      db.windows.push(w);
-      out.push(decorate(w));
+      }) as unknown as Record<string, unknown>;
+      if (tpl) applyTemplateToMockWindow(w, tpl);
+      w.seed = nextMockSeed();
+      db.windows.push(w as unknown as (typeof db.windows)[number]);
+      out.push(decorate(db.windows[db.windows.length - 1]));
     }
     recomputeGroups();
     return out;
+  },
+  async getWindowSimilarity(opts?: { threshold?: number; groupId?: string; ids?: string[] | string }): Promise<SimilarityReport> {
+    await wait(60);
+    const threshold = opts?.threshold ?? 0.85;
+    if (!Number.isFinite(threshold) || threshold <= 0 || threshold > 1) {
+      throw makeMockError('threshold 必须是 (0, 1] 区间内的有限数值', { status: 400, code: 'bad_request' });
+    }
+    const ids = opts?.ids
+      ? (Array.isArray(opts.ids) ? opts.ids : opts.ids.split(',').map((s) => s.trim()).filter(Boolean))
+      : null;
+    const list = db.windows
+      .filter((w) => !opts?.groupId || w.groupId === opts.groupId)
+      .filter((w) => !ids || ids.includes(w.id));
+    const highRiskPairs: SimilarityReport['highRiskPairs'] = [];
+    let maxSimilarity = 0;
+    for (let i = 0; i < list.length; i += 1) {
+      for (let j = i + 1; j < list.length; j += 1) {
+        const a = list[i] as unknown as Record<string, unknown>;
+        const b = list[j] as unknown as Record<string, unknown>;
+        const sa = Number(a.seed || 0);
+        const sameSeed = sa !== 0 && sa === Number(b.seed || 0);
+        const sharedAxes: string[] = [];
+        if (sameSeed) {
+          sharedAxes.push('seed');
+        } else {
+          if ((a.screenPreset || '') === (b.screenPreset || '') && (a.screenPreset || a.windowWidth)) sharedAxes.push('screen');
+          if ((a.deviceCpu || 8) === (b.deviceCpu || 8) && (a.deviceMemory || 8) === (b.deviceMemory || 8)) sharedAxes.push('cpuMemory');
+          if ((a.timezone || '') === (b.timezone || '') && (a.languageView || '') === (b.languageView || '')) sharedAxes.push('timezoneLocale');
+          if ((a.windowWidth || 1280) === (b.windowWidth || 1280) && (a.windowHeight || 800) === (b.windowHeight || 800)) sharedAxes.push('windowSize');
+          if ((a.webRtc || 'webRtcProxy') === (b.webRtc || 'webRtcProxy')) sharedAxes.push('webRtc');
+          if ((a.osType || 'windows') === (b.osType || 'windows')) sharedAxes.push('platform');
+          if ((a.webGlVersion || '') && a.webGlVersion === b.webGlVersion) sharedAxes.push('gpu');
+        }
+        const weights: Record<string, number> = { seed: 1, platform: 10, gpu: 25, screen: 20, cpuMemory: 15, timezoneLocale: 15, windowSize: 10, webRtc: 5 };
+        const sum = sameSeed ? 100 : sharedAxes.reduce((acc, ax) => acc + (weights[ax] || 0), 0);
+        const score = sameSeed ? 1 : sum / 100;
+        if (score > maxSimilarity) maxSimilarity = score;
+        if (sameSeed || score >= threshold) {
+          highRiskPairs.push({
+            windowA: list[i].id,
+            windowB: list[j].id,
+            windowAName: list[i].name,
+            windowBName: list[j].name,
+            score,
+            sameSeed,
+            sharedAxes
+          });
+        }
+      }
+    }
+    return {
+      totalWindows: list.length,
+      checkedPairs: (list.length * (list.length - 1)) / 2,
+      threshold,
+      highRiskPairs,
+      maxSimilarity
+    };
+  },
+  async listTemplates(): Promise<{ items: WindowTemplate[]; total: number }> {
+    await wait(50);
+    const items = db.templates.map((t) => clone(t));
+    return { items, total: items.length };
+  },
+  async createTemplate(body: Partial<WindowTemplate>): Promise<WindowTemplate> {
+    await wait(80);
+    let tpl: WindowTemplate;
+    if (body.fromWindowId) {
+      const src = db.windows.find((w) => w.id === body.fromWindowId);
+      if (!src) throw makeMockError(`窗口不存在: ${body.fromWindowId}`, { status: 404, code: 'not_found' });
+      tpl = templateFromWindow(String(body.name || src.name || '窗口模板'), String(body.description ?? ''), src as unknown as WindowModel);
+    } else {
+      tpl = { id: '', name: String(body.name || ''), description: String(body.description ?? '') };
+      for (const k of TEMPLATE_FIELDS) {
+        const v = (body as Record<string, unknown>)[k];
+        if (v !== undefined) (tpl as unknown as Record<string, unknown>)[k] = clone(v);
+      }
+      tpl.osType = tpl.osType || 'windows';
+      tpl.coreType = tpl.coreType || 'chrome';
+      tpl.webRtc = tpl.webRtc || 'webRtcProxy';
+    }
+    tpl.name = tpl.name.trim();
+    validateMockTemplate(tpl);
+    templateCounter += 1;
+    const now = Date.now();
+    const saved: WindowTemplate = Object.assign({}, tpl, {
+      id: `tpl_${Math.random().toString(16).slice(2, 8)}${templateCounter}`,
+      createdAt: now,
+      updatedAt: now
+    });
+    db.templates.push(saved);
+    return clone(saved);
+  },
+  async updateTemplate(id: string, body: Partial<WindowTemplate>): Promise<WindowTemplate> {
+    await wait(60);
+    const idx = db.templates.findIndex((t) => t.id === id);
+    if (idx < 0) throw makeMockError(`模板不存在: ${id}`, { status: 404, code: 'not_found' });
+    const cur = db.templates[idx];
+    const next: WindowTemplate = Object.assign({}, cur);
+    for (const k of [...TEMPLATE_FIELDS, 'name', 'description'] as const) {
+      if ((body as Record<string, unknown>)[k] !== undefined) {
+        (next as unknown as Record<string, unknown>)[k] = clone((body as Record<string, unknown>)[k]);
+      }
+    }
+    next.name = String(next.name || '').trim();
+    validateMockTemplate(next);
+    next.updatedAt = Date.now();
+    db.templates[idx] = next;
+    return clone(next);
+  },
+  async deleteTemplate(id: string): Promise<{ deleted: string }> {
+    await wait(50);
+    const idx = db.templates.findIndex((t) => t.id === id);
+    if (idx < 0) throw makeMockError(`模板不存在: ${id}`, { status: 404, code: 'not_found' });
+    db.templates.splice(idx, 1);
+    return { deleted: id };
   },
   async windowArgs(id: string): Promise<string[]> {
     await wait(80);
@@ -273,6 +553,7 @@ const mockCore = {
     await wait(80);
     db.proxies = db.proxies.filter((x) => x.id !== id);
     db.windows.forEach((w) => { if (w.proxyId === id) w.proxyId = ''; });
+    db.trashedWindows.forEach((w) => { if (w.proxyId === id) w.proxyId = ''; });
     return { ok: true };
   },
   async importProxies(list: Array<Partial<ProxyModel>>) {
@@ -475,6 +756,23 @@ const mockCore = {
   async kernelRemove() {
     await wait(60);
     return { ok: true, removed: ['aliasmode-chromium-159.0.8154.34'], freedBytes: 180_000_000 };
+  },
+  async getApiKey(): Promise<ApiKeyInfo> {
+    return clone(db.apiKey);
+  },
+  async resetApiKey(): Promise<ApiKeyInfo> {
+    const bytes = new Uint8Array(24);
+    crypto.getRandomValues(bytes);
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    const next: ApiKeyInfo = {
+      value: `whorl_${hex}`,
+      createdAt: nowIso(),
+      lastUsedAt: null
+    };
+    db.apiKey = next;
+    db.settings.apiKey = next.value;
+    setApiKey(next.value);
+    return clone(next);
   },
 };
 

@@ -7,7 +7,7 @@ import { initHostConnection, state as apiState } from './lib/api';
 import { onUpdateAvailable } from './lib/host';
 import { getKernelUpdateInfo, isKernelRowInstalled } from './lib/kernel-download';
 import { V01_THEMES, getV01Theme, persistV01Theme, type ThemeId } from './lib/v01';
-import type { WindowModel } from './lib/types';
+import type { WindowModel, WindowTemplate } from './lib/types';
 import { queryClient } from './queries/client';
 import { queryKeys } from './queries/keys';
 import { useKernels, useSettings, useWindows } from './queries/hooks';
@@ -75,6 +75,7 @@ function WorkbenchApp() {
 
   const [formOpen, setFormOpen] = useState(() => initialHash.newWindow);
   const [editingWin, setEditingWin] = useState<WindowModel | null>(null);
+  const [templatePreset, setTemplatePreset] = useState<WindowTemplate | null>(null);
   const [riskTarget, setRiskTarget] = useState<WindowModel | null>(null);
   const [bundleState, setBundleState] = useState<{ mode: 'import' | 'export' | null; win: WindowModel | null }>({
     mode: null,
@@ -142,6 +143,7 @@ function WorkbenchApp() {
     void initHostConnection().then((ok) => {
       if (ok) {
         void queryClient.invalidateQueries({ queryKey: queryKeys.windows.all });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.trash.all });
         void queryClient.invalidateQueries({ queryKey: queryKeys.kernels.all });
         void queryClient.invalidateQueries({ queryKey: queryKeys.settings.all });
       }
@@ -188,6 +190,7 @@ function WorkbenchApp() {
 
   const openNewWindowModal = useCallback(() => {
     setEditingWin(null);
+    setTemplatePreset(null);
     setFormOpen(true);
   }, []);
 
@@ -231,7 +234,13 @@ function WorkbenchApp() {
               >
                 <WindowsWorkbench
                   onNewWindow={openNewWindowModal}
+                  onApplyTemplate={(tpl) => {
+                    setEditingWin(null);
+                    setTemplatePreset(tpl);
+                    setFormOpen(true);
+                  }}
                   onEditWindow={(win) => {
+                    setTemplatePreset(null);
                     setEditingWin(win);
                     setFormOpen(true);
                   }}
@@ -306,10 +315,12 @@ function WorkbenchApp() {
         <WindowFormModal
           open={formOpen}
           editing={editingWin}
+          templatePreset={!editingWin ? templatePreset : null}
           nextAutoNumber={windows.length + 1}
           onClose={() => {
             setFormOpen(false);
             setEditingWin(null);
+            setTemplatePreset(null);
           }}
         />
 

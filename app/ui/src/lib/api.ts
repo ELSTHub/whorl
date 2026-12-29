@@ -2,15 +2,17 @@
 
 import * as seed from './mock';
 import {
-  EXPORT_TYPES, authHeaders, bareFetch, call, degraded, emitApiState, jsonOpts, makeHttpError,
-  mutateJson, q, realJson, realOr, setApiKey, setBaseUrl, setMockMode, state, subscribeApiState, initHostConnection, isMock
+  EXPORT_TYPES, authHeaders, bareFetch, call, deleteWindowPath, degraded, emitApiState, jsonOpts, makeHttpError,
+  mutateJson, q, realJson, realOr, setApiKey, setBaseUrl, setMockMode, state, subscribeApiState, initHostConnection, isMock, trashListPath
 } from './api-core';
-import { denormalizeNetwork, denormalizeProxy, denormalizeWindow } from './normalize';
+import { shellKind } from './host';
+import { denormalizeNetwork, denormalizeProxy, denormalizeWindow, normalize } from './normalize';
 import { batchCreateBody } from './window-defaults';
 import { mock, toProxyText } from './api-mock';
 import type {
-  ExportBundleOptions, ExportBundleResult, ExtensionFilter, ExtensionModel, ImportBundleOptions, ImportBundleResult,
-  KernelDownloadJob, PositionRect, RiskCheckResult, RiskEventsResult, WindowFilter
+  ApiKeyInfo, DeleteWindowResult, ExportBundleOptions, ExportBundleResult, ExtensionFilter, ExtensionModel, ImportBundleOptions, ImportBundleResult,
+  KernelDownloadJob, PositionRect, RiskCheckResult, RiskEventsResult, SimilarityReport, TrashListResponse, TrashPurgeResult,
+  TrashRestoreResult, WindowFilter, WindowModel, WindowTemplate
 } from './types';
 
 export {
@@ -18,6 +20,30 @@ export {
 };
 
 type BodyKind = 'window' | 'proxy' | 'none';
+
+export interface SimilarityQuery {
+  threshold?: number;
+  groupId?: string;
+  ids?: string[] | string;
+}
+
+export interface BatchCreateInput {
+  count: number;
+  namePrefix: string;
+  osType?: string;
+  templateId?: string;
+  [key: string]: unknown;
+}
+
+function extraBatchOverrides(p: BatchCreateInput): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(p)) {
+    if (k === 'count' || k === 'namePrefix' || k === 'templateId' || v === undefined) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
 function bodyFor(kind: BodyKind, p: unknown): unknown {
   if (kind === 'window') return denormalizeWindow(p);
   if (kind === 'proxy') return denormalizeProxy(p);
@@ -326,15 +352,79 @@ export const extensionsApi = Object.assign({}, extOps, {
   unbindExtension: extOps.unbind
 });
 
+function batchCreateRequest(p: BatchCreateInput) {
+  // 指定 templateId 时不注入 NEW_WINDOW_DEFAULTS 里的默认尺寸/指纹覆盖项，避免把模板参数盖回默认值。
+  const raw = p.templateId
+    ? Object.assign({}, { count: p.count, namePrefix: p.namePrefix, name: p.namePrefix }, extraBatchOverrides(p))
+    : Object.assign({}, batchCreateBody(p), { name: p.namePrefix });
+  return call('/windows/batch-create', { method: 'POST', body: bodyFor('window', raw) },
+    () => mock.batchCreate(p), 'windowList');
+}
+
+const TRASH_OP_TIMEOUT_MS = 120_000;
+const TRASH_BATCH_MAX_TIMEOUT_MS = 600_000;
+
+function trashBatchTimeoutMs(count: number): number {
+  return Math.min(TRASH_BATCH_MAX_TIMEOUT_MS, TRASH_OP_TIMEOUT_MS * Math.max(1, count));
+}
+
 export const api = {
   health: () => call('/health', {}, () => mock.health(), 'health'),
+  getApiKey: async (signal?: AbortSignal | null): Promise<ApiKeyInfo> => {
+    const res = await call<ApiKeyInfo>('/apiKey', { signal }, () => mock.getApiKey());
+    return res && typeof res.value === 'string' ? res : { value: '' };
+  },
+  resetApiKey: async (): Promise<ApiKeyInfo> => {
+    const res = await mutateJson<ApiKeyInfo>('/apiKey/reset', jsonOpts('POST', {}), () => mock.resetApiKey());
+    if (res && typeof res.value === 'string' && res.value.trim()) {
+      setApiKey(res.value);
+      if (shellKind() === 'tauri') {
+        try {
+          const { refreshBackendApiKey } = await import('./host');
+          await refreshBackendApiKey();
+        } catch {
+          // 宿主缓存同步失败不阻塞已生效的新 Key
+        }
+      }
+    }
+    return res && typeof res.value === 'string' ? res : { value: '' };
+  },
   listWindows: (filter?: WindowFilter, signal?: AbortSignal | null) => call('/windows' + q(filter as Record<string, unknown> | undefined), { signal }, () => mock.listWindows(), 'windowList'),
   getWindow: (id: string, signal?: AbortSignal | null) => call('/windows/' + id, { signal }, () => mock.getWindow(id), 'window'),
   createWindow: (p: Record<string, unknown>) => call(p.newProxy ? '/windows/with-proxy' : '/windows', { method: 'POST', body: bodyFor('window', Object.assign({ count: 1 }, p)) },
     () => mock.createWindow(p), 'windowList', (list) => list[0] || null),
   updateWindow: (id: string, p: Record<string, unknown>) => call('/windows/' + id + (p.newProxy ? '/with-proxy' : ''), { method: 'PUT', body: bodyFor('window', p) },
     () => mock.updateWindow(id, p), 'window'),
-  deleteWindow: (id: string) => call('/windows/' + id, { method: 'DELETE' }, () => mock.deleteWindow(id)),
+  deleteWindow: (id: string, opts?: { permanent?: boolean }): Promise<DeleteWindowResult> =>
+    mutateJson<DeleteWindowResult>(deleteWindowPath(id, opts), { method: 'DELETE', headers: authHeaders(), timeoutMs: TRASH_OP_TIMEOUT_MS },
+      () => mock.deleteWindow(id, opts)),
+  listTrash: (query?: string, signal?: AbortSignal | null): Promise<TrashListResponse> =>
+    realOr<TrashListResponse>(trashListPath(query), { method: 'GET', signal: signal || undefined },
+      () => mock.listTrash(query)).then((d) => {
+      const items = Array.isArray(d?.items) ? (normalize('windowList', d.items) as WindowModel[]) : [];
+      const fallbackBytes = items.reduce((sum, w) => sum + Number(w.profileBytes || 0), 0);
+      return {
+        items,
+        total: Number(d?.total ?? items.length),
+        totalBytes: Number(d?.totalBytes ?? fallbackBytes)
+      };
+    }),
+  restoreTrash: (ids: string[]): Promise<TrashRestoreResult> => {
+    const list = Array.isArray(ids) ? ids : [];
+    return mutateJson<TrashRestoreResult>('/windows/trash/restore', {
+      ...jsonOpts('POST', { ids: list }),
+      timeoutMs: trashBatchTimeoutMs(list.length)
+    }, () => mock.restoreTrash(list));
+  },
+  purgeTrash: (ids: string[]): Promise<TrashPurgeResult> => {
+    const list = Array.isArray(ids) ? ids : [];
+    return mutateJson<TrashPurgeResult>('/windows/trash/purge', {
+      ...jsonOpts('POST', { ids: list }),
+      timeoutMs: trashBatchTimeoutMs(list.length)
+    }, () => mock.purgeTrash(list));
+  },
+  emptyTrash: (): Promise<TrashPurgeResult> =>
+    mutateJson<TrashPurgeResult>('/windows/trash/empty', { ...jsonOpts('POST', {}), timeoutMs: TRASH_BATCH_MAX_TIMEOUT_MS }, () => mock.emptyTrash()),
   openWindow: (id: string, opts?: { ignoreRisk?: boolean; confirmExitChange?: boolean }) =>
     call('/windows/' + id + '/open', { method: 'POST', timeoutMs: 50_000, body: opts || {} }, () => mock.openWindow(id)),
   closeWindow: (id: string) => call('/windows/' + id + '/close', { method: 'POST', timeoutMs: 20_000 }, () => mock.closeWindow(id)),
@@ -347,9 +437,44 @@ export const api = {
   }, () => mock.stopAllWindows(windowIds)),
   regenerate: (id: string) => call('/windows/' + id + '/regenerate', { method: 'POST', body: {} },
     () => mock.regenerate(id), 'window'),
-  batchCreate: (p: { count: number; namePrefix: string; osType?: string }) => call('/windows/batch-create',
-    { method: 'POST', body: bodyFor('window', Object.assign({}, batchCreateBody(p), { name: p.namePrefix })) },
-    () => mock.batchCreate(p), 'windowList'),
+  regenerateWindow: (id: string) => call('/windows/' + id + '/regenerate', { method: 'POST', body: {} },
+    () => mock.regenerate(id), 'window'),
+  batchCreate: (p: BatchCreateInput) => batchCreateRequest(p),
+  batchCreateWindows: (p: BatchCreateInput) => batchCreateRequest(p),
+
+  getWindowSimilarity: (opts?: SimilarityQuery, signal?: AbortSignal | null): Promise<SimilarityReport> => {
+    const params: Record<string, unknown> = {};
+    if (opts?.threshold !== undefined && opts.threshold !== null) params.threshold = opts.threshold;
+    if (opts?.groupId) params.groupId = opts.groupId;
+    if (opts?.ids && (Array.isArray(opts.ids) ? opts.ids.length : String(opts.ids).trim())) {
+      params.ids = Array.isArray(opts.ids) ? opts.ids.join(',') : opts.ids;
+    }
+    const query = q(params);
+    return realOr<SimilarityReport>(
+      '/windows/similarity' + query,
+      { method: 'GET', signal: signal || undefined },
+      () => mock.getWindowSimilarity(opts)
+    );
+  },
+
+  listTemplates: async (signal?: AbortSignal | null): Promise<{ items: WindowTemplate[]; total: number }> => {
+    const d = await call<{ items?: WindowTemplate[]; total?: number } | WindowTemplate[]>(
+      '/templates',
+      { method: 'GET', signal },
+      () => mock.listTemplates(),
+      null
+    );
+    const items = Array.isArray(d) ? d : (d?.items || []);
+    return { items, total: Array.isArray(d) ? items.length : Number(d?.total ?? items.length) };
+  },
+  createTemplate: (body: Partial<WindowTemplate>): Promise<WindowTemplate> =>
+    mutateJson('/templates', jsonOpts('POST', body || {}), () => mock.createTemplate(body || {})),
+  updateTemplate: (id: string, body: Partial<WindowTemplate>): Promise<WindowTemplate> =>
+    mutateJson('/templates/' + encodeURIComponent(id), jsonOpts('PUT', body || {}),
+      () => mock.updateTemplate(id, body || {})),
+  deleteTemplate: (id: string): Promise<{ deleted?: string }> =>
+    mutateJson('/templates/' + encodeURIComponent(id), { method: 'DELETE', headers: authHeaders() },
+      () => mock.deleteTemplate(id)),
   windowArgs: (id: string): Promise<string[]> => call('/windows/' + id + '/args', {}, () => mock.windowArgs(id), null,
     (d) => (Array.isArray(d) ? d : (d.core || d.compat || []))),
 

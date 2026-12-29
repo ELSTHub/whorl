@@ -283,10 +283,16 @@ impl McpService {
                     }
                 }
                 tools.extend(crate::capture::capture_tool_definitions());
+                let mut tools_json: Vec<Value> = tools
+                    .into_iter()
+                    .filter_map(|t| serde_json::to_value(t).ok())
+                    .collect();
+                // 模板与相似度工具直接保留完整 JSON（含 annotations.readOnlyHint）。
+                tools_json.extend(crate::templates_tools::tool_definitions());
                 // 工具定义为静态元数据，password 等字段的值是 JSON Schema。
                 return Some(JsonRpcResponse::ok(
                     req.id.clone(),
-                    json!({ "tools": tools }),
+                    json!({ "tools": tools_json }),
                 ));
             }
             "tools/call" => {
@@ -356,6 +362,9 @@ impl McpService {
             .unwrap_or_else(|| json!({}));
         if crate::profile_tools::is_profile_tool(name) {
             return Ok(crate::profile_tools::execute(self, name, &args, secrets).await);
+        }
+        if crate::templates_tools::is_template_tool(name) {
+            return Ok(crate::templates_tools::execute(self, name, &args, secrets).await);
         }
         if crate::capture::is_capture_tool(name) {
             let call_res = crate::capture::call_capture_tool(self, name, &args, secrets).await?;

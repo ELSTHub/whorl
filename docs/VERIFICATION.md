@@ -94,7 +94,7 @@ node scripts/verify-benchmark-gate.mjs --whorl <whorl.exe> --kernel <chrome.exe>
 ### `--fingerprint-noise` 后续跟踪方向
 
 1. **跟踪上游修复**：持续关注 `aliasmode-chromium` / `apostate` 新版本是否将 `measureText` 缩放改为保持 `1/256 px` 线性对齐，或提供独立拆分 Canvas / Audio / TextMetrics 噪声的子开关（配合每周 `upstream-drift` 任务跟踪基准变化）。
-2. **门禁观测补齐**：当前 `verify-benchmark-gate.mjs` 的 `15b` 只校对相对原版字宽偏差 `<= 2%`，后续可补充 `16px×4.5 / 72px / 720px÷10` 的 `spread` 与 `frac256` 观测指标（上游修复前仅作诊断输出，修复后升格为硬门禁）。
+2. **门禁观测补齐**：`verify-benchmark-gate.mjs` 已接入只读诊断输出 `diag.measureText-linearity`（`DIAG` 级别，不拦截 CI，附 `16px×4.5 / 72px / 720px÷10` 的 `spread` 与 `frac256` 数值，并对 3 个窗口及原版 Chrome 输出 `ALIGNED` / `DRIFT` / `SKIP`，同步写入 `--json` 的 `diagnostics` 与各窗口 `textLinearity`；`15b` 仍只硬校验相对原版字宽偏差 `<= 2%`），上游修复后升格为硬门禁。
 3. **备选兜底**：若上游长期不拆分且高风控业务强要求同时满足「同机多号防关联 + 通过 `fp-tampering`」，再评估接入 Camoufox/Firefox 第二内核（2026-12 基准 `fp-tampering=1`）或最小化定向补丁。
 
 ## 5. L2：第三方 5 站 Diff

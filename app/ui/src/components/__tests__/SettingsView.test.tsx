@@ -22,16 +22,23 @@ vi.mock('../../lib/api', () => ({
     kernelDownloadCancel: vi.fn(),
     kernelIntegrity: vi.fn(),
     removeKernel: vi.fn(),
-    stopAllWindows: vi.fn()
+    stopAllWindows: vi.fn(),
+    getApiKey: vi.fn(),
+    resetApiKey: vi.fn()
   },
   initHostConnection: vi.fn().mockResolvedValue(false),
-  state: { mockMode: 'off', degraded: false }
+  subscribeApiState: vi.fn(() => () => {}),
+  state: { mockMode: 'off', degraded: false, apiKey: 'test-api-key' }
 }));
 
 vi.mock('../../lib/host', () => ({
   getHostVersions: vi.fn(),
   getUiConfig: vi.fn(),
   setUiConfig: vi.fn(),
+  getBackendInfo: vi.fn(),
+  restartBackend: vi.fn(),
+  refreshBackendApiKey: vi.fn(),
+  shellKind: vi.fn(() => 'tauri'),
   checkUpdate: vi.fn(),
   installUpdate: vi.fn(),
   onUpdateAvailable: vi.fn(() => () => {}),
@@ -59,19 +66,24 @@ describe('SettingsView 真实接线', () => {
     mockedApi.getSettings.mockResolvedValue({ headless: false });
     mockedApi.saveSettings.mockResolvedValue({ headless: true });
     mockedApi.stopAllWindows.mockResolvedValue({ ok: true });
-    mockedHost.getUiConfig.mockResolvedValue({ minimizeToTray: true, autoUpdate: true, updaterProxy: null });
+    mockedHost.getUiConfig.mockResolvedValue({ minimizeToTray: true, autoUpdate: true, updaterProxy: null, localApiEnabled: false, localApiPort: 52800 });
     mockedHost.setUiConfig.mockResolvedValue({ ok: true });
+    mockedHost.getBackendInfo.mockResolvedValue({
+      baseUrl: 'whorl-api://localhost', apiKey: 'test-api-key', port: 0, running: true, error: '',
+      localApiActive: false, localApiAddr: undefined, localApiFromEnv: false
+    });
+    mockedApi.getApiKey.mockResolvedValue({ value: 'test-api-key', createdAt: '', lastUsedAt: null });
     mockedHost.openExternalUrl.mockResolvedValue(true);
   });
 
-  it('按内核、常规偏好、软件更新、关于顺序渲染 4 张卡片且不包含任何 Demo 调试按钮', async () => {
+  it('按内核、常规偏好、Local API 与 MCP、软件更新、关于顺序渲染 5 张卡片且不包含任何 Demo 调试按钮', async () => {
     mockedHost.getHostVersions.mockResolvedValue({ app: 'v0.1.0-20261225.abc1234', dev: false, shell: 'tauri' });
     const { container } = wrap(<SettingsView onBack={() => {}} />);
     await screen.findByText('v0.1.0');
     const cards = container.querySelectorAll('section.v01-card');
-    expect(cards.length).toBe(4);
+    expect(cards.length).toBe(5);
     const headings = Array.from(cards).map((c) => c.querySelector('h2')?.textContent);
-    expect(headings).toEqual(['浏览器内核', '常规偏好', '软件更新', '关于 Whorl']);
+    expect(headings).toEqual(['浏览器内核', '常规偏好', 'Local API 与 MCP', '软件更新', '关于 Whorl']);
     expect(screen.getByRole('heading', { name: '关于 Whorl' })).toBeInTheDocument();
     expect(screen.getByText(/本地优先的个人指纹浏览器工作台/)).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: '软件更新' })).toBeInTheDocument();
@@ -362,6 +374,11 @@ describe('SettingsView 禁止切换代理与指纹', () => {
     mockedHost.getHostVersions.mockResolvedValue({ app: 'v0.1.0', dev: true, shell: 'web' });
     mockedHost.getUiConfig.mockResolvedValue({ minimizeToTray: true, autoUpdate: true, updaterProxy: '' });
     mockedHost.setUiConfig.mockResolvedValue({ ok: true });
+    mockedHost.getBackendInfo.mockResolvedValue({
+      baseUrl: 'whorl-api://localhost', apiKey: 'test-api-key', port: 0, running: true, error: '',
+      localApiActive: false, localApiAddr: undefined, localApiFromEnv: false
+    });
+    mockedApi.getApiKey.mockResolvedValue({ value: 'test-api-key', createdAt: '', lastUsedAt: null });
   });
 
   it('后端未返回该字段时默认开启，更新代理输入框锁定', async () => {
@@ -419,6 +436,11 @@ describe('SettingsView 默认代理（独立于窗口代理，供商店临时浏
     mockedHost.getHostVersions.mockResolvedValue({ app: 'v0.1.0', dev: false, shell: 'tauri' });
     mockedHost.getUiConfig.mockResolvedValue({ minimizeToTray: true, autoUpdate: true, updaterProxy: null });
     mockedHost.setUiConfig.mockResolvedValue({ ok: true });
+    mockedHost.getBackendInfo.mockResolvedValue({
+      baseUrl: 'whorl-api://localhost', apiKey: 'test-api-key', port: 0, running: true, error: '',
+      localApiActive: false, localApiAddr: undefined, localApiFromEnv: false
+    });
+    mockedApi.getApiKey.mockResolvedValue({ value: 'test-api-key', createdAt: '', lastUsedAt: null });
   });
 
   it('更换默认代理地址时清除已输入的密码并提示重新输入', async () => {

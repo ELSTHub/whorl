@@ -9,6 +9,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
+use whorl_launcher::launchargs::profile_dir;
+use whorl_launcher::profile_archive::{
+    compress_profile_to_trash, profile_info, purge_window_artifacts, remove_trash_archive,
+    restore_profile_from_trash, trash_archive_path,
+};
 
 use crate::profile::{
     FingerprintSpec, build_preview, compile_profile, finalize_with_proxy, proxy_summary,
@@ -122,6 +127,7 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
     if let Some(m) = create_props.as_object_mut() {
         m.insert("count".into(), json!({ "type": "integer", "minimum": 1, "maximum": 50, "description": "批量创建个数（默认 1；多个时种子按序号递增）" }));
         m.insert("dryRun".into(), json!({ "type": "boolean", "description": "true 时只编译、对齐与预览，不写库、不创建代理" }));
+        m.insert("templateId".into(), json!({ "type": "string", "description": "可选：窗口模板 id（用 list_templates 查询）。套用模板中的环境参数并为每个新窗口生成独立随机 seed；不复制模板来源的代理或备注。" }));
     }
 
     let mut update_props = Map::new();
@@ -142,7 +148,7 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
         "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "最多返回条数，默认 50" }
     });
 
-    vec![
+    let mut defs = vec![
         tool(
             "get_capabilities",
             "查询当前 MCP 环境能力：数据目录、宿主 OS、已解析内核路径与 flavor、MiniBlink DLL 可用性、支持的枚举值（屏幕预设/品牌/WebRTC/内核类型等）。定义参数前先调用可避免给出内核不支持的配置。",
@@ -193,11 +199,12 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
         ),
         tool(
             "delete_window",
-            "删除指定环境（默认同时关闭正在运行的实例）。默认保留磁盘 profile 目录以免误删 Cookie；传 removeProfile=true 才一并删除 profile 目录。",
+            "删除指定环境（先关闭正在运行的实例）。默认软删除：将 profile 压缩到 trash/<id>.tar.gz 并删除未压缩目录后移入回收站，可用 restore_windows 解压恢复；传 permanent=true 或 removeProfile=true 时彻底删除记录并清理 profile 目录与 trash/<id>.tar.gz（不生成 archives 归档）。",
             obj_schema(
                 json!({
                     "windowId": ref_schema(),
-                    "removeProfile": { "type": "boolean", "description": "是否同时删除本地 profile 目录（默认 false）" },
+                    "permanent": { "type": "boolean", "description": "是否跳过回收站立即彻底删除（默认 false 软删除压缩暂存 profile 到 trash/<id>.tar.gz）；传 true 或 removeProfile=true 时彻底删除" },
+                    "removeProfile": { "type": "boolean", "description": "是否彻底删除记录并直接清理本地 profile 目录与 trash/<id>.tar.gz（默认 false 软删除压缩暂存；传 true 连同记录一并彻底删除，不生成 archives 归档）" },
                 }),
                 &["windowId"],
             ),
@@ -294,7 +301,9 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
             false,
             false,
         ),
-    ]
+    ];
+    defs.extend(crate::trash_tools::trash_tool_defs());
+    defs
 }
 
 /// 指纹参数定义工具集：借用远端 `McpService` 的 `store`/`manager`/`config` 工作。
@@ -355,7 +364,7 @@ impl<'a> ProfileCtx<'a> {
             .as_object()
             .cloned()
             .ok_or_else(|| "指纹参数必须是 JSON 对象".to_string())?;
-        for k in ["count", "dryRun", "regenerateFromSeed"] {
+        for k in ["count", "dryRun", "regenerateFromSeed", "templateId"] {
             obj.remove(k);
         }
         serde_json::from_value::<FingerprintSpec>(Value::Object(obj))
@@ -446,6 +455,34 @@ impl<'a> ProfileCtx<'a> {
             return Err(format!("count 必须在 1..50，收到 {count}"));
         }
         let dry_run = a.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
+        let template = match a.get("templateId") {
+            None | Some(Value::Null) => None,
+            Some(v) => {
+                let tid = v
+                    .as_str()
+                    .ok_or_else(|| "templateId 必须是字符串".to_string())?;
+                Some(crate::templates_tools::find_template_or_err(
+                    &self.service.store,
+                    tid,
+                )?)
+            }
+        };
+        if let Some(tpl) = &template {
+            let spec = self.parse_spec(a)?;
+            if dry_run {
+                let (w, notes) =
+                    crate::templates_tools::compile_with_template(self.service, &spec, tpl)?;
+                return preview_template_window(
+                    self.service,
+                    w,
+                    spec.proxy.clone(),
+                    notes,
+                    self.home(),
+                );
+            }
+            return self.create_windows_from_template(&spec, count, tpl);
+        }
+
         if dry_run {
             let spec = self.parse_spec(a)?;
             return compile_and_preview_pure(&spec, None, &self.service.store, self.home());
@@ -525,6 +562,85 @@ impl<'a> ProfileCtx<'a> {
                 .add_window(w)
                 .map_err(|e| e.to_string())?;
             let notes = compiled.notes.clone();
+            created.push(json!({
+                "window": window_summary(&saved, proxy.as_ref()),
+                "preview": build_preview(&saved, proxy.as_ref(), self.home()),
+                "timezoneAlign": align,
+                "createdProxyId": created_proxy_id,
+                "notes": notes,
+            }));
+        }
+        Ok(json!({ "created": created.len(), "items": created }))
+    }
+
+    /// `create_window(templateId=...)`：每个新窗口拥有独立 seed，不复制模板来源代理或备注。
+    fn create_windows_from_template(
+        &self,
+        spec: &FingerprintSpec,
+        count: i64,
+        tpl: &whorl_model::WindowTemplate,
+    ) -> Result<Value, String> {
+        // 先编译并校验全部候选窗口，确认无误后再统一落库，避免第 N 个失败留下半截窗口。
+        let mut used_seeds = std::collections::HashSet::new();
+        let template_dims = tpl.window_width > 0 || tpl.window_height > 0;
+        let spec_dims = spec.window_width.is_some()
+            || spec.window_height.is_some()
+            || spec
+                .extra_fields
+                .as_ref()
+                .is_some_and(|m| m.contains_key("windowWidth") || m.contains_key("windowHeight"));
+
+        let mut candidates = Vec::with_capacity(usize::try_from(count).unwrap_or(1));
+        for idx in 0..count {
+            let mut s = spec.clone();
+            if let Some(base_seed) = spec.seed {
+                let mut next_seed = base_seed + idx;
+                while !used_seeds.insert(next_seed) {
+                    next_seed += 1;
+                }
+                s.seed = Some(next_seed);
+            } else {
+                let candidate = next_unique_random_seed(&used_seeds);
+                used_seeds.insert(candidate);
+                s.seed = Some(candidate);
+            }
+            if count > 1
+                && let Some(n) = &spec.name
+            {
+                s.name = Some(format!("{n} {}", idx + 1));
+            }
+            let (mut w, notes) =
+                crate::templates_tools::compile_with_template(self.service, &s, tpl)
+                    .map_err(|e| format!("第 {} 个环境参数校验失败: {e}", idx + 1))?;
+            if !spec_dims && !template_dims {
+                let fp = whorl_fpgen::from_window(&w);
+                let (nw, nh) = whorl_fpgen::natural_window_dims(
+                    w.seed,
+                    fp.screen_width,
+                    fp.screen_height,
+                    fp.avail_height,
+                );
+                w.window_width = nw;
+                w.window_height = nh;
+            }
+            w.workspace_id = whorl_model::WORKSPACE_DEFAULT_ID.to_string();
+            candidates.push((w, notes));
+        }
+
+        let mut created = Vec::with_capacity(candidates.len());
+        for (w, notes) in candidates {
+            let (w, proxy, created_proxy_id, align) =
+                crate::templates_tools::finalize_template_window(
+                    self.service,
+                    w,
+                    spec.proxy.clone(),
+                )
+                .map_err(|e| e.to_string())?;
+            let saved = self
+                .service
+                .store
+                .add_window(w)
+                .map_err(|e| e.to_string())?;
             created.push(json!({
                 "window": window_summary(&saved, proxy.as_ref()),
                 "preview": build_preview(&saved, proxy.as_ref(), self.home()),
@@ -693,26 +809,59 @@ impl<'a> ProfileCtx<'a> {
             .get("removeProfile")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let permanent =
+            a.get("permanent").and_then(Value::as_bool).unwrap_or(false) || remove_profile;
         self.service
             .store
             .with_data(|data| whorl_launcher::check_profile(&data.windows, &w.id))?;
         self.close_if_running(&w.id).await?;
+        if !permanent {
+            let (compressed, profile_bytes) = compress_profile_to_trash(self.home(), &w.id)?;
+            let now = whorl_model::now_millis();
+            let trashed = self.service.store.trash_window(&w.id, now);
+            let (trashed_w, ok) = match trashed {
+                Ok(pair) => pair,
+                Err(e) => {
+                    if compressed {
+                        rollback_soft_delete_compression(self.home(), &w.id);
+                    }
+                    return Err(e.to_string());
+                }
+            };
+            if !ok {
+                if compressed {
+                    rollback_soft_delete_compression(self.home(), &w.id);
+                }
+                return Err(format!("窗口 {} 不存在或已在回收站中", w.id));
+            }
+            let deleted_at = trashed_w.map_or(now, |tw| tw.deleted_at);
+            return Ok(json!({
+                "deleted": true,
+                "trashed": true,
+                "deletedAt": deleted_at,
+                "id": w.id,
+                "name": w.name,
+                "profileBytes": profile_bytes,
+                "profileRemoved": compressed,
+            }));
+        }
+        let home = self.home();
+        let (dir_existed, _) = profile_info(&profile_dir(home, &w.id));
+        let archive_existed = trash_archive_path(home, &w.id).is_file();
+        let freed_bytes = purge_window_artifacts(home, &w.id)?;
         let deleted = self
             .service
             .store
             .delete_window(&w.id)
             .map_err(|e| e.to_string())?;
-        let mut profile_removed = false;
-        if remove_profile {
-            let dir = self.home().join(whorl_launcher::DIR_PROFILES).join(&w.id);
-            if dir.is_dir() {
-                std::fs::remove_dir_all(&dir).map_err(|e| format!("删除 profile 目录失败: {e}"))?;
-                profile_removed = true;
-            }
-        }
-        Ok(
-            json!({ "deleted": deleted, "id": w.id, "name": w.name, "profileRemoved": profile_removed }),
-        )
+        Ok(json!({
+            "deleted": deleted,
+            "trashed": false,
+            "id": w.id,
+            "name": w.name,
+            "profileRemoved": dir_existed || archive_existed,
+            "freedBytes": freed_bytes,
+        }))
     }
 
     fn list_proxies(&self) -> Value {
@@ -1114,6 +1263,41 @@ fn find_mb_dll(dir: &Path) -> Option<PathBuf> {
     subs.into_iter().next()
 }
 
+fn next_unique_random_seed(used: &std::collections::HashSet<i64>) -> i64 {
+    loop {
+        let candidate = crate::profile::random_seed();
+        if !used.contains(&candidate) {
+            return candidate;
+        }
+    }
+}
+
+fn preview_template_window(
+    service: &McpService,
+    w: whorl_model::Window,
+    inline_proxy: Option<crate::profile::ProxySpec>,
+    notes: Vec<String>,
+    home: &Path,
+) -> Result<Value, String> {
+    let (w, proxy, _created_proxy_id, align) =
+        finalize_with_proxy(w, inline_proxy, &service.store, false).map_err(|e| e.to_string())?;
+    let mut preview = build_preview(&w, proxy.as_ref(), home);
+    if let Some(obj) = preview.as_object_mut() {
+        obj.insert("valid".into(), json!(true));
+        obj.insert(
+            "proxySummary".into(),
+            proxy.as_ref().map(proxy_summary).unwrap_or(Value::Null),
+        );
+        obj.insert(
+            "timezoneAlign".into(),
+            serde_json::to_value(&align).unwrap_or(Value::Null),
+        );
+        obj.insert("notes".into(), json!(notes));
+        obj.insert("window".into(), window_summary(&w, proxy.as_ref()));
+    }
+    Ok(preview)
+}
+
 fn compile_and_preview_pure(
     spec: &FingerprintSpec,
     base: Option<&whorl_model::Window>,
@@ -1185,34 +1369,49 @@ fn tool_err(message: impl Into<String>) -> Value {
     })
 }
 
-/// 是否为本模块提供的指纹参数工具名。
-pub(crate) fn is_profile_tool(name: &str) -> bool {
-    matches!(
-        name,
-        "get_capabilities"
-            | "preview_fingerprint"
-            | "create_window"
-            | "update_window"
-            | "list_windows"
-            | "get_window"
-            | "delete_window"
-            | "list_proxies"
-            | "create_proxy"
-            | "list_groups"
-            | "create_group"
-            | "open_window"
-            | "close_window"
-            | "verify_window"
-    )
+/// store 软删失败时把刚生成的 `trash/<id>.tar.gz` 还原回 `profiles/<id>`。
+fn rollback_soft_delete_compression(home: &Path, window_id: &str) {
+    if let Err(e) = restore_profile_from_trash(home, window_id) {
+        tracing::warn!("[whorl-mcp] 软删回滚解压失败 {window_id}: {e}");
+        return;
+    }
+    if let Err(e) = remove_trash_archive(home, window_id) {
+        tracing::warn!("[whorl-mcp] 软删回滚清理压缩包失败 {window_id}: {e}");
+    }
 }
 
-/// 执行一个指纹参数工具（MCP 结果格式：content + structuredContent + isError）。
+/// 是否为本模块提供的指纹参数工具名。
+pub(crate) fn is_profile_tool(name: &str) -> bool {
+    crate::trash_tools::is_trash_tool(name)
+        || matches!(
+            name,
+            "get_capabilities"
+                | "preview_fingerprint"
+                | "create_window"
+                | "update_window"
+                | "list_windows"
+                | "get_window"
+                | "delete_window"
+                | "list_proxies"
+                | "create_proxy"
+                | "list_groups"
+                | "create_group"
+                | "open_window"
+                | "close_window"
+                | "verify_window"
+        )
+}
+
+/// 执行一个指纹参数或回收站工具（MCP 结果格式：content + structuredContent + isError）。
 pub(crate) async fn execute(
     service: &McpService,
     name: &str,
     args: &Value,
     secrets: &[String],
 ) -> Value {
+    if crate::trash_tools::is_trash_tool(name) {
+        return crate::trash_tools::call_trash_tool(service, name, args, secrets).await;
+    }
     let ctx = ProfileCtx { service };
     ctx.call_tool(name, args, secrets).await
 }

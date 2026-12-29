@@ -10,14 +10,13 @@ import {
   Loader2,
   RefreshCw,
   ShieldCheck,
-  Trash2,
   Upload,
   X
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { message } from './ui/message';
 import { api } from '../lib/api';
-import { formatApiError, fmtRiskTime } from '../lib/format';
+import { fmtBytes, formatApiError, fmtRiskTime } from '../lib/format';
 import { DEFAULT_KERNEL_LABEL, downloadDefaultKernel } from '../lib/kernel-download';
 import type { RiskCheckResult, WindowModel } from '../lib/types';
 import { queryKeys } from '../queries/keys';
@@ -25,7 +24,6 @@ import { AnimatedCheckDraw } from './AnimatedIcons';
 import { EASE_OUT, ERROR_SHAKE_X, SPRING_GLIDE } from './motion';
 import { isWindowRunning } from './WindowsWorkbench';
 import { ConfirmModal } from './ConfirmModal';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from './ui/Dialog';
 
 /* ==========================================================================
    Modal 1: KernelOnboardingModal (§3.4 #1)
@@ -672,74 +670,161 @@ export function BundleModal({ mode, targetWindow = null, targetName, onClose, on
 export interface DeleteConfirmModalProps {
   target: WindowModel | null;
   onClose: () => void;
-  onConfirm?: (id: string) => void | Promise<void>;
+  onConfirm?: (id: string, opts?: { skipTrash?: boolean }) => void | Promise<void>;
 }
 
 export function DeleteConfirmModal({ target, onClose, onConfirm }: DeleteConfirmModalProps) {
   const queryClient = useQueryClient();
-  const [result, setResult] = useState<{
-    archived?: string;
-    archiveError?: string;
-    profileRemoved?: boolean;
-    profileError?: string;
-  } | null>(null);
+  const [skipTrash, setSkipTrash] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const targetId = target?.id ?? '';
+  const isOpen = target !== null;
 
-  const handleConfirm = async () => {
-    if (!target) return;
-    if (onConfirm) {
-      await onConfirm(target.id);
-      onClose();
-      return;
-    }
+  useEffect(() => {
+    setSkipTrash(false);
+    setBusy(false);
+  }, [targetId, isOpen]);
+
+  const invalidateWindowAndTrash = useCallback(async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.windows.all }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.trash.all }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.groups.all })
+    ]);
+  }, [queryClient]);
+
+  const handleUndoRestore = async (win: WindowModel) => {
     try {
-      if (isWindowRunning(target)) {
-        await api.closeWindow(target.id).catch(() => {});
+      const res = await api.restoreTrash([win.id]);
+      await invalidateWindowAndTrash();
+      if (!res || res.count === 0) {
+        message.warning(`无法撤销：窗口「${win.name}」已不在回收站中`);
+        return;
       }
-      const deleted = await api.deleteWindow(target.id);
-      await queryClient.invalidateQueries({ queryKey: queryKeys.windows.all });
-      setResult(deleted);
+      message.success(`已恢复「${win.name}」`);
     } catch (err) {
-      message.error(`删除窗口失败：${formatApiError(err)}`);
+      message.error(`恢复失败：${formatApiError(err)}`);
     }
   };
 
-  if (result && target) {
-    return (
-      <Dialog open onOpenChange={(open) => {
-        if (!open) {
-          setResult(null);
-          onClose();
+  const closeModal = () => {
+    setSkipTrash(false);
+    onClose();
+  };
+
+  const handleClose = () => {
+    if (busy) return;
+    closeModal();
+  };
+
+  const handleConfirm = async () => {
+    if (!target || busy) return;
+    setBusy(true);
+    try {
+      if (onConfirm) {
+        await onConfirm(target.id, { skipTrash });
+        closeModal();
+        return;
+      }
+      try {
+        if (isWindowRunning(target)) {
+          await api.closeWindow(target.id).catch(() => {});
         }
-      }}>
-        <DialogContent size="sm">
-          <DialogHeader>
-            <DialogTitle>已删除窗口记录「{target.name}」</DialogTitle>
-            <DialogDescription className="select-text break-all whitespace-pre-line">
-              {result.archiveError ? `归档失败：${result.archiveError}`
-                : result.archived ? `归档已保留在 ${result.archived}` : '未生成归档。'}
-              {'\n'}
-              {result.profileError ? `原 Profile 目录清理失败：${result.profileError}`
-                : result.profileRemoved ? '原 Profile 目录已清理。'
-                : result.profileRemoved === false && !result.archived && !result.archiveError
-                  ? '未找到原 Profile 目录。' : '未确认原 Profile 目录是否已清理。'}
-            </DialogDescription>
-          </DialogHeader>
-        </DialogContent>
-      </Dialog>
-    );
-  }
+        if (!skipTrash) {
+          await api.deleteWindow(target.id);
+          await invalidateWindowAndTrash();
+          closeModal();
+          message.success(`已移入回收站「${target.name}」`, {
+            duration: 5000,
+            action: {
+              label: '撤销',
+              onClick: () => { void handleUndoRestore(target); }
+            }
+          });
+          return;
+        }
+        const deleted = await api.deleteWindow(target.id, { permanent: true });
+        await invalidateWindowAndTrash();
+        closeModal();
+        if (deleted?.profileError) {
+          message.warning(`已删除「${target.name}」记录，但目录清理失败：${deleted.profileError}`);
+        } else if (deleted?.archiveError) {
+          message.warning(`已彻底删除「${target.name}」，归档失败：${deleted.archiveError}`);
+        } else if (deleted?.profileRemoved && Number(deleted.profileBytes || 0) > 0) {
+          message.success(`已彻底删除「${target.name}」 · 释放 ${fmtBytes(Number(deleted.profileBytes || 0))}`);
+        } else {
+          message.success(`已彻底删除「${target.name}」`);
+        }
+      } catch (err) {
+        message.error(`${skipTrash ? '彻底删除' : '移入回收站'}失败：${formatApiError(err)}`);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const running = Boolean(target && isWindowRunning(target));
 
   return (
     <ConfirmModal
       open={target !== null}
       ariaLabel="确认删除窗口"
-      title={target ? `删除窗口「${target.name}」？` : ''}
-      description={target && <>
-        {isWindowRunning(target) && '将先尝试关闭正在运行的浏览器。'}
-        删除前会尝试将本地 Profile 归档到数据目录下的 archives 文件夹。归档会保留浏览器数据。即使归档失败，仍会删除窗口记录并清理原 Profile 目录。
-      </>}
-      tone="danger"
-      onClose={onClose}
+      title={target ? (skipTrash ? `彻底删除「${target.name}」？` : `移入回收站「${target.name}」？`) : ''}
+      description={target && (
+        <span className="flex flex-col gap-2.5">
+          <span>
+            {skipTrash
+              ? '将永久删除窗口记录与本地 Profile 数据，不保留任何归档或备份，操作不可恢复。'
+              : '本地 Profile 将压缩暂存到回收站（保留 Cookie、登录态与指纹，跳过纯缓存以节省空间），随时可以恢复。'}
+          </span>
+          {running && (
+            <span
+              data-testid="delete-running-warning"
+              className="flex items-start gap-2 rounded-[10px] px-3 py-2 text-[12px] font-medium leading-relaxed"
+              style={{
+                background: 'var(--w-warning-soft)',
+                color: 'var(--w-warning)',
+                border: '1px solid color-mix(in srgb, var(--w-warning) 28%, transparent)'
+              }}
+            >
+              <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+              <span>
+                该窗口当前正在运行，执行后将先停止浏览器进程{skipTrash ? '并永久删除数据' : '再移入回收站'}。
+              </span>
+            </span>
+          )}
+        </span>
+      )}
+      note={target ? (
+        <label
+          className="flex cursor-pointer items-center gap-2.5 rounded-[10px] px-3 py-2.5 transition-colors hover:bg-[var(--w-surface-subtle)]"
+          style={{ border: '1px solid var(--w-border)' }}
+        >
+          <input
+            type="checkbox"
+            aria-label="跳过回收站，立即彻底删除（不可恢复）"
+            checked={skipTrash}
+            disabled={busy}
+            onChange={(e) => setSkipTrash(e.target.checked)}
+            className="size-3.5 shrink-0 accent-[var(--w-danger)]"
+          />
+          <span
+            className="text-[12.5px] font-medium"
+            style={{ color: skipTrash ? 'var(--w-danger)' : 'var(--w-text-secondary)' }}
+          >
+            跳过回收站，立即彻底删除（不可恢复）
+          </span>
+        </label>
+      ) : undefined}
+      tone={skipTrash ? 'danger' : 'default'}
+      confirmText={
+        busy
+          ? skipTrash ? '正在删除…' : '正在压缩移入…'
+          : skipTrash
+            ? running ? '停止并彻底删除' : '彻底删除'
+            : running ? '停止并移入' : '移入回收站'
+      }
+      onClose={handleClose}
       onConfirm={handleConfirm}
     />
   );

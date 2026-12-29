@@ -256,6 +256,41 @@ describe('api.ts 防假成功守卫、超时与 AbortSignal', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it('deleteWindow / restoreTrash / purgeTrash / emptyTrash 使用长超时，不在默认 8s 误超时', async () => {
+    const mod = await loadApi('?mock=0');
+    mod.setMockMode('off');
+    vi.useFakeTimers();
+
+    const signals: AbortSignal[] = [];
+    vi.stubGlobal('fetch', vi.fn((_url: string, init: RequestInit) => {
+      const sig = init.signal as AbortSignal;
+      signals.push(sig);
+      return new Promise((_resolve, reject) => {
+        sig.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+      });
+    }));
+
+    const checkTimeout = async (start: () => Promise<unknown>, aliveAfterMs: number, timeoutMs: number) => {
+      const idx = signals.length;
+      const pending = start();
+      const assertion = expect(pending).rejects.toThrow(/超时/);
+      await vi.advanceTimersByTimeAsync(8_100);
+      expect(signals[idx]?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(aliveAfterMs - 8_100);
+      expect(signals[idx]?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(timeoutMs - aliveAfterMs + 100);
+      expect(signals[idx]?.aborted).toBe(true);
+      await assertion;
+    };
+
+    await checkTimeout(() => mod.api.deleteWindow('w1'), 119_000, 120_000);
+    await checkTimeout(() => mod.api.deleteWindow('w1', { permanent: true }), 119_000, 120_000);
+    await checkTimeout(() => mod.api.restoreTrash(['w1', 'w2', 'w3']), 120_000, 360_000);
+    await checkTimeout(() => mod.api.restoreTrash(Array.from({ length: 10 }, (_, i) => `w${i}`)), 120_000, 600_000);
+    await checkTimeout(() => mod.api.purgeTrash(['w1', 'w2']), 120_000, 240_000);
+    await checkTimeout(() => mod.api.emptyTrash(), 120_000, 600_000);
+  });
+
   it('后端网络不可达（无 status）在 auto 模式降级 mock，在 off 模式直接抛错', async () => {
     const mod = await loadApi('');
     const fetchMock = vi.fn(async () => { throw new TypeError('Failed to fetch'); });
@@ -694,6 +729,52 @@ describe('query 参数注入（?base=&key=&mock=）与宿主连接', () => {
       expect(localStorage.getItem('whorl.apiKey')).toBeNull();
     } finally {
       delete (window as Window & { __TAURI__?: unknown }).__TAURI__;
+    }
+  });
+
+  it('Tauri 模式下 setApiKey 只更新内存且不写入 localStorage', async () => {
+    stubTauriInvoke((cmd) => {
+      if (cmd === 'backend_info') {
+        return { baseUrl: 'http://whorl-api.localhost', apiKey: 'initial-tauri-key', port: 0, running: true, error: '' };
+      }
+      return {};
+    });
+    const mod = await loadApi('?mock=0');
+    try {
+      mod.setApiKey('new-in-memory-tauri-key');
+      expect(mod.state.apiKey).toBe('new-in-memory-tauri-key');
+      expect(localStorage.getItem('whorl.apiKey')).toBeNull();
+    } finally {
+      delete (window as Window & { __TAURI__?: unknown }).__TAURI__;
+    }
+  });
+
+  it('getApiKey 请求 GET /apiKey，resetApiKey 请求 POST /apiKey/reset 并同步内存 Key', async () => {
+    const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
+      if (url.endsWith('/apiKey') && (init.method || 'GET') === 'GET') {
+        return new Response(JSON.stringify({ value: 'whorl_fetched_key', createdAt: '2026-12-29T00:00:00Z', lastUsedAt: null }), {
+          status: 200, headers: { 'content-type': 'application/json' }
+        });
+      }
+      if (url.endsWith('/apiKey/reset') && init.method === 'POST') {
+        expect(new Headers(init.headers).get('Authorization')).toBe('Bearer demo_local_api_key_0000000000000000');
+        return new Response(JSON.stringify({ value: 'whorl_reset_key', createdAt: '2026-12-29T00:01:00Z', lastUsedAt: null }), {
+          status: 200, headers: { 'content-type': 'application/json' }
+        });
+      }
+      return new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const mod = await loadApi('?mock=0');
+    try {
+      const info = await mod.api.getApiKey();
+      expect(info.value).toBe('whorl_fetched_key');
+      const next = await mod.api.resetApiKey();
+      expect(next.value).toBe('whorl_reset_key');
+      expect(mod.state.apiKey).toBe('whorl_reset_key');
+      expect(localStorage.getItem('whorl.apiKey')).toBe('whorl_reset_key');
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 });

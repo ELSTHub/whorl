@@ -708,6 +708,14 @@ pub struct Window {
         skip_serializing_if = "Option::is_none"
     )]
     pub screen_preset: Option<String>,
+    /// 软删除时间戳（Unix 毫秒）；0 表示正常窗口，> 0 表示位于回收站中。
+    #[serde(
+        default,
+        rename = "deletedAt",
+        skip_serializing_if = "crate::is_zero_i64",
+        deserialize_with = "crate::null_as_default"
+    )]
+    pub deleted_at: i64,
 }
 
 impl Window {
@@ -800,6 +808,7 @@ impl Window {
         "brandVersion",
         "headless",
         "screenPreset",
+        "deletedAt",
     ];
 }
 

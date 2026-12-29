@@ -14,10 +14,12 @@ import {
   Pencil,
   Pin,
   PinOff,
+  LayoutTemplate,
   Plus,
   Puzzle,
   RefreshCw,
   Search,
+  ShieldCheck,
   Trash2,
   Upload,
   X
@@ -29,8 +31,8 @@ import { api, initHostConnection } from '../lib/api';
 import { formatApiError, isKernelMissingError } from '../lib/format';
 import { restartBackend } from '../lib/host';
 import { formatScreenLabel, osLabelOf } from '../lib/v01';
-import type { ProxyModel, WindowModel } from '../lib/types';
-import { useProxies, useSettings, useWindows } from '../queries/hooks';
+import type { ProxyModel, WindowModel, WindowTemplate } from '../lib/types';
+import { useProxies, useSettings, useTrash, useWindows } from '../queries/hooks';
 import { queryKeys } from '../queries/keys';
 import { EASE_OUT, SPRING_GLIDE, SPRING_POP, staggerDelay } from './motion';
 import { WindowFormModal } from './WindowFormModal';
@@ -38,6 +40,9 @@ import { WindowExtensionsModal, normalizeDemoPluginIds } from './WindowExtension
 import { useExtensionLibrary } from '../lib/extension-store';
 import { BundleModal, DeleteConfirmModal, RiskCheckModal } from './SecondaryModals';
 import { ConfirmModal } from './ConfirmModal';
+import { SimilarityModal } from './SimilarityModal';
+import { TemplatesModal } from './TemplatesModal';
+import { TrashView } from './TrashView';
 
 type StatusFilter = 'all' | 'running';
 
@@ -49,6 +54,7 @@ export interface WindowsWorkbenchProps {
   onImportBundle?: () => void;
   onRequestDelete?: (win: WindowModel) => void;
   onOpenKernelSetup?: () => void;
+  onApplyTemplate?: (tpl: WindowTemplate) => void;
 }
 
 export function isWindowRunning(w: WindowModel): boolean {
@@ -68,12 +74,16 @@ export function WindowsWorkbench({
   onExportBundle,
   onImportBundle,
   onRequestDelete,
-  onOpenKernelSetup
+  onOpenKernelSetup,
+  onApplyTemplate
 }: WindowsWorkbenchProps) {
   const queryClient = useQueryClient();
   const windowsQuery = useWindows();
   const settingsQuery = useSettings();
   const proxiesQuery = useProxies();
+  const trashQuery = useTrash();
+
+  const [trashOpen, setTrashOpen] = useState(false);
 
   const [filter, setFilter] = useState<StatusFilter>('all');
   const [query, setQuery] = useState('');
@@ -115,6 +125,9 @@ export function WindowsWorkbench({
   }>({ mode: null, win: null });
   const [localDelete, setLocalDelete] = useState<WindowModel | null>(null);
   const [extTarget, setExtTarget] = useState<WindowModel | null>(null);
+  const [similarityOpen, setSimilarityOpen] = useState(false);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [presetTemplate, setPresetTemplate] = useState<WindowTemplate | null>(null);
   const { extensions: demoExtensions } = useExtensionLibrary();
 
   const searchRef = useRef<HTMLInputElement>(null);
@@ -494,6 +507,8 @@ export function WindowsWorkbench({
       await restartBackend();
       await initHostConnection();
       await queryClient.invalidateQueries({ queryKey: queryKeys.windows.all });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.trash.all });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.groups.all });
       await queryClient.invalidateQueries({ queryKey: queryKeys.settings.all });
       await windowsQuery.refetch();
       message.success('本地服务重启指令已执行');
@@ -542,6 +557,16 @@ export function WindowsWorkbench({
     if (onRequestDelete) onRequestDelete(w);
     else setLocalDelete(w);
   };
+
+  const trashCount = trashQuery.data?.total ?? trashQuery.data?.items?.length ?? 0;
+
+  if (trashOpen) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        <TrashView onBack={() => setTrashOpen(false)} />
+      </div>
+    );
+  }
 
   return (
     <div className="mx-auto flex min-h-0 w-full max-w-[1120px] flex-1 flex-col gap-4 px-5 pt-5 pb-5">
@@ -688,6 +713,36 @@ export function WindowsWorkbench({
           <motion.button
             type="button"
             whileTap={{ scale: 0.97 }}
+            onClick={() => setSimilarityOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-[9px] px-3.5 py-1.5 text-[13px] font-medium transition-colors hover:bg-[var(--w-surface-hover)]"
+            style={{
+              background: 'var(--w-surface)',
+              color: 'var(--w-text-secondary)',
+              border: '1px solid var(--w-border)'
+            }}
+          >
+            <ShieldCheck className="size-3.5" />
+            <span>相似度检查</span>
+          </motion.button>
+
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.97 }}
+            onClick={() => setTemplatesOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-[9px] px-3.5 py-1.5 text-[13px] font-medium transition-colors hover:bg-[var(--w-surface-hover)]"
+            style={{
+              background: 'var(--w-surface)',
+              color: 'var(--w-text-secondary)',
+              border: '1px solid var(--w-border)'
+            }}
+          >
+            <LayoutTemplate className="size-3.5" />
+            <span>模板</span>
+          </motion.button>
+
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.97 }}
             onClick={openImport}
             className="inline-flex items-center gap-1.5 rounded-[9px] px-3.5 py-1.5 text-[13px] font-medium transition-colors hover:bg-[var(--w-surface-hover)]"
             style={{
@@ -698,6 +753,34 @@ export function WindowsWorkbench({
           >
             <Upload className="size-3.5" />
             <span>导入备份</span>
+          </motion.button>
+
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.97 }}
+            onClick={() => {
+              setOpenMenuId(null);
+              setTrashOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-[9px] px-3.5 py-1.5 text-[13px] font-medium transition-colors hover:bg-[var(--w-surface-hover)]"
+            style={{
+              background: 'var(--w-surface)',
+              color: 'var(--w-text-secondary)',
+              border: '1px solid var(--w-border)'
+            }}
+          >
+            <Trash2 className="size-3.5" />
+            <span>回收站</span>
+            <span
+              data-testid="workbench-trash-badge"
+              className="t-nums inline-flex min-w-[20px] items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-semibold"
+              style={{
+                background: trashCount > 0 ? 'var(--w-brand-soft)' : 'var(--w-surface-subtle)',
+                color: trashCount > 0 ? 'var(--w-brand)' : 'var(--w-text-muted)'
+              }}
+            >
+              <NumberFlow value={trashCount} />
+            </span>
           </motion.button>
 
           <motion.button
@@ -1075,10 +1158,28 @@ export function WindowsWorkbench({
         <WindowFormModal
           open={localForm.open}
           editing={localForm.editing}
+          templatePreset={!localForm.editing ? presetTemplate : null}
           nextAutoNumber={windows.length + 1}
-          onClose={() => setLocalForm({ open: false, editing: null })}
+          onClose={() => {
+            setLocalForm({ open: false, editing: null });
+            setPresetTemplate(null);
+          }}
         />
       )}
+      <SimilarityModal open={similarityOpen} onClose={() => setSimilarityOpen(false)} />
+      <TemplatesModal
+        open={templatesOpen}
+        onClose={() => setTemplatesOpen(false)}
+        onUseTemplate={(tpl) => {
+          setTemplatesOpen(false);
+          if (onApplyTemplate) {
+            onApplyTemplate(tpl);
+          } else {
+            setPresetTemplate(tpl);
+            setLocalForm({ open: true, editing: null });
+          }
+        }}
+      />
       {!onRiskCheck && <RiskCheckModal target={localRisk} onClose={() => setLocalRisk(null)} />}
       {!onExportBundle && !onImportBundle && (
         <BundleModal

@@ -94,7 +94,9 @@ export function setBaseUrl(v: string): void {
 
 export function setApiKey(v: string): void {
   state.apiKey = v;
-  storageSet(LS_KEY, v);
+  if (shellKind() !== 'tauri') {
+    storageSet(LS_KEY, v);
+  }
   emitApiState();
 }
 
@@ -391,7 +393,7 @@ export async function bareFetch(path: string, opts: RequestInit & { timeoutMs?: 
   }
 }
 
-export async function realJson<T = any>(path: string, opts: RequestInit = {}): Promise<T> {
+export async function realJson<T = any>(path: string, opts: RequestInit & { timeoutMs?: number } = {}): Promise<T> {
   const res = await bareFetch(path, opts);
   const ct = res.headers.get('content-type') || '';
   const data = ct.includes('json') ? await res.json().catch(() => null) : null;
@@ -409,6 +411,17 @@ export const q = (o?: Record<string, unknown> | null): string => {
   const s = p.toString();
   return s ? '?' + s : '';
 };
+
+/** DELETE /windows/{id}（默认压缩 profile 进回收站；permanent=true 直接彻底删除，不写 archives/）。 */
+export function deleteWindowPath(id: string, opts?: { permanent?: boolean }): string {
+  const base = `/windows/${encodeURIComponent(id)}`;
+  return opts?.permanent ? `${base}?permanent=true` : base;
+}
+
+/** GET /windows/trash 路径（可选 q 关键字）。 */
+export function trashListPath(query?: string): string {
+  return '/windows/trash' + q({ q: query && query.trim() ? query.trim() : undefined });
+}
 
 export const J = (): Record<string, string> => Object.assign({ 'Content-Type': 'application/json' }, authHeaders());
 export const jsonOpts = (method: string, body: unknown, signal?: AbortSignal | null): RequestInit => ({

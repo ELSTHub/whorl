@@ -263,7 +263,7 @@ fn map_location(v: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
-fn random_seed() -> i64 {
+pub(crate) fn random_seed() -> i64 {
     let mut b = [0u8; 8];
     if getrandom::fill(&mut b).is_ok() {
         let v = u64::from_le_bytes(b);

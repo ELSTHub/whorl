@@ -23,6 +23,7 @@ use axum::response::{IntoResponse, Response};
 /// 请求会拿到 `index.html`，前端 `r.json()` 当场炸。
 const API_PREFIXES: &[&str] = &[
     "/windows",
+    "/templates",
     "/proxies",
     "/groups",
     "/kernel",

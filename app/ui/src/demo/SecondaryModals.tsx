@@ -16,7 +16,7 @@ import {
 import { AnimatePresence, motion } from 'motion/react';
 import { toast } from 'sonner';
 import { AnimatedCheckDraw } from './AnimatedIcons';
-import type { V01WindowProfile } from './mockData';
+import { fmtDemoBytes, type V01WindowProfile } from './mockData';
 import { EASE_OUT, ERROR_SHAKE_X, SPRING_GLIDE } from './motion';
 
 /* ==========================================================================
@@ -530,46 +530,109 @@ export function BundleModal({ mode, targetName, onClose, onSuccess }: BundleModa
 export interface DeleteConfirmModalProps {
   target: V01WindowProfile | null;
   onClose: () => void;
-  onConfirm: (id: string) => void;
+  onConfirm: (id: string, opts?: { skipTrash?: boolean }) => void;
 }
 
 export function DeleteConfirmModal({ target, onClose, onConfirm }: DeleteConfirmModalProps) {
+  const [skipTrash, setSkipTrash] = useState(false);
+
+  useEffect(() => {
+    setSkipTrash(false);
+  }, [target?.id]);
+
+  useEffect(() => {
+    if (!target) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [target, onClose]);
+
+  const isRunning = target?.status === 'running';
+  const sizeBytes = target?.profileSizeBytes ?? 0;
+
   return (
     <AnimatePresence>
       {target && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" data-modal-layer="true">
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
+            onClick={onClose}
             className="fixed inset-0 bg-black/35 backdrop-blur-[2px]"
           />
           <motion.div
             role="dialog"
             aria-modal="true"
-            aria-label="确认删除窗口"
+            aria-label={skipTrash ? '彻底删除窗口' : '移入回收站'}
             initial={{ opacity: 0, scale: 0.96, y: 8 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.97, y: 5 }}
             transition={{ duration: 0.18, ease: EASE_OUT }}
-            className="v01-modal relative z-10 w-full max-w-[390px] p-5"
+            className="v01-modal relative z-10 w-full max-w-[400px] p-5"
           >
             <div className="flex items-start gap-3">
               <div
                 className="flex size-9 shrink-0 items-center justify-center rounded-[10px]"
-                style={{ background: 'var(--w-danger-soft)', color: 'var(--w-danger)' }}
+                style={
+                  skipTrash
+                    ? { background: 'var(--w-danger-soft)', color: 'var(--w-danger)' }
+                    : { background: 'var(--w-surface-subtle)', color: 'var(--w-text-secondary)' }
+                }
               >
                 <Trash2 className="size-4" />
               </div>
-              <div>
-                <h2 className="text-[15px] font-semibold">删除窗口「{target.name}」？</h2>
-                <p className="mt-1 text-[12.5px]" style={{ color: 'var(--w-text-muted)' }}>
-                  {target.status === 'running'
-                    ? '该窗口当前正在运行。继续操作将先强制关闭该浏览器进程，并永久清除其本地 Profile 数据。'
-                    : '此操作会永久删除该环境的本地 Profile 与缓存数据，无法撤销。'}
-                </p>
+              <div className="min-w-0 flex-1">
+                <h2 className="text-[15px] font-semibold">
+                  {skipTrash ? `彻底删除「${target.name}」？` : `移入回收站「${target.name}」？`}
+                </h2>
+                {skipTrash ? (
+                  <p className="mt-1 text-[12.5px] leading-relaxed" style={{ color: 'var(--w-text-muted)' }}>
+                    将永久清除本地 Profile 目录（Cookie、登录态与指纹），操作不可恢复。
+                  </p>
+                ) : (
+                  <p className="mt-1 text-[12.5px] leading-relaxed" style={{ color: 'var(--w-text-muted)' }}>
+                    窗口配置与本地 Profile 目录（Cookie、登录态与指纹）都会保留
+                    {sizeBytes > 0 ? `（约 ${fmtDemoBytes(sizeBytes)}）` : ''}
+                    ，可随时从回收站恢复。
+                  </p>
+                )}
               </div>
             </div>
+
+            {isRunning && (
+              <div
+                className="mt-3.5 flex items-start gap-2 rounded-[10px] px-3 py-2.5 text-[12.5px] font-medium"
+                style={{
+                  background: 'var(--w-warning-soft)',
+                  color: 'var(--w-warning)',
+                  border: '1px solid color-mix(in srgb, var(--w-warning) 28%, transparent)'
+                }}
+              >
+                <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+                <span>该窗口当前正在运行，执行后将先停止浏览器进程{skipTrash ? '并永久删除数据' : '再移入回收站'}。</span>
+              </div>
+            )}
+
+            <label
+              className="mt-4 flex cursor-pointer items-start gap-2.5 rounded-[10px] px-3 py-2.5 transition-colors hover:bg-[var(--w-surface-subtle)]"
+              style={{ border: '1px solid var(--w-border)' }}
+            >
+              <input
+                type="checkbox"
+                checked={skipTrash}
+                onChange={(e) => setSkipTrash(e.target.checked)}
+                className="mt-0.5 size-3.5 shrink-0 accent-[var(--w-danger)]"
+              />
+              <span className="text-[12.5px] font-medium" style={{ color: skipTrash ? 'var(--w-danger)' : 'var(--w-text-secondary)' }}>
+                跳过回收站，立即彻底删除（不可恢复）
+              </span>
+            </label>
 
             <div className="mt-5 flex items-center justify-end gap-2">
               <button
@@ -583,11 +646,21 @@ export function DeleteConfirmModal({ target, onClose, onConfirm }: DeleteConfirm
               <motion.button
                 type="button"
                 whileTap={{ scale: 0.96 }}
-                onClick={() => onConfirm(target.id)}
-                className="rounded-[9px] px-4 py-1.5 text-[13px] font-medium text-white"
-                style={{ background: 'var(--w-danger)' }}
+                onClick={() => onConfirm(target.id, { skipTrash })}
+                className="rounded-[9px] px-4 py-1.5 text-[13px] font-medium"
+                style={
+                  skipTrash
+                    ? { background: 'var(--w-danger)', color: '#FFFFFF' }
+                    : { background: 'var(--w-accent)', color: 'var(--w-accent-fg)' }
+                }
               >
-                {target.status === 'running' ? '停止并删除' : '确认删除'}
+                {skipTrash
+                  ? isRunning
+                    ? '停止并彻底删除'
+                    : '彻底删除'
+                  : isRunning
+                    ? '停止并移入'
+                    : '移入回收站'}
               </motion.button>
             </div>
           </motion.div>

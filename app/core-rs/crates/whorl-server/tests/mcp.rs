@@ -1,7 +1,7 @@
 //! `/mcp` 内嵌 MCP Streamable HTTP 端点集成测试（不走独立网络端口，直接 oneshot 主 router）。
 //!
 //! 覆盖：Bearer 鉴权（复用主 API api-key）、initialize 握手与 `Mcp-Session-Id`、
-//! `notifications/initialized` 202、`tools/list`（37 工具）、凭据脱敏后的 `tools/call`、
+//! `notifications/initialized` 202、`tools/list`（40 工具）、凭据脱敏后的 `tools/call`、
 //! 真实写入 store 的 `create_window`（与 `/windows` 共享同一 Store）、DELETE 会话与过期 404、
 //! 非法 JSON → 400/-32700、未知方法 → JSON-RPC error、跨源写请求被 CORS 中间件拒绝、
 //! `--ui` 模式下 `/mcp` 仍走 API 而非静态站点。
@@ -128,7 +128,7 @@ async fn mcp_full_session_lifecycle_tools_list_and_create_window_shares_store() 
     assert_eq!(notif.code(), 202, "{}", notif.raw);
     assert!(notif.raw.is_empty(), "202 通知响应应为空体: {}", notif.raw);
 
-    // 3) tools/list（带会话头）→ 与独立启动的 whorl mcp 完全同一份工具清单（37 项）。
+    // 3) tools/list（带会话头）→ 与独立启动的 whorl mcp 完全同一份工具清单（40 项）。
     let list = post_mcp(
         &s.router,
         Some(&s.key),
@@ -142,7 +142,7 @@ async fn mcp_full_session_lifecycle_tools_list_and_create_window_shares_store() 
     let tools = list_json["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 37, "工具数应与 whorl mcp 独立入口一致");
+    assert_eq!(tools.len(), 43, "工具数应与 whorl mcp 独立入口一致");
     let names: Vec<&str> = tools
         .iter()
         .filter_map(|t| t.get("name").and_then(Value::as_str))

@@ -25,6 +25,7 @@ pub mod keys;
 pub mod lock;
 pub mod proxyvalidate;
 pub mod relay;
+pub mod template;
 pub mod validate;
 pub mod workspace;
 
@@ -32,6 +33,7 @@ pub use error::ModelError;
 pub use ids::{new_id, new_window_id, short_rand};
 pub use keys::canonicalize_keys;
 pub use relay::{lookup_relay, relay_catalog, relay_ids};
+pub use template::WindowTemplate;
 pub use validate::sort_windows;
 pub use workspace::{
     Permission, ROLES, Role, has_permission, in_workspace, permissions_for, role_can, role_rank,

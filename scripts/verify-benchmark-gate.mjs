@@ -68,6 +68,31 @@ export function computeBenchmarkScore(sig, stock, gfxKnownAnswerPass) {
   return { score: Number((14 * minGfx * minOther).toFixed(2)), credit, classes };
 }
 
+/**
+ * measureText 字宽线性度只读诊断（16px×4.5 / 72px / 720px÷10 与 1/256 px 对齐情况）。
+ * 上游修复前仅输出 DIAG，不参与 PASS/FAIL 与退出码判定。
+ */
+export function evaluateMeasureTextLinearity(samples) {
+  const w16 = samples?.w16;
+  const w72 = samples?.w72;
+  const w720 = samples?.w720;
+  const valid = Number.isFinite(w16) && Number.isFinite(w72) && Number.isFinite(w720);
+  const scaled16 = Number.isFinite(w16) ? w16 * 4.5 : NaN;
+  const px72 = Number.isFinite(w72) ? w72 : NaN;
+  const scaled720 = Number.isFinite(w720) ? w720 / 10 : NaN;
+  const spread = valid ? Math.max(scaled16, px72, scaled720) - Math.min(scaled16, px72, scaled720) : NaN;
+  const frac256 = Number.isFinite(px72) ? Math.abs(px72 * 256 - Math.round(px72 * 256)) : NaN;
+  return {
+    valid,
+    scaled16,
+    px72,
+    scaled720,
+    spread,
+    frac256,
+    linearAligned: Boolean(valid && spread <= 1e-6 && frac256 <= 0.001),
+  };
+}
+
 const PROBE_SRC = String.raw`
 (async () => {
   function fnv1a(bytes) {
@@ -208,6 +233,14 @@ const PROBE_SRC = String.raw`
     tc2.font = '16px "' + f + '"';
     fontWidths[f] = tc2.measureText('Cwm fjordbank glyphs vext quiz').width;
   }
+  const tlinCtx = document.createElement('canvas').getContext('2d');
+  tlinCtx.font = '16px Arial';
+  const tlinW16 = tlinCtx.measureText('mmMwWLliI0fiflO&1').width;
+  tlinCtx.font = '72px Arial';
+  const tlinW72 = tlinCtx.measureText('mmMwWLliI0fiflO&1').width;
+  tlinCtx.font = '720px Arial';
+  const tlinW720 = tlinCtx.measureText('mmMwWLliI0fiflO&1').width;
+  const textLinearitySamples = { w16: tlinW16, w72: tlinW72, w720: tlinW720 };
   const holder = document.createElement('div'); document.body.appendChild(holder);
   const rectParts = [];
   for (const f of ['Arial', 'Times New Roman', 'Courier New', 'Segoe UI']) {
@@ -247,6 +280,7 @@ const PROBE_SRC = String.raw`
     },
     repeatSame: { canvas: cPix1 === cPix2, webgl: webglRepeat, audio: a1 === a2 },
     fontWidths,
+    textLinearitySamples,
     geometry: {
       scrW: screen.width, scrH: screen.height, aw: screen.availWidth, ah: screen.availHeight,
       dpr: devicePixelRatio, sx: screenX, sy: screenY, ow: outerWidth, oh: outerHeight,
@@ -473,6 +507,11 @@ async function main() {
     console.log(`${ok ? 'PASS' : 'FAIL'} ${id}  ${s.length > 260 ? s.slice(0, 260) + '…' : s}`);
     return ok;
   };
+  const diagnostics = [];
+  const addDiag = (id, status, detail) => {
+    diagnostics.push({ id, status, detail });
+    console.log(`DIAG ${id} [${status}] ${JSON.stringify(detail)}`);
+  };
 
   const probeHtml = '<!doctype html><html><head><meta charset="utf-8"><title>whorl-benchmark-probe</title></head><body>probe</body></html>';
   const httpServer = http.createServer((_req, res) => {
@@ -643,6 +682,17 @@ async function main() {
       }
     }
     addCheck('15b.font-widths-match-stock-2pct', maxRelDiff <= 0.02, { maxRelDiffPct: Number((maxRelDiff * 100).toFixed(3)), samples: sampleDetails.slice(0, 3) });
+    // Read-only diagnostic only: upstream measureText linearity under --fingerprint-noise is a known boundary.
+    const runLinearityDiag = (target, samples) => {
+      const lin = evaluateMeasureTextLinearity(samples);
+      const status = !lin.valid ? 'SKIP' : lin.linearAligned ? 'ALIGNED' : 'DRIFT';
+      addDiag('diag.measureText-linearity', status, { target, ...lin });
+      return lin;
+    };
+    if (stockSample) runLinearityDiag('stock', stockSample.textLinearitySamples);
+    for (let i = 0; i < windows.length; i++) {
+      windows[i].textLinearity = runLinearityDiag(`window-${String.fromCharCode(65 + i)}`, windows[i].textLinearitySamples);
+    }
     addCheck('14.native-code-and-webdriver-clean', windows.every((w) => w.native.allOk && !w.native.webdriver), windows.map((w) => w.native));
 
     const geoOk = windows.every((w) => {
@@ -664,7 +714,7 @@ async function main() {
     if (opts.jsonOut) {
       const outPath = path.resolve(opts.jsonOut);
       fs.mkdirSync(path.dirname(outPath), { recursive: true });
-      fs.writeFileSync(outPath, JSON.stringify({ score14: scored.score, classes: scored.classes, credit: scored.credit, checks, windows }, null, 2), 'utf8');
+      fs.writeFileSync(outPath, JSON.stringify({ score14: scored.score, classes: scored.classes, credit: scored.credit, checks, diagnostics, windows }, null, 2), 'utf8');
     }
   } catch (err) {
     addCheck('runner.completed-without-error', false, String(err?.message || err));

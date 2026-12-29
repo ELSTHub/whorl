@@ -44,6 +44,10 @@ pub struct ShellConfig {
     /// Last persisted main window geometry, restored on launch.
     #[serde(default)]
     pub main_window_bounds: Option<WindowBounds>,
+    /// Opt-in loopback HTTP listener (`/mcp` + Local API) for the embedded backend.
+    pub local_api_enabled: bool,
+    /// Preferred loopback port for the Local API listener.
+    pub local_api_port: u16,
 }
 
 impl Default for ShellConfig {
@@ -55,6 +59,8 @@ impl Default for ShellConfig {
             auto_update: false,
             updater_proxy: None,
             main_window_bounds: None,
+            local_api_enabled: false,
+            local_api_port: DEFAULT_PORT,
         }
     }
 }
@@ -67,6 +73,16 @@ impl ShellConfig {
             DEFAULT_PORT
         } else {
             self.port
+        }
+    }
+
+    /// Local API port, falling back to [`DEFAULT_PORT`] when the persisted value is zero.
+    #[must_use]
+    pub fn effective_local_api_port(&self) -> u16 {
+        if self.local_api_port == 0 {
+            DEFAULT_PORT
+        } else {
+            self.local_api_port
         }
     }
 
@@ -156,6 +172,8 @@ mod tests {
                 height: 820,
                 maximized: false,
             }),
+            local_api_enabled: true,
+            local_api_port: 52_900,
         };
         save_to(&path, &cfg).expect("save");
         let raw = fs::read_to_string(&path).expect("read");
@@ -163,6 +181,8 @@ mod tests {
         assert!(raw.contains("\"port\": 52999"));
         assert!(raw.contains("\"autoUpdate\": true"));
         assert!(raw.contains("\"updaterProxy\": \"http://127.0.0.1:7890\""));
+        assert!(raw.contains("\"localApiEnabled\": true"));
+        assert!(raw.contains("\"localApiPort\": 52900"));
         assert_eq!(load_from(&path), cfg);
     }
 
@@ -229,5 +249,47 @@ mod tests {
             config_path(Path::new("/cfg")).file_name().unwrap(),
             "shell-config.json"
         );
+    }
+
+    #[test]
+    fn local_api_defaults_disabled_on_default_port() {
+        let cfg = ShellConfig::default();
+        assert!(!cfg.local_api_enabled);
+        assert_eq!(cfg.local_api_port, 52_800);
+        assert_eq!(cfg.local_api_port, DEFAULT_PORT);
+        assert_eq!(cfg.effective_local_api_port(), DEFAULT_PORT);
+    }
+
+    #[test]
+    fn local_api_json_camel_case_and_missing_fields_compat() {
+        let cfg = ShellConfig {
+            local_api_enabled: true,
+            local_api_port: 53_100,
+            ..ShellConfig::default()
+        };
+        let json = serde_json::to_string(&cfg).expect("serialize");
+        assert!(json.contains("\"localApiEnabled\":true"));
+        assert!(json.contains("\"localApiPort\":53100"));
+        assert!(!json.contains("local_api_enabled"));
+        let back: ShellConfig = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, cfg);
+
+        let legacy: ShellConfig = serde_json::from_str(
+            r#"{"minimizeToTray": true, "port": 52900, "stopBackendOnExit": true}"#,
+        )
+        .expect("legacy json");
+        assert!(!legacy.local_api_enabled);
+        assert_eq!(legacy.local_api_port, DEFAULT_PORT);
+        assert_eq!(legacy.port, 52_900);
+    }
+
+    #[test]
+    fn zero_local_api_port_normalizes_to_default() {
+        let cfg = ShellConfig {
+            local_api_enabled: true,
+            local_api_port: 0,
+            ..ShellConfig::default()
+        };
+        assert_eq!(cfg.effective_local_api_port(), DEFAULT_PORT);
     }
 }

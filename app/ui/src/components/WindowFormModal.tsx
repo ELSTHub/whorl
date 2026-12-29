@@ -1,12 +1,13 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { CheckCircle2, ChevronDown, Eye, EyeOff, Loader2, X, XCircle } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { message } from './ui/message';
 import { ScrollArea } from './ui';
 import { api } from '../lib/api';
 import { formatApiError } from '../lib/format';
-import type { ProxyModel, WindowModel } from '../lib/types';
+import type { ProxyModel, WindowModel, WindowTemplate } from '../lib/types';
 import {
   COMMON_TIMEZONES,
   WINDOW_SIZE_PRESETS,
@@ -67,6 +68,8 @@ export interface WindowFormModalProps {
   open: boolean;
   editing?: WindowModel | null;
   nextAutoNumber?: number;
+  /** 外部（如「模板」弹窗「用此模板新建」）传入的预填模板；打开时自动填充。 */
+  templatePreset?: WindowTemplate | null;
   onClose: () => void;
   onSubmit?: (draft: WindowFormDraft, editingId?: string) => void | Promise<void>;
 }
@@ -163,6 +166,7 @@ export function WindowFormModal({
   open,
   editing = null,
   nextAutoNumber = 1,
+  templatePreset = null,
   onClose,
   onSubmit
 }: WindowFormModalProps) {
@@ -217,6 +221,30 @@ export function WindowFormModal({
   const [initialFingerprintNoise, setInitialFingerprintNoise] = useState(true);
   const [noiseTouched, setNoiseTouched] = useState(false);
   const [startUrl, setStartUrl] = useState('');
+  const [selectedTemplateId, setSelectedTemplateId] = useState('');
+  const [templateExtra, setTemplateExtra] = useState<Record<string, unknown>>({});
+  const [saveTplOpen, setSaveTplOpen] = useState(false);
+  const [saveTplName, setSaveTplName] = useState('');
+  const [saveTplDesc, setSaveTplDesc] = useState('');
+  const [savingTpl, setSavingTpl] = useState(false);
+
+  const templatesQuery = useQuery<WindowTemplate[]>({
+    queryKey: queryKeys.templates.list,
+    queryFn: async () => {
+      try {
+        if (typeof api.listTemplates !== 'function') return [];
+        const res = await api.listTemplates();
+        return Array.isArray(res) ? res : (res?.items || []);
+      } catch {
+        return [];
+      }
+    },
+    enabled: Boolean(open && !editing),
+    retry: false
+  });
+  const availableTemplates = (!editing && templatesQuery.data ? templatesQuery.data : []).filter(
+    (t) => t && typeof t.id === 'string' && t.id.length > 0
+  );
 
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -261,6 +289,10 @@ export function WindowFormModal({
     setInitialFingerprintNoise(initialFingerprintNoiseFromWin(editing));
     setNoiseTouched(false);
     setStartUrl(init.startUrl);
+    setSelectedTemplateId('');
+    setTemplateExtra({});
+    setSaveTplOpen(false);
+    setSavingTpl(false);
     setAdvOpen(false);
     setKernelOptionsOpen(false);
     setPendingKernelOption(null);
@@ -269,6 +301,86 @@ export function WindowFormModal({
     setErrorField(null);
     setSizeErrorText('');
   }, [open, editing]);
+
+  const applyTemplateFields = (tpl: WindowTemplate) => {
+    // 只覆盖环境参数：窗口名称、备注与已选代理保持不变；提交时 seed 始终重新随机生成。
+    const w = tpl.windowWidth || 1280;
+    const h = tpl.windowHeight || 800;
+    setWindowDims(w, h);
+    const hideMedia = Boolean(tpl.hideMediaDevices);
+    const nextNoise = hideMedia ? false : tpl.fingerprintNoise !== false;
+    setWebrtc((tpl.webRtc as WebRtcPolicy) || 'webRtcProxy');
+    setHostGpu(Boolean(tpl.hostGpu));
+    setHideMediaDevices(hideMedia);
+    setFingerprintNoise(nextNoise);
+    setInitialFingerprintNoise(nextNoise);
+    setNoiseTouched(false);
+    setStartUrl(tpl.startupUrl || '');
+    // 模板给了显式时区时默认关闭跟随出口，防止保存时把模板时区清空为自动派生。
+    const autoTz = tpl.autoTimezoneFromProxy !== undefined
+      ? tpl.autoTimezoneFromProxy
+      : !(tpl.timezone && tpl.timezone.trim());
+    setAutoFollowExit(autoTz);
+    if (tpl.timezone) setDeclaredTimezone(tpl.timezone);
+    if (tpl.languageView) setDeclaredLocale(tpl.languageView);
+
+    const extra: Record<string, unknown> = {};
+    if (tpl.screenPreset && !hideMedia) extra.screenPreset = tpl.screenPreset;
+    if (tpl.deviceCpu) extra.deviceCpu = tpl.deviceCpu;
+    if (tpl.deviceMemory) extra.deviceMemory = tpl.deviceMemory;
+    if (tpl.brand) extra.brand = tpl.brand;
+    if (tpl.coreType) extra.coreType = tpl.coreType;
+    if (tpl.groupId) extra.groupId = tpl.groupId;
+    if (tpl.location) extra.location = tpl.location;
+    if (tpl.linkEngine) extra.linkEngine = tpl.linkEngine;
+    if (tpl.osType) extra.osType = tpl.osType;
+    if (tpl.headless !== undefined && tpl.headless !== null) extra.headless = tpl.headless;
+    setTemplateExtra(extra);
+  };
+
+  function setWindowDims(w: number, h: number) {
+    const preset = detectPreset(w, h);
+    setSizePreset(preset);
+    setCustomW(String(w));
+    setCustomH(String(h));
+  }
+
+  useEffect(() => {
+    if (!open || editing || !templatePreset) return;
+    applyTemplateFields(templatePreset);
+    setSelectedTemplateId(templatePreset.id || '');
+  }, [open, editing, templatePreset]);
+
+  const handleApplyTemplate = (id: string) => {
+    setSelectedTemplateId(id);
+    const tpl = availableTemplates.find((t) => t.id === id);
+    if (tpl) applyTemplateFields(tpl);
+    else setTemplateExtra({});
+  };
+
+  const handleSaveAsTemplate = async () => {
+    if (!editing || savingTpl) return;
+    const name = saveTplName.trim();
+    if (!name) {
+      message.warning('请填写模板名称');
+      return;
+    }
+    setSavingTpl(true);
+    try {
+      await api.createTemplate({
+        fromWindowId: editing.id,
+        name,
+        description: saveTplDesc.trim()
+      } as Partial<WindowTemplate>);
+      await queryClient.invalidateQueries({ queryKey: queryKeys.templates.all });
+      message.success('已保存模板');
+      setSaveTplOpen(false);
+    } catch (err) {
+      message.error(`保存模板失败：${formatApiError(err)}`);
+    } finally {
+      setSavingTpl(false);
+    }
+  };
 
   const handleClose = () => {
     setAdvOpen(false);
@@ -464,12 +576,13 @@ export function WindowFormModal({
 
     if (!editingId || !editing) {
       const hostOs = detectHostOsType();
+      const appliedOs = (templateExtra.osType as string | undefined) || hostOs;
       const body: Record<string, unknown> = {
         name: draft.name,
         remark: draft.remark,
         seed: randomSeed(),
-        osType: hostOs,
-        osVersion: hostOsVersion(hostOs),
+        osType: appliedOs,
+        osVersion: appliedOs === hostOs ? hostOsVersion(hostOs) : undefined,
         coreType: 'chrome',
         coreVersion: '159.0.8154.113',
         profileMode: 'stealth',
@@ -487,8 +600,12 @@ export function WindowFormModal({
         languageView: draft.autoFollowExit ? '' : draft.declaredLocale,
         webRtc: draft.webrtc,
         startupUrl: draft.startUrl,
-        headless: null
+        headless: null,
+        ...(selectedTemplateId ? { templateId: selectedTemplateId } : {}),
+        ...templateExtra,
+        ...(selectedTemplateId && templateExtra.osType ? { osType: templateExtra.osType } : {})
       };
+      if (body.osVersion === undefined) delete body.osVersion;
       await api.createWindow(body);
       message.success(`已创建「${draft.name}」`);
     } else {
@@ -630,6 +747,87 @@ export function WindowFormModal({
             </div>
 
             <ScrollArea className="flex flex-col gap-5 px-5 py-4">
+              {!editing && availableTemplates.length > 0 && (
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="v01-template" className="text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>
+                    套用模板
+                  </label>
+                  <select
+                    id="v01-template"
+                    aria-label="套用模板"
+                    value={selectedTemplateId}
+                    onChange={(e) => handleApplyTemplate(e.target.value)}
+                    className="rounded-[9px] px-3 py-2 text-[13px] outline-none"
+                    style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
+                  >
+                    <option value="">不使用模板（纯随机指纹）</option>
+                    {availableTemplates.map((t) => (
+                      <option key={t.id} value={t.id}>{t.name}</option>
+                    ))}
+                  </select>
+                  <p className="text-[11px]" style={{ color: 'var(--w-text-faint)' }}>
+                    套用后自动生成全新随机指纹，不影响已选代理
+                  </p>
+                </div>
+              )}
+              {editing && (
+                <div className="rounded-[10px] px-3 py-2.5" style={{ background: 'var(--w-surface-subtle)', border: '1px solid var(--w-border)' }}>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>窗口环境模板</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSaveTplName((prev) => prev || `${editing.name} 模板`.slice(0, 80));
+                        setSaveTplOpen((v) => !v);
+                      }}
+                      className="rounded-[7px] px-2.5 py-1 text-[12px] font-medium hover:bg-[var(--w-surface)]"
+                      style={{ color: 'var(--w-brand)', border: '1px solid var(--w-border)' }}
+                    >
+                      存为模板
+                    </button>
+                  </div>
+                  {saveTplOpen && (
+                    <div className="mt-2.5 flex flex-col gap-2">
+                      <input
+                        aria-label="新模板名称"
+                        value={saveTplName}
+                        onChange={(e) => setSaveTplName(e.target.value)}
+                        placeholder="模板名称"
+                        maxLength={80}
+                        className="rounded-[8px] px-2.5 py-1.5 text-[12.5px] outline-none"
+                        style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
+                      />
+                      <input
+                        aria-label="新模板描述"
+                        value={saveTplDesc}
+                        onChange={(e) => setSaveTplDesc(e.target.value)}
+                        placeholder="描述（可选）"
+                        className="rounded-[8px] px-2.5 py-1.5 text-[12.5px] outline-none"
+                        style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
+                      />
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setSaveTplOpen(false)}
+                          className="rounded-[7px] px-3 py-1 text-[12px]"
+                          style={{ color: 'var(--w-text-muted)' }}
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingTpl}
+                          onClick={() => void handleSaveAsTemplate()}
+                          className="rounded-[7px] px-3 py-1 text-[12px] font-medium disabled:opacity-60"
+                          style={{ background: 'var(--w-accent)', color: 'var(--w-accent-fg)' }}
+                        >
+                          保存模板
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
               <div className="flex flex-col gap-3">
                 <div className="flex flex-col gap-1.5">
                   <label htmlFor="v01-name" className="text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>

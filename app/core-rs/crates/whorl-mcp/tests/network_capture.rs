@@ -79,7 +79,7 @@ async fn network_capture_tools_registered_and_validate_inputs() {
     )
     .await;
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 37, "expected 37 tools");
+    assert_eq!(tools.len(), 43, "expected 43 tools");
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     assert!(names.contains(&"network_capture"));
     assert!(names.contains(&"network_requests"));

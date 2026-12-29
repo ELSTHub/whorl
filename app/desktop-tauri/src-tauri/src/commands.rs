@@ -28,6 +28,8 @@ pub struct UiConfig {
     pub shell: &'static str,
     pub port: u16,
     pub updater_proxy: Option<String>,
+    pub local_api_enabled: bool,
+    pub local_api_port: u16,
 }
 
 /// Payload accepted by `set_ui_config`, under the IPC key `patch`.
@@ -39,6 +41,8 @@ pub struct SetUiConfig {
     /// `None` when omitted; `Some(Value::Null)` when explicitly `null` (clears the proxy).
     #[serde(default, deserialize_with = "deserialize_patch_value")]
     pub updater_proxy: Option<serde_json::Value>,
+    pub local_api_enabled: Option<bool>,
+    pub local_api_port: Option<u16>,
 }
 
 fn deserialize_patch_value<'de, D>(deserializer: D) -> Result<Option<serde_json::Value>, D::Error>
@@ -127,6 +131,8 @@ fn ui_config_from(cfg: &crate::config::ShellConfig) -> UiConfig {
         shell: "tauri",
         port: 0,
         updater_proxy: cfg.effective_updater_proxy().map(str::to_string),
+        local_api_enabled: cfg.local_api_enabled,
+        local_api_port: cfg.effective_local_api_port(),
     }
 }
 
@@ -182,6 +188,15 @@ pub fn validate_external_url(url: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Validates a Local API loopback port (`1024..=65535`).
+pub fn validate_local_api_port(port: u16) -> Result<u16, String> {
+    if (1024..=65535).contains(&port) {
+        Ok(port)
+    } else {
+        Err("监听端口须在 1024–65535 之间".to_string())
+    }
+}
+
 /// `ui_config` command.
 #[tauri::command]
 pub fn ui_config(state: tauri::State<'_, AppState>) -> UiConfig {
@@ -196,6 +211,9 @@ pub fn set_ui_config<R: Runtime>(
     patch: SetUiConfig,
 ) -> Result<UiConfig, String> {
     let mut cfg = state.shell_config();
+    if let Some(port) = patch.local_api_port {
+        validate_local_api_port(port)?;
+    }
     let mut next_proxy = cfg.updater_proxy.clone();
     let mut proxy_changed = false;
     if let Some(raw) = patch.updater_proxy {
@@ -223,6 +241,14 @@ pub fn set_ui_config<R: Runtime>(
         cfg.auto_update = value;
         changed = true;
     }
+    if let Some(value) = patch.local_api_enabled {
+        cfg.local_api_enabled = value;
+        changed = true;
+    }
+    if let Some(value) = patch.local_api_port {
+        cfg.local_api_port = value;
+        changed = true;
+    }
     if proxy_changed {
         cfg.updater_proxy = next_proxy;
         changed = true;
@@ -231,6 +257,9 @@ pub fn set_ui_config<R: Runtime>(
         state
             .save_shell_config(&cfg)
             .map_err(|e| format!("save shell config: {e}"))?;
+        state
+            .sidecar()
+            .set_local_api_config(cfg.local_api_enabled, cfg.effective_local_api_port());
     }
     Ok(ui_config_from(&cfg))
 }
@@ -239,6 +268,15 @@ pub fn set_ui_config<R: Runtime>(
 #[tauri::command]
 pub async fn backend_info(state: tauri::State<'_, AppState>) -> Result<serde_json::Value, String> {
     let info = state.sidecar().status().await;
+    serde_json::to_value(info).map_err(|e| e.to_string())
+}
+
+/// `backend_refresh_api_key` command: refreshes the sidecar's in-memory API key cache.
+#[tauri::command]
+pub async fn backend_refresh_api_key(
+    state: tauri::State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    let info = state.sidecar().refresh_api_key().await?;
     serde_json::to_value(info).map_err(|e| e.to_string())
 }
 
@@ -1214,5 +1252,40 @@ mod tests {
             set.updater_proxy,
             Some(serde_json::Value::String("http://127.0.0.1:7890".into()))
         );
+    }
+
+    #[test]
+    fn validate_local_api_port_enforces_privileged_port_boundary() {
+        for bad in [0, 80, 1023] {
+            let err = validate_local_api_port(bad).expect_err("must reject");
+            assert!(err.contains("1024"), "expected range hint in {err}");
+        }
+        for ok in [1024, 52_800, 65535] {
+            assert_eq!(validate_local_api_port(ok), Ok(ok));
+        }
+    }
+
+    #[test]
+    fn set_ui_config_patch_parses_local_api_fields() {
+        let omitted: SetUiConfig = serde_json::from_str(r#"{}"#).unwrap();
+        assert_eq!(omitted.local_api_enabled, None);
+        assert_eq!(omitted.local_api_port, None);
+
+        let patch: SetUiConfig =
+            serde_json::from_str(r#"{"localApiEnabled": true, "localApiPort": 52800}"#).unwrap();
+        assert_eq!(patch.local_api_enabled, Some(true));
+        assert_eq!(patch.local_api_port, Some(52_800));
+    }
+
+    #[test]
+    fn ui_config_exposes_local_api_fields_in_camel_case() {
+        let cfg = crate::config::ShellConfig {
+            local_api_enabled: true,
+            local_api_port: 53_100,
+            ..crate::config::ShellConfig::default()
+        };
+        let value = serde_json::to_value(ui_config_from(&cfg)).expect("serialize");
+        assert_eq!(value["localApiEnabled"], serde_json::json!(true));
+        assert_eq!(value["localApiPort"], serde_json::json!(53_100));
     }
 }

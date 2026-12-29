@@ -368,9 +368,9 @@ p {
   left: auto !important;
   right: auto !important;
   margin-inline: auto !important;
-  padding: 9px 14px !important;
-  gap: 8px !important;
-  align-items: flex-start !important;
+  padding: 8px 10px 8px 14px !important;
+  gap: 10px !important;
+  align-items: center !important;
   border-radius: 14px !important;
   font-size: 12.5px !important;
   line-height: 1.4 !important;
@@ -381,7 +381,12 @@ p {
 }
 
 [data-sonner-toaster] [data-sonner-toast] [data-icon] {
-  margin-top: 1px !important;
+  margin: 0 !important;
+  width: 16px !important;
+  height: 16px !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
   flex-shrink: 0 !important;
 }
 
@@ -392,6 +397,7 @@ p {
 
 [data-sonner-toaster] [data-sonner-toast] [data-title] {
   font-weight: 500 !important;
+  line-height: 1.4 !important;
   white-space: normal !important;
   word-break: break-word !important;
 }
@@ -407,23 +413,30 @@ p {
 }
 
 [data-sonner-toaster] [data-sonner-toast] [data-button] {
-  margin-left: auto !important;
+  margin: 0 0 0 4px !important;
   flex-shrink: 0 !important;
   align-self: center !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  height: 26px !important;
+  padding: 0 11px !important;
   border-radius: 8px !important;
-  padding: 4px 10px !important;
   font-size: 12px !important;
-  font-weight: 600 !important;
-  background: var(--w-accent) !important;
-  color: var(--w-accent-fg) !important;
-  border: none !important;
+  font-weight: 500 !important;
+  line-height: 1 !important;
+  white-space: nowrap !important;
+  background: var(--w-brand-soft) !important;
+  color: var(--w-brand) !important;
+  border: 1px solid color-mix(in srgb, var(--w-brand) 24%, transparent) !important;
+  box-shadow: none !important;
   cursor: pointer !important;
-  transition: background 140ms ease, opacity 140ms ease !important;
+  transition: background 140ms ease, border-color 140ms ease, opacity 140ms ease !important;
 }
 
 [data-sonner-toaster] [data-sonner-toast] [data-button]:hover {
-  background: var(--w-accent-hover) !important;
-  opacity: 0.92 !important;
+  background: color-mix(in srgb, var(--w-brand) 16%, transparent) !important;
+  border-color: color-mix(in srgb, var(--w-brand) 38%, transparent) !important;
 }
 
 /* 7-11 View Transitions dark/light circular wipe */

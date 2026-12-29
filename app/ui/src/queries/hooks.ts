@@ -3,7 +3,7 @@
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { getHostVersions } from '../lib/host';
-import type { ExtensionFilter, HostVersions, KernelVersion, ProxyModel, SettingsModel, WindowFilter, WindowModel } from '../lib/types';
+import type { ExtensionFilter, HostVersions, KernelVersion, ProxyModel, SettingsModel, TrashListResponse, WindowFilter, WindowModel, WindowTemplate } from '../lib/types';
 import { queryClient } from './client';
 import { queryKeys } from './keys';
 
@@ -34,6 +34,15 @@ export function useWindows(filter?: WindowFilter) {
   });
 }
 
+export function useTrash(q?: string) {
+  return useQuery<TrashListResponse>({
+    queryKey: queryKeys.trash.list(q),
+    queryFn: () => api.listTrash(q),
+    staleTime: 15_000,
+    refetchOnWindowFocus: 'always'
+  });
+}
+
 export function useWindow(id: string | null | undefined) {
   return useQuery({
     queryKey: queryKeys.windows.detail(id || ''),
@@ -44,6 +53,14 @@ export function useWindow(id: string | null | undefined) {
 
 export function useGroups() {
   return useQuery({ queryKey: queryKeys.groups.list, queryFn: () => api.listGroups() });
+}
+
+export function useTemplates(enabled = true) {
+  return useQuery<WindowTemplate[]>({
+    queryKey: queryKeys.templates.list,
+    queryFn: async () => (await api.listTemplates()).items,
+    enabled
+  });
 }
 
 export function useProxies() {
@@ -85,6 +102,7 @@ export function useHealth(enabled = true): UseQueryResult<Awaited<ReturnType<typ
 export async function invalidateAllAfterModeChange(): Promise<void> {
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: queryKeys.windows.all }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.trash.all }),
     queryClient.invalidateQueries({ queryKey: queryKeys.groups.all }),
     queryClient.invalidateQueries({ queryKey: queryKeys.proxies.all }),
     queryClient.invalidateQueries({ queryKey: queryKeys.network.all }),
@@ -99,7 +117,9 @@ export async function invalidateAllAfterModeChange(): Promise<void> {
 export async function invalidateWindows(): Promise<void> {
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: queryKeys.windows.all }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.groups.all })
+    queryClient.invalidateQueries({ queryKey: queryKeys.groups.all }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.similarity.all }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.trash.all })
   ]);
 }
 

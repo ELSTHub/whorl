@@ -5810,9 +5810,11 @@ version = "0.1.10-20261228.73dc0c9"
 dependencies = [
  "chrono",
  "chrono-tz",
+ "flate2",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "tar",
  "thiserror 2.0.22",
  "tokio",
  "tracing",

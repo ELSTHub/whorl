@@ -1,0 +1,449 @@
+import { useEffect, useMemo, useState } from 'react';
+import NumberFlow from '@number-flow/react';
+import { AlertTriangle, ArrowLeft, HardDrive, Loader2, RotateCcw, Search, Trash2, X } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
+import { useQueryClient } from '@tanstack/react-query';
+import { api } from '../lib/api';
+import { fmtBytes, formatApiError } from '../lib/format';
+import type { ProxyModel, WindowModel } from '../lib/types';
+import { useProxies, useTrash } from '../queries/hooks';
+import { queryKeys } from '../queries/keys';
+import { message } from './ui/message';
+import { EASE_OUT, SPRING_POP, staggerDelay } from './motion';
+
+export type PermanentDeleteMode = 'single' | 'batch' | 'empty';
+export interface PermanentDeleteTarget { mode: PermanentDeleteMode; ids: string[] }
+export interface TrashViewProps { onBack: () => void }
+
+/** 相对删除时间（刚刚 / N 分钟前 / N 小时前 / N 天前）。 */
+export function formatDeletedRelativeTime(deletedAt?: number, now: number = Date.now()): string {
+  if (!deletedAt || !Number.isFinite(deletedAt)) return '刚刚';
+  const elapsedMin = Math.floor(Math.max(0, now - deletedAt) / 60_000);
+  if (elapsedMin < 1) return '刚刚';
+  if (elapsedMin < 60) return `${elapsedMin} 分钟前`;
+  const hours = Math.floor(elapsedMin / 60);
+  return hours < 24 ? `${hours} 小时前` : `${Math.floor(hours / 24)} 天前`;
+}
+
+function formatTrashProxy(p: ProxyModel | null | undefined): string {
+  if (!p || !p.host) return '跟随全局网络设置';
+  return `${String(p.protocol || 'http').toUpperCase()} · ${p.host}:${p.port}`;
+}
+
+function profileBytesOf(w: WindowModel): number {
+  const n = Number(w.profileBytes ?? 0);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+const secondaryBtn = {
+  background: 'var(--w-surface)', color: 'var(--w-text-secondary)', border: '1px solid var(--w-border)'
+} as const;
+
+function PermanentDeleteModal({
+  target, trashItems, busy, onClose, onConfirm
+}: {
+  target: PermanentDeleteTarget | null;
+  trashItems: WindowModel[];
+  busy: boolean;
+  onClose: () => void;
+  onConfirm: (target: PermanentDeleteTarget) => void;
+}) {
+  useEffect(() => {
+    if (!target) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.stopPropagation(); onClose(); }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [target, onClose]);
+
+  const victims = useMemo(() => {
+    if (!target) return [];
+    if (target.mode === 'empty') return trashItems;
+    const wanted = new Set(target.ids);
+    return trashItems.filter((w) => wanted.has(w.id));
+  }, [target, trashItems]);
+
+  const totalBytes = victims.reduce((sum, w) => sum + profileBytesOf(w), 0);
+  const count = victims.length;
+  const mode = target?.mode ?? 'single';
+  const title = mode === 'empty'
+    ? '清空回收站？'
+    : mode === 'batch'
+      ? `彻底删除选中的 ${count} 个窗口？`
+      : `彻底删除「${victims[0]?.name ?? target?.ids[0] ?? ''}」？`;
+  const confirmLabel = mode === 'empty' ? '确认清空' : mode === 'batch' ? `彻底删除 ${count} 项` : '彻底删除';
+
+  return (
+    <AnimatePresence>
+      {target && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4" data-modal-layer="true">
+          <motion.div
+            initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+            onClick={() => { if (!busy) onClose(); }}
+            className="fixed inset-0 bg-black/40 backdrop-blur-[2px]"
+          />
+          <motion.div
+            role="dialog" aria-modal="true" aria-label={title}
+            initial={{ opacity: 0, scale: 0.96, y: 8 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.97, y: 5 }}
+            transition={{ duration: 0.18, ease: EASE_OUT }} className="v01-modal relative z-10 w-full max-w-[420px] p-5"
+          >
+            <div className="flex items-start gap-3">
+              <div className="flex size-9 shrink-0 items-center justify-center rounded-[10px]" style={{ background: 'var(--w-danger-soft)', color: 'var(--w-danger)' }}>
+                <Trash2 className="size-4" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h2 className="text-[15px] font-semibold" style={{ color: 'var(--w-text)' }}>{title}</h2>
+                <p className="mt-1 text-[12.5px] leading-relaxed" style={{ color: 'var(--w-text-muted)' }}>
+                  {mode === 'empty' ? `回收站中全部 ${count} 个窗口将被永久清除。` : mode === 'batch' ? `选中的 ${count} 个窗口将被永久清除。` : '该窗口将从回收站永久移除。'}
+                </p>
+              </div>
+            </div>
+
+            {(mode === 'batch' || mode === 'empty') && victims.length > 0 && (
+              <div className="mt-3.5 flex flex-wrap gap-1.5 rounded-[10px] p-2.5" style={{ background: 'var(--w-surface-subtle)', border: '1px solid var(--w-border)' }}>
+                {victims.slice(0, 5).map((w) => (
+                  <span key={w.id} className="max-w-[180px] truncate rounded-[6px] px-2 py-0.5 text-[11.5px]" style={{ background: 'var(--w-surface)', color: 'var(--w-text-secondary)' }}>
+                    {w.name}
+                  </span>
+                ))}
+                {victims.length > 5 && (
+                  <span className="px-1.5 py-0.5 text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>等 {count} 个窗口</span>
+                )}
+              </div>
+            )}
+
+            <div className="mt-4 flex items-center justify-between rounded-[10px] px-3.5 py-2.5" style={{ background: 'var(--w-surface-subtle)', border: '1px solid var(--w-border)' }}>
+              <span className="inline-flex items-center gap-2 text-[12.5px]" style={{ color: 'var(--w-text-secondary)' }}>
+                <HardDrive className="size-3.5" style={{ color: 'var(--w-text-muted)' }} />
+                <span>预计释放空间</span>
+              </span>
+              <span className="t-mono text-[15px] font-semibold" style={{ color: 'var(--w-text)' }}>{fmtBytes(totalBytes)}</span>
+            </div>
+
+            <div className="mt-3 flex items-start gap-2 rounded-[10px] px-3 py-2.5 text-[12px] font-medium leading-relaxed" style={{ background: 'var(--w-danger-soft)', color: 'var(--w-danger)' }}>
+              <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+              <span>永久删除本地 Profile 目录，不可恢复</span>
+            </div>
+
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button type="button" disabled={busy} onClick={onClose} className="rounded-[9px] px-4 py-1.5 text-[13px] font-medium hover:bg-[var(--w-surface-subtle)] disabled:opacity-60" style={{ color: 'var(--w-text-secondary)' }}>
+                取消
+              </button>
+              <motion.button
+                type="button" whileTap={{ scale: 0.96 }} disabled={busy || count === 0} onClick={() => onConfirm(target)}
+                className="inline-flex items-center gap-1.5 rounded-[9px] px-4 py-1.5 text-[13px] font-medium text-white disabled:opacity-50" style={{ background: 'var(--w-danger)' }}
+              >
+                {busy ? <Loader2 className="size-3.5 animate-spin" /> : <Trash2 className="size-3.5" />}
+                <span>{confirmLabel}</span>
+              </motion.button>
+            </div>
+          </motion.div>
+        </div>
+      )}
+    </AnimatePresence>
+  );
+}
+
+export function TrashView({ onBack }: TrashViewProps) {
+  const queryClient = useQueryClient();
+  const trashQuery = useTrash();
+  const proxiesQuery = useProxies();
+  const [query, setQuery] = useState('');
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [permanentTarget, setPermanentTarget] = useState<PermanentDeleteTarget | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const items = useMemo(() => trashQuery.data?.items ?? [], [trashQuery.data]);
+  const totalCount = trashQuery.data?.total ?? items.length;
+  const totalBytes = trashQuery.data?.totalBytes ?? items.reduce((sum, w) => sum + profileBytesOf(w), 0);
+
+  const proxiesById = useMemo(() => {
+    const map = new Map<string, ProxyModel>();
+    (proxiesQuery.data || []).forEach((p) => map.set(p.id, p));
+    return map;
+  }, [proxiesQuery.data]);
+
+  useEffect(() => {
+    const alive = new Set(items.map((w) => w.id));
+    setSelectedIds((prev) => {
+      const next = new Set(Array.from(prev).filter((id) => alive.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [items]);
+
+  const visibleItems = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return items
+      .filter((w) => {
+        if (!needle) return true;
+        const p = w.proxy || (w.proxyId ? proxiesById.get(w.proxyId) || null : null);
+        return `${w.name} ${w.remark || ''} ${p?.protocol || ''} ${p?.host || ''} ${p?.port || ''}`.toLowerCase().includes(needle);
+      })
+      .sort((a, b) => Number(b.deletedAt || 0) - Number(a.deletedAt || 0));
+  }, [items, query, proxiesById]);
+
+  const selectedVisibleCount = visibleItems.filter((w) => selectedIds.has(w.id)).length;
+  const allSelected = visibleItems.length > 0 && selectedVisibleCount === visibleItems.length;
+
+  const toggleOne = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleAllVisible = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allSelected) visibleItems.forEach((w) => next.delete(w.id));
+      else visibleItems.forEach((w) => next.add(w.id));
+      return next;
+    });
+  };
+
+  const refreshAll = () => Promise.all([
+    queryClient.invalidateQueries({ queryKey: queryKeys.trash.all }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.windows.all }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.groups.all })
+  ]);
+
+  const handleRestore = async (ids: string[]) => {
+    if (!ids.length || busy) return;
+    setBusy(true);
+    try {
+      const res = await api.restoreTrash(ids);
+      await refreshAll();
+      const restoredSet = new Set(res.restoredIds || ids);
+      setSelectedIds((prev) => new Set(Array.from(prev).filter((id) => !restoredSet.has(id))));
+      message.success(res.count === 1 && res.restored[0]?.name ? `已恢复「${res.restored[0].name}」` : `已恢复 ${res.count} 个窗口`);
+    } catch (err) {
+      message.error(`恢复失败：${formatApiError(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePermanentConfirm = async (target: PermanentDeleteTarget) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const res = target.mode === 'empty' ? await api.emptyTrash() : await api.purgeTrash(target.ids);
+      await refreshAll();
+      const done = new Set(res.purgedIds || target.ids);
+      setSelectedIds((prev) => new Set(Array.from(prev).filter((id) => !done.has(id))));
+      setPermanentTarget(null);
+      if (res.failed?.length) {
+        message.warning(`已删除 ${res.count} 个 · 释放 ${fmtBytes(res.freedBytes)}，${res.failed.length} 个失败`);
+      } else if (target.mode === 'empty') {
+        message.success(`已清空回收站 · 释放 ${fmtBytes(res.freedBytes)}`);
+      } else {
+        const singleName = target.mode === 'single' ? items.find((w) => w.id === target.ids[0])?.name : '';
+        message.success(`${singleName ? `已彻底删除「${singleName}」` : `已彻底删除 ${res.count} 个窗口`} · 释放 ${fmtBytes(res.freedBytes)}`);
+      }
+    } catch (err) {
+      message.error(`彻底删除失败：${formatApiError(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="mx-auto flex min-h-0 w-full max-w-[1120px] flex-1 flex-col gap-4 px-5 pt-5 pb-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <motion.button
+            type="button" whileTap={{ scale: 0.97 }} onClick={onBack}
+            className="inline-flex items-center gap-1 rounded-[9px] px-3 py-1.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--w-surface-subtle)]"
+            style={secondaryBtn}
+          >
+            <span>← 返回窗口列表</span>
+          </motion.button>
+          <div className="flex items-center gap-2">
+            <Trash2 className="size-4" style={{ color: 'var(--w-text-muted)' }} />
+            <h1 className="text-[16px] font-semibold" style={{ color: 'var(--w-text)' }}>回收站</h1>
+            <span
+              data-testid="trash-count-badge"
+              className="t-nums inline-flex min-w-[24px] items-center justify-center rounded-full px-2 py-0.5 text-[11.5px] font-semibold"
+              style={{ background: totalCount > 0 ? 'var(--w-brand-soft)' : 'var(--w-surface-subtle)', color: totalCount > 0 ? 'var(--w-brand)' : 'var(--w-text-muted)' }}
+            >
+              <NumberFlow value={totalCount} />
+            </span>
+          </div>
+        </div>
+
+        <div className="relative flex w-64 items-center">
+          <Search className="pointer-events-none absolute left-2.5 size-3.5" style={{ color: 'var(--w-text-faint)' }} />
+          <input
+            type="search" value={query} onChange={(e) => setQuery(e.target.value)}
+            placeholder="搜索回收站窗口…" aria-label="搜索回收站窗口" autoComplete="off"
+            className="w-full rounded-[9px] py-1.5 pl-8 pr-7 text-[12.5px] outline-none focus:border-[var(--w-brand)]"
+            style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
+          />
+          {query && (
+            <button type="button" aria-label="清空回收站搜索" onClick={() => setQuery('')} className="absolute right-2 rounded p-0.5 hover:bg-[var(--w-surface-subtle)]" style={{ color: 'var(--w-text-muted)' }}>
+              <X className="size-3" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      <motion.section initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2, ease: EASE_OUT }} className="v01-card overflow-hidden" aria-label="回收站概览">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px]" style={{ color: 'var(--w-text)' }}>
+            <span className="font-medium">已暂存 <span className="t-nums"><NumberFlow value={totalCount} /></span> 个窗口（压缩存储）</span>
+            <span className="t-mono text-[12px]" style={{ color: 'var(--w-text-muted)' }}>总占用 {fmtBytes(totalBytes)}</span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            {selectedIds.size > 0 && (
+              <div className="flex flex-wrap items-center gap-2 text-[12.5px]" style={{ color: 'var(--w-text-secondary)' }}>
+                <span className="font-medium" style={{ color: 'var(--w-text)' }}>已选 <span className="t-nums"><NumberFlow value={selectedIds.size} /></span> 项</span>
+                <span style={{ color: 'var(--w-text-faint)' }}>·</span>
+                <button
+                  type="button" disabled={busy} onClick={() => void handleRestore(Array.from(selectedIds))}
+                  className="inline-flex items-center gap-1 rounded-[6px] px-1.5 py-0.5 font-medium transition-colors hover:bg-[var(--w-brand-soft)] disabled:opacity-50"
+                  style={{ color: 'var(--w-brand)' }}
+                >
+                  <RotateCcw className="size-3" />
+                  <span>恢复选中</span>
+                </button>
+                <span style={{ color: 'var(--w-text-faint)' }}>·</span>
+                <button
+                  type="button" disabled={busy} onClick={() => setPermanentTarget({ mode: 'batch', ids: Array.from(selectedIds) })}
+                  className="inline-flex items-center gap-1 rounded-[6px] px-1.5 py-0.5 font-medium transition-colors hover:bg-[var(--w-danger-soft)] disabled:opacity-50"
+                  style={{ color: 'var(--w-danger)' }}
+                >
+                  <Trash2 className="size-3" />
+                  <span>彻底删除</span>
+                </button>
+              </div>
+            )}
+            <motion.button
+              type="button" whileTap={{ scale: 0.97 }} disabled={totalCount === 0 || busy}
+              onClick={() => setPermanentTarget({ mode: 'empty', ids: items.map((w) => w.id) })}
+              className="inline-flex items-center gap-1.5 rounded-[8px] px-3 py-1.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--w-danger-soft)] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
+              style={{ color: 'var(--w-danger)', border: '1px solid var(--w-border-strong)' }}
+            >
+              <Trash2 className="size-3.5" />
+              <span>清空回收站</span>
+            </motion.button>
+          </div>
+        </div>
+      </motion.section>
+
+      {!trashQuery.isLoading && items.length === 0 ? (
+        <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.24, ease: EASE_OUT }} className="v01-card flex flex-col items-center justify-center px-6 py-20 text-center">
+          <div className="flex size-12 items-center justify-center rounded-[14px]" style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text-muted)' }}>
+            <Trash2 className="size-6" />
+          </div>
+          <h2 className="mt-4 text-[16px] font-semibold">回收站为空</h2>
+          <p className="mt-1.5 max-w-[380px] text-[13px]" style={{ color: 'var(--w-text-muted)' }}>
+            删除的窗口会压缩暂存在这里，保留 Cookie 与指纹，随时可以恢复。
+          </p>
+          <motion.button
+            type="button" whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.97 }} transition={SPRING_POP} onClick={onBack}
+            className="mt-6 inline-flex items-center gap-2 rounded-[10px] px-5 py-2.5 text-[13px] font-medium"
+            style={{ background: 'var(--w-accent)', color: 'var(--w-accent-fg)' }}
+          >
+            <ArrowLeft className="size-4" />
+            <span>返回窗口列表</span>
+          </motion.button>
+        </motion.div>
+      ) : (
+        <section className="v01-card flex min-h-0 flex-1 flex-col overflow-hidden" aria-label="回收站窗口列表">
+          <div className="grid shrink-0 grid-cols-12 items-center gap-3 px-4 py-2.5 text-[11.5px] font-medium" style={{ color: 'var(--w-text-faint)', borderBottom: '1px solid var(--w-border)' }}>
+            <div className="col-span-4 flex items-center gap-2.5">
+              <input
+                type="checkbox" aria-label="全选回收站窗口" checked={allSelected}
+                ref={(el) => { if (el) el.indeterminate = selectedVisibleCount > 0 && !allSelected; }}
+                onChange={toggleAllVisible} className="size-3.5 shrink-0 cursor-pointer accent-[var(--w-accent)]"
+              />
+              <span>窗口与原备注</span>
+            </div>
+            <div className="col-span-3">原代理</div>
+            <div className="col-span-2">删除时间</div>
+            <div className="col-span-1">占用空间</div>
+            <div className="col-span-2 text-right">操作</div>
+          </div>
+
+          <div className="whorl-scroll min-h-0 flex-1 divide-y overflow-y-auto" style={{ borderColor: 'var(--w-border)' }}>
+            {trashQuery.isLoading ? (
+              <div className="py-14 text-center text-[13px]" style={{ color: 'var(--w-text-muted)' }}>正在加载回收站…</div>
+            ) : visibleItems.length === 0 ? (
+              <div className="flex flex-col items-center gap-2 py-12 text-center text-[13px]" style={{ color: 'var(--w-text-muted)' }}>
+                <span>没有符合搜索条件的已删窗口</span>
+                <button type="button" onClick={() => setQuery('')} className="text-[12px] font-medium hover:underline" style={{ color: 'var(--w-brand)' }}>
+                  清除搜索条件
+                </button>
+              </div>
+            ) : (
+              <AnimatePresence initial={false}>
+                {visibleItems.map((w, idx) => {
+                  const checked = selectedIds.has(w.id);
+                  const p = w.proxy || (w.proxyId ? proxiesById.get(w.proxyId) || null : null);
+                  return (
+                    <motion.div
+                      key={w.id} layout="position" data-trash-row={w.id}
+                      initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, height: 0 }}
+                      transition={{ duration: 0.2, delay: staggerDelay(idx), ease: EASE_OUT }}
+                      className="grid min-h-[60px] grid-cols-12 items-center gap-3 overflow-hidden px-4 py-2.5 transition-colors hover:bg-[var(--w-surface-hover)]"
+                      style={{ borderColor: 'var(--w-border)', background: checked ? 'var(--w-surface-subtle)' : undefined }}
+                    >
+                      <div className="col-span-4 flex min-w-0 items-center gap-2.5">
+                        <input
+                          type="checkbox" aria-label={`选择 ${w.name}`} checked={checked} onChange={() => toggleOne(w.id)}
+                          className="size-3.5 shrink-0 cursor-pointer accent-[var(--w-accent)]"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-[13.5px] font-medium leading-snug" style={{ color: 'var(--w-text)' }}>{w.name}</p>
+                          <p className="truncate text-[11.5px] leading-snug" style={{ color: 'var(--w-text-faint)' }}>{w.remark || '无备注'}</p>
+                        </div>
+                      </div>
+                      <div className="col-span-3 min-w-0">
+                        <span className="t-mono break-all text-[12px] leading-snug" style={{ color: 'var(--w-text-secondary)' }}>{formatTrashProxy(p)}</span>
+                      </div>
+                      <div className="col-span-2">
+                        <span className="whitespace-nowrap text-[12px]" style={{ color: 'var(--w-text-secondary)' }}>{formatDeletedRelativeTime(w.deletedAt)}</span>
+                      </div>
+                      <div className="col-span-1">
+                        <span className="t-mono whitespace-nowrap text-[12px]" style={{ color: 'var(--w-text-secondary)' }}>{fmtBytes(profileBytesOf(w))}</span>
+                      </div>
+                      <div className="col-span-2 flex items-center justify-end gap-1.5">
+                        <button
+                          type="button" disabled={busy} aria-label={`恢复 ${w.name}`} onClick={() => void handleRestore([w.id])}
+                          className="inline-flex items-center gap-1 whitespace-nowrap rounded-[8px] px-2 py-1 text-[12px] font-medium disabled:opacity-50"
+                          style={{ background: 'var(--w-accent-soft)', color: 'var(--w-text)' }}
+                        >
+                          <RotateCcw className="size-3" />
+                          <span>恢复</span>
+                        </button>
+                        <button
+                          type="button" disabled={busy} aria-label={`彻底删除 ${w.name}`} onClick={() => setPermanentTarget({ mode: 'single', ids: [w.id] })}
+                          className="inline-flex items-center gap-1 whitespace-nowrap rounded-[8px] px-2 py-1 text-[12px] font-medium transition-colors hover:bg-[var(--w-danger-soft)] disabled:opacity-50"
+                          style={{ color: 'var(--w-danger)' }}
+                        >
+                          <Trash2 className="size-3" />
+                          <span>彻底删除</span>
+                        </button>
+                      </div>
+                    </motion.div>
+                  );
+                })}
+              </AnimatePresence>
+            )}
+          </div>
+        </section>
+      )}
+
+      <PermanentDeleteModal
+        target={permanentTarget} trashItems={items} busy={busy}
+        onClose={() => setPermanentTarget(null)}
+        onConfirm={(t) => void handlePermanentConfirm(t)}
+      />
+    </div>
+  );
+}
+
+export default TrashView;

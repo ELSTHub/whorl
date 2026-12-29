@@ -10,6 +10,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Mutex as StdMutex;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -71,6 +72,25 @@ pub fn build_serve_args(endpoint: &Path, http_addr: Option<&str>) -> Vec<OsStrin
         args.extend([OsString::from("--ipc-http-addr"), addr.into()]);
     }
     args
+}
+
+/// Resolves the loopback HTTP listener for the embedded backend.
+///
+/// `WHORL_DESKTOP_HTTP_ADDR` has the highest priority; otherwise the persisted
+/// shell setting binds strictly to `127.0.0.1:<port>`. Returns `(addr, from_env)`.
+#[must_use]
+pub fn resolve_http_addr(
+    env_override: Option<&str>,
+    enabled: bool,
+    port: u16,
+) -> (Option<String>, bool) {
+    if let Some(addr) = env_override.map(str::trim).filter(|s| !s.is_empty()) {
+        return (Some(addr.to_string()), true);
+    }
+    if enabled {
+        return (Some(format!("127.0.0.1:{port}")), false);
+    }
+    (None, false)
 }
 
 /// Arguments for the one-shot `apikey --json` call, executed by the same image in CLI mode.
@@ -277,6 +297,9 @@ pub struct BackendInfo {
     pub port: u16,
     pub running: bool,
     pub error: Option<String>,
+    pub local_api_active: bool,
+    pub local_api_addr: Option<String>,
+    pub local_api_from_env: bool,
 }
 
 struct Inner {
@@ -285,6 +308,8 @@ struct Inner {
     api_key: Option<String>,
     running: bool,
     error: Option<String>,
+    active_http_addr: Option<String>,
+    http_addr_from_env: bool,
 }
 
 /// Runtime supervisor for the embedded backend (`Whorl CLI serve --ipc ...`) child.
@@ -292,6 +317,7 @@ pub struct Sidecar {
     endpoint: PathBuf,
     data_dir: Option<PathBuf>,
     kernel_dir: Option<PathBuf>,
+    local_api: StdMutex<(bool, u16)>,
     inner: Mutex<Inner>,
 }
 
@@ -303,13 +329,23 @@ impl Sidecar {
             endpoint: backend_proxy::endpoint(data_dir.as_deref()),
             data_dir,
             kernel_dir,
+            local_api: StdMutex::new((false, crate::config::DEFAULT_PORT)),
             inner: Mutex::new(Inner {
                 child: None,
                 stderr: None,
                 api_key: None,
                 running: false,
                 error: None,
+                active_http_addr: None,
+                http_addr_from_env: false,
             }),
+        }
+    }
+
+    /// Updates the desired loopback HTTP listener config for the next spawn.
+    pub fn set_local_api_config(&self, enabled: bool, port: u16) {
+        if let Ok(mut guard) = self.local_api.lock() {
+            *guard = (enabled, port);
         }
     }
 
@@ -375,12 +411,26 @@ impl Sidecar {
         };
         let (stderr_tx, stderr_rx) = watch::channel(String::new());
         inner.stderr = Some(stderr_rx);
-        match self.spawn_child(&bin, stderr_tx).await {
+        let (enabled, port) = self
+            .local_api
+            .lock()
+            .map(|guard| *guard)
+            .unwrap_or((false, crate::config::DEFAULT_PORT));
+        let env_override = std::env::var(ENV_DESKTOP_HTTP_ADDR).ok();
+        let (http_addr, from_env) = resolve_http_addr(env_override.as_deref(), enabled, port);
+        match self
+            .spawn_child(&bin, stderr_tx, http_addr.as_deref())
+            .await
+        {
             Ok(child) => {
                 inner.child = Some(child);
+                inner.active_http_addr = http_addr;
+                inner.http_addr_from_env = from_env;
                 inner.error = None;
             }
             Err(e) => {
+                inner.active_http_addr = None;
+                inner.http_addr_from_env = false;
                 inner.error = Some(e.clone());
                 inner.running = false;
                 return Err(e);
@@ -431,6 +481,20 @@ impl Sidecar {
         }
         inner.child = None;
         inner.running = false;
+        inner.active_http_addr = None;
+        inner.http_addr_from_env = false;
+    }
+
+    /// Re-reads the API key from the backend store into the in-memory cache.
+    ///
+    /// # Errors
+    /// Propagates [`Sidecar::fetch_api_key`] errors without logging plaintext keys.
+    pub async fn refresh_api_key(&self) -> Result<BackendInfo, String> {
+        let key = self.fetch_api_key().await?;
+        let mut inner = self.inner.lock().await;
+        refresh_running(&mut inner);
+        inner.api_key = Some(key);
+        Ok(self.snapshot(&inner))
     }
 
     fn snapshot(&self, inner: &Inner) -> BackendInfo {
@@ -452,6 +516,9 @@ impl Sidecar {
             port: 0,
             running: inner.running,
             error,
+            local_api_active: inner.running && inner.active_http_addr.is_some(),
+            local_api_addr: inner.active_http_addr.clone(),
+            local_api_from_env: inner.http_addr_from_env,
         }
     }
 
@@ -459,10 +526,10 @@ impl Sidecar {
         &self,
         bin: &Path,
         stderr_tx: watch::Sender<String>,
+        http_addr: Option<&str>,
     ) -> Result<Child, String> {
         let mut cmd = Command::new(bin);
-        let http_addr = std::env::var(ENV_DESKTOP_HTTP_ADDR).ok();
-        cmd.args(build_serve_args(self.endpoint(), http_addr.as_deref()));
+        cmd.args(build_serve_args(self.endpoint(), http_addr));
         for (k, v) in build_serve_env() {
             cmd.env(k, v);
         }
@@ -570,6 +637,8 @@ fn refresh_running(inner: &mut Inner) {
         Ok(Some(status)) => {
             inner.child = None;
             inner.running = false;
+            inner.active_http_addr = None;
+            inner.http_addr_from_env = false;
             inner.error = Some(format!("backend exited with {status}"));
         }
         Ok(None) => {}
@@ -843,5 +912,71 @@ mod tests {
             "linux",
         );
         assert_eq!(linux, PathBuf::from("/xdg").join("whorl"));
+    }
+
+    #[test]
+    fn resolve_http_addr_env_override_wins_and_trims() {
+        assert_eq!(
+            resolve_http_addr(Some("  127.0.0.1:52999  "), false, 52_800),
+            (Some("127.0.0.1:52999".to_string()), true)
+        );
+        assert_eq!(
+            resolve_http_addr(Some("localhost:52998"), true, 53_000),
+            (Some("localhost:52998".to_string()), true)
+        );
+    }
+
+    #[test]
+    fn resolve_http_addr_blank_env_falls_back_to_enabled_loopback() {
+        assert_eq!(
+            resolve_http_addr(Some("   "), true, 52_800),
+            (Some("127.0.0.1:52800".to_string()), false)
+        );
+        assert_eq!(
+            resolve_http_addr(None, true, 53_123),
+            (Some("127.0.0.1:53123".to_string()), false)
+        );
+        let (addr, from_env) = resolve_http_addr(None, true, 52_800);
+        assert!(addr.as_deref().is_some_and(|a| a.starts_with("127.0.0.1:")));
+        assert!(!from_env);
+    }
+
+    #[test]
+    fn resolve_http_addr_disabled_without_env_returns_none() {
+        assert_eq!(resolve_http_addr(None, false, 52_800), (None, false));
+        assert_eq!(resolve_http_addr(Some(""), false, 52_800), (None, false));
+    }
+
+    #[test]
+    fn set_local_api_config_updates_desired_state() {
+        let sidecar = Sidecar::new(None, None);
+        assert_eq!(
+            sidecar.local_api.lock().map(|g| *g).unwrap_or_default(),
+            (false, crate::config::DEFAULT_PORT)
+        );
+        sidecar.set_local_api_config(true, 53_001);
+        assert_eq!(
+            sidecar.local_api.lock().map(|g| *g).unwrap_or_default(),
+            (true, 53_001)
+        );
+    }
+
+    #[test]
+    fn backend_info_serializes_camel_case_local_api_fields() {
+        let info = BackendInfo {
+            base_url: "whorl-api://localhost".into(),
+            api_key: String::new(),
+            port: 0,
+            running: true,
+            error: None,
+            local_api_active: true,
+            local_api_addr: Some("127.0.0.1:52800".into()),
+            local_api_from_env: false,
+        };
+        let value = serde_json::to_value(&info).expect("serialize");
+        assert_eq!(value["localApiActive"], serde_json::json!(true));
+        assert_eq!(value["localApiAddr"], serde_json::json!("127.0.0.1:52800"));
+        assert_eq!(value["localApiFromEnv"], serde_json::json!(false));
+        assert!(value.get("local_api_active").is_none());
     }
 }

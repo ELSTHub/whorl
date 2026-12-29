@@ -194,21 +194,66 @@ async fn test_window_crud() {
     assert_eq!(r.json["remark"], "备注");
     assert!(r.json["timezoneAlign"].is_null(), "GET 不带 timezoneAlign");
 
-    // 删除
+    // 软删除：profiles/<id> 压缩进 trash/<id>.tar.gz 并删除原目录，随后可完整还原。
+    let profile1 = s.dir.path().join("profiles").join(&id);
+    std::fs::create_dir_all(profile1.join("Default/Cache")).unwrap();
+    std::fs::write(profile1.join("Default/Cookies"), b"crud-cookie").unwrap();
+    std::fs::write(profile1.join("Default/Cache/junk"), vec![0u8; 2048]).unwrap();
     let r = do_req(&s, "DELETE", &format!("/windows/{id}"), &s.key, None).await;
     assert_eq!(r.code(), 200, "{}", r.raw);
     assert_eq!(r.json["deleted"], id.as_str());
-    // 创建时就建好了 profiles/<id>/（B1），所以删除时归档出真实 tar.gz 并删掉目录。
-    let archived = r.json["archived"].as_str().expect("archived 路径");
-    assert!(
-        archived.ends_with(".tar.gz") && std::path::Path::new(archived).is_file(),
-        "archived={archived}"
-    );
+    assert_eq!(r.json["trashed"], true);
     assert_eq!(r.json["profileRemoved"], true);
-    assert_eq!(r.json["profileBytes"], 0);
+    assert_eq!(r.json["archived"], "");
+    assert!(r.json["profileBytes"].as_i64().unwrap() > 0);
+    assert!(!profile1.exists(), "软删后 profiles/<id> 应被压缩移除");
+    let trash_gz = s.dir.path().join("trash").join(format!("{id}.tar.gz"));
+    assert!(trash_gz.is_file(), "回收站压缩包应存在");
+    assert_eq!(
+        r.json["profileBytes"].as_i64().unwrap(),
+        std::fs::metadata(&trash_gz).unwrap().len() as i64
+    );
+    assert!(!s.dir.path().join("archives").exists());
+    let r = do_req(&s, "GET", &format!("/windows/{id}"), &s.key, None).await;
+    assert_eq!(r.code(), 404, "软删后 GET 应 404");
+
+    let r = do_req(
+        &s,
+        "POST",
+        "/windows/trash/restore",
+        &s.key,
+        Some(json!({ "ids": [id] })),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["restoredIds"], json!([id]));
+    assert_eq!(
+        std::fs::read(profile1.join("Default/Cookies")).unwrap(),
+        b"crud-cookie"
+    );
+    assert!(!profile1.join("Default/Cache").exists(), "缓存目录应跳过");
+    assert!(!trash_gz.exists(), "还原后压缩包应删除");
+
+    // 彻底删除（?permanent=true）：清理 profile 与记录，绝不写 archives/。
+    let r = do_req(
+        &s,
+        "DELETE",
+        &format!("/windows/{id}?permanent=true"),
+        &s.key,
+        None,
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["deleted"], id.as_str());
+    assert_eq!(r.json["trashed"], false);
+    assert_eq!(r.json["archived"], "");
+    assert_eq!(r.json["profileRemoved"], true);
+    assert_eq!(r.json["profileBytes"], 11);
+    assert!(!profile1.exists());
+    assert!(!s.dir.path().join("archives").exists());
     let r = do_req(&s, "GET", &format!("/windows/{id}"), &s.key, None).await;
     assert_eq!(r.code(), 404, "删除后应 404");
-    // 手工删掉 profile 目录后再删窗口：没有东西可归档 → archived 为空串、profileRemoved=false
+    // 手工删掉 profile 目录后再彻底删除：profileRemoved=false、profileBytes=0、archived=""
     let r = do_req(
         &s,
         "POST",
@@ -219,14 +264,23 @@ async fn test_window_crud() {
     .await;
     let id2 = r.json["id"].as_str().unwrap().to_string();
     std::fs::remove_dir_all(s.dir.path().join("profiles").join(&id2)).unwrap();
-    let r = do_req(&s, "DELETE", &format!("/windows/{id2}"), &s.key, None).await;
+    let r = do_req(
+        &s,
+        "DELETE",
+        &format!("/windows/{id2}?permanent=true"),
+        &s.key,
+        None,
+    )
+    .await;
     assert_eq!(r.code(), 200);
+    assert_eq!(r.json["trashed"], false);
     assert_eq!(
         r.json["archived"], "",
         "没有 profile 目录时 archived 为空串"
     );
     assert_eq!(r.json["profileRemoved"], false);
     assert_eq!(r.json["profileBytes"], 0);
+    assert!(!s.dir.path().join("archives").exists());
 }
 
 #[tokio::test]
@@ -929,7 +983,7 @@ async fn dto_json_keys_case_insensitive_raw_map_exact() {
 
 #[tokio::test]
 async fn delete_archives_profile_long_paths() {
-    // 超过 100 字节单段文件名和深层 Service Worker 缓存路径都必须能归档（GNU 长名扩展）。
+    // 超过 100 字节单段文件名和深层 Service Worker 路径在软删压缩与还原后完整保留（GNU 长名扩展）。
     let s = new_test_server();
     let r = do_req(
         &s,
@@ -945,17 +999,30 @@ async fn delete_archives_profile_long_paths() {
     std::fs::create_dir_all(&deep).unwrap();
     let long_name = format!("{}-LICENSE", "a".repeat(110));
     std::fs::write(deep.join(&long_name), b"license text").unwrap();
+    std::fs::create_dir_all(profile.join("Default/Cache")).unwrap();
+    std::fs::write(profile.join("Default/Cache/junk.bin"), vec![0u8; 4096]).unwrap();
 
     let r = do_req(&s, "DELETE", &format!("/windows/{id}"), &s.key, None).await;
     assert_eq!(r.code(), 200, "{}", r.raw);
-    assert_eq!(r.json["archiveError"], Value::Null, "{}", r.raw);
-    let archived = r.json["archived"].as_str().unwrap();
-    let f = std::fs::File::open(archived).unwrap();
+    assert_eq!(r.json["trashed"], true, "{}", r.raw);
+    assert_eq!(r.json["archived"], "", "{}", r.raw);
+    assert_eq!(r.json["profileRemoved"], true);
+    assert!(!profile.exists(), "软删后 profiles/<id> 应被删除");
+    let trash_gz = s.dir.path().join("trash").join(format!("{id}.tar.gz"));
+    assert!(trash_gz.is_file(), "回收站压缩包应存在");
+    assert_eq!(
+        r.json["profileBytes"].as_i64().unwrap(),
+        std::fs::metadata(&trash_gz).unwrap().len() as i64
+    );
+    assert!(!s.dir.path().join("archives").exists());
+
+    let f = std::fs::File::open(&trash_gz).unwrap();
     let mut ar = tar::Archive::new(flate2::read::GzDecoder::new(f));
     let mut found = false;
     for e in ar.entries().unwrap() {
         let mut e = e.unwrap();
-        let path = e.path().unwrap().to_string_lossy().into_owned();
+        let path = e.path().unwrap().to_string_lossy().replace('\\', "/");
+        assert!(!path.contains("Default/Cache"), "缓存目录应跳过: {path}");
         if path.ends_with(&format!("Service Worker/CacheStorage/5a9eff27f61490e3364186409f123dfe2a5540720123456789abcdef/{long_name}")) {
             assert!(path.starts_with(&format!("{id}/Default/")));
             let mut body = String::new();
@@ -964,7 +1031,45 @@ async fn delete_archives_profile_long_paths() {
             found = true;
         }
     }
-    assert!(found, "长路径文件应写入归档");
+    assert!(found, "长路径文件应写入回收站压缩包");
+
+    let r = do_req(
+        &s,
+        "POST",
+        "/windows/trash/restore",
+        &s.key,
+        Some(json!({ "ids": [id] })),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["restoredIds"], json!([id]));
+    assert_eq!(
+        std::fs::read(deep.join(&long_name)).unwrap(),
+        b"license text"
+    );
+    assert!(
+        !profile.join("Default/Cache").exists(),
+        "还原后不应出现缓存目录"
+    );
+    assert!(!trash_gz.exists(), "还原后应删除回收站压缩包");
+
+    // ?permanent=true 彻底删除：清理目录与记录，绝不产生 archives/ 文件。
+    let r = do_req(
+        &s,
+        "DELETE",
+        &format!("/windows/{id}?permanent=true"),
+        &s.key,
+        None,
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["trashed"], false);
+    assert_eq!(r.json["archived"], "");
+    assert_eq!(r.json["profileRemoved"], true);
+    assert!(!profile.exists());
+    assert!(!trash_gz.exists());
+    assert!(!s.dir.path().join("archives").exists());
+    assert!(s.app.store.get_window_any(&id).is_none());
 }
 
 #[tokio::test]
@@ -973,9 +1078,9 @@ async fn delete_archives_profile_file_over_256_mib() {
 
     let s = new_test_server();
     let r = call(&s, "POST", "/windows", Some(json!({"name": "arch-large"}))).await;
-    let id = r.json["id"].as_str().unwrap();
-    let profile = s.dir.path().join("profiles").join(id);
-    let offset = 256 << 20;
+    let id = r.json["id"].as_str().unwrap().to_string();
+    let profile = s.dir.path().join("profiles").join(&id);
+    let offset = 256u64 << 20;
     let mut file = std::fs::File::create(profile.join("large.bin")).unwrap();
     file.seek(SeekFrom::Start(offset)).unwrap();
     file.write_all(b"X").unwrap();
@@ -983,26 +1088,57 @@ async fn delete_archives_profile_file_over_256_mib() {
 
     let r = call(&s, "DELETE", &format!("/windows/{id}"), None).await;
     assert_eq!(r.code(), 200, "{}", r.raw);
-    assert_eq!(r.json["archiveError"], Value::Null, "{}", r.raw);
+    assert_eq!(r.json["trashed"], true);
+    assert_eq!(r.json["archived"], "");
     assert_eq!(r.json["profileRemoved"], true);
-    let f = std::fs::File::open(r.json["archived"].as_str().unwrap()).unwrap();
-    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(f));
-    let mut entry = archive
-        .entries()
-        .unwrap()
-        .map(Result::unwrap)
-        .find(|e| e.path().unwrap().ends_with("large.bin"))
-        .expect("归档必须包含超过 256 MiB 的普通文件");
-    assert_eq!(entry.size(), offset + 1);
-    std::io::copy(&mut entry.by_ref().take(offset), &mut std::io::sink()).unwrap();
-    let mut tail = [0];
-    entry.read_exact(&mut tail).unwrap();
+    assert!(!profile.exists(), "软删后 profiles/<id> 应被移除");
+    let trash_gz = s.dir.path().join("trash").join(format!("{id}.tar.gz"));
+    assert!(trash_gz.is_file(), "回收站压缩包应存在");
+    assert_eq!(
+        r.json["profileBytes"].as_i64().unwrap(),
+        std::fs::metadata(&trash_gz).unwrap().len() as i64
+    );
+    assert!(!s.dir.path().join("archives").exists());
+
+    let r = call(
+        &s,
+        "POST",
+        "/windows/trash/restore",
+        Some(json!({ "ids": [id] })),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["restoredIds"], json!([id]));
+    assert!(!trash_gz.exists(), "还原后回收站压缩包应删除");
+    let restored_file = profile.join("large.bin");
+    assert_eq!(
+        std::fs::metadata(&restored_file).unwrap().len(),
+        offset + 1,
+        "还原后文件大小必须超过 256 MiB"
+    );
+    let mut file = std::fs::File::open(&restored_file).unwrap();
+    let mut head = [1u8; 1];
+    file.read_exact(&mut head).unwrap();
+    assert_eq!(head, [0], "稀疏前缀内容应还原为零");
+    file.seek(SeekFrom::Start(offset)).unwrap();
+    let mut tail = [0u8; 1];
+    file.read_exact(&mut tail).unwrap();
     assert_eq!(&tail, b"X");
+
+    let r = call(&s, "DELETE", &format!("/windows/{id}?permanent=true"), None).await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["trashed"], false);
+    assert_eq!(r.json["archived"], "");
+    assert_eq!(r.json["profileRemoved"], true);
+    assert_eq!(r.json["profileBytes"].as_u64().unwrap(), offset + 1);
+    assert!(!profile.exists());
+    assert!(!trash_gz.exists());
+    assert!(!s.dir.path().join("archives").exists());
 }
 
 #[tokio::test]
 async fn delete_archives_profile_before_removing() {
-    // Go handleDeleteWindow：归档 profile → 删记录 → 删目录；profileRemoved 只在确实删掉目录时 true。
+    // 软删除：先压缩 profile 到 trash/<id>.tar.gz 并删源目录，再标 deleted_at；还原后完整读回，跳过 Default/Cache。
     let s = new_test_server();
     let r = do_req(
         &s,
@@ -1019,20 +1155,28 @@ async fn delete_archives_profile_before_removing() {
     std::fs::write(profile.join("hello.txt"), b"hello world").expect("write profile file");
     std::fs::create_dir_all(profile.join("Default/Cache")).unwrap();
     std::fs::write(profile.join("Default/Cache/junk.bin"), vec![0u8; 4096]).unwrap();
+
     let r = do_req(&s, "DELETE", &format!("/windows/{id}"), &s.key, None).await;
     assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["trashed"], true);
     assert_eq!(r.json["profileRemoved"], true);
-    assert_eq!(r.json["profileBytes"], 11 + 4096);
-    let archived = r.json["archived"].as_str().expect("archived 路径");
-    assert!(archived.ends_with(".tar.gz"), "archived={archived}");
+    assert_eq!(r.json["archived"], "");
+    let trash_gz = s.dir.path().join("trash").join(format!("{id}.tar.gz"));
     assert!(
-        std::path::Path::new(archived).is_file(),
-        "归档文件应存在: {archived}"
+        trash_gz.is_file(),
+        "回收站压缩包应存在: {}",
+        trash_gz.display()
     );
-    assert!(archived.starts_with(s.dir.path().join("archives").to_str().unwrap()));
-    assert!(!profile.exists(), "profile 目录应被删除");
-    // 解包验证：hello.txt 在 <id>/hello.txt；缓存目录不进归档
-    let f = std::fs::File::open(archived).unwrap();
+    let arch_bytes = std::fs::metadata(&trash_gz).unwrap().len() as i64;
+    assert!(arch_bytes > 0);
+    assert_eq!(r.json["profileBytes"], arch_bytes);
+    assert!(!profile.exists(), "软删后原未压缩 profile 目录应被删除");
+    assert!(!s.dir.path().join("archives").exists());
+    assert!(s.app.store.get_window(&id).is_none());
+    assert!(s.app.store.get_window_any(&id).unwrap().deleted_at > 0);
+
+    // 压缩包内容：hello.txt 在 <id>/hello.txt；Default/Cache 跳过
+    let f = std::fs::File::open(&trash_gz).unwrap();
     let mut ar = tar::Archive::new(flate2::read::GzDecoder::new(f));
     let names: Vec<String> = ar
         .entries()
@@ -1050,7 +1194,46 @@ async fn delete_archives_profile_before_removing() {
         !names.iter().any(|n| n.contains("Cache")),
         "缓存目录应跳过: {names:?}"
     );
-    assert!(s.app.store.get_window(&id).is_none());
+
+    // 还原：解压回 profiles/<id>，删压缩包，清 deleted_at
+    let r = do_req(
+        &s,
+        "POST",
+        "/windows/trash/restore",
+        &s.key,
+        Some(json!({ "ids": [id] })),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["restoredIds"], json!([id]));
+    assert!(s.app.store.get_window(&id).is_some());
+    assert_eq!(
+        std::fs::read(profile.join("hello.txt")).unwrap(),
+        b"hello world"
+    );
+    assert!(!profile.join("Default/Cache").exists());
+    assert!(!trash_gz.exists());
+    assert!(!s.dir.path().join("archives").exists());
+
+    // 再软删进回收站后直接 ?permanent=true：profiles/<id> 与 trash/<id>.tar.gz 都不留，archives/ 也不生成
+    let r = do_req(&s, "DELETE", &format!("/windows/{id}"), &s.key, None).await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    let r = do_req(
+        &s,
+        "DELETE",
+        &format!("/windows/{id}?permanent=true"),
+        &s.key,
+        None,
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["trashed"], false);
+    assert_eq!(r.json["archived"], "");
+    assert_eq!(r.json["profileRemoved"], true);
+    assert!(!profile.exists());
+    assert!(!trash_gz.exists());
+    assert!(s.app.store.get_window_any(&id).is_none());
+    assert!(!s.dir.path().join("archives").exists());
 }
 
 #[tokio::test]

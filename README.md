@@ -16,7 +16,7 @@ Whorl 基于 [`aliasmode-chromium`](https://github.com/aliasmode/aliasmode-chrom
 - 原生 C++ 指纹隔离：Canvas / WebGL / Audio 按种子生成，时区与语言跟随出口 IP
 - 每个窗口独立 Profile 和代理，默认锁定代理与指纹防止误改
 - 默认零 CDP 运行，通过浏览器扩展握手控制
-- 桌面端内置完整 CLI、HTTP API 和 37 个工具的 MCP Server（含网络抓包与 HAR 导出）；HTTP 服务自带 `/mcp` Streamable HTTP 路由，本地 AI Agent 直连即可操作浏览器，无需单独启动 MCP 服务
+- 桌面端内置完整 CLI、HTTP API 和 40 个工具的 MCP Server（含网络抓包与 HAR 导出）；HTTP 服务自带 `/mcp` Streamable HTTP 路由，本地 AI Agent 直连即可操作浏览器，无需单独启动 MCP 服务
 - 加密的 `.whorl` 备份导入导出与多设备同步
 
 ## Download

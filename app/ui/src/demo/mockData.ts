@@ -151,8 +151,25 @@ export interface V01WindowProfile {
   windowHeight: number;
   webrtc: WebRtcPolicy;
   startUrl: string;
+  deletedAt?: number;
+  profileSizeBytes?: number;
   /** Internal only — strictly never shown or editable in UI per §1 & §3.2 */
   _internalSeed: number;
+}
+
+/** Lightweight byte formatter (B / KB / MB / GB) for demo disk usage labels */
+export function fmtDemoBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'] as const;
+  let value = bytes;
+  let unitIdx = 0;
+  while (value >= 1024 && unitIdx < units.length - 1) {
+    value /= 1024;
+    unitIdx += 1;
+  }
+  if (unitIdx === 0) return `${Math.round(value)} B`;
+  const rounded = Math.round(value * 10) / 10;
+  return `${rounded} ${units[unitIdx]}`;
 }
 
 /** Strictly uses RFC 5737 TEST-NET IPs (192.0.2.x, 198.51.100.x, 203.0.113.x) */
@@ -181,6 +198,7 @@ export const INITIAL_V01_WINDOWS: V01WindowProfile[] = [
     windowHeight: 800,
     webrtc: 'webRtcProxy',
     startUrl: '',
+    profileSizeBytes: 486 * 1024 * 1024,
     _internalSeed: 3910482
   },
   {
@@ -207,6 +225,7 @@ export const INITIAL_V01_WINDOWS: V01WindowProfile[] = [
     windowHeight: 900,
     webrtc: 'webRtcProxy',
     startUrl: 'https://example.com',
+    profileSizeBytes: 328 * 1024 * 1024,
     _internalSeed: 8429103
   },
   {
@@ -234,6 +253,7 @@ export const INITIAL_V01_WINDOWS: V01WindowProfile[] = [
     windowHeight: 800,
     webrtc: 'webRtcDisabled',
     startUrl: '',
+    profileSizeBytes: 214 * 1024 * 1024,
     _internalSeed: 6048219
   },
   {
@@ -260,6 +280,7 @@ export const INITIAL_V01_WINDOWS: V01WindowProfile[] = [
     windowHeight: 960,
     webrtc: 'webRtcReal',
     startUrl: '',
+    profileSizeBytes: 98 * 1024 * 1024,
     _internalSeed: 5192044
   },
   {
@@ -286,7 +307,98 @@ export const INITIAL_V01_WINDOWS: V01WindowProfile[] = [
     windowHeight: 900,
     webrtc: 'webRtcDisabled',
     startUrl: '',
+    profileSizeBytes: 642 * 1024 * 1024,
     _internalSeed: 1739205
+  }
+];
+
+const DEMO_TRASH_BASE_TIME = Date.now();
+
+/** Pre-seeded trash items (RFC 5737 TEST-NET IPs only) */
+export const INITIAL_V01_TRASH_WINDOWS: V01WindowProfile[] = [
+  {
+    id: 'tw-1',
+    name: '旧站群 · 香港备用',
+    remark: '临时测试号，环境已停用',
+    status: 'stopped',
+    proxyMode: 'socks5',
+    proxyHost: '192.0.2.114',
+    proxyPort: '1080',
+    proxyUser: 'hk_backup',
+    proxyPass: 'demo-pass',
+    exitIp: '192.0.2.114',
+    exitCity: 'Hong Kong',
+    exitIsp: 'HKT Residential (Mock)',
+    exitTimezone: 'Asia/Hong_Kong',
+    exitLocale: 'zh-HK',
+    declaredTimezone: 'Asia/Hong_Kong',
+    declaredLocale: 'zh-HK',
+    autoFollowExit: true,
+    riskChanged: false,
+    screen: DESKTOP_SCREEN_TIERS[0],
+    windowWidth: 1280,
+    windowHeight: 800,
+    webrtc: 'webRtcProxy',
+    startUrl: '',
+    deletedAt: DEMO_TRASH_BASE_TIME - 5 * 3600 * 1000,
+    profileSizeBytes: 710 * 1024 * 1024,
+    _internalSeed: 7731024
+  },
+  {
+    id: 'tw-2',
+    name: '广告户 · 新加坡旧环境',
+    remark: '政策审核驳回，保留登录态备查',
+    status: 'stopped',
+    proxyMode: 'http',
+    proxyHost: '198.51.100.77',
+    proxyPort: '8080',
+    proxyUser: '',
+    proxyPass: '',
+    exitIp: '198.51.100.77',
+    exitCity: 'Singapore',
+    exitIsp: 'Singtel Fibre (Mock)',
+    exitTimezone: 'Asia/Singapore',
+    exitLocale: 'en-SG',
+    declaredTimezone: 'Asia/Singapore',
+    declaredLocale: 'en-SG',
+    autoFollowExit: true,
+    riskChanged: false,
+    screen: DESKTOP_SCREEN_TIERS[1],
+    windowWidth: 1440,
+    windowHeight: 900,
+    webrtc: 'webRtcDisabled',
+    startUrl: '',
+    deletedAt: DEMO_TRASH_BASE_TIME - 6 * 24 * 3600 * 1000,
+    profileSizeBytes: 318 * 1024 * 1024,
+    _internalSeed: 5520193
+  },
+  {
+    id: 'tw-3',
+    name: '美区调研 · 芝加哥节点',
+    remark: '项目已结束，节点已释放',
+    status: 'stopped',
+    proxyMode: 'socks5',
+    proxyHost: '203.0.113.209',
+    proxyPort: '10809',
+    proxyUser: 'chi_research',
+    proxyPass: 'demo-pass',
+    exitIp: '203.0.113.209',
+    exitCity: 'Chicago',
+    exitIsp: 'Comcast Cable (Mock)',
+    exitTimezone: 'America/Chicago',
+    exitLocale: 'en-US',
+    declaredTimezone: 'America/Chicago',
+    declaredLocale: 'en-US',
+    autoFollowExit: false,
+    riskChanged: false,
+    screen: DESKTOP_SCREEN_TIERS[2],
+    windowWidth: 1600,
+    windowHeight: 960,
+    webrtc: 'webRtcProxy',
+    startUrl: '',
+    deletedAt: DEMO_TRASH_BASE_TIME - 26 * 24 * 3600 * 1000,
+    profileSizeBytes: 512 * 1024 * 1024,
+    _internalSeed: 9182374
   }
 ];
 

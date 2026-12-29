@@ -5,6 +5,7 @@ import { MotionConfig } from 'motion/react';
 import type { ReactNode } from 'react';
 import { WindowsWorkbench } from '../WindowsWorkbench';
 import { api } from '../../lib/api';
+import { message } from '../ui/message';
 import type { WindowModel } from '../../lib/types';
 
 vi.mock('../ui/message', () => ({
@@ -28,8 +29,18 @@ vi.mock('../../lib/api', () => ({
     openWindow: vi.fn(),
     closeWindow: vi.fn(),
     deleteWindow: vi.fn(),
+    listTrash: vi.fn(),
+    restoreTrash: vi.fn(),
+    purgeTrash: vi.fn(),
+    emptyTrash: vi.fn(),
     updateWindow: vi.fn(),
-    riskCheck: vi.fn()
+    riskCheck: vi.fn(),
+    getWindowSimilarity: vi.fn(),
+    listTemplates: vi.fn(),
+    createTemplate: vi.fn(),
+    deleteTemplate: vi.fn(),
+    regenerateWindow: vi.fn(),
+    regenerate: vi.fn()
   },
   initHostConnection: vi.fn().mockResolvedValue(false),
   state: { mockMode: 'off', degraded: false }
@@ -74,6 +85,16 @@ describe('WindowsWorkbench 真实数据接线', () => {
     mockedApi.listWindows.mockImplementation(() => Promise.resolve(currentWindows.map((w) => ({ ...w }))));
     mockedApi.listProxies.mockResolvedValue([]);
     mockedApi.getSettings.mockResolvedValue({ headless: false });
+    mockedApi.listTrash.mockResolvedValue({ items: [], total: 0, totalBytes: 0 });
+    mockedApi.restoreTrash.mockImplementation((ids: string[]) => Promise.resolve({
+      restored: [], restoredIds: ids, count: ids.length
+    }));
+    mockedApi.purgeTrash.mockResolvedValue({ purgedIds: [], freedBytes: 0, failed: [], count: 0 });
+    mockedApi.emptyTrash.mockResolvedValue({ purgedIds: [], freedBytes: 0, failed: [], count: 0 });
+    mockedApi.listTemplates.mockResolvedValue({ items: [], total: 0 });
+    mockedApi.getWindowSimilarity.mockResolvedValue({
+      totalWindows: 2, checkedPairs: 1, threshold: 0.85, highRiskPairs: [], maxSimilarity: 0
+    });
     mockedApi.openWindow.mockImplementation((id: string) => {
       currentWindows = currentWindows.map((w) => (w.id === id ? { ...w, status: 'running' } : w));
       return Promise.resolve({ ok: true });
@@ -267,9 +288,39 @@ describe('WindowsWorkbench 真实数据接线', () => {
     expect(toast.error).not.toHaveBeenCalled();
   });
 
-  it('更多菜单删除运行中窗口时经确认弹窗先关闭再删除', async () => {
-    const archived = '/home/user/whorl/archives/w1-2026.tar.gz';
-    mockedApi.deleteWindow.mockResolvedValueOnce({ deleted: 'w1', archived, profileRemoved: true });
+  it('默认软删除移入回收站并弹出带「撤销」的提示', async () => {
+    const { message: toast } = await import('../ui/message');
+    mockedApi.deleteWindow.mockResolvedValueOnce({ deleted: 'w2', trashed: true, deletedAt: Date.now() });
+    wrap(<WindowsWorkbench />);
+    await screen.findByText('美西店铺');
+
+    fireEvent.click(screen.getByLabelText('更多操作 美西店铺'));
+    fireEvent.click(screen.getByRole('menuitem', { name: '删除窗口' }));
+
+    const dialog = await screen.findByRole('dialog', { name: '确认删除窗口' });
+    expect(dialog).toHaveTextContent('移入回收站「美西店铺」？');
+    expect(dialog).toHaveTextContent('本地 Profile 将压缩暂存到回收站（保留 Cookie、登录态与指纹，跳过纯缓存以节省空间），随时可以恢复。');
+    expect(dialog).not.toHaveTextContent('归档');
+    expect(dialog).toHaveTextContent('跳过回收站，立即彻底删除（不可恢复）');
+    expect(screen.getByLabelText('跳过回收站，立即彻底删除（不可恢复）')).not.toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: '移入回收站' }));
+
+    await waitFor(() => expect(mockedApi.deleteWindow).toHaveBeenCalledWith('w2'));
+    expect(mockedApi.closeWindow).not.toHaveBeenCalled();
+    expect(toast.success).toHaveBeenCalledWith(
+      expect.stringContaining('已移入回收站'),
+      expect.objectContaining({ action: expect.objectContaining({ label: '撤销' }) })
+    );
+    const successCall = (toast.success as ReturnType<typeof vi.fn>).mock.calls.find(
+      (c) => String(c[0]).includes('已移入回收站')
+    )!;
+    const opts = successCall[1] as { action: { onClick: () => void } };
+    opts.action.onClick();
+    await waitFor(() => expect(mockedApi.restoreTrash).toHaveBeenCalledWith(['w2']));
+  });
+
+  it('勾选跳过回收站后切为彻底删除，运行中窗口先停止再永久删除并提示单行结果', async () => {
+    mockedApi.deleteWindow.mockResolvedValueOnce({ deleted: 'w1', profileRemoved: true, profileBytes: 0 });
     wrap(<WindowsWorkbench />);
     await screen.findByText('东京主号');
 
@@ -277,34 +328,62 @@ describe('WindowsWorkbench 真实数据接线', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: '删除窗口' }));
 
     const dialog = await screen.findByRole('dialog', { name: '确认删除窗口' });
-    expect(dialog).toHaveTextContent('archives');
-    expect(dialog).toHaveTextContent('即使归档失败');
-    fireEvent.click(screen.getByRole('button', { name: '确定' }));
+    expect(dialog).toHaveTextContent('将先停止浏览器进程');
+    fireEvent.click(screen.getByLabelText('跳过回收站，立即彻底删除（不可恢复）'));
+    expect(await screen.findByText('彻底删除「东京主号」？')).toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: '确认删除窗口' })).toHaveTextContent(
+      '将永久删除窗口记录与本地 Profile 数据，不保留任何归档或备份，操作不可恢复。'
+    );
+    fireEvent.click(screen.getByRole('button', { name: '停止并彻底删除' }));
 
-    await waitFor(() => expect(mockedApi.deleteWindow).toHaveBeenCalledWith('w1'));
+    await waitFor(() => expect(mockedApi.deleteWindow).toHaveBeenCalledWith('w1', { permanent: true }));
     expect(mockedApi.closeWindow).toHaveBeenCalledWith('w1');
     expect(mockedApi.closeWindow.mock.invocationCallOrder[0]).toBeLessThan(mockedApi.deleteWindow.mock.invocationCallOrder[0]);
-    const result = await screen.findByRole('dialog', { name: /已删除窗口记录/ });
-    expect(result).toHaveTextContent(archived);
-    expect(result).toHaveTextContent('原 Profile 目录已清理');
-    fireEvent.click(screen.getByRole('button', { name: '关闭对话框' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '确认删除窗口' })).not.toBeInTheDocument());
     expect(screen.queryByRole('dialog', { name: /已删除窗口记录/ })).not.toBeInTheDocument();
+    expect(message.success).toHaveBeenCalledWith('已彻底删除「东京主号」');
+    expect(message.warning).not.toHaveBeenCalled();
   });
 
   it.each([
-    [{ archiveError: '磁盘已满', profileRemoved: true }, '归档失败：磁盘已满', '原 Profile 目录已清理'],
-    [{ archived: '/archives/w2.tar.gz', profileRemoved: false, profileError: '目录被占用' }, '/archives/w2.tar.gz', '清理失败：目录被占用'],
-    [{ archived: '', profileRemoved: false }, '未生成归档', '未找到原 Profile 目录']
-  ] as const)('根据后端返回分别显示归档和原目录清理结果 %o', async (result, archiveText, profileText) => {
+    [{ archiveError: '磁盘已满', profileRemoved: true }, 'warning', '归档失败：磁盘已满'],
+    [{ archived: '/archives/w2.tar.gz', profileRemoved: false, profileError: '目录被占用' }, 'warning', '目录清理失败：目录被占用'],
+    [{ archived: '', profileRemoved: false }, 'success', '已彻底删除「美西店铺」'],
+    [{ archivePath: '/archives/w2.tar.gz', profileRemoved: true }, 'success', '已彻底删除「美西店铺」']
+  ] as const)('彻底删除后不弹旧结果框，改用单行消息反馈 %o', async (result, level, expectedText) => {
     mockedApi.deleteWindow.mockResolvedValueOnce({ deleted: 'w2', ...result });
     wrap(<WindowsWorkbench />);
     fireEvent.click(await screen.findByLabelText('更多操作 美西店铺'));
     fireEvent.click(screen.getByRole('menuitem', { name: '删除窗口' }));
-    fireEvent.click(screen.getByRole('button', { name: '确定' }));
-    const dialog = await screen.findByRole('dialog', { name: /已删除窗口记录/ });
-    expect(dialog).toHaveTextContent(archiveText);
-    expect(dialog).toHaveTextContent(profileText);
+    fireEvent.click(screen.getByLabelText('跳过回收站，立即彻底删除（不可恢复）'));
+    fireEvent.click(screen.getByRole('button', { name: '彻底删除' }));
+    await waitFor(() => expect(message[level]).toHaveBeenCalledWith(expect.stringContaining(expectedText)));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '确认删除窗口' })).not.toBeInTheDocument());
+    expect(screen.queryByRole('dialog', { name: /已删除窗口记录/ })).not.toBeInTheDocument();
     expect(mockedApi.closeWindow).not.toHaveBeenCalled();
+    if (!('archiveError' in result)) {
+      expect(message.warning).not.toHaveBeenCalledWith(expect.stringContaining('归档失败'));
+    }
+  });
+
+  it('工具栏「回收站」按钮位于导入备份与新建窗口之间，点击后整区切换为独立回收站视图', async () => {
+    mockedApi.listTrash.mockResolvedValue({ items: [], total: 0, totalBytes: 0 });
+    wrap(<WindowsWorkbench />);
+    await screen.findByText('东京主号');
+
+    expect(screen.getByRole('button', { name: '导入备份' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '新建窗口' })).toBeInTheDocument();
+    const trashBtn = screen.getByRole('button', { name: /回收站/ });
+    fireEvent.click(trashBtn);
+
+    expect(await screen.findByText('回收站为空')).toBeInTheDocument();
+    expect(screen.queryByText('东京主号')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '新建窗口' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '导入备份' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '← 返回窗口列表' }));
+    expect(await screen.findByText('东京主号')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '新建窗口' })).toBeInTheDocument();
   });
 
   it('无内核打开窗口时弹出简洁提示与「去下载」跳转动作，不暴露 CLI 长文', async () => {
@@ -449,5 +528,25 @@ describe('WindowsWorkbench 真实数据接线', () => {
     await screen.findByText('MiniBlink');
     expect(screen.getByText('已开噪声')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '未开噪声' })).not.toBeInTheDocument();
+  });
+
+  it('工具栏「相似度检查」与「模板」按钮打开对应弹窗', async () => {
+    mockedApi.listTemplates.mockResolvedValue({
+      items: [{ id: 'tpl_1', name: '预置模板', osType: 'windows' }],
+      total: 1
+    });
+    wrap(<WindowsWorkbench />);
+    await screen.findByText('东京主号');
+
+    fireEvent.click(screen.getByRole('button', { name: '相似度检查' }));
+    expect(await screen.findByRole('dialog', { name: '跨窗口相似度检查' })).toBeInTheDocument();
+    await waitFor(() => expect(mockedApi.getWindowSimilarity).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('button', { name: '关闭相似度检查' }));
+
+    fireEvent.click(screen.getByRole('button', { name: '模板' }));
+    expect(await screen.findByRole('dialog', { name: '窗口模板' })).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: '用此模板新建' }));
+    const formDialog = await screen.findByRole('dialog', { name: '新建窗口' });
+    expect(formDialog).toBeInTheDocument();
   });
 });

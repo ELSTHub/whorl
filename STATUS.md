@@ -7,7 +7,7 @@
 | 项目 | 现状 |
 |---|---|
 | 协议 | `AGPL-3.0-only`（`LICENSE`，后端与桌面壳 Cargo.toml 同步声明） |
-| 后端 | Rust workspace（`app/core-rs`），MSRV `1.88`，edition `2024`，**20 个 crate**，**73 条路由**（`router.rs` 中 `ROUTES`，含内嵌 MCP `POST /mcp` / `DELETE /mcp`），OpenAPI **56 个 path**（`openapi_spec.json`，`spec()` 再经 `enrich` 补充 schema） |
+| 后端 | Rust workspace（`app/core-rs`），MSRV `1.88`，edition `2024`，**20 个 crate**，**78 条路由**（`router.rs` 中 `ROUTES`，含内嵌 MCP `POST /mcp` / `DELETE /mcp`），OpenAPI **56 个 path**（`openapi_spec.json`，`spec()` 再经 `enrich` 补充 schema） |
 | 前端 | React 19 + TypeScript + Tailwind + Vite。3 个主视图（窗口管理、扩展管理、系统设置），新建/编辑窗口是 `WindowFormModal` 弹窗。设置页分「浏览器内核」「常规偏好」「软件更新」「关于 Whorl」4 张卡片 |
 | 桌面壳 | 单个 `Whorl`（Windows 为 `Whorl.exe`）包含 Tauri v2 壳、前端和后端，没有独立 sidecar。无参数启动桌面模式，壳拉起自身的 `Whorl CLI serve --ipc <endpoint>` 走命名管道或 Unix Socket；首参数 `CLI`（大小写不敏感）进入命令行模式 |
 | 默认内核 | `aliasmode-chromium 159.0.8154.113`（`manifest.rs` 中 `DEFAULT_KERNEL_VERSION`），清单内提供 Windows x64 `.zip` 和 Linux x64 `.tar.zst`；保留 `159.0.8154.34` 供老窗口重装。`KernelFlavor` 有 `AliasModeChromium`（默认）和 `MiniBlink`（Windows 嵌入式 DLL 回退）两种 |

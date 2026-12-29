@@ -224,6 +224,7 @@ pub async fn reset_api_key(State(app): State<SharedApp>, _req: Request) -> Respo
 pub async fn export_all(State(app): State<SharedApp>, _req: Request) -> Response {
     let mut d = app.store.data();
     d.settings.api_key.clear();
+    d.windows.retain(|w| w.deleted_at == 0);
     let mut response = ok(&json!({
         "exportedAt": now_ms(), "version": 1,
         "windows": d.windows.len(), "proxies": d.proxies.len(), "groups": d.groups.len(),

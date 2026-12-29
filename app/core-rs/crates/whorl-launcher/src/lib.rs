@@ -29,6 +29,7 @@ pub mod open;
 pub mod openmode;
 pub(crate) mod paths;
 pub mod prefs;
+pub mod profile_archive;
 pub mod proxyauth;
 pub(crate) mod proxybridge;
 pub mod risk;

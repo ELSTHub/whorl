@@ -56,6 +56,14 @@ const EXPECTED_TOOLS: &[&str] = &[
     // 网络抓包工具（CDP Network 域，不启用 Fetch 拦截）。
     "network_capture",
     "network_requests",
+    // 窗口模板与跨窗口相似度检查。
+    "check_similarity",
+    "list_templates",
+    "create_template",
+    // 窗口回收站工具。
+    "list_trash",
+    "restore_windows",
+    "purge_trash",
 ];
 
 struct TestFixture {

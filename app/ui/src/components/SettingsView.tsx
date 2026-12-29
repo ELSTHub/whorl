@@ -36,6 +36,7 @@ import { AnimatedCheckDraw, AnimatedCopyCheckIcon } from './AnimatedIcons';
 import { EASE_OUT, SPRING_GLIDE } from './motion';
 import { RemoveKernelModal, LockProxyFingerprintConfirmModal, UpdateGuardModal } from './SecondaryModals';
 import { KernelUpgradeModal } from './KernelUpgradeModal';
+import { LocalApiMcpCard } from './LocalApiMcpCard';
 
 export const GITHUB_RELEASES_URL = 'https://github.com/ELSTHub/whorl/releases/latest';
 
@@ -923,6 +924,8 @@ export function SettingsView({
         </div>
         </div>
       </motion.section>
+
+      <LocalApiMcpCard />
 
       <motion.section
         ref={updateSectionRef}

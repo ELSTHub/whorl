@@ -5,11 +5,12 @@ Whorl 在 `whorl-mcp` crate 中原生内置了 MCP 服务器，不依赖外部 M
 - **内嵌 HTTP 端点（推荐，零额外进程）**：`whorl serve` / 桌面端（开启 `WHORL_DESKTOP_HTTP_ADDR` 或统一 `Whorl CLI serve`）的主 HTTP 服务直接挂载 `/mcp` 路由（Streamable HTTP，`POST /mcp` + `DELETE /mcp`）。本地 AI Agent 只需把 MCP 服务器地址填成 `http://127.0.0.1:52800/mcp` 并携带与主 API 相同的 `Authorization: Bearer <api-key>`，即可用 MCP 协议操作浏览器，**无需单独启动 `whorl mcp` 服务**。内嵌端点直接复用主服务的 Store、Launcher 运行时和按需初始化的爬虫会话池，窗口/代理/会话与 HTTP API、桌面端完全一致。详见下文「二、内嵌 `/mcp` 路由接入（无需额外 MCP 服务）」。
 - **独立 `mcp` 子命令**：`Whorl CLI mcp`（独立 `whorl mcp`）默认 stdio，`--http <ADDR>` 开独立 Streamable HTTP 端口；适合 Claude Desktop / Cursor 等仅支持 stdio 的客户端，或需要隔离爬虫池参数的场景。
 
-同一个服务提供 **37 个工具**：
+同一个服务提供 **40 个工具**：
 
 1. **Agent 控制面（21 个，`browser_*` / `proxy_*`）**：零 CDP 控制扩展驱动的浏览器操作——会话租约、导航、A11y/DOM 快照、ref 点击/输入/按键/悬停/滚动/鼠标移动、截图、Cookie/下载、代理健康与轮换、人机协同（HITL）在无头/有头之间交接。
 2. **指纹参数定义与验收（14 个，`get_capabilities` / `preview_fingerprint` / `create_window` 等）**：用语义化参数定义、预览、校验、保存、修改、启动与验收指纹环境；写库前统一经 `whorl_fpgen` 派生、`whorl_consistency` 对齐与 `Window::validate` 校验，并返回真实下发内核的 `launchArgs`。
 3. **网络抓包（2 个，`network_capture` / `network_requests`）**：基于 CDP `Network` 域采集浏览器网络请求/响应元数据与响应体，支持过滤、分页、按需读取正文、WebSocket 帧查看与 HAR 1.2 导出（不启用 `Fetch` 拦截，不额外暴露调试端口）。
+4. **窗口模板与相似度（3 个，`check_similarity` / `list_templates` / `create_template`）**：跨窗口指纹相似度检查（防关联）、窗口环境模板查询与保存；`create_window` 同时支持可选 `templateId` 套用模板并生成独立随机 seed。
 
 无需先手动运行 `whorl serve`：MCP 直接读写同一个本地加密存储（`main-store.json`），与 HTTP 服务、桌面端和 Web UI 共享环境数据。需要 HTTP 端接入时加 `--http 127.0.0.1:52801`（端点 `/mcp`）。注意别在桌面端正在使用同一数据目录时让 MCP 并发执行大量写操作，加密库本身有跨进程文件锁保护。
 
@@ -39,7 +40,7 @@ Whorl.exe CLI mcp --help
 
 ## 二、内嵌 `/mcp` 路由接入（无需额外 MCP 服务）
 
-`whorl serve`（统一可执行文件用 `Whorl CLI serve`；桌面模式可通过 `WHORL_DESKTOP_HTTP_ADDR=127.0.0.1:52800` 同时开本机回环监听）的主 HTTP 路由表新增：
+`whorl serve`（统一可执行文件用 `Whorl CLI serve`；桌面模式可在「系统设置 → Local API 与 MCP」卡片图形化开启回环监听、查看/重置 API Key 并一键复制客户端配置，也可通过 `WHORL_DESKTOP_HTTP_ADDR=127.0.0.1:52800` 开本机回环监听且环境变量优先级更高）的主 HTTP 路由表新增：
 
 | 路由 | 说明 |
 |---|---|
@@ -101,7 +102,7 @@ MCP 服务器通过 **标准输入/输出** 与客户端通信（stdout 只输�
 }
 ```
 
-如果用单独编译的 `whorl.exe`，把 `command` 指向它并把 `args` 首项改成 `"mcp"` 即可。保存后重启客户端，工具列表里会出现 37 个工具。
+如果用单独编译的 `whorl.exe`，把 `command` 指向它并把 `args` 首项改成 `"mcp"` 即可。保存后重启客户端，工具列表里会出现 40 个工具。
 
 ### 2. Cursor / Windsurf / 其它兼容 stdio 的 MCP 客户端
 
@@ -114,7 +115,7 @@ MCP 服务器通过 **标准输入/输出** 与客户端通信（stdout 只输�
 
 ---
 
-## 四、工具一览（37 个）
+## 四、工具一览（40 个）
 
 ### A. 指纹参数定义与管理（14 个）
 
@@ -135,11 +136,14 @@ MCP 服务器通过 **标准输入/输出** 与客户端通信（stdout 只输�
 
 | 工具 | 作用 |
 |---|---|
-| `create_window` | 创建环境。支持 `dryRun: true`（只试算，不落库不建代理）与 `count` 批量（`seed` 递增，上限 50）。内联 `proxy` 自动创建或复用同地址代理。 |
+| `create_window` | 创建环境。支持 `dryRun: true`（只试算，不落库不建代理）与 `count` 批量（`seed` 递增，上限 50）。内联 `proxy` 自动创建或复用同地址代理。可选 `templateId`：套用窗口模板参数并为每个新窗口生成独立随机 seed（不复制来源代理或备注）。 |
 | `update_window` | 局部更新（只传 `patch` 想改的字段）。`regenerateFromSeed: true` + `seed` 可按新种子重派生整套指纹。运行中修改指纹字段会返回 `needsRestart: true`。默认开启的「禁止切换代理与指纹」会拦截代理/指纹字段变更。 |
 | `delete_window` | 删除环境（先尝试关闭运行实例）。默认保留 profile 目录；`removeProfile: true` 才删除。 |
 | `create_proxy` | 新建代理（`http`/`https`/`socks5`/`socks4`，入参校验同 HTTP API）。 |
 | `create_group` | 新建分组（同名幂等）。 |
+| `list_templates` | **只读**：列出已存窗口环境模板（仅含非敏感环境参数）。 |
+| `create_template` | 新建窗口环境模板：传 `name`（必填）、`description`，配合 `fromWindowId` 从已有窗口提取配置或直接给指纹参数。不保存 seed 或代理凭据。 |
+| `check_similarity` | **只读**：跨窗口指纹相似度检查。可选 `threshold`（默认 `0.85`，`0 < threshold <= 1`）、`group`（分组 id 或名称）、`windowIds`（窗口 id 数组）；返回 `totalWindows` / `checkedPairs` / `maxSimilarity` / `highRiskPairs`（含 `windowAName` / `windowBName`、`sameSeed`、`sharedAxes`）。 |
 
 **运行与验收**
 

@@ -1004,7 +1004,11 @@ async fn restore_existing_target(
             .and_then(|r| r);
         if saved.is_err()
             && let Some(id) = created_proxy.as_deref()
-            && !app.store.list_windows().iter().any(|w| w.proxy_id == id)
+            && !app
+                .store
+                .list_all_windows()
+                .iter()
+                .any(|w| w.proxy_id == id)
             && let Err(e) = app.store.delete_proxy(id)
         {
             tracing::warn!("[bundle] 清理导入新建的代理 {id} 失败: {e}");

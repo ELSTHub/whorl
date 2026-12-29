@@ -74,14 +74,14 @@ fn route_table_matches_go_golden() {
     for r in &golden {
         assert!(actual.contains(r), "历史路由缺失: {r}");
     }
-    assert_eq!(whorl_server::IMPLEMENTED_ROUTES.len(), 73);
+    assert_eq!(whorl_server::IMPLEMENTED_ROUTES.len(), 82);
 }
 
 #[test]
 fn route_table_is_wellformed_and_consistent() {
     // Rust 已成为唯一实现：对路由表做自洽断言（不再读取已删除的 Go 源文件）。
     let routes = whorl_server::route_table();
-    assert_eq!(routes.len(), 73, "路由数");
+    assert_eq!(routes.len(), 82, "路由数");
     let mut sorted = routes.clone();
     sorted.sort();
     sorted.dedup();

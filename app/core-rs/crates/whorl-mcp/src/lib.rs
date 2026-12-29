@@ -9,8 +9,10 @@ pub(crate) mod profile_tools;
 mod protocol;
 mod redact;
 mod service;
+pub(crate) mod templates_tools;
 mod tools;
 mod transport;
+pub(crate) mod trash_tools;
 
 pub use service::{McpConfig, McpService};
 pub use transport::{StreamableHttpEndpoint, serve_stdio, serve_streamable_http};

@@ -172,6 +172,8 @@ export interface HostUiConfig {
   updaterProxy?: string | null;
   shell?: ShellKind | string;
   port?: number;
+  localApiEnabled?: boolean;
+  localApiPort?: number;
   error?: string;
   [key: string]: unknown;
 }
@@ -227,4 +229,34 @@ export interface ImportWindowResult {
   mock?: boolean;
   degraded?: string;
   [key: string]: unknown;
+}
+
+export interface DeleteWindowResult {
+  deleted: string;
+  trashed?: boolean;
+  deletedAt?: number;
+  archived?: string;
+  archiveError?: string;
+  profileRemoved?: boolean;
+  profileError?: string;
+  profileBytes?: number;
+}
+
+export interface TrashListResponse {
+  items: WindowModel[];
+  total: number;
+  totalBytes: number;
+}
+
+export interface TrashRestoreResult {
+  restored: WindowModel[];
+  restoredIds: string[];
+  count: number;
+}
+
+export interface TrashPurgeResult {
+  purgedIds: string[];
+  freedBytes: number;
+  failed: Array<{ id: string; error: string }>;
+  count: number;
 }

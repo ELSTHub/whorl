@@ -419,16 +419,16 @@ fn persist_main_window_geometry<R: Runtime>(window: &tauri::WebviewWindow<R>) {
         }
     }
     let maximized = window.is_maximized().unwrap_or(false);
-    if let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) {
-        if let Err(e) = state.save_window_bounds(crate::config::WindowBounds {
+    if let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size())
+        && let Err(e) = state.save_window_bounds(crate::config::WindowBounds {
             x: pos.x,
             y: pos.y,
             width: size.width,
             height: size.height,
             maximized,
-        }) {
-            tracing::warn!("save window bounds failed: {e}");
-        }
+        })
+    {
+        tracing::warn!("save window bounds failed: {e}");
     }
 }
 
@@ -660,6 +660,7 @@ pub fn run() -> tauri::Result<()> {
             commands::set_ui_config,
             commands::backend_info,
             commands::backend_restart,
+            commands::backend_refresh_api_key,
             commands::open_data_dir,
             commands::pick_folder,
             commands::host_versions,
@@ -731,6 +732,8 @@ fn setup_desktop(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>>
     }
     let sidecar = Arc::new(Sidecar::new(Some(data_dir.clone()), Some(kernel_dir)));
     let state = AppState::new(config_file, Arc::clone(&sidecar), data_dir);
+    let cfg = state.shell_config();
+    sidecar.set_local_api_config(cfg.local_api_enabled, cfg.effective_local_api_port());
     app.manage(state);
     if let Err(e) = tray::install(&handle) {
         tracing::warn!("tray install failed: {e}");

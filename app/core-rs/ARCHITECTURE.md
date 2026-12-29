@@ -12,7 +12,7 @@
 | 项目 | 约定 |
 |---|---|
 | 加密存储 | `<home>/main-store.json` + `<home>/main-store.key`：AES-256-GCM 信封 `{iv, authTag, data}`（base64，12 字节 nonce，16 字节 tag）。密钥在 Windows 用 DPAPI 保护，在 Unix 用 `0600` 权限。读盘顺序为 `main-store.json` → `.previous` → 空库，跨进程读写由 `<home>/main-store.json.lock` 排它锁串行化 |
-| HTTP API | **73 条路由**（`whorl-server/src/router.rs` 中 `ROUTES: [(&str, &str); 73]`，共 **58 个不同 path**）。Axum 只挂一条兜底 `dispatch`，按 `ROUTES` 匹配「方法 + 路径形状」。只有 `/health` 与 `/openapi.json` 免鉴权，其它数据接口（含内嵌 MCP `POST /mcp` / `DELETE /mcp`）要求 `Authorization: Bearer <api-key>`。`GET /openapi.json` 来自 `openapi_spec.json`（56 个 path）再经 `openapi.rs` 的 `enrich` 补 schema。桌面壳走 Windows 命名管道或 Unix Socket（可用 `WHORL_DESKTOP_HTTP_ADDR` 额外开端口），独立 `whorl serve` 默认监听 `127.0.0.1:52800` |
+| HTTP API | **78 条路由**（`whorl-server/src/router.rs` 中 `ROUTES: [(&str, &str); 78]`，共 **60 个不同 path**）。Axum 只挂一条兜底 `dispatch`，按 `ROUTES` 匹配「方法 + 路径形状」。只有 `/health` 与 `/openapi.json` 免鉴权，其它数据接口（含内嵌 MCP `POST /mcp` / `DELETE /mcp`）要求 `Authorization: Bearer <api-key>`。`GET /openapi.json` 来自 `openapi_spec.json`（56 个 path）再经 `openapi.rs` 的 `enrich` 补 schema。桌面壳走 Windows 命名管道或 Unix Socket（可用 `WHORL_DESKTOP_HTTP_ADDR` 额外开端口），独立 `whorl serve` 默认监听 `127.0.0.1:52800` |
 | CLI 子命令 | `serve` / `apikey` / `list` / `create` / `open` / `close` / `verify` / `fingerprint` / `persona` / `check` / `explain` / `kernel` / `version` / `detectprobe` / `fpcanvas` / `mcp`，默认特性 `server-runtime` 开启时还含 `sync`。运行时数据在 `<home>/{runtime.json,sessions/,profiles/<id>/,extensions/,kernel/}` |
 | 指纹派生 | `whorl-fpgen` 用 `splitmix64`（`wrapping_mul`）从整数 `seed` 确定性派生指纹，同一 seed 跨平台得到同一套基准。Windows/Linux 随机屏幕池 `SCREEN_TIERS_DESKTOP` 只含 1080p@1.0、2K@1.0、2048×1152@1.25、2K@1.5、1080p@2.0（不含 900p、768p、1080p@1.25） |
 | 屏幕档位 `screenPreset` | 5 个键：`1920x1080`（1920×1080，DPR 1）、`2560x1440`（2560×1440，DPR 1）、`2048x1152`（2048×1152，DPR 1.25）、`3840x2160`（逻辑 2560×1440，DPR 1.5）、`3840x2160@2`（逻辑 1920×1080，DPR 2）。注意 `3840x2160` 是物理 4K 在 150% 缩放下的叫法，CSS 像素宽是 2560。未设预设时从 seed 档位抽取并显式下发 `--fingerprint-screen-width/height` 与 `--force-device-scale-factor`，保证 `window-position`、`window-size`、`availHeight` 用的是同一个屏幕尺寸（`whorl-kernel/src/args.rs`）。宿主设备画像（有 `allowedLocalFonts` 或 `hideMediaDevices`）除外，此时把宿主屏幕写进 `--apostate-profile`，不强加 DPR flag |
@@ -34,7 +34,7 @@
 | `whorl-kernel` | `KernelFlavor`（`AliasModeChromium` 和 `MiniBlink`）参数翻译、环境变量、窗口布局、内置内核清单（`159.0.8154.113` 默认，`159.0.8154.34` 兼容）与流式下载 |
 | `whorl-miniblink` | MiniBlink 132 宿主（仅 Windows x64）：加载 `mb132_x64.dll`、开窗、设代理/profile、`document-ready` 后注入并回读确认；其它平台报错 |
 | `whorl-pool` | 零 CDP 会话池：并发租约、代理健康调度与轮换、临时 profile 生命周期 |
-| `whorl-mcp` | 原生 MCP Server（stdio + Streamable HTTP；提供可嵌入宿主的 `StreamableHttpEndpoint`，`whorl-server` 的 `/mcp` 路由与独立 `whorl mcp` 共用）：Agent 控制面 21 个工具 + 指纹参数定义 14 个工具 + 网络抓包 2 个工具（`network_capture` / `network_requests`），共 37 个，输出统一脱敏；不依赖 `whorl-server` |
+| `whorl-mcp` | 原生 MCP Server（stdio + Streamable HTTP；提供可嵌入宿主的 `StreamableHttpEndpoint`，`whorl-server` 的 `/mcp` 路由与独立 `whorl mcp` 共用）：Agent 控制面 21 个工具 + 指纹参数定义 14 个工具 + 网络抓包 2 个工具（`network_capture` / `network_requests`）+ 模板与相似度 3 个工具（`check_similarity` / `list_templates` / `create_template`），共 40 个，输出统一脱敏；不依赖 `whorl-server` |
 | `whorl-inject` | 极薄 native 零 CDP 握手扩展生成、Linux `fcshield` 字体屏蔽（无 JS monkey-patch） |
 | `whorl-cdp` | CDP WebSocket 客户端、`/json` 与 `LoadWaiter`（仅用于 `--debug-cdp`、`verify` 和优雅关闭） |
 | `whorl-proc` | 跨平台进程与 FFI 封装（Win32 Job Object、`LockFileEx`/`flock`、主屏物理几何、`StdInheritGuard`、无头进程创建属性） |
@@ -44,7 +44,7 @@
 | `whorl-net` | 网络三模式（`direct`/`system`/`relay`）、本地回环 SOCKS5 转发器、代理连通检测 |
 | `whorl-extmgr` | zip/crx 扩展解包（防路径穿越和 zip-bomb）与 Chrome 商店下载 |
 | `whorl-detectprobe` | 独立指纹探针与第三方 5 站套件（`sites`） |
-| `whorl-server` | Axum HTTP API（73 路由，`ROUTES` 分发；`/mcp` 为内嵌 MCP Streamable HTTP 端点，`mcp.rs`）、OpenAPI、鉴权中间件、`lock_guard`、内核下载任务（`kernel_jobs.rs`，暂存/取消/进度）、`.whorl` 导入导出（`bundle_*`）、静态托管 |
+| `whorl-server` | Axum HTTP API（78 路由，`ROUTES` 分发；`/mcp` 为内嵌 MCP Streamable HTTP 端点，`mcp.rs`）、OpenAPI、鉴权中间件、`lock_guard`、内核下载任务（`kernel_jobs.rs`，暂存/取消/进度）、`.whorl` 导入导出（`bundle_*`）、静态托管 |
 | `whorl-cli` | 顶层 `whorl` 二进制入口、全部 CLI 子命令、MCP 启动入口和 `sync` 命令 |
 | `whorl-golden` | golden JSON/文本夹具比对辅助库 |
 

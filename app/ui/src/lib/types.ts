@@ -185,6 +185,8 @@ export interface WindowModel {
   createdAt?: string | number | null;
   updatedAt?: string | number | null;
   lastOpenAt?: string | number | null;
+  deletedAt?: number;
+  profileBytes?: number;
 }
 
 export type WindowDraft = Partial<WindowModel> & { name?: string };
@@ -302,6 +304,15 @@ export interface BackendInfo {
   port: number;
   running: boolean;
   error?: string;
+  localApiActive?: boolean;
+  localApiAddr?: string;
+  localApiFromEnv?: boolean;
+}
+
+export interface ApiKeyInfo {
+  value: string;
+  createdAt?: string;
+  lastUsedAt?: string | null;
 }
 
 export interface SettingsModel {
@@ -337,6 +348,56 @@ export interface SettingsModel {
 }
 
 export interface HealthInfo { status?: string; version?: string; kernel?: string; uptime?: number; [key: string]: unknown }
+
+export interface WindowTemplate {
+  id: string;
+  name: string;
+  description?: string;
+  createdAt?: number;
+  updatedAt?: number;
+  osType?: string;
+  coreType?: string;
+  brand?: string;
+  screenPreset?: string | null;
+  windowWidth?: number;
+  windowHeight?: number;
+  deviceCpu?: number;
+  deviceMemory?: number;
+  languageView?: string;
+  timezone?: string;
+  autoTimezoneFromProxy?: boolean;
+  webRtc?: string;
+  fingerprintNoise?: boolean;
+  location?: string;
+  linkEngine?: string;
+  startupUrl?: string;
+  groupId?: string;
+  headless?: boolean | null;
+  hostGpu?: boolean;
+  hideMediaDevices?: boolean;
+  allowedLocalFonts?: string[];
+  /** 仅创建请求使用：从已有窗口提取可复用配置。 */
+  fromWindowId?: string;
+}
+
+export interface SimilarityPair {
+  windowA: string;
+  windowB: string;
+  windowAName?: string;
+  windowBName?: string;
+  score: number;
+  sameSeed: boolean;
+  sharedAxes: string[];
+}
+
+export interface SimilarityReport {
+  totalWindows: number;
+  checkedPairs: number;
+  threshold: number;
+  highRiskPairs: SimilarityPair[];
+  maxSimilarity: number;
+}
+
 
 export interface ApiError extends Error {
   status?: number; code?: string; body?: unknown; mock?: boolean; version?: string; jobId?: string;

@@ -185,7 +185,31 @@ export async function getBackendInfo(): Promise<BackendInfo | null> {
       apiKey: String(info.apiKey || ''),
       port: Number(info.port || 0),
       running: Boolean(info.running),
-      error: String(info.error || '')
+      error: info.error ? String(info.error) : '',
+      localApiActive: Boolean(info.localApiActive),
+      localApiAddr: typeof info.localApiAddr === 'string' && info.localApiAddr ? info.localApiAddr : undefined,
+      localApiFromEnv: Boolean(info.localApiFromEnv)
+    };
+  } catch (e) {
+    return { baseUrl: '', apiKey: '', port: 0, running: false, error: errorMessage(e) };
+  }
+}
+
+export async function refreshBackendApiKey(): Promise<BackendInfo | null> {
+  const invoke = readTauriInvoke();
+  if (!invoke) return null;
+  try {
+    const info = (await invoke('backend_refresh_api_key')) as Record<string, unknown> | null;
+    if (!info || typeof info !== 'object') return null;
+    return {
+      baseUrl: String(info.baseUrl || ''),
+      apiKey: String(info.apiKey || ''),
+      port: Number(info.port || 0),
+      running: Boolean(info.running),
+      error: info.error ? String(info.error) : '',
+      localApiActive: Boolean(info.localApiActive),
+      localApiAddr: typeof info.localApiAddr === 'string' && info.localApiAddr ? info.localApiAddr : undefined,
+      localApiFromEnv: Boolean(info.localApiFromEnv)
     };
   } catch (e) {
     return { baseUrl: '', apiKey: '', port: 0, running: false, error: errorMessage(e) };

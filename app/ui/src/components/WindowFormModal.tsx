@@ -107,6 +107,10 @@ function initialFingerprintNoiseFromWin(win: WindowModel | null | undefined): bo
   return true;
 }
 
+function followsExit(win: WindowModel): boolean {
+  return win.autoTimezoneFromProxy !== false && !win.timezoneManual && !win.languageManual;
+}
+
 function initialFormFromWin(win: WindowModel | null | undefined): Omit<WindowFormDraft, 'name' | 'nextAutoNumber'> & { name: string } {
   if (win) {
     const p = win.proxy || null;
@@ -124,7 +128,7 @@ function initialFormFromWin(win: WindowModel | null | undefined): Omit<WindowFor
       proxyPass: '',
       windowWidth: w,
       windowHeight: h,
-      autoFollowExit: win.autoTimezoneFromProxy !== false && !win.timezoneManual && !win.languageManual,
+      autoFollowExit: followsExit(win),
       declaredTimezone: win.timezone || 'Asia/Shanghai',
       declaredLocale: win.languageView || 'zh-CN',
       webrtc: (win.webRtc as WebRtcPolicy) || 'webRtcProxy',
@@ -201,7 +205,9 @@ export function WindowFormModal({
   const [kernelOptionsOpen, setKernelOptionsOpen] = useState(false);
   const [pendingKernelOption, setPendingKernelOption] = useState<keyof typeof KERNEL_OPTION_CONFIRM | null>(null);
   const kernelConfirmation = pendingKernelOption ? KERNEL_OPTION_CONFIRM[pendingKernelOption] : null;
-  const [autoFollowExit, setAutoFollowExit] = useState(true);
+  const [followExitDraft, setAutoFollowExit] = useState(true);
+  const followExitLocked = globalLock && !!editing && followsExit(editing);
+  const autoFollowExit = followExitLocked || followExitDraft;
   const [declaredTimezone, setDeclaredTimezone] = useState('Asia/Shanghai');
   const [declaredLocale, setDeclaredLocale] = useState('zh-CN');
   const [webrtc, setWebrtc] = useState<WebRtcPolicy>('webRtcProxy');
@@ -965,15 +971,18 @@ export function WindowFormModal({
                           <div className="flex items-center justify-between">
                             <div>
                               <p className="text-[12.5px] font-medium">时区与语言自动跟随出口 IP</p>
-                              <p className="text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>每次启动自动对齐 IANA 时区与语言真值表</p>
+                              <p className="text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>
+                                {followExitLocked ? '关闭自动跟随需先解除全局代理与指纹锁定' : '每次启动自动对齐 IANA 时区与语言真值表'}
+                              </p>
                             </div>
                             <button
                               type="button"
                               role="switch"
                               aria-label="时区与语言自动跟随出口 IP"
+                              disabled={followExitLocked}
                               aria-checked={autoFollowExit}
                               onClick={() => setAutoFollowExit((v) => !v)}
-                              className="relative h-5 w-9 shrink-0 rounded-full p-0.5 transition-colors"
+                              className="relative h-5 w-9 shrink-0 rounded-full p-0.5 transition-colors disabled:cursor-not-allowed disabled:opacity-60"
                               style={{ background: autoFollowExit ? 'var(--w-running)' : 'var(--w-border-strong)' }}
                             >
                               <motion.span

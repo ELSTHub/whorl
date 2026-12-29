@@ -326,6 +326,35 @@ fn plan_relay_missing_node() {
 
 /// TestEnsureRelayStartsAndReuses 验证 Ensure 真的起了本地入口，且同配置复用同一个 listener。
 #[tokio::test]
+async fn relay_isolates_credentials_on_both_hops() {
+    let g = new_registry();
+    let mut st = relay_state("127.0.0.1", 1, "socks5");
+    let mut target = target_proxy();
+    st.relay.username = "relay".into();
+    st.relay.password = "first".into();
+    target.username = "target".into();
+    target.password = "first".into();
+    let mut listeners = std::collections::HashSet::new();
+    for change in 0..5 {
+        match change {
+            1 => target.username.push('2'),
+            2 => target.password.push('2'),
+            3 => st.relay.username.push('2'),
+            4 => st.relay.password.push('2'),
+            _ => {}
+        }
+        let route = g.ensure(st.clone(), Some(&target), None).await.unwrap();
+        assert!(
+            listeners.insert(route.proxy_server.clone()),
+            "change {change}"
+        );
+        let repeated = g.ensure(st.clone(), Some(&target), None).await.unwrap();
+        assert_eq!(route.proxy_server, repeated.proxy_server);
+    }
+    g.close_all().await;
+}
+
+#[tokio::test]
 async fn ensure_relay_starts_and_reuses() {
     let g = new_registry();
     // 起一个永远不会被拨通的"节点"地址：Ensure 只做 bind + 缓存，不拨号。
@@ -662,35 +691,26 @@ fn kernel_route_json_shape() {
 }
 
 #[test]
-fn cache_key_shape() {
+fn relay_key_uses_effective_protocols() {
     let r = Relay {
         host: "5.5.5.5".into(),
         port: 443,
         protocol: "socks5".into(),
         ..Relay::default()
     };
-    assert_eq!(cache_key(&r, None), "5.5.5.5:443/socks5|");
-    assert_eq!(
-        cache_key(&r, Some(&target_proxy())),
-        "5.5.5.5:443/socks5|http://9.9.9.9:8080"
-    );
-    // 空协议按原样进 key（Go 用 r.Protocol 原值）
     let r2 = Relay {
         host: "5.5.5.5".into(),
         port: 443,
         ..Relay::default()
     };
-    assert_eq!(cache_key(&r2, None), "5.5.5.5:443/|");
     // target 协议空 → Proxy::url 默认 http
     let t = Proxy {
         host: "9.9.9.9".into(),
         port: 8080,
         ..Proxy::default()
     };
-    assert_eq!(
-        cache_key(&r, Some(&t)),
-        "5.5.5.5:443/socks5|http://9.9.9.9:8080"
-    );
+    assert_eq!(upstream_of(&r), upstream_of(&r2));
+    assert_eq!(target_upstream(&target_proxy()), target_upstream(&t));
 }
 
 #[test]
@@ -729,12 +749,11 @@ fn upstream_conversions() {
         password: "b".into(),
         ..Proxy::default()
     };
-    let t = target_upstream(Some(&p)).expect("target");
+    let t = target_upstream(&p);
     assert_eq!(t.protocol, "http");
     assert_eq!((t.username.as_str(), t.password.as_str()), ("a", "b"));
-    assert!(target_upstream(None).is_none());
     assert!(
-        target_upstream(Some(&Proxy::default())).is_none(),
+        !target_upstream(&Proxy::default()).valid(),
         "空 host/port 的目标代理不构成一跳"
     );
     assert_eq!(target_url(None), "");
@@ -775,7 +794,7 @@ async fn ensure_incomplete_target_is_treated_as_single_hop() {
     // target 字段仍按 target_url 填写（host 非空）
     assert_eq!(r.target, "http://9.9.9.9:0");
     // Go 的 cacheKey 只按 target != nil 决定是否拼 target 的 URL：带「不完整 target」与不带
-    // target 是两个不同的 key → 各起一个 listener，但两者都只做一跳（target_upstream 返回 None）。
+    // target 是两个不同的 key → 各起一个 listener，但两者都只做一跳。
     let r0 = g
         .ensure(st, None, Some(&|_k| String::new()))
         .await

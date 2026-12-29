@@ -41,6 +41,7 @@ pub async fn create_proxy(State(app): State<SharedApp>, req: Request) -> Respons
     if p.name.is_empty() {
         p.name = format!("{}:{}", p.host, p.port);
     }
+    p.id.clear();
     p.workspace_id = whorl_model::WORKSPACE_DEFAULT_ID.to_string();
     match app.store.add_proxy(p) {
         Ok(saved) => json_response(StatusCode::CREATED, &val(&new_proxy_view(&saved))),

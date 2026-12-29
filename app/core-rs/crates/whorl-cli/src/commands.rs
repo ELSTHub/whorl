@@ -1252,9 +1252,9 @@ async fn cli_ip_location_gate(
     w: &Window,
     px: Option<&whorl_model::Proxy>,
     mode: &str,
-) -> Result<()> {
+) -> Result<Option<whorl_launcher::risk::PendingBaseline>> {
     if !w.ip_location_pause_switch || px.is_none() || mode == whorl_model::network::DIRECT {
-        return Ok(());
+        return Ok(None);
     }
     let mut cfg = whorl_server::Config::new(st.clone(), String::new());
     cfg.kernel_path.clear();
@@ -1268,12 +1268,14 @@ async fn cli_ip_location_gate(
     }
     if !risk_res.baseline && risk_res.warning.is_some() {
         return Err(anyhow!(
-            "出口归属地发生变化（{} → {}），已暂停打开以防泄露真实 IP",
+            "出口发生变化（{} {} → {} {}），已暂停打开以防泄露真实 IP",
             risk_res.from,
-            risk_res.to
+            risk_res.prev_exit_ip,
+            risk_res.to,
+            risk_res.exit_ip
         ));
     }
-    Ok(())
+    Ok(risk_res.pending_baseline)
 }
 
 #[cfg(not(feature = "server-runtime"))]
@@ -1282,13 +1284,13 @@ async fn cli_ip_location_gate(
     w: &Window,
     px: Option<&whorl_model::Proxy>,
     mode: &str,
-) -> Result<()> {
+) -> Result<Option<whorl_launcher::risk::PendingBaseline>> {
     if w.ip_location_pause_switch && px.is_some() && mode != whorl_model::network::DIRECT {
         return Err(anyhow!(
             "此构建未启用 server-runtime，无法执行出口归属地探测，拒绝启动以防泄露真实 IP"
         ));
     }
-    Ok(())
+    Ok(None)
 }
 
 /// `open`：真实接 whorl_launcher::Manager::open（超时、端口段、路由、代理出口 IP）。
@@ -1313,7 +1315,7 @@ pub async fn cmd_open(args: &OpenArgs) -> Result<()> {
     if let Some(e) = &net_err {
         println!("警告（网络链路）: {e}");
     }
-    cli_ip_location_gate(&a.st, &w, px.as_ref(), &st_net.mode).await?;
+    let pending_baseline = cli_ip_location_gate(&a.st, &w, px.as_ref(), &st_net.mode).await?;
     #[cfg(feature = "server-runtime")]
     let w = {
         let mut cfg = whorl_server::Config::new(a.st.clone(), String::new());
@@ -1383,6 +1385,9 @@ pub async fn cmd_open(args: &OpenArgs) -> Result<()> {
         .await
         .map_err(|e| anyhow!("{e}"))?;
     let elapsed = start_time.elapsed();
+    if let Some(baseline) = pending_baseline {
+        baseline.commit();
+    }
     let _ = a.st.patch_window(&w.id, |x| {
         x.status = whorl_model::status::RUNNING.to_string();
         x.last_open_at = whorl_model::now_millis();
@@ -1558,9 +1563,11 @@ pub async fn cmd_verify(args: &VerifyArgs) -> Result<i32> {
     // 窗口当前未运行（无存活运行态记录）时，verify 会临时起核，同样执行归属地闸门。
     let is_running = whorl_launcher::record_of(&a.home, &w.id)
         .is_some_and(|rec| whorl_launcher::runtime::pid_alive(rec.pid));
-    if !is_running {
-        cli_ip_location_gate(&a.st, &w, px.as_ref(), &st_net.mode).await?;
-    }
+    let pending_baseline = if !is_running {
+        cli_ip_location_gate(&a.st, &w, px.as_ref(), &st_net.mode).await?
+    } else {
+        None
+    };
     let (start, end) = port_range_for(a.st.settings().start_port);
     let timeout_ns = args.timeout.nanos();
     let timeout = if timeout_ns <= 0 {
@@ -1583,6 +1590,9 @@ pub async fn cmd_verify(args: &VerifyArgs) -> Result<i32> {
         .map_err(|_| anyhow!("启动超时（{}）", crate::app::go_duration_ms(timeout)))?
         .map_err(|e| anyhow!("{e}"))?;
     let open_ms = open_start.elapsed().as_millis() as i64;
+    if let Some(baseline) = pending_baseline {
+        baseline.commit();
+    }
     if let Some(warn) = &open_warn {
         progress(&format!("警告（注入）: {warn}\n"));
     }

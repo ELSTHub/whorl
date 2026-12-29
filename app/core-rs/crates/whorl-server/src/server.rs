@@ -802,10 +802,6 @@ pub async fn put_settings(State(app): State<SharedApp>, req: Request) -> Respons
                     .default_proxy_username
                     .clone()
                     .unwrap_or_else(|| cur.default_proxy_username.clone()),
-                password: input
-                    .default_proxy_password
-                    .clone()
-                    .unwrap_or_else(|| cur.default_proxy_password.clone()),
                 ..Default::default()
             };
             if let Err(msg) = crate::proxyvalidate::validate_proxy(&mut p) {
@@ -880,27 +876,37 @@ pub async fn put_settings(State(app): State<SharedApp>, req: Request) -> Respons
         if let Some(v) = input.default_proxy_enabled {
             st.default_proxy_enabled = v;
         }
+        // 在写锁内比较当前连接，避免并发保存时沿用其他端点的密码。
+        let mut changed = false;
         if let Some(v) = &input.default_proxy_protocol {
             let p = v.trim().to_ascii_lowercase();
-            st.default_proxy_protocol = if p.is_empty() {
+            let protocol = if p.is_empty() {
                 "http".to_string()
             } else if p == "socks5h" {
                 "socks5".to_string()
             } else {
                 p
             };
+            let old = st.default_proxy_protocol.as_str();
+            changed |= protocol != if old.is_empty() { "http" } else { old };
+            st.default_proxy_protocol = protocol;
         }
         if let Some(v) = &input.default_proxy_host {
+            changed |= st.default_proxy_host != v.trim();
             st.default_proxy_host = v.trim().to_string();
         }
         if let Some(v) = input.default_proxy_port {
+            changed |= st.default_proxy_port != v;
             st.default_proxy_port = v;
         }
         if let Some(v) = &input.default_proxy_username {
+            changed |= st.default_proxy_username != *v;
             st.default_proxy_username = v.clone();
         }
         if let Some(v) = &input.default_proxy_password {
             st.default_proxy_password = v.clone();
+        } else if changed {
+            st.default_proxy_password.clear();
         }
         if st.default_proxy_username.is_empty() {
             st.default_proxy_password.clear();

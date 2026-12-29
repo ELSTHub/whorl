@@ -144,7 +144,7 @@ pub enum NetrouteError {
 /// 绑不同代理时链的末端不同，不能共用一条隧道。
 #[derive(Clone, Default)]
 pub struct Registry {
-    servers: Arc<Mutex<HashMap<String, relay::Server>>>,
+    servers: Arc<Mutex<HashMap<RelayKey, relay::Server>>>,
 }
 
 /// `getenv` 回调：`None` 时读真实环境变量（允许测试注入）。
@@ -216,7 +216,10 @@ impl Registry {
         let mode = network::RELAY;
         let r = st.relay;
         let up = upstream_of(&r);
-        let key = cache_key(&r, target);
+        let key = RelayKey {
+            relay: up.clone(),
+            target: target.map(target_upstream),
+        };
 
         if !up.valid() {
             // 目录没命中 / UI 只传了 id 而我们查不到 —— 这是配置错误，不是网络错误。
@@ -243,7 +246,7 @@ impl Registry {
         }
         let srv = match relay::start(relay::Options {
             relay: up.clone(),
-            target: target_upstream(target),
+            target: key.target.clone().filter(Upstream::valid),
             listen: String::new(),
         })
         .await
@@ -269,17 +272,11 @@ impl Registry {
     }
 }
 
-/// cacheKey 是"同一个 relay + 同一个目标代理"的指纹。
-fn cache_key(r: &Relay, target: Option<&Proxy>) -> String {
-    let mut k = format!("{}:{}/{}", r.host, r.port, r.protocol);
-    match target {
-        Some(t) => {
-            k.push('|');
-            k.push_str(&proxy_url(t));
-        }
-        None => k.push('|'),
-    }
-    k
+/// 两跳的实际连接配置都参与复用判断。包含凭据，禁止输出到日志。
+#[derive(PartialEq, Eq, Hash)]
+struct RelayKey {
+    relay: Upstream,
+    target: Option<Upstream>,
 }
 
 /// upstreamOf 把 model.Relay 转成 relay.Upstream。
@@ -298,24 +295,20 @@ fn upstream_of(r: &Relay) -> Upstream {
     }
 }
 
-/// targetUpstream 把窗口绑定的代理转成链末端的一跳；None → None。
-fn target_upstream(p: Option<&Proxy>) -> Option<Upstream> {
-    let p = p?;
-    if p.host.is_empty() || p.port <= 0 {
-        return None;
-    }
+/// 缓存区分未绑定和配置不完整的目标，启动时仅转发到有效目标。
+fn target_upstream(p: &Proxy) -> Upstream {
     let proto = if p.protocol.is_empty() {
         "http"
     } else {
         p.protocol.as_str()
     };
-    Some(Upstream {
+    Upstream {
         protocol: proto.to_string(),
         host: p.host.clone(),
         port: p.port,
         username: p.username.clone(),
         password: p.password.clone(),
-    })
+    }
 }
 
 /// Plan 只解析、不监听。给"不想产生副作用"的场合用（纯打印/预检）。

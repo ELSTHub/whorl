@@ -1790,9 +1790,10 @@ async fn spawn_mock_exit_proxy(
                     }
                 }
                 let c = country.lock().expect("country").clone();
-                let (tz, ip) = match c.as_str() {
-                    "DE" => ("Europe/Berlin", "198.51.100.20"),
-                    _ => ("America/New_York", "203.0.113.10"),
+                let (c, tz, ip) = match c.as_str() {
+                    "DE" => ("DE", "Europe/Berlin", "198.51.100.20"),
+                    "DE-alt" => ("DE", "Europe/Berlin", "198.51.100.21"),
+                    _ => (c.as_str(), "America/New_York", "203.0.113.10"),
                 };
                 let body = format!(
                     "{{\"status\":\"success\",\"country\":\"{c}\",\"query\":\"{ip}\",\"timezone\":\"{tz}\",\"city\":\"MockCity\",\"isp\":\"MockISP\"}}"
@@ -1884,6 +1885,28 @@ async fn open_ip_location_pause_records_baseline_then_blocks_country_change() {
     assert_eq!(r.json["warning"]["to"], "DE", "{}", r.raw);
     assert_eq!(fake.opens(), 1, "出口变化被阻断时绝不起第二个内核");
 
+    // 取消确认后再次打开，开启和关闭归属地暂停都应继续比较上次接受的出口。
+    for pause in [true, false, false] {
+        app.store
+            .patch_window(&id, |w| w.ip_location_pause_switch = pause)
+            .expect("patch_window");
+        let retry = send(
+            &router,
+            Method::POST,
+            &format!("/windows/{id}/open"),
+            Some(&key),
+            &[],
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(retry.code(), 409, "{}", retry.raw);
+        assert_eq!(retry.json["exitChange"]["fromIp"], "203.0.113.10");
+        assert_eq!(fake.opens(), 1);
+    }
+    app.store
+        .patch_window(&id, |w| w.ip_location_pause_switch = true)
+        .expect("patch_window");
+
     // confirmExitChange=true：重新探测并按当前出口对齐时区语言后开窗。
     let r = send(
         &router,
@@ -1911,6 +1934,37 @@ async fn open_ip_location_pause_records_baseline_then_blocks_country_change() {
     );
     fake.inner.lock().expect("lock").sessions.clear();
 
+    // 已确认的出口再次启动不需要确认。
+    let r = send(
+        &router,
+        Method::POST,
+        &format!("/windows/{id}/open"),
+        Some(&key),
+        &[],
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(fake.opens(), 3);
+    fake.inner.lock().expect("lock").sessions.clear();
+
+    *country.lock().expect("country") = "DE-alt".to_string();
+    for _ in 0..2 {
+        let retry = send(
+            &router,
+            Method::POST,
+            &format!("/windows/{id}/open"),
+            Some(&key),
+            &[],
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(retry.code(), 409, "{}", retry.raw);
+        assert_eq!(retry.json["warning"]["type"], "ip_exit_changed");
+        assert_eq!(retry.json["exitChange"]["fromIp"], "198.51.100.20");
+        assert_eq!(retry.json["exitChange"]["exitIp"], "198.51.100.21");
+    }
+
     // 传 ignoreRisk=true：跳过闸门放行。
     let r = send(
         &router,
@@ -1922,7 +1976,7 @@ async fn open_ip_location_pause_records_baseline_then_blocks_country_change() {
     )
     .await;
     assert_eq!(r.code(), 200, "{}", r.raw);
-    assert_eq!(fake.opens(), 3);
+    assert_eq!(fake.opens(), 4);
 
     srv.abort();
 }

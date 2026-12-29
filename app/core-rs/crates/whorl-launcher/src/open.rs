@@ -571,14 +571,34 @@ enum AdoptState {
     DeadRecord { pid: i64 },
 }
 
+tokio::task_local! {
+    static PROFILE_IO: Arc<whorl_proc::FileLock>;
+}
+
+/// 仅在恢复 Cookie 的当前任务中复用外层持有的 Profile 锁，避免启动临时会话时自锁。
+pub async fn with_profile_io<F: Future>(guard: &Arc<whorl_proc::FileLock>, f: F) -> F::Output {
+    PROFILE_IO.scope(Arc::clone(guard), f).await
+}
+
 /// 串行化同一窗口的跨进程启动和离线备份。锁文件放在 Profile 外，避免随备份迁移。
-pub async fn lock_profile_io(home: &Path, id: &str) -> Result<whorl_proc::FileLock, LauncherError> {
-    let path = home
+pub async fn lock_profile_io(
+    home: &Path,
+    id: &str,
+) -> Result<Arc<whorl_proc::FileLock>, LauncherError> {
+    let home =
+        paths::abs(&home.to_string_lossy()).map_err(|e| LauncherError::Other(e.to_string()))?;
+    let path = Path::new(&home)
         .join("profile-locks")
         .join(format!("{}.lock", crate::safe_name(id)));
+    if let Ok(held) = PROFILE_IO.try_with(Arc::clone)
+        && held.path() == path
+    {
+        return Ok(held);
+    }
     tokio::task::spawn_blocking(move || whorl_proc::FileLock::acquire(path))
         .await
         .map_err(|e| LauncherError::Other(e.to_string()))?
+        .map(Arc::new)
         .map_err(|e| LauncherError::Other(format!("锁定窗口数据失败: {e}")))
 }
 
@@ -1006,6 +1026,7 @@ impl Manager {
                 &crate::safe_name(&w.id),
             ]),
         };
+        let _io_guard = lock_profile_io(Path::new(&self.inner.home), &w.id).await?;
         let log_dir = paths::join(&[&self.inner.home, crate::DIR_LOGS]);
         for d in [&profile_dir_s, &log_dir] {
             std::fs::create_dir_all(d)
@@ -1034,7 +1055,6 @@ impl Manager {
         let log_path_s = paths::join(&[&log_dir, &format!("{}.log", crate::safe_name(&w.id))]);
 
         let profile_guard = self.lock_profile(&profile_dir_s).await;
-        let _io_guard = lock_profile_io(Path::new(&self.inner.home), &w.id).await?;
 
         if let Some(existing) = self.session_snapshot(&w.id)
             && existing.pid_alive()
@@ -1622,6 +1642,7 @@ impl Manager {
         cfg: &OpenOptions,
     ) -> Result<Session, LauncherError> {
         let home = &self.inner.home;
+        let _io_guard = lock_profile_io(Path::new(home), &w.id).await?;
         let profile_dir_s = paths::join(&[home, crate::DIR_PROFILES, &crate::safe_name(&w.id)]);
         let log_dir = paths::join(&[home, crate::DIR_LOGS]);
         for d in [&profile_dir_s, &log_dir] {
@@ -1630,7 +1651,6 @@ impl Manager {
         }
         let log_path_s = paths::join(&[&log_dir, &format!("{}.log", crate::safe_name(&w.id))]);
         let _profile_guard = self.lock_profile(&profile_dir_s).await;
-        let _io_guard = lock_profile_io(Path::new(home), &w.id).await?;
         if let Some(existing) = self.session_snapshot(&w.id)
             && existing.pid_alive()
         {
@@ -3010,6 +3030,42 @@ fn spawn_browser_window_icon_applier(_home: &str, _pid: u32) {
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[tokio::test]
+    async fn restore_reuses_only_the_held_profile_lock_in_this_task() {
+        let home = tempfile::tempdir().unwrap();
+        let guard = lock_profile_io(home.path(), "one").await.unwrap();
+        let kernel = home.path().join("chrome.exe");
+        std::fs::write(&kernel, b"stub").unwrap();
+        let manager = Manager::new(home.path(), kernel);
+        let window = Window {
+            id: "one".into(),
+            ..Window::default()
+        };
+        manager.inner.sessions.lock().unwrap().insert(
+            window.id.clone(),
+            session_stub(&window.id, std::process::id()),
+        );
+        with_profile_io(&guard, async {
+            let session = tokio::time::timeout(
+                Duration::from_secs(2),
+                manager.open(&window, None, OpenOptions::default()),
+            )
+            .await
+            .expect("临时会话不能等待自己已持有的锁")
+            .unwrap();
+            assert_eq!(session.window_id, window.id);
+            let other = lock_profile_io(home.path(), "two").await.unwrap();
+            assert_ne!(guard.path(), other.path());
+            assert!(
+                tokio::spawn(async { PROFILE_IO.try_with(|_| ()).is_err() })
+                    .await
+                    .unwrap()
+            );
+        })
+        .await;
+        assert!(PROFILE_IO.try_with(|_| ()).is_err());
+    }
 
     #[test]
     fn browser_window_ico_materializes_valid_ico_idempotently() {

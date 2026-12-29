@@ -1,7 +1,7 @@
 //! 删除窗口前的 profile 归档（Go `archive.go`）。
 //!
 //! 归档形态：`<home>/archives/<id>-<yyyyMMdd-HHmmss>.tar.gz`；tar 内路径保持 `<profileDir 名>/...`。
-//! 跳过纯缓存目录、不跟 symlink、单文件 > 256 MiB 跳过、总条目 > 50000 中止。
+//! 跳过纯缓存目录、不跟 symlink、流式写入普通文件、总条目 > 50000 中止。
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -15,7 +15,6 @@ use tar::{Builder, EntryType, Header};
 
 pub const ARCHIVE_DIR_NAME: &str = "archives";
 const ARCHIVE_TIME_LAYOUT: &str = "%Y%m%d-%H%M%S";
-const MAX_ARCHIVE_FILE: u64 = 256 << 20;
 const MAX_ARCHIVE_ENTRIES: usize = 50000;
 
 /// 采集时整棵跳过的缓存目录（相对 profileDir，用 `/` 分隔）。
@@ -166,21 +165,13 @@ pub fn archive_window_profile(home: &Path, profile_dir: &Path) -> Result<String,
             if !ft.is_file() {
                 continue;
             }
-            let size = lmd.len();
-            if size > MAX_ARCHIVE_FILE {
-                tracing::info!(
-                    "[whorl] 归档：跳过超限文件 {}（{size} 字节 > {MAX_ARCHIVE_FILE}）",
-                    rel_display.display()
-                );
-                continue;
-            }
             entries += 1;
             if entries > MAX_ARCHIVE_ENTRIES {
                 return Err(too_many_entries());
             }
             let mut h = Header::new_gnu();
             h.set_entry_type(EntryType::Regular);
-            h.set_size(size);
+            h.set_size(lmd.len());
             h.set_mode(mode);
             h.set_mtime(mtime);
             h.set_cksum();

@@ -749,6 +749,9 @@ impl Store {
         if p.id.is_empty() {
             p.id = whorl_model::new_id("px")?;
         }
+        if proxies.iter().any(|existing| existing.id == p.id) {
+            return Err(StoreError::Other("代理 ID 已存在".into()));
+        }
         let now = whorl_model::now_millis();
         if p.created_at == 0 {
             p.created_at = now;

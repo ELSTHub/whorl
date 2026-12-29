@@ -845,12 +845,12 @@ impl RiskStore {
         }
     }
 
-    fn record(
+    fn accept_exit(
         &self,
         window_id: &str,
         country: &str,
         exit_ip: &str,
-        ev: Option<&RiskEvent>,
+        initial: bool,
     ) -> Result<(), String> {
         {
             let mut g = self
@@ -858,16 +858,30 @@ impl RiskStore {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let wr = g.entry(window_id.to_string()).or_default();
+            if initial
+                && !wr.last_country.is_empty()
+                && (!wr.last_exit_ip.is_empty() || wr.last_country != country)
+            {
+                return Ok(());
+            }
             wr.last_country = country.to_string();
             if !exit_ip.is_empty() {
                 wr.last_exit_ip = exit_ip.to_string();
             }
-            if let Some(ev) = ev {
-                wr.events.push(ev.clone());
-                if wr.events.len() > MAX_RISK_EVENTS {
-                    let drop_n = wr.events.len() - MAX_RISK_EVENTS;
-                    wr.events.drain(0..drop_n);
-                }
+        }
+        self.save()
+    }
+
+    fn record_event(&self, window_id: &str, ev: RiskEvent) -> Result<(), String> {
+        {
+            let mut g = self
+                .windows
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let events = &mut g.entry(window_id.to_string()).or_default().events;
+            events.push(ev);
+            if events.len() > MAX_RISK_EVENTS {
+                events.drain(0..events.len() - MAX_RISK_EVENTS);
             }
         }
         self.save()
@@ -992,6 +1006,26 @@ pub fn risk_summaries(app: &RiskEnv) -> HashMap<String, Value> {
     risk_store(app).summary_map()
 }
 
+/// 首次采样只在启动成功后生效。丢弃失败或取消的请求不会改变出口基线。
+#[derive(Debug, Clone)]
+pub struct PendingBaseline {
+    store: &'static RiskStore,
+    window_id: String,
+    country: String,
+    exit_ip: String,
+}
+
+impl PendingBaseline {
+    pub fn commit(self) {
+        if let Err(e) = self
+            .store
+            .accept_exit(&self.window_id, &self.country, &self.exit_ip, true)
+        {
+            tracing::warn!(window = %self.window_id, "[whorl] risk 基线落盘失败: {e}");
+        }
+    }
+}
+
 /// 一次归属地检测的完整结果（Go `riskCheckResult`）。
 #[derive(Debug, Clone, Default)]
 pub struct RiskCheckResult {
@@ -1001,6 +1035,7 @@ pub struct RiskCheckResult {
     pub warning: Option<Value>,
     /// 首次采样（只打基线）。
     pub baseline: bool,
+    pub pending_baseline: Option<PendingBaseline>,
     /// 检测失败的错误文案。
     pub error: String,
     /// 上次记录的国家码。
@@ -1101,10 +1136,15 @@ pub async fn risk_detect_for_route(
         return res;
     }
     let (changed, from, to_code) = detect_exit_risk(&last, &to, &res.exit_ip);
+    if last.is_empty() || (!changed && last_ip.is_empty() && !res.exit_ip.is_empty()) {
+        res.pending_baseline = Some(PendingBaseline {
+            store,
+            window_id: win.id.clone(),
+            country: to_code.clone(),
+            exit_ip: res.exit_ip.clone(),
+        });
+    }
     if last.is_empty() {
-        if let Err(e) = store.record(&win.id, &to_code, &res.exit_ip, None) {
-            tracing::warn!(window = %win.id, "[whorl] risk 基线落盘失败: {e}");
-        }
         res.baseline = true;
         res.warning = Some(warning_value(
             "ip_location_baseline",
@@ -1119,8 +1159,15 @@ pub async fn risk_detect_for_route(
         return res;
     }
     if !changed {
-        if let Err(e) = store.record(&win.id, &to_code, &res.exit_ip, None) {
-            tracing::warn!(window = %win.id, "[whorl] risk 状态落盘失败: {e}");
+        if detect_exit_ip_change(&last_ip, &res.exit_ip) {
+            res.warning = Some(exit_change_warning_value(
+                &last_ip,
+                &res.exit_ip,
+                &last_ip,
+                &res.exit_ip,
+                "出口 IP 发生变化",
+                win.ip_change_notice_switch,
+            ));
         }
         res.to = to_code;
         return res;
@@ -1134,7 +1181,7 @@ pub async fn risk_detect_for_route(
         exit_ip: res.exit_ip.clone(),
         message: format!("出口国家变化：{from} → {to_code}"),
     };
-    if let Err(e) = store.record(&win.id, &to_code, &res.exit_ip, Some(&ev)) {
+    if let Err(e) = store.record_event(&win.id, ev.clone()) {
         tracing::warn!(window = %win.id, "[whorl] risk 事件落盘失败: {e}");
     }
     res.from = from.clone();
@@ -1205,7 +1252,7 @@ pub async fn align_for_launch_with_probe(
 /// 复用 `reused_probe` 对齐时区、语言与定位并回写 store。
 ///
 /// # Errors
-/// 仅当 `WHORL_ALIGN_FAIL_CLOSED` 开启、存在有效代理出口、窗口时区为自动模式且实时探测与代理缓存都无法得到合法 IANA 时区时返回 `Err`。
+/// 严格模式下无法确定时区、探测期间绑定或代理变更、写入失败时返回错误。
 pub async fn align_for_launch_checked(
     app: &RiskEnv,
     win: &Window,
@@ -1272,51 +1319,93 @@ pub async fn align_for_launch_checked(
         return Ok(out);
     }
 
-    // 顺手回填代理库时区（修复「绑了代理但 Proxy.timezone 为空导致保存时 align 永远跳过」）。
-    if let Some(p) = px
-        && (p.timezone.trim() != exit_tz
-            || (!probe.exit_ip.is_empty() && p.exit_ip != probe.exit_ip))
-    {
-        let new_tz = exit_tz.clone();
-        let ip = probe.exit_ip.clone();
-        let country = probe.country.clone();
-        let _ = app.store.put_proxy(Proxy {
-            timezone: new_tz,
-            exit_ip: if ip.is_empty() { p.exit_ip.clone() } else { ip },
-            country: if country.is_empty() {
-                p.country.clone()
-            } else {
-                country
-            },
-            ..p.clone()
-        });
-    }
-
-    let Some(mut updated) = (match app.store.patch_window(&win.id, |w| {
-        if tz_auto {
-            w.timezone = exit_tz.clone();
-        }
-        if lang_auto {
-            let cands = whorl_fpgen::expected_locales_for(&w.timezone);
-            if !cands.is_empty()
-                && (w.language_view.is_empty()
-                    || !whorl_fpgen::locale_allowed_for_timezone(&w.language_view, &w.timezone))
-            {
-                w.language_view = cands[0].clone();
-            }
-        }
-    }) {
-        Ok((Some(u), true)) => Some(u),
-        _ => None,
-    }) else {
-        let mut fallback = win.clone();
-        fallback.geolocation_override =
-            location::launch_geolocation(win, has_proxy_exit, exit_probe_coords(&probe));
-        return Ok(fallback);
-    };
+    let mut updated = save_alignment(app, win, px, &probe, &exit_tz, false)?;
     updated.geolocation_override =
         location::launch_geolocation(win, has_proxy_exit, exit_probe_coords(&probe));
     Ok(updated)
+}
+
+// 在同一次写锁下核对探测时的绑定和连接信息，避免恢复已删代理或覆盖用户编辑。
+fn save_alignment(
+    app: &RiskEnv,
+    win: &Window,
+    px: Option<&Proxy>,
+    probe: &ExitProbe,
+    exit_tz: &str,
+    confirmed: bool,
+) -> Result<Window, String> {
+    use whorl_store::StoreError;
+    let conflict = || StoreError::Other("出口探测期间代理或绑定已变更，请重新打开窗口".into());
+    app.store
+        .try_update(|data| {
+            let w = data
+                .windows
+                .iter_mut()
+                .find(|w| w.id == win.id)
+                .ok_or_else(|| StoreError::Other("窗口不存在".into()))?;
+            if w.proxy_id != win.proxy_id || w.proxy_id != px.map_or("", |p| p.id.as_str()) {
+                return Err(conflict());
+            }
+            let now = whorl_model::now_millis();
+            if let Some(snapshot) = px.filter(|p| !p.id.is_empty()) {
+                let p = data
+                    .proxies
+                    .iter_mut()
+                    .find(|p| p.id == snapshot.id)
+                    .ok_or_else(conflict)?;
+                if p.created_at != snapshot.created_at
+                    || whorl_model::lock::proxy_endpoint_changed(p, snapshot)
+                {
+                    return Err(conflict());
+                }
+                if probe.error.is_none()
+                    && (confirmed
+                        || p.timezone != exit_tz
+                        || (!probe.exit_ip.is_empty() && p.exit_ip != probe.exit_ip))
+                {
+                    p.timezone = exit_tz.to_string();
+                    if probe.exit_ip.parse::<std::net::IpAddr>().is_ok() {
+                        p.exit_ip.clone_from(&probe.exit_ip);
+                    }
+                    if !probe.country.is_empty() {
+                        p.country.clone_from(&probe.country);
+                    }
+                    if confirmed {
+                        if !probe.city.is_empty() {
+                            p.city.clone_from(&probe.city);
+                        }
+                        if !probe.isp.is_empty() {
+                            p.isp.clone_from(&probe.isp);
+                        }
+                        p.last_check_ok = true;
+                        p.last_check_at = now;
+                        p.last_error.clear();
+                    }
+                    p.updated_at = now;
+                }
+            }
+            if confirmed {
+                w.timezone_manual = false;
+                w.language_manual = false;
+                w.set_auto_timezone(true);
+            }
+            if w.auto_timezone_on() && !w.timezone_manual {
+                w.timezone = exit_tz.to_string();
+            }
+            if !w.language_manual {
+                let cands = whorl_fpgen::expected_locales_for(&w.timezone);
+                if !cands.is_empty()
+                    && (confirmed
+                        || w.language_view.is_empty()
+                        || !whorl_fpgen::locale_allowed_for_timezone(&w.language_view, &w.timezone))
+                {
+                    w.language_view = cands[0].clone();
+                }
+            }
+            w.updated_at = now;
+            Ok(w.clone())
+        })
+        .map_err(|e| e.to_string())
 }
 
 /// 用户确认出口变更后：强制按当前出口探测结果更新代理缓存与窗口时区/语言，落盘后再返回最新窗口。
@@ -1357,46 +1446,13 @@ pub async fn align_after_exit_confirmed_for_route(
         ));
     }
 
-    if let Some(p) = px {
-        let mut updated_px = p.clone();
-        if probe.exit_ip.parse::<std::net::IpAddr>().is_ok() {
-            updated_px.exit_ip = probe.exit_ip.clone();
-        }
-        if !probe.country.is_empty() {
-            updated_px.country = probe.country.clone();
-        }
-        if !probe.city.is_empty() {
-            updated_px.city = probe.city.clone();
-        }
-        updated_px.timezone = exit_tz.clone();
-        if !probe.isp.is_empty() {
-            updated_px.isp = probe.isp.clone();
-        }
-        updated_px.last_check_ok = true;
-        updated_px.last_check_at = whorl_model::now_millis();
-        updated_px.last_error.clear();
-        let _ = app.store.put_proxy(updated_px);
-    }
-
-    let updated = app
-        .store
-        .patch_window(&win.id, |w| {
-            w.timezone_manual = false;
-            w.language_manual = false;
-            w.set_auto_timezone(true);
-            w.timezone = exit_tz.clone();
-            let cands = whorl_fpgen::expected_locales_for(&w.timezone);
-            if !cands.is_empty() {
-                w.language_view = cands[0].clone();
-            }
-        })
-        .map_err(|e| format!("更新窗口时区语言失败: {e}"))?
-        .0
-        .ok_or_else(|| format!("窗口不存在: {}", win.id))?;
+    let updated = save_alignment(app, win, px, &probe, &exit_tz, true)?;
 
     let country = normalize_country(&probe.country);
     if !country.is_empty() {
-        let _ = risk_store(app).record(&win.id, &country, &probe.exit_ip, None);
+        risk_store(app)
+            .accept_exit(&win.id, &country, &probe.exit_ip, false)
+            .map_err(|e| format!("保存已确认出口失败: {e}"))?;
     }
 
     Ok((updated, probe))
@@ -1560,7 +1616,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let home = dir.path().to_string_lossy().into_owned();
         let st = RiskStore::open(&home);
-        assert!(st.record("w1", "US", "1.1.1.1", None).is_ok());
+        assert!(st.accept_exit("w1", "US", "1.1.1.1", true).is_ok());
         for i in 0..(MAX_RISK_EVENTS + 5) {
             let ev = RiskEvent {
                 kind: "ip_country_changed".into(),
@@ -1570,11 +1626,11 @@ mod tests {
                 exit_ip: String::new(),
                 message: String::new(),
             };
-            st.record("w1", "DE", "", Some(&ev)).expect("record");
+            st.record_event("w1", ev).expect("record");
         }
         let again = RiskStore::open(&home);
         let (last, ip, events) = again.snapshot("w1");
-        assert_eq!(last, "DE");
+        assert_eq!(last, "US");
         assert_eq!(ip, "1.1.1.1");
         assert_eq!(events.len(), MAX_RISK_EVENTS);
         assert_eq!(
@@ -1665,8 +1721,11 @@ mod tests {
         // 默认忽略开关=false：开关关闭时不探测。
         let skipped = risk_detect_with_options(&app, &win, Some(&px), false).await;
         assert!(!skipped.checked);
-        // 忽略开关=true：走代理探测并落基线。
+        // 只探测不更新已接受的基线。
         let res = risk_detect_with_options(&app, &win, Some(&px), true).await;
+        assert!(risk_store(&app).snapshot(&win.id).0.is_empty());
+        res.pending_baseline.expect("首次采样").commit();
+        assert_eq!(risk_store(&app).snapshot(&win.id).1, "203.0.113.7");
         assert!(res.checked);
         assert!(res.error.is_empty(), "{}", res.error);
         assert_eq!(res.country, "United States");
@@ -1799,6 +1858,9 @@ mod tests {
             })
             .expect("add proxy");
         assert!(px.timezone.is_empty());
+        store
+            .patch_window(&w.id, |w| w.proxy_id = px.id.clone())
+            .expect("bind proxy");
         let cur = store.get_window(&w.id).unwrap();
         let aligned = align_for_launch(&app, &cur, Some(&px), false).await;
         assert_eq!(aligned.timezone, "Asia/Tokyo");
@@ -1823,6 +1885,62 @@ mod tests {
         assert_eq!(unchanged.timezone, "America/Chicago");
         assert_eq!(unchanged.language_view, "en-US");
 
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn probe_writeback_preserves_edits_and_rejects_stale_bindings() {
+        let body = r#"{"status":"success","country":"Japan","query":"198.51.100.9","timezone":"Asia/Tokyo"}"#;
+        let (port, handle) = spawn_mock_http_proxy(body).await;
+        let dir = tempfile::tempdir().unwrap();
+        let store = whorl_store::Store::open(dir.path()).unwrap();
+        let app = RiskEnv {
+            preopen_locale_align: true,
+            risk_check_endpoint: format!("http://127.0.0.1:{port}/json"),
+            ..RiskEnv::new(store.clone())
+        };
+        let px = store
+            .add_proxy(Proxy {
+                protocol: "http".into(),
+                host: "127.0.0.1".into(),
+                port: i64::from(port),
+                ..Proxy::default()
+            })
+            .unwrap();
+        let mut w = whorl_model::defaults::default_window_fingerprint("windows");
+        w.proxy_id = px.id.clone();
+        let w = store.add_window(w).unwrap();
+        let probe = ExitProbe {
+            timezone: "Asia/Tokyo".into(),
+            ..Default::default()
+        };
+        let align = || align_for_launch_checked(&app, &w, Some(&px), None, Some(&probe));
+        let mut changed = px.clone();
+        changed.name = "renamed".into();
+        store.put_proxy(changed.clone()).unwrap();
+        align().await.unwrap();
+        let saved = store.get_proxy(&px.id).unwrap();
+        assert_eq!(saved.name, "renamed");
+        assert_eq!(saved.timezone, "Asia/Tokyo");
+
+        changed.password = "new".into();
+        store.put_proxy(changed.clone()).unwrap();
+        assert!(align().await.is_err());
+        assert!(
+            align_after_exit_confirmed(&app, &w, Some(&px))
+                .await
+                .is_err()
+        );
+        assert_eq!(store.get_proxy(&px.id).unwrap().password, "new");
+        assert!(risk_store(&app).snapshot(&w.id).0.is_empty());
+
+        store.put_proxy(px.clone()).unwrap();
+        store.patch_window(&w.id, |w| w.proxy_id.clear()).unwrap();
+        assert!(align().await.is_err());
+        assert!(store.get_proxy(&px.id).unwrap().timezone.is_empty());
+        store.delete_proxy(&px.id).unwrap();
+        assert!(align().await.is_err());
+        assert!(store.get_proxy(&px.id).is_none());
         handle.abort();
     }
 

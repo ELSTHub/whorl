@@ -42,7 +42,7 @@ pub const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Upstream 是一跳上游。Protocol: http | https | socks5 | socks5h。
 /// 空协议按 socks5 处理（relay 目录里的历史数据可能是空串）。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Upstream {
     pub protocol: String,
     pub host: String,

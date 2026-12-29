@@ -421,6 +421,24 @@ describe('SettingsView 默认代理（独立于窗口代理，供商店临时浏
     mockedHost.setUiConfig.mockResolvedValue({ ok: true });
   });
 
+  it('更换默认代理地址时清除已输入的密码并提示重新输入', async () => {
+    (mockedApi as unknown as { __setStored: (v: Record<string, unknown>) => void }).__setStored({
+      defaultProxyEnabled: true, defaultProxyProtocol: 'http', defaultProxyHost: 'localhost',
+      defaultProxyPort: 7890, defaultProxyUsername: 'alice', defaultProxyHasPassword: true
+    });
+    wrap(<SettingsView />);
+    const password = await screen.findByPlaceholderText('密码（留空保持不变）');
+    fireEvent.change(password, { target: { value: 'old-pass' } });
+    fireEvent.change(screen.getByLabelText('默认代理地址'), { target: { value: '127.0.0.1' } });
+    expect(password).toHaveValue('');
+    expect(password).toHaveAttribute('placeholder', '连接已变更，请重新输入密码');
+    fireEvent.click(screen.getByRole('button', { name: '保存默认代理' }));
+    await waitFor(() => expect(mockedApi.saveSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ defaultProxyHost: '127.0.0.1' })
+    ));
+    expect(mockedApi.saveSettings.mock.calls.at(-1)?.[0]).not.toHaveProperty('defaultProxyPassword');
+  });
+
   it('默认关闭不渲染配置项；开启后可切换代理方式并保存', async () => {
     (mockedApi as unknown as { __setStored: (v: Record<string, unknown>) => void }).__setStored({
       headless: false,

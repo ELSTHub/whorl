@@ -1272,8 +1272,10 @@ async fn auto_open_inner(app: &App, id: &str) {
         );
         return;
     }
+    let mut pending_baseline = None;
     if win.ip_location_pause_switch && px.is_some() {
         let risk_res = crate::risk::risk_detect_with_timeout(app, &win, px.as_ref()).await;
+        pending_baseline = risk_res.pending_baseline;
         if !risk_res.error.is_empty() || (!risk_res.baseline && risk_res.warning.is_some()) {
             tracing::warn!(
                 "[whorl] autoOpen {id} 暂停打开：出口归属地保护拦截（error={}，from={}，to={}）",
@@ -1285,14 +1287,15 @@ async fn auto_open_inner(app: &App, id: &str) {
         }
     }
 
-    let aligned_win = crate::risk::align_for_launch(
-        app,
-        &win,
-        px.as_ref(),
-        px.is_none() && net_state.mode == whorl_model::network::DIRECT,
-    )
-    .await;
-    win = aligned_win;
+    win = match crate::risk::align_for_launch_checked(app, &win, px.as_ref(), Some(&res), None)
+        .await
+    {
+        Ok(updated) => updated,
+        Err(e) => {
+            tracing::warn!("[whorl] autoOpen {id} 暂停打开：{e}");
+            return;
+        }
+    };
 
     let route = res.kernel_route();
     let req = OpenRequest {
@@ -1310,6 +1313,9 @@ async fn auto_open_inner(app: &App, id: &str) {
     };
     match app.runtime().open(req).await {
         Ok(_) => {
+            if let Some(baseline) = pending_baseline {
+                baseline.commit();
+            }
             let _ = app.store.patch_window(id, |w| {
                 w.status = whorl_model::status::RUNNING.to_string();
                 w.last_open_at = whorl_model::now_millis();

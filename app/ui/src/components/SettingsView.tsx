@@ -435,6 +435,11 @@ export function SettingsView({
   ]);
 
   const needsDefaultProxyFields = defaultProxyProtocol !== 'system';
+  const keepDefaultProxyPassword = defaultProxyHasPassword
+    && defaultProxyProtocol === (settingsQuery.data?.defaultProxyProtocol || 'http')
+    && defaultProxyHost.trim() === settingsQuery.data?.defaultProxyHost
+    && Number(defaultProxyPort) === settingsQuery.data?.defaultProxyPort
+    && defaultProxyUser.trim() === (settingsQuery.data?.defaultProxyUsername || '');
 
   const defaultProxyQueueRef = useRef<Promise<void>>(Promise.resolve());
 
@@ -445,10 +450,11 @@ export function SettingsView({
       try {
         const res = await api.saveSettings(patch);
         const returned = (res as { settings?: Record<string, unknown> } | null)?.settings || (res as Record<string, unknown> | null) || {};
+        const cached = { ...patch, ...returned };
+        delete cached.defaultProxyPassword;
         queryClient.setQueryData(queryKeys.settings.detail, (prev: Record<string, unknown> | undefined) => ({
           ...(prev || {}),
-          ...returned,
-          ...patch
+          ...cached
         }));
         await queryClient.invalidateQueries({ queryKey: queryKeys.settings.all });
         return true;
@@ -497,6 +503,7 @@ export function SettingsView({
   const handleDefaultProxyProtocolChange = async (proto: 'http' | 'https' | 'socks5' | 'system') => {
     const prev = defaultProxyProtocol;
     setDefaultProxyProtocol(proto);
+    setDefaultProxyPass('');
     setDefaultProxyError(null);
     if (!defaultProxyEnabled) return;
     if (proto === 'system') {
@@ -514,7 +521,6 @@ export function SettingsView({
       defaultProxyPort: port
     };
     if (defaultProxyUser.trim()) payload.defaultProxyUsername = defaultProxyUser.trim();
-    if (defaultProxyPass) payload.defaultProxyPassword = defaultProxyPass;
     const okSaved = await persistDefaultProxy(payload);
     if (!okSaved) setDefaultProxyProtocol(prev);
   };
@@ -854,7 +860,7 @@ export function SettingsView({
                       autoComplete="off"
                       spellCheck={false}
                       value={defaultProxyHost}
-                      onChange={(e) => { setDefaultProxyHost(e.target.value); setDefaultProxyError(null); }}
+                      onChange={(e) => { setDefaultProxyHost(e.target.value); setDefaultProxyPass(''); setDefaultProxyError(null); }}
                       placeholder="代理地址，如 127.0.0.1"
                       className="t-mono min-w-0 flex-1 rounded-[9px] px-3 py-1.5 text-[12.5px] outline-none focus:border-[var(--w-brand)]"
                       style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
@@ -865,7 +871,7 @@ export function SettingsView({
                       min={1}
                       max={65535}
                       value={defaultProxyPort}
-                      onChange={(e) => { setDefaultProxyPort(e.target.value); setDefaultProxyError(null); }}
+                      onChange={(e) => { setDefaultProxyPort(e.target.value); setDefaultProxyPass(''); setDefaultProxyError(null); }}
                       placeholder="端口"
                       className="t-mono w-24 rounded-[9px] px-3 py-1.5 text-[12.5px] outline-none focus:border-[var(--w-brand)]"
                       style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
@@ -877,7 +883,7 @@ export function SettingsView({
                       autoComplete="off"
                       spellCheck={false}
                       value={defaultProxyUser}
-                      onChange={(e) => setDefaultProxyUser(e.target.value)}
+                      onChange={(e) => { setDefaultProxyUser(e.target.value); setDefaultProxyPass(''); }}
                       placeholder="用户名（可选）"
                       className="min-w-0 flex-1 rounded-[9px] px-3 py-1.5 text-[12.5px] outline-none focus:border-[var(--w-brand)]"
                       style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
@@ -888,7 +894,7 @@ export function SettingsView({
                       autoComplete="new-password"
                       value={defaultProxyPass}
                       onChange={(e) => setDefaultProxyPass(e.target.value)}
-                      placeholder={defaultProxyHasPassword ? '密码（留空保持不变）' : '密码（可选）'}
+                      placeholder={keepDefaultProxyPassword ? '密码（留空保持不变）' : defaultProxyHasPassword ? '连接已变更，请重新输入密码' : '密码（可选）'}
                       className="min-w-0 flex-1 rounded-[9px] px-3 py-1.5 text-[12.5px] outline-none focus:border-[var(--w-brand)]"
                       style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
                     />

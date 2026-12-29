@@ -407,6 +407,23 @@ async fn test_create_proxy_normalizes() {
 }
 
 #[tokio::test]
+async fn create_proxy_assigns_unique_ids_even_for_copied_input() {
+    let s = new_test_server();
+    let mut body = json!({"id": "client-id", "host": "proxy.example.com", "port": 8080});
+    let first = do_req(&s, "POST", "/proxies", &s.key, Some(body.clone())).await;
+    assert_eq!(first.code(), 201);
+    let id = first.json["id"].as_str().unwrap();
+    assert_ne!(id, "client-id");
+    body["id"] = json!(id);
+    let second = do_req(&s, "POST", "/proxies", &s.key, Some(body)).await;
+    assert_eq!(second.code(), 201);
+    let copy_id = second.json["id"].as_str().unwrap();
+    assert_ne!(id, copy_id);
+    assert!(s.app.store.delete_proxy(copy_id).unwrap());
+    assert!(s.app.store.get_proxy(id).is_some());
+}
+
+#[tokio::test]
 async fn proxy_crud_roundtrip() {
     let s = new_test_server();
     unlock_proxy_fingerprint(&s);
@@ -576,7 +593,29 @@ async fn default_proxy_settings_are_independent_and_validated() {
     assert_eq!(s.app.store.settings().default_proxy_password, "secret-pass");
     assert_eq!(r.json["settings"]["lockProxyFingerprint"], true);
 
-    // 只改端口且密码留空 → 保留原密码；同时清空用户名
+    for patch in [
+        json!({"defaultProxyHost": "localhost"}),
+        json!({"defaultProxyPort": 8080}),
+        json!({"defaultProxyProtocol": "http"}),
+        json!({"defaultProxyUsername": "u2"}),
+    ] {
+        let same = json!({"defaultProxyHost": "127.0.0.1", "defaultProxyProtocol": "socks5h"});
+        let r = do_req(&s, "PUT", "/settings", &s.key, Some(same)).await;
+        assert_eq!(r.json["settings"]["defaultProxyHasPassword"], true);
+        let r = do_req(&s, "PUT", "/settings", &s.key, Some(patch)).await;
+        assert_eq!(r.json["settings"]["defaultProxyHasPassword"], false);
+        assert!(s.app.store.settings().default_proxy_password.is_empty());
+        let reset = json!({
+            "defaultProxyProtocol": "socks5", "defaultProxyHost": "127.0.0.1",
+            "defaultProxyPort": 1080, "defaultProxyUsername": "u1",
+            "defaultProxyPassword": "new-pass"
+        });
+        let r = do_req(&s, "PUT", "/settings", &s.key, Some(reset)).await;
+        assert_eq!(r.code(), 200);
+        assert_eq!(s.app.store.settings().default_proxy_password, "new-pass");
+    }
+
+    // 显式清空密码
     let r = do_req(
         &s,
         "PUT",

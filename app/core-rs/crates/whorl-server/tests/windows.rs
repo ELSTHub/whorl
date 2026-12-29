@@ -968,6 +968,39 @@ async fn delete_archives_profile_long_paths() {
 }
 
 #[tokio::test]
+async fn delete_archives_profile_file_over_256_mib() {
+    use std::io::{Read, Seek, SeekFrom, Write};
+
+    let s = new_test_server();
+    let r = call(&s, "POST", "/windows", Some(json!({"name": "arch-large"}))).await;
+    let id = r.json["id"].as_str().unwrap();
+    let profile = s.dir.path().join("profiles").join(id);
+    let offset = 256 << 20;
+    let mut file = std::fs::File::create(profile.join("large.bin")).unwrap();
+    file.seek(SeekFrom::Start(offset)).unwrap();
+    file.write_all(b"X").unwrap();
+    drop(file);
+
+    let r = call(&s, "DELETE", &format!("/windows/{id}"), None).await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["archiveError"], Value::Null, "{}", r.raw);
+    assert_eq!(r.json["profileRemoved"], true);
+    let f = std::fs::File::open(r.json["archived"].as_str().unwrap()).unwrap();
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(f));
+    let mut entry = archive
+        .entries()
+        .unwrap()
+        .map(Result::unwrap)
+        .find(|e| e.path().unwrap().ends_with("large.bin"))
+        .expect("归档必须包含超过 256 MiB 的普通文件");
+    assert_eq!(entry.size(), offset + 1);
+    std::io::copy(&mut entry.by_ref().take(offset), &mut std::io::sink()).unwrap();
+    let mut tail = [0];
+    entry.read_exact(&mut tail).unwrap();
+    assert_eq!(&tail, b"X");
+}
+
+#[tokio::test]
 async fn delete_archives_profile_before_removing() {
     // Go handleDeleteWindow：归档 profile → 删记录 → 删目录；profileRemoved 只在确实删掉目录时 true。
     let s = new_test_server();

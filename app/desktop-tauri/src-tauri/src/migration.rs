@@ -451,7 +451,7 @@ fn target_is_initialized(target_data_dir: &Path) -> bool {
         .any(|name| target_data_dir.join(name).exists())
 }
 
-/// Marker written into target data dir once the user-data + install-kernel layout settles.
+/// Commits the user-data layout. Remaining legacy kernels are retried independently.
 pub const FILE_LAYOUT_MIGRATION_DONE: &str = ".layout-v2-done";
 
 /// Migrates Windows installs onto the split layout:
@@ -506,8 +506,22 @@ fn migrate_layout_inner(
         return report;
     }
 
+    let kernel_sources = [
+        install_data_dir.join("kernel"),
+        target_data_dir.join("kernel"),
+    ];
+    let pending_kernels = |src: &Path| dir_has_entries(src) && !paths_equal(src, kernel_dir);
+    let move_kernels = |report: &mut MigrationReport| {
+        for src in &kernel_sources {
+            if pending_kernels(src) {
+                move_kernel_subdirs(src, kernel_dir, force_copy, report);
+            }
+        }
+    };
     let done_marker = target_data_dir.join(FILE_LAYOUT_MIGRATION_DONE);
     if done_marker.is_file() {
+        // Older builds also committed this marker when only the user data succeeded.
+        move_kernels(&mut report);
         return report;
     }
 
@@ -528,12 +542,7 @@ fn migrate_layout_inner(
         }
     }
 
-    let install_kernel_has_entries = dir_has_entries(&install_data_dir.join("kernel"));
-    let target_kernel_dir = target_data_dir.join("kernel");
-    let target_kernel_has_entries =
-        !paths_equal(&target_kernel_dir, kernel_dir) && dir_has_entries(&target_kernel_dir);
-
-    if install_user_items.is_empty() && !install_kernel_has_entries && !target_kernel_has_entries {
+    if install_user_items.is_empty() && !kernel_sources.iter().any(|src| pending_kernels(src)) {
         migrate_shell_config(
             legacy_config_dir,
             &target_data_dir.join("shell-config"),
@@ -551,18 +560,7 @@ fn migrate_layout_inner(
         return report;
     }
 
-    // 1. Move kernels from legacy locations into kernel_dir per version directory.
-    if install_kernel_has_entries {
-        move_kernel_subdirs(
-            &install_data_dir.join("kernel"),
-            kernel_dir,
-            force_copy,
-            &mut report,
-        );
-    }
-    if target_kernel_has_entries {
-        move_kernel_subdirs(&target_kernel_dir, kernel_dir, force_copy, &mut report);
-    }
+    move_kernels(&mut report);
 
     if !install_user_items.is_empty() {
         if let Err(e) = install_user_data(
@@ -578,8 +576,7 @@ fn migrate_layout_inner(
             return report;
         }
         cleanup_empty_legacy_data(install_data_dir, &mut report);
-    } else if !dir_has_entries(&install_data_dir.join("kernel"))
-        && !dir_has_entries(&target_kernel_dir)
+    } else if !kernel_sources.iter().any(|src| pending_kernels(src))
         && let Err(e) = fs::write(&done_marker, b"")
     {
         report
@@ -1747,6 +1744,43 @@ mod tests {
             assert_eq!(fs::read(src.join("kernel/v/chrome.exe")).unwrap(), b"good");
             assert!(src.join("kernel/v/data.pak").exists());
             assert!(!target.join(FILE_LAYOUT_MIGRATION_DONE).exists());
+        }
+    }
+
+    #[test]
+    fn layout_retries_pending_kernels_without_replacing_migrated_user_data() {
+        for force_copy in [false, true] {
+            let tmp = TestDir::new("layout-kernel-retry");
+            let src = tmp.path().join("install/data");
+            let target = tmp.path().join("target");
+            let kernel = tmp.path().join("install/kernel");
+            write_file(&src.join("main-store.json"), b"initial");
+            write_file(&src.join("kernel/v1/chrome.exe"), b"one");
+            write_file(&target.join("kernel/v2/chrome.exe"), b"two");
+            // A file in place of the kernel root makes both moves fail.
+            write_file(&kernel, b"blocked");
+            let upgrade = || migrate_layout_inner(&src, &target, &kernel, None, None, force_copy);
+            let first = upgrade();
+            assert!(first.migrated && !first.block_startup && !first.warnings.is_empty());
+            assert!(target.join(FILE_LAYOUT_MIGRATION_DONE).is_file());
+            assert_eq!(
+                fs::read(target.join("main-store.json")).unwrap(),
+                b"initial"
+            );
+
+            write_file(&target.join("main-store.json"), b"updated");
+            write_file(&src.join("main-store.json"), b"stale");
+            fs::remove_file(&kernel).unwrap();
+            let retry = upgrade();
+            assert!(retry.migrated && retry.warnings.is_empty(), "{retry:?}");
+            assert_eq!(fs::read(kernel.join("v1/chrome.exe")).unwrap(), b"one");
+            assert_eq!(fs::read(kernel.join("v2/chrome.exe")).unwrap(), b"two");
+            assert_eq!(
+                fs::read(target.join("main-store.json")).unwrap(),
+                b"updated"
+            );
+            assert_eq!(fs::read(src.join("main-store.json")).unwrap(), b"stale");
+            assert_eq!(upgrade(), MigrationReport::default());
         }
     }
 

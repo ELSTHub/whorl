@@ -435,6 +435,27 @@ describe('WindowFormModal 禁止切换代理与指纹', () => {
     expect(screen.getByRole('checkbox', { name: '本机硬件模式' })).not.toBeDisabled();
   });
 
+  it('配置锁下已开启自动跟随时不能关闭，手动窗口仍可开启和撤销', async () => {
+    const name = '时区与语言自动跟随出口 IP';
+    for (const enabled of [true, false]) {
+      const editing = { ...editingWin, autoTimezoneFromProxy: enabled };
+      const view = wrap(<WindowFormModal open editing={editing} onClose={() => {}} />);
+      fireEvent.click(screen.getByRole('button', { name: /高级选项/ }));
+      const toggle = screen.getByRole('switch', { name });
+      expect(toggle).toHaveAttribute('aria-checked', String(enabled));
+      if (enabled) {
+        expect(toggle).toBeDisabled();
+        expect(screen.getByText(/关闭自动跟随需先解除/)).toBeInTheDocument();
+      } else {
+        fireEvent.click(toggle);
+        expect(toggle).toHaveAttribute('aria-checked', 'true');
+        fireEvent.click(toggle);
+        expect(toggle).toHaveAttribute('aria-checked', 'false');
+      }
+      view.unmount();
+    }
+  });
+
   it('锁定下编辑保存不调用 createProxy/updateProxy，且不改代理与指纹字段', async () => {
     wrap(<WindowFormModal open editing={editingWin} onClose={() => {}} />);
     await waitFor(() => expect(screen.getByLabelText('代理主机')).toBeDisabled());

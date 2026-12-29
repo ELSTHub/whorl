@@ -215,6 +215,17 @@ fn previous_backup_created_on_second_write_and_holds_old_version() {
     );
 }
 
+#[test]
+fn duplicate_proxy_id_is_rejected_across_handles() {
+    let dir = TempDir::new().unwrap();
+    let first = open(&dir);
+    let second = open(&dir);
+    let saved = first.add_proxy(Proxy::default()).unwrap();
+    assert!(second.add_proxy(saved.clone()).is_err());
+    assert_eq!(first.list_proxies().len(), 1);
+    assert!(first.get_proxy(&saved.id).is_some());
+}
+
 // TestDeleteProxyClearsWindowRef
 #[test]
 fn delete_proxy_clears_window_ref() {

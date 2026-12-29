@@ -34,6 +34,7 @@ struct MockState {
     silent_control_ok: bool,
     cookies_to_get: Vec<CookieItem>,
     cookies_set: Vec<CookieItem>,
+    cookie_gate: Option<Arc<tokio::sync::Notify>>,
     fail_cookies_set: bool,
     fail_open: bool,
     next_pid: u32,
@@ -50,6 +51,7 @@ impl Default for MockState {
             silent_control_ok: true,
             cookies_to_get: Vec::new(),
             cookies_set: Vec::new(),
+            cookie_gate: None,
             fail_cookies_set: false,
             fail_open: false,
             next_pid: 420_000,
@@ -194,6 +196,10 @@ impl WindowRuntime for MockRuntime {
         cookie: CookieItem,
     ) -> BoxFuture<'a, Result<(), RuntimeError>> {
         Box::pin(async move {
+            let gate = self.state().cookie_gate.take();
+            if let Some(gate) = gate {
+                gate.notified().await;
+            }
             let mut s = self.state();
             if s.fail_cookies_set {
                 return Err(RuntimeError::Failed(format!(
@@ -389,7 +395,12 @@ fn build_envelope(
         version: BUNDLE_MANIFEST_VERSION,
         window: win.clone(),
         proxy,
-        types: vec!["bookmarks".to_string(), "cookies".to_string()],
+        types: vec![
+            "bookmarks".into(),
+            "cookies".into(),
+            "history".into(),
+            "storage".into(),
+        ],
         skipped: Vec::new(),
         skipped_reasons: Default::default(),
         cookie_count: cookies.len(),
@@ -406,7 +417,7 @@ fn build_envelope(
     }
     let types = whorl_server::bundle_archive::BUNDLE_TYPES
         .iter()
-        .filter(|t| matches!(t.name, "bookmarks" | "cookies"))
+        .filter(|t| manifest.types.iter().any(|name| name == t.name))
         .collect::<Vec<_>>();
     let (offline, _) =
         whorl_server::bundle_archive::collect_offline_entries(pdir.path(), &types).unwrap();
@@ -959,6 +970,7 @@ async fn import_multipart_json_roundtrip_proxy_cookies_and_expiry() {
         assert_eq!(names, vec!["fresh", "sess"]);
     }
 
+    unlock_config(&h);
     let target2 = h
         .app
         .store
@@ -977,9 +989,117 @@ async fn import_multipart_json_roundtrip_proxy_cookies_and_expiry() {
     assert_eq!(h.app.store.list_proxies().len(), 1);
 }
 
+fn unlock_config(h: &Harness) {
+    h.app
+        .store
+        .patch_settings(|s| s.lock_proxy_fingerprint = Some(false))
+        .unwrap();
+}
+
+#[tokio::test]
+async fn import_existing_respects_config_lock_before_modifying_profile() {
+    let h = harness();
+    let target = h
+        .app
+        .store
+        .add_window(sample_window("", "existing"))
+        .unwrap();
+    let mut source = target.clone();
+    source.seed += 1;
+    let bundle = h.app.home().join("locked.whorl");
+    std::fs::write(
+        &bundle,
+        build_envelope(
+            &source,
+            Some(sample_proxy()),
+            &[cookie("blocked", None, Some(true))],
+            &[("Default/Bookmarks", b"new")],
+            PASS,
+        ),
+    )
+    .unwrap();
+    let profile = whorl_server::runtime::profile_dir(&h.app, &target.id);
+    for flags in [
+        json!({}),
+        json!({"includeProxy": false, "restoreConfig": true}),
+    ] {
+        let mut req = json!({"path": bundle, "passphrase": PASS, "targetWindowId": target.id});
+        req.as_object_mut()
+            .unwrap()
+            .extend(flags.as_object().unwrap().clone());
+        let r = post_json(&h, "/windows/bundle/import", req).await;
+        assert_eq!(r.code(), 409, "{}", r.json);
+        assert_eq!(r.err_code(), "proxy_fingerprint_locked");
+        assert!(!profile.exists());
+        assert!(h.runtime.state().opens.is_empty());
+        assert!(h.app.store.list_proxies().is_empty());
+        let saved = h.app.store.get_window(&target.id).unwrap();
+        assert_eq!(saved.seed, target.seed);
+        assert!(saved.proxy_id.is_empty());
+    }
+    let px = h.app.store.add_proxy(sample_proxy()).unwrap();
+    h.app
+        .store
+        .patch_window(&target.id, |w| w.proxy_id = px.id.clone())
+        .unwrap();
+    let r = post_json(
+        &h,
+        "/windows/bundle/import",
+        json!({"path": bundle, "passphrase": PASS, "targetWindowId": target.id}),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.json);
+    assert_eq!(h.app.store.get_window(&target.id).unwrap().proxy_id, px.id);
+}
+
+#[tokio::test]
+async fn import_existing_waits_for_cli_startup_and_rechecks_record() {
+    let h = harness();
+    let target = h
+        .app
+        .store
+        .add_window(sample_window("", "starting"))
+        .unwrap();
+    let bundle = h.app.home().join("starting.whorl");
+    std::fs::write(
+        &bundle,
+        build_envelope(&target, None, &[], &[("Default/Bookmarks", b"new")], PASS),
+    )
+    .unwrap();
+    let guard = whorl_launcher::open::lock_profile_io(h.app.home(), &target.id)
+        .await
+        .unwrap();
+    let pending = post_json(
+        &h,
+        "/windows/bundle/import",
+        json!({"path": bundle, "passphrase": PASS, "targetWindowId": target.id}),
+    );
+    tokio::pin!(pending);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(200), &mut pending)
+            .await
+            .is_err()
+    );
+    whorl_launcher::runtime::put_runtime(
+        &h.app.home().to_string_lossy(),
+        &whorl_launcher::RuntimeRecord {
+            window_id: target.id.clone(),
+            pid: i64::from(std::process::id()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    drop(guard);
+    let r = pending.await;
+    assert_eq!(r.code(), 409, "{}", r.json);
+    assert_eq!(r.err_code(), "already_running");
+    assert!(!whorl_server::runtime::profile_dir(&h.app, &target.id).exists());
+}
+
 #[tokio::test]
 async fn import_existing_window_reports_new_then_reused_proxy() {
     let h = harness();
+    unlock_config(&h);
     let target = h
         .app
         .store
@@ -1009,6 +1129,7 @@ async fn import_existing_window_reports_new_then_reused_proxy() {
 #[tokio::test]
 async fn import_restore_config_matches_proxy_and_sanitizes_plugins() {
     let h = harness();
+    unlock_config(&h);
     let exist_px = h.app.store.add_proxy(sample_proxy()).unwrap();
     let ext_dir = h.app.home().join("ext-local");
     std::fs::create_dir_all(&ext_dir).unwrap();
@@ -1076,6 +1197,119 @@ async fn import_restore_config_matches_proxy_and_sanitizes_plugins() {
 }
 
 #[tokio::test]
+async fn import_new_completes_or_rolls_back_after_disconnect() {
+    for fail in [false, true] {
+        let h = harness();
+        let bundle = h.app.home().join("cancel.whorl");
+        std::fs::write(
+            &bundle,
+            build_envelope(
+                &sample_window("", "new"),
+                Some(sample_proxy()),
+                &[cookie("new", None, Some(true))],
+                &[("Default/Bookmarks", b"new")],
+                PASS,
+            ),
+        )
+        .unwrap();
+        let gate = Arc::new(tokio::sync::Notify::new());
+        h.runtime.state().cookie_gate = Some(gate.clone());
+        h.runtime.state().fail_cookies_set = fail;
+        let mut pending = Box::pin(post_json(
+            &h,
+            "/windows/bundle/import",
+            json!({"path": bundle, "passphrase": PASS}),
+        ));
+        tokio::select! {
+            _ = &mut pending => panic!("request finished before cookie write"),
+            _ = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while h.runtime.state().cookie_gate.is_some() {
+                    tokio::task::yield_now().await;
+                }
+            }) => assert!(h.runtime.state().cookie_gate.is_none()),
+        }
+        let id = h.app.store.list_windows()[0].id.clone();
+        let profile = whorl_server::runtime::profile_dir(&h.app, &id);
+        drop(pending);
+        gate.notify_one();
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !h.runtime.state().sessions.is_empty()
+                || (fail && (profile.exists() || !h.app.store.list_proxies().is_empty()))
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("导入断连后仍应关闭会话并完成提交或回滚");
+        assert_eq!(h.app.store.list_windows().is_empty(), fail);
+        assert_eq!(h.app.store.list_proxies().is_empty(), fail);
+        assert_eq!(profile.join("Default/Bookmarks").exists(), !fail);
+        assert_eq!(h.runtime.state().cookies_set.is_empty(), fail);
+    }
+}
+
+#[tokio::test]
+async fn import_existing_keeps_database_files_together() {
+    let h = harness();
+    let w = h
+        .app
+        .store
+        .add_window(sample_window("", "existing"))
+        .unwrap();
+    let profile = whorl_server::runtime::profile_dir(&h.app, &w.id).join("Default");
+    let leveldb = profile.join("Local Storage/leveldb");
+    std::fs::create_dir_all(&leveldb).unwrap();
+    for name in [
+        "History",
+        "History-wal",
+        "History-shm",
+        "History-journal",
+        "Bookmarks",
+        "Local Storage/leveldb/CURRENT",
+        "Local Storage/leveldb/old.log",
+    ] {
+        std::fs::write(profile.join(name), b"old").unwrap();
+    }
+    let path = h.app.home().join("history.whorl");
+    let req = json!({"path": path, "passphrase": PASS, "targetWindowId": w.id});
+    std::fs::write(
+        &path,
+        build_envelope(&w, None, &[], &[("Default/History-wal", b"orphan")], PASS),
+    )
+    .unwrap();
+    let r = post_json(&h, "/windows/bundle/import", req.clone()).await;
+    assert_eq!(r.code(), 400, "{}", r.json);
+    assert_eq!(std::fs::read(profile.join("History-wal")).unwrap(), b"old");
+    std::fs::write(
+        &path,
+        build_envelope(
+            &w,
+            None,
+            &[],
+            &[
+                ("Default/History", b"new"),
+                ("Default/History-wal", b"new wal"),
+                ("Default/Local Storage/leveldb/CURRENT", b"MANIFEST-000002"),
+                ("Default/Local Storage/leveldb/MANIFEST-000002", b"new"),
+            ],
+            PASS,
+        ),
+    )
+    .unwrap();
+    let r = post_json(&h, "/windows/bundle/import", req).await;
+    assert_eq!(r.code(), 200, "{}", r.json);
+    assert_eq!(std::fs::read(profile.join("History")).unwrap(), b"new");
+    assert_eq!(
+        std::fs::read(profile.join("History-wal")).unwrap(),
+        b"new wal"
+    );
+    assert!(!profile.join("History-shm").exists());
+    assert!(!profile.join("History-journal").exists());
+    assert!(!leveldb.join("old.log").exists());
+    assert_eq!(std::fs::read(profile.join("Bookmarks")).unwrap(), b"old");
+}
+
+#[tokio::test]
 async fn import_rolls_back_created_window_and_proxy_when_cookie_session_fails() {
     let h = harness();
     let src_win = sample_window("win_src_0004", "will-rollback");
@@ -1131,6 +1365,7 @@ async fn import_rolls_back_created_window_and_proxy_when_cookie_session_fails() 
 #[tokio::test]
 async fn import_existing_preserves_profile_on_file_or_cookie_failure_and_allows_retry() {
     let h = harness();
+    unlock_config(&h);
     let mut current = sample_window("", "现有窗口");
     current.timezone = "Europe/London".into();
     let current = h.app.store.add_window(current).unwrap();

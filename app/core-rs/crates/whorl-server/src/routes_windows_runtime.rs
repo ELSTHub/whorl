@@ -242,13 +242,15 @@ pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response
     }
 
     // 出口与上次使用不一致的二次确认：覆盖直连/TUN 或 ipLocationPauseSwitch 关闭但有历史出口记录的窗口。
+    let mut pending_baseline = None;
     if !input.ignore_risk && !input.confirm_exit_change {
         let need_probe = !(win.ip_location_pause_switch && px.is_some());
         if need_probe {
             let probe_res =
                 crate::risk::risk_detect_for_route(&app, &win, px.as_ref(), Some(&res), true).await;
             if probe_res.error.is_empty() && !probe_res.exit_ip.is_empty() {
-                let (_, last_ip, _) = crate::risk::risk_store(&app).snapshot(&id);
+                pending_baseline = probe_res.pending_baseline;
+                let last_ip = probe_res.prev_exit_ip;
                 if crate::risk::detect_exit_ip_change(&last_ip, &probe_res.exit_ip) {
                     let country_code = crate::risk::normalize_country(&probe_res.country);
                     return AppError::new(
@@ -278,7 +280,11 @@ pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response
     // 出口 IP 归属地保护：开关开启且绑代理时同时判「国家变化」与「同国 IP 变化」，未确认一律 409。
     let mut risk_warning: Option<Value> = None;
     let mut reused_probe: Option<crate::risk::ExitProbe> = None;
-    if win.ip_location_pause_switch && !input.ignore_risk && px.is_some() {
+    if win.ip_location_pause_switch
+        && !input.ignore_risk
+        && !input.confirm_exit_change
+        && px.is_some()
+    {
         let risk_res =
             crate::risk::risk_detect_for_route(&app, &win, px.as_ref(), Some(&res), false).await;
         if !risk_res.error.is_empty() {
@@ -292,44 +298,30 @@ pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response
             )
             .await;
         }
-        let ip_changed = !risk_res.baseline
-            && crate::risk::detect_exit_ip_change(&risk_res.prev_exit_ip, &risk_res.exit_ip);
-        if !risk_res.baseline && (ip_changed || risk_res.warning.is_some()) {
-            let (from, to, reason) = if risk_res.warning.is_some() {
+        if !risk_res.baseline
+            && let Some(warning) = &risk_res.warning
+        {
+            let (from, to, reason, kind) = if risk_res.from != risk_res.to {
                 (
                     risk_res.from.clone(),
                     risk_res.to.clone(),
                     "出口国家发生变化",
+                    "ip_country_changed",
                 )
             } else {
                 (
                     risk_res.prev_exit_ip.clone(),
                     risk_res.exit_ip.clone(),
                     "出口 IP 发生变化",
+                    "ip_exit_changed",
                 )
-            };
-            let w = crate::risk::exit_change_warning_value(
-                &from,
-                &to,
-                &risk_res.prev_exit_ip,
-                &risk_res.exit_ip,
-                reason,
-                win.ip_change_notice_switch,
-            );
-            let kind = if risk_res.warning.is_some() {
-                "ip_country_changed"
-            } else {
-                "ip_exit_changed"
             };
             return AppError::new(
                 StatusCode::CONFLICT,
                 codes::EXIT_CHANGE_CONFIRM,
                 format!("{reason}（{from} → {to}），已暂停打开；确认后请先按出口对齐时区与语言"),
             )
-            .with(
-                "warning",
-                risk_res.warning.clone().unwrap_or_else(|| w.clone()),
-            )
+            .with("warning", warning.clone())
             .with(
                 "exitChange",
                 json!({
@@ -345,6 +337,7 @@ pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response
             )
             .into_response();
         }
+        pending_baseline = risk_res.pending_baseline;
         risk_warning = risk_res.warning;
         if !risk_res.exit_timezone.trim().is_empty() || risk_res.error.is_empty() {
             reused_probe = Some(crate::risk::ExitProbe {
@@ -449,6 +442,9 @@ pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response
         .into_response();
     }
 
+    if let Some(baseline) = pending_baseline {
+        baseline.commit();
+    }
     let _ = app.store.patch_window(&id, |w| {
         w.status = whorl_model::status::RUNNING.to_string();
         w.last_open_at = whorl_model::now_millis();
@@ -1207,6 +1203,7 @@ async fn verify_inner(
     }
 
     // 允许新建临时内核时，起核前执行与 open_window 一致的归属地闸门（verify 无 ignoreRisk 参数）。
+    let mut pending_baseline = None;
     if live.is_none() && win.ip_location_pause_switch && px.is_some() {
         let risk_res = crate::risk::risk_detect_with_timeout(app, win, px.as_ref()).await;
         if !risk_res.error.is_empty() {
@@ -1220,6 +1217,7 @@ async fn verify_inner(
             )
             .into_response();
         }
+        pending_baseline = risk_res.pending_baseline;
         if !risk_res.baseline
             && let Some(w) = &risk_res.warning
         {
@@ -1300,6 +1298,9 @@ async fn verify_inner(
         }
     };
 
+    if let Some(baseline) = pending_baseline {
+        baseline.commit();
+    }
     // 认领/新建出来的会话同样是零 CDP（端口 0）：只回收本轮拥有的临时内核，再 409。
     if sess.port == 0 {
         let ephemeral_flag = ephemeral.is_some_and(|o| o.owned);

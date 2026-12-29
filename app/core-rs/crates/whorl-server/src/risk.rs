@@ -134,7 +134,7 @@ pub async fn align_for_launch_with_probe(
 /// 路由一致的启动前对齐：按浏览器实际生效的 `route` 探测出口并对齐时区/语言/定位。
 ///
 /// # Errors
-/// 仅当 `WHORL_ALIGN_FAIL_CLOSED` 开启、存在有效代理出口、窗口时区为自动模式且实时探测与代理缓存都无法得到合法 IANA 时区时返回 `Err`。
+/// 严格模式下无法确定时区、探测期间绑定或代理变更、写入失败时返回错误。
 pub async fn align_for_launch_checked(
     app: &App,
     win: &Window,

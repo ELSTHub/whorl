@@ -180,16 +180,19 @@ fn norm_protocol(p: &str) -> String {
         s => s.to_string(),
     }
 }
+fn same_proxy(p: &Proxy, proxy: &Proxy) -> bool {
+    norm_protocol(&p.protocol) == norm_protocol(&proxy.protocol)
+        && p.host.trim().eq_ignore_ascii_case(proxy.host.trim())
+        && p.port == proxy.port
+        && p.username == proxy.username
+        && p.password == proxy.password
+}
 fn resolve_or_create_proxy(store: &Store, proxy: &Proxy) -> Result<(String, bool), AppError> {
-    let want_proto = norm_protocol(&proxy.protocol);
-    let want_host = proxy.host.trim().to_ascii_lowercase();
-    if let Some(p) = store.list_proxies().into_iter().find(|p| {
-        norm_protocol(&p.protocol) == want_proto
-            && p.host.trim().to_ascii_lowercase() == want_host
-            && p.port == proxy.port
-            && p.username == proxy.username
-            && p.password == proxy.password
-    }) {
+    if let Some(p) = store
+        .list_proxies()
+        .into_iter()
+        .find(|p| same_proxy(p, proxy))
+    {
         return Ok((p.id, false));
     }
     let mut p = proxy.clone();
@@ -277,7 +280,7 @@ fn require_offline_profile(app: &App, id: &str) -> Result<(), AppError> {
         return Err(AppError::new(
             StatusCode::CONFLICT,
             codes::ALREADY_RUNNING,
-            "离线数据需要在窗口关闭后导出，请关闭该窗口后重试。运行中可单独导出 Cookie 或配置。",
+            "离线数据需要在窗口关闭后操作，请关闭该窗口后重试。运行中可单独导出 Cookie 或配置。",
         ));
     }
     Ok(())
@@ -665,18 +668,25 @@ struct RollbackCtx {
     profile_dir: PathBuf,
 }
 impl RollbackCtx {
-    async fn rollback_new(&self, app: &App) {
-        let _ = app.store.delete_window(&self.created_window_id);
-        let dir = self.profile_dir.clone();
-        let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(&dir)).await;
-        if let Some(pid) = &self.created_proxy_id
-            && !app
-                .store
-                .list_windows()
-                .iter()
-                .any(|w| w.proxy_id == pid.as_str())
-        {
-            let _ = app.store.delete_proxy(pid);
+    async fn rollback_new(self, app: &App) -> Result<(), AppError> {
+        app.store
+            .update(|d| {
+                d.windows.retain(|w| w.id != self.created_window_id);
+                if let Some(pid) = &self.created_proxy_id
+                    && !d.windows.iter().any(|w| w.proxy_id == *pid)
+                {
+                    d.proxies.retain(|p| p.id != *pid);
+                }
+            })
+            .map_err(|e| AppError::store(e.to_string()))?;
+        let result = tokio::task::spawn_blocking(move || fs::remove_dir_all(self.profile_dir))
+            .await
+            .map_err(|e| server_err(codes::FS_ERROR, format!("回滚目录任务失败: {e}")))?;
+        match result {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                Err(profile_fs_error("回滚新建 Profile", e))
+            }
+            _ => Ok(()),
         }
     }
 }
@@ -698,20 +708,31 @@ impl ProfileReplacement {
             .tempdir_in(parent)
             .map_err(|e| profile_fs_error("创建导入暂存目录", e))?;
         let working = scratch.path().join("working");
+        // 先解包到空目录，区分随包提供的数据库与旧 Profile 中需要保留的数据。
+        fs::create_dir(&working).map_err(|e| profile_fs_error("创建暂存 Profile", e))?;
+        let extracted = extract_bundle_tar_gz(tar_gz, &working)?;
+        let default_dir = working.join("Default");
+        if !default_dir.join("History").is_file()
+            && HISTORY_LOGS
+                .iter()
+                .any(|name| default_dir.join(name).exists())
+        {
+            return Err(AppError::new(
+                StatusCode::BAD_REQUEST,
+                codes::INVALID_BUNDLE,
+                "加密包只包含 History 日志，缺少对应的数据库文件",
+            ));
+        }
         let had_original = match fs::symlink_metadata(&destination) {
             Ok(meta) if meta.is_dir() && !profile_link(&meta) => {
-                copy_profile_dir(&destination, &working)
+                copy_missing_profile_data(&destination, &working)
                     .map_err(|e| profile_fs_error("复制原 Profile 到暂存目录", e))?;
                 true
             }
             Ok(_) => return Err(server_err(codes::FS_ERROR, "目标 Profile 不是普通目录")),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                fs::create_dir(&working).map_err(|e| profile_fs_error("创建暂存 Profile", e))?;
-                false
-            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
             Err(e) => return Err(profile_fs_error("检查目标 Profile", e)),
         };
-        let extracted = extract_bundle_tar_gz(tar_gz, &working)?;
         // Once the original moves here, only explicitly remove the scratch directory after commit
         // or rollback. Keep the original recoverable even if the service exits unexpectedly.
         let previous = scratch.path().join("previous");
@@ -775,8 +796,12 @@ fn profile_link(meta: &fs::Metadata) -> bool {
     meta.is_symlink()
 }
 
-fn copy_profile_dir(from: &Path, to: &Path) -> io::Result<()> {
-    fs::create_dir(to)?;
+const HISTORY_LOGS: [&str; 3] = ["History-wal", "History-shm", "History-journal"];
+
+fn copy_missing_profile_data(from: &Path, to: &Path) -> io::Result<()> {
+    fs::create_dir_all(to)?;
+    // 在复制任何旧文件前判断，不能依赖 read_dir 的返回顺序。
+    let replace_history = to.ends_with("Default") && to.join("History").is_file();
     for entry in fs::read_dir(from)? {
         let entry = entry?;
         let path = entry.path();
@@ -789,8 +814,13 @@ fn copy_profile_dir(from: &Path, to: &Path) -> io::Result<()> {
             )));
         }
         if meta.is_dir() {
-            copy_profile_dir(&path, &target)?;
-        } else {
+            // Chromium 的 LevelDB 使用 CURRENT 标识数据库，旧日志和表不能混入新库。
+            if !target.join("CURRENT").is_file() {
+                copy_missing_profile_data(&path, &target)?;
+            }
+        } else if !target.is_file()
+            && !(replace_history && HISTORY_LOGS.iter().any(|name| entry.file_name() == *name))
+        {
             fs::copy(&path, &target)?;
         }
     }
@@ -872,6 +902,25 @@ pub async fn import_window_bundle(State(app): State<SharedApp>, req: Request) ->
         .await
         .unwrap_or_else(IntoResponse::into_response)
 }
+fn check_restore_lock(
+    current: &Window,
+    candidate: &Window,
+    proxy_change: bool,
+) -> Result<(), AppError> {
+    let message = if proxy_change || current.proxy_id != candidate.proxy_id {
+        crate::lock_guard::PROXY_LOCK_MESSAGE
+    } else if crate::lock_guard::fingerprint_changed(current, candidate) {
+        crate::lock_guard::FINGERPRINT_LOCK_MESSAGE
+    } else {
+        return Ok(());
+    };
+    Err(AppError::new(
+        StatusCode::CONFLICT,
+        codes::PROXY_FINGERPRINT_LOCKED,
+        message,
+    ))
+}
+
 async fn restore_existing_target(
     app: &App,
     data: &ImportRequestData,
@@ -889,7 +938,12 @@ async fn restore_existing_target(
             "目标窗口正在运行或启动，请先关闭后再导入加密包",
         ));
     }
-    let mut updated = crate::runtime::profile_window(app, tid)?;
+    let io_guard = whorl_launcher::open::lock_profile_io(app.home(), tid)
+        .await
+        .map_err(|e| server_err(codes::FS_ERROR, e.to_string()))?;
+    require_offline_profile(app, tid)?;
+    let current = crate::runtime::profile_window(app, tid)?;
+    let mut updated = current.clone();
     if data.restore_config.unwrap_or(false) {
         let keep_name = updated.name.clone();
         copy_config_fields(&mut updated, m_win);
@@ -903,13 +957,26 @@ async fn restore_existing_target(
     updated
         .validate_in_place()
         .map_err(|e| AppError::invalid(e.to_string()))?;
+    // 同端点同凭据保留原绑定，避免多个相同代理时改绑到列表首项。
+    let manifest_proxy = manifest_proxy.filter(|p| {
+        !app.store
+            .get_proxy(&current.proxy_id)
+            .is_some_and(|bound| same_proxy(&bound, p))
+    });
+    if crate::lock_guard::is_locked(app) {
+        check_restore_lock(&current, &updated, manifest_proxy.is_some())?;
+    }
     let destination = crate::runtime::profile_dir(app, tid);
     let (replacement, extracted) =
         tokio::task::spawn_blocking(move || ProfileReplacement::install(destination, &tar_gz))
             .await
             .map_err(|e| server_err(codes::FS_ERROR, format!("恢复 Profile 任务失败: {e}")))??;
     let restored = async {
-        let stats = restore_cookies(app, &updated, cookies).await?;
+        let stats = whorl_launcher::open::with_profile_io(
+            &io_guard,
+            restore_cookies(app, &updated, cookies),
+        )
+        .await?;
         let created_proxy = if let Some(proxy) = manifest_proxy {
             let (id, created) = resolve_or_create_proxy(&app.store, proxy)?;
             updated.proxy_id = id;
@@ -917,11 +984,24 @@ async fn restore_existing_target(
         } else {
             None
         };
-        let saved = match app.store.patch_window(tid, |w| *w = updated) {
-            Ok((Some(w), true)) => Ok(w),
-            Ok(_) => Err(AppError::not_found(format!("目标窗口不存在: {tid}"))),
-            Err(e) => Err(AppError::store(e.to_string())),
-        };
+        // 解包或写入 Cookie 期间可能重新启用配置锁，提交时在写锁内复核。
+        let saved = app
+            .store
+            .update(|d| {
+                let w = d
+                    .windows
+                    .iter_mut()
+                    .find(|w| w.id == tid)
+                    .ok_or_else(|| AppError::not_found(format!("目标窗口不存在: {tid}")))?;
+                if d.settings.lock_proxy_fingerprint() {
+                    check_restore_lock(w, &updated, false)?;
+                }
+                updated.updated_at = whorl_model::now_millis();
+                *w = updated;
+                Ok(w.clone())
+            })
+            .map_err(|e| AppError::store(e.to_string()))
+            .and_then(|r| r);
         if saved.is_err()
             && let Some(id) = created_proxy.as_deref()
             && !app.store.list_windows().iter().any(|w| w.proxy_id == id)
@@ -1038,30 +1118,42 @@ async fn import_inner(app: &SharedApp, req: Request) -> Result<Response, AppErro
         _ => None,
     };
 
-    let (target_win, created, created_proxy_id, extracted, ck) =
-        if !data.target_window_id.is_empty() {
-            // Continue through commit or rollback if the HTTP client disconnects after sending the bundle.
-            let app = Arc::clone(app);
-            let proxy = manifest_proxy.cloned();
-            let (win, created_proxy_id, extracted, stats) = tokio::spawn(async move {
-                restore_existing_target(&app, &data, &m_win, proxy.as_ref(), &cookies, tar_gz).await
-            })
-            .await
-            .map_err(|e| server_err(codes::FS_ERROR, format!("导入任务异常退出: {e}")))??;
-            (win, false, created_proxy_id, extracted, stats)
+    // 客户端超时或断连只取消等待，已开始的导入仍需关闭临时会话并提交或回滚。
+    let created = data.target_window_id.is_empty();
+    let import_app = Arc::clone(app);
+    let proxy = manifest_proxy.cloned();
+    let (target_win, created_proxy_id, extracted, ck) = tokio::spawn(async move {
+        let app = &import_app;
+        if !created {
+            restore_existing_target(app, &data, &m_win, proxy.as_ref(), &cookies, tar_gz).await
         } else {
             let (win, created_proxy_id) =
-                prepare_create_target(app, &data, &m_win, manifest_proxy).await?;
+                prepare_create_target(app, &data, &m_win, proxy.as_ref()).await?;
             let _guard = window_lock(app.home(), &win.id).lock_owned().await;
             let rollback = RollbackCtx {
                 created_window_id: win.id.clone(),
                 created_proxy_id: created_proxy_id.clone(),
                 profile_dir: crate::runtime::profile_dir(app, &win.id),
             };
-            let (extracted, stats) =
-                extract_and_restore_cookies(app, &win, &cookies, tar_gz, &rollback).await?;
-            (win, true, created_proxy_id, extracted, stats)
-        };
+            match extract_and_restore_cookies(
+                app,
+                &win,
+                &cookies,
+                tar_gz,
+                rollback.profile_dir.clone(),
+            )
+            .await
+            {
+                Ok((extracted, stats)) => Ok((win, created_proxy_id, extracted, stats)),
+                Err(err) => {
+                    rollback.rollback_new(app).await?;
+                    Err(err)
+                }
+            }
+        }
+    })
+    .await
+    .map_err(|e| server_err(codes::FS_ERROR, format!("导入任务异常退出: {e}")))??;
     let target_id = target_win.id.clone();
     let final_win = app.store.get_window(&target_id).unwrap_or(target_win);
     let decorated = crate::wire::decorate_one(&app.store, &final_win);
@@ -1094,44 +1186,14 @@ async fn extract_and_restore_cookies(
     target_win: &Window,
     cookies: &[CookieItem],
     tar_gz: Vec<u8>,
-    rollback: &RollbackCtx,
+    pdir: PathBuf,
 ) -> Result<(crate::bundle_archive::ExtractedBundle, CookieRestoreStats), AppError> {
-    let pdir = rollback.profile_dir.clone();
-    let base = rollback.profile_dir.parent().map(Path::to_path_buf);
-    let prep_dir = pdir.clone();
-    let prep = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-        if let Some(b) = base {
-            std::fs::create_dir_all(b)?;
-        }
-        std::fs::create_dir_all(&prep_dir)
-    })
-    .await
-    .map_err(|e| server_err(codes::FS_ERROR, format!("建 profile 目录任务失败: {e}")))?;
-    if let Err(e) = prep {
-        rollback.rollback_new(app).await;
-        return Err(server_err(
-            codes::FS_ERROR,
-            format!("建 profile 目录失败: {e}"),
-        ));
-    }
     let extracted = tokio::task::spawn_blocking(move || {
+        fs::create_dir_all(&pdir).map_err(|e| profile_fs_error("建 profile 目录", e))?;
         crate::bundle_archive::extract_bundle_tar_gz(&tar_gz, &pdir)
     })
     .await
-    .map_err(|e| server_err(codes::FS_ERROR, format!("解包任务失败: {e}")))
-    .and_then(|r| r);
-    let extracted = match extracted {
-        Ok(x) => x,
-        Err(e) => {
-            rollback.rollback_new(app).await;
-            return Err(e);
-        }
-    };
-    match restore_cookies(app, target_win, cookies).await {
-        Ok(s) => Ok((extracted, s)),
-        Err(e) => {
-            rollback.rollback_new(app).await;
-            Err(e)
-        }
-    }
+    .map_err(|e| server_err(codes::FS_ERROR, format!("解包任务失败: {e}")))??;
+    let stats = restore_cookies(app, target_win, cookies).await?;
+    Ok((extracted, stats))
 }

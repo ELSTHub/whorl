@@ -46,6 +46,7 @@ $script:LogLines = [System.Collections.Generic.List[string]]::new()
 $script:OriginalEnvHome = $env:WHORL_HOME
 $script:OriginalEnvKernel = $env:WHORL_KERNEL
 $script:OriginalEnvKernelDir = $env:WHORL_KERNEL_DIR
+$script:OriginalEnvIpCheckUrl = $env:WHORL_IPCHECK_URL
 $script:RunHome = ''
 
 function Show-Usage {
@@ -332,6 +333,8 @@ try {
     $env:WHORL_HOME = $script:RunHome
     $env:WHORL_KERNEL = $kernelExe
     Remove-Item Env:WHORL_KERNEL_DIR -ErrorAction SilentlyContinue
+    # 强制 L1 离线，不触发公网出口探测与分流抖动，保留种子确定性时区与语言
+    $env:WHORL_IPCHECK_URL = 'http://127.0.0.1:1/offline'
 
     Emit '== Whorl L1 Offline Real-Kernel Fingerprint E2E =='
     Emit "mode=$Mode  kernelFlavor=$kernelFlavor  kernelVersion=$kernelVersion"
@@ -564,6 +567,7 @@ try {
         if ($null -ne $script:OriginalEnvHome) { $env:WHORL_HOME = $script:OriginalEnvHome } else { Remove-Item Env:WHORL_HOME -ErrorAction SilentlyContinue }
         if ($null -ne $script:OriginalEnvKernel) { $env:WHORL_KERNEL = $script:OriginalEnvKernel } else { Remove-Item Env:WHORL_KERNEL -ErrorAction SilentlyContinue }
         if ($null -ne $script:OriginalEnvKernelDir) { $env:WHORL_KERNEL_DIR = $script:OriginalEnvKernelDir } else { Remove-Item Env:WHORL_KERNEL_DIR -ErrorAction SilentlyContinue }
+        if ($null -ne $script:OriginalEnvIpCheckUrl) { $env:WHORL_IPCHECK_URL = $script:OriginalEnvIpCheckUrl } else { Remove-Item Env:WHORL_IPCHECK_URL -ErrorAction SilentlyContinue }
     } catch {
         Write-Warning "cleanup warning: $($_.Exception.Message)"
     }

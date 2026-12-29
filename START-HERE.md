@@ -2,7 +2,7 @@
 
 Whorl 是本地优先的个人指纹浏览器工作台（`AGPL-3.0-only`），代码分三块：
 
-- `app/core-rs`：Rust 后端，20 个 crate、73 条 HTTP 路由。
+- `app/core-rs`：Rust 后端，20 个 crate、82 条 HTTP 路由。
 - `app/ui`：React 19 + Vite 前端。
 - `app/desktop-tauri`：Tauri v2 桌面壳。
 
@@ -57,9 +57,9 @@ cargo build --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --locked --re
 
 前端有 3 个主视图，通过底部 Dock 或顶部导航切换（对应 hash 为 `#/windows`、`#/extensions`、`#/settings`）：
 
-- **窗口管理**（`WindowsWorkbench`）：窗口列表、分组搜索、批量启停、导入导出 `.whorl` 备份、出口对齐检查。新建和编辑窗口打开的是 `WindowFormModal` 弹窗（`#/windows/new` 也会弹出新建窗口），不是独立路由页。
+- **窗口管理**（`WindowsWorkbench`）：窗口列表、分组搜索、批量启停、导入导出 `.whorl` 备份、出口对齐检查、模板与相似度检查，工具栏「回收站 N」按钮可切到独立回收站视图（`TrashView`，支持恢复、彻底删除和清空）。新建和编辑窗口打开的是 `WindowFormModal` 弹窗（`#/windows/new` 也会弹出新建窗口），不是独立路由页。
 - **扩展管理**（`ExtensionsView`）：全局扩展库、Chrome 商店安装、绑定到窗口。
-- **系统设置**（`SettingsView`）：4 张卡片，从上到下依次是「浏览器内核」「常规偏好」「软件更新」「关于 Whorl」。顶部出现新版本提示胶囊时，点它会跳到设置页并定位到「软件更新」。
+- **系统设置**（`SettingsView`）：5 张卡片，从上到下依次是「浏览器内核」「常规偏好」「Local API 与 MCP」「软件更新」「关于 Whorl」。顶部出现新版本提示胶囊时，点它会跳到设置页并定位到「软件更新」。
 
 ## 文档导航
 
@@ -68,7 +68,7 @@ cargo build --manifest-path app/desktop-tauri/src-tauri/Cargo.toml --locked --re
 | [README.md](README.md) | 产品简介、安装包和快速开始 |
 | [SETUP.md](SETUP.md) | 依赖、内核校验、参数与桌面联调 |
 | [STATUS.md](STATUS.md) | 当前工程状态、CI 和未完成项 |
-| [app/core-rs/ARCHITECTURE.md](app/core-rs/ARCHITECTURE.md) | 后端架构、73 条路由和存储格式 |
+| [app/core-rs/ARCHITECTURE.md](app/core-rs/ARCHITECTURE.md) | 后端架构、82 条路由和存储格式 |
 | [app/ui/README.md](app/ui/README.md) | 前端目录、视图和开发命令 |
 | [app/desktop-tauri/README.md](app/desktop-tauri/README.md) | 桌面壳模块、更新和打包 |
 | [docs/VERIFICATION.md](docs/VERIFICATION.md) | L0–L3 指纹验证和基准门禁 |
@@ -82,7 +82,7 @@ Whorl(.exe)（桌面壳 + 前端 + 后端/CLI 同一个文件）
   ├─ 无参数（桌面模式）→ Tauri v2 桌面壳 (app/desktop-tauri)
   │       │ 拉起自身子进程：Whorl CLI serve --ipc <命名管道 / Unix Socket>
   │       ▼
-  ├─ Whorl CLI <命令>（命令行模式）→ Rust 后端 (app/core-rs，20 crates，73 条路由)
+  ├─ Whorl CLI <命令>（命令行模式）→ Rust 后端 (app/core-rs，20 crates，82 条路由)
   │       │ 桌面模式走命名管道 / Unix Socket；单独 serve 走 127.0.0.1 回环 HTTP + Bearer Key
   │       ▼
   └─ aliasmode-chromium 159.0.8154.113（原生 C++ 指纹内核，默认零 CDP 握手）

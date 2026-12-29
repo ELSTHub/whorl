@@ -27,10 +27,10 @@ npm run preview    # 本地预览 dist/ 产物
 
 | Hash | 组件 | 内容 |
 |---|---|---|
-| `#/windows` | `WindowsWorkbench` | 窗口列表、分组/搜索/筛选、批量操作、启停、导入导出 `.whorl`、风险检查、行内扩展管理 |
+| `#/windows` | `WindowsWorkbench` | 窗口列表、分组/搜索/筛选、批量操作、启停、导入导出 `.whorl`、风险检查、相似度检查、模板管理、行内扩展管理；工具栏「回收站 N」按钮切换到 `TrashView`（恢复 / 彻底删除 / 清空 / 搜索回收站） |
 | `#/windows/new` | `WindowsWorkbench` + `WindowFormModal` | 打开窗口列表并自动弹出新建窗口表单；点击列表的编辑也会打开同一个 `WindowFormModal` |
 | `#/extensions` | `ExtensionsView` | 全局扩展库、上传/本地导入、商店安装、绑定到窗口 |
-| `#/settings` | `SettingsView` | 4 张卡片：浏览器内核、常规偏好、软件更新、关于 Whorl |
+| `#/settings` | `SettingsView` | 5 张卡片：浏览器内核、常规偏好、Local API 与 MCP、软件更新、关于 Whorl |
 
 其它 hash 会回到 `#/windows`。底部自动隐藏的 Dock（`ModernNavs.tsx`）切换这三个主视图；标题栏有新版本提示胶囊，点击后切到设置页并高亮「软件更新」卡片。
 
@@ -38,7 +38,8 @@ npm run preview    # 本地预览 dist/ 产物
 
 - `WindowFormModal.tsx`：新建/编辑窗口。新窗口默认 `fingerprintNoise: true`；开启「隐藏媒体设备」会关掉噪声并清空屏幕预设；「禁止切换代理与指纹」开启时可以在表单里临时解锁当前窗口的代理。
 - `KernelUpgradeModal.tsx`：内核下载/升级。下载和暂存先完成再替换正式目录，支持取消任务，失败原因会留在弹窗里。
-- `SecondaryModals.tsx`：首次启动内核引导（`KernelOnboardingModal`）、备份导入导出（`BundleModal`）、风险/出口对齐（`RiskCheckModal`）、删除确认等。
+- `SecondaryModals.tsx`：首次启动内核引导（`KernelOnboardingModal`）、备份导入导出（`BundleModal`）、风险/出口对齐（`RiskCheckModal`）、删除确认（默认移入回收站，勾选「跳过回收站」后彻底删除）等。
+- `TrashView.tsx` / `TemplatesModal.tsx` / `SimilarityModal.tsx`：独立回收站视图、窗口模板弹窗、跨窗口相似度检查弹窗。
 
 ## 与宿主和后端通信
 

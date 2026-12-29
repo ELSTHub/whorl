@@ -1,7 +1,7 @@
 # Whorl 路线图与内核选型（ROADMAP）
 
 > 本文记录 Whorl 的产品定位、内核怎么选、已经完成了哪些改造，以及接下来打算做什么。
-> 当前基线：Rust 20-crate 工作区（`app/core-rs`，78 条 HTTP 路由 / 56 个 OpenAPI path）+ React 19 + Vite 前端（`app/ui`）+ Tauri v2 桌面壳（`app/desktop-tauri`）+ 默认内核 `aliasmode-chromium 159.0.8154.113`（Windows / Linux），协议 `AGPL-3.0-only`。
+> 当前基线：Rust 20-crate 工作区（`app/core-rs`，82 条 HTTP 路由 / 56 个 OpenAPI path）+ React 19 + Vite 前端（`app/ui`）+ Tauri v2 桌面壳（`app/desktop-tauri`）+ 默认内核 `aliasmode-chromium 159.0.8154.113`（Windows / Linux），协议 `AGPL-3.0-only`。
 > 精简前的完整版（19 crates / 99 路由 / 15 视图 / Electron 壳 / `native/` C++ 补丁）在 `origin/archive/full-v1` 分支。当前工程状态和未闭合项见 [STATUS.md](../STATUS.md)。
 
 ## 一、产品定位
@@ -9,7 +9,7 @@
 Whorl 是**本地优先的个人指纹浏览器工作台**，没有自有云端。用同一套单机后端加 `aliasmode-chromium` 原生 C++ 指纹内核，覆盖两件事：
 
 1. **个人隐私日常与多账号隔离（主力）**：每个环境独立 Profile、独立代理，默认零 CDP 运行。支持窗口内从 Chrome Web Store 手动安装扩展。UI 打开默认有头，也能逐窗口改成无头。
-2. **AI Agent / 爬虫自动化（扩展方向）**：在现有内核和代理配置之上提供 MCP Server（40 个工具，含 `network_capture` / `network_requests` 网络抓包与 HAR 导出、模板与相似度检查工具）和零 CDP 的 `extctl` 扩展控制面，支持页面快照、点击输入、网络请求抓包、人机接管（无头切有头处理验证码再切回）。第二内核（Camoufox 系）目前只停留在评估阶段，代码里没有接入。
+2. **AI Agent / 爬虫自动化（扩展方向）**：在现有内核和代理配置之上提供 MCP Server（43 个工具，含 `network_capture` / `network_requests` 网络抓包与 HAR 导出、回收站与模板/相似度检查工具）和零 CDP 的 `extctl` 扩展控制面，支持页面快照、点击输入、网络请求抓包、人机接管（无头切有头处理验证码再切回）。第二内核（Camoufox 系）目前只停留在评估阶段，代码里没有接入。
 
 ## 二、内核选型记录
 
@@ -42,12 +42,12 @@ Whorl 是**本地优先的个人指纹浏览器工作台**，没有自有云端�
 ## 三、已经落地的基线改造
 
 1. **开源合规与卫生**：统一 `AGPL-3.0-only`；二进制产物只走 GitHub Releases 不进仓库；示例代理统一用 RFC 5737 / RFC 2606 保留段；有 `check-repo-hygiene.mjs` 扫描密钥、路径和二进制文件。
-2. **精简与收口**：移除 Mail / RPA 模块和旧 Electron 壳，后端收敛到 20 个 crate、78 条路由；前端收敛到 3 个主视图（窗口管理、扩展管理、系统设置）加表单/导入导出/升级等弹窗；桌面壳收敛为单个 Tauri v2 壳，与后端、前端一起编译成单个 `Whorl` 可执行文件，无 sidecar。
+2. **精简与收口**：移除 Mail / RPA 模块和旧 Electron 壳，后端收敛到 20 个 crate（当前 82 条路由）；前端收敛到 3 个主视图（窗口管理、扩展管理、系统设置）加弹窗与窗口内切换的回收站视图；桌面壳收敛为单个 Tauri v2 壳，与后端、前端一起编译成单个 `Whorl` 可执行文件，无独立后端二进制文件。
 3. **存储和进程安全**：`main-store.json` AES-256-GCM 加密 + DPAPI/`0600` 密钥保护 + 跨进程文件锁；`runtime.json` 文件锁；Windows Job Object 进程树管理；导出备份与启动窗口互斥；代理和指纹默认防误改锁定（可单窗口临时解锁代理）。
 4. **内核升级与出口安全**：默认内核 `159.0.8154.113`；下载先写暂存目录、可取消、成功后替换；打开窗口检测到出口 IP 变化先弹二次确认再对齐时区语言；新建窗口默认开指纹噪声；屏幕几何一致性修正。
 5. **验证与 CI 门禁**：Windows + Linux 跑 fmt/clippy/test/前端 typecheck+vitest/卫生门禁（macOS CI 已移除）；`fingerprint-verify.yml` 跑 L1 真内核 E2E + 离线基准门禁（`verify-benchmark-gate.mjs`）和 L2 五站硬门禁，并新增每周上游基准规则漂移检查（自动开 Issue）；本地 `pre-commit` 在改指纹相关文件时自动跑无头基准门禁，`pre-push` 跑 L1+L2；中文 Changelog 由 `commit-msg` 钩子和 CI 双重强制。
 6. **自动更新**：Tauri Updater minisign 密钥与 `latest.json` 签名已配好。启动检查更新（可选开关，默认关）只在顶部提示新版本，用户在「软件更新」卡片手动确认下载安装（不会自动重启），支持独立更新代理。
-7. **自动化与同步能力**：原生 MCP Server（stdio + HTTP，40 工具、脱敏、人机接管 `noActivate`）；`.whorl` Argon2id + AES-256-GCM 加密备份导入导出；`whorl sync` 密文多设备同步服务；本机 Chrome Persona 采集与约束创建。
+7. **自动化与同步能力**：原生 MCP Server（stdio + HTTP，43 工具、脱敏、人机接管 `noActivate`）；`.whorl` Argon2id + AES-256-GCM 加密备份导入导出；`whorl sync` 密文多设备同步服务；本机 Chrome Persona 采集与约束创建。
 
 ## 四、接下来做什么
 

@@ -5,12 +5,13 @@ Whorl 在 `whorl-mcp` crate 中原生内置了 MCP 服务器，不依赖外部 M
 - **内嵌 HTTP 端点（推荐，零额外进程）**：`whorl serve` / 桌面端（开启 `WHORL_DESKTOP_HTTP_ADDR` 或统一 `Whorl CLI serve`）的主 HTTP 服务直接挂载 `/mcp` 路由（Streamable HTTP，`POST /mcp` + `DELETE /mcp`）。本地 AI Agent 只需把 MCP 服务器地址填成 `http://127.0.0.1:52800/mcp` 并携带与主 API 相同的 `Authorization: Bearer <api-key>`，即可用 MCP 协议操作浏览器，**无需单独启动 `whorl mcp` 服务**。内嵌端点直接复用主服务的 Store、Launcher 运行时和按需初始化的爬虫会话池，窗口/代理/会话与 HTTP API、桌面端完全一致。详见下文「二、内嵌 `/mcp` 路由接入（无需额外 MCP 服务）」。
 - **独立 `mcp` 子命令**：`Whorl CLI mcp`（独立 `whorl mcp`）默认 stdio，`--http <ADDR>` 开独立 Streamable HTTP 端口；适合 Claude Desktop / Cursor 等仅支持 stdio 的客户端，或需要隔离爬虫池参数的场景。
 
-同一个服务提供 **40 个工具**：
+同一个服务提供 **43 个工具**：
 
 1. **Agent 控制面（21 个，`browser_*` / `proxy_*`）**：零 CDP 控制扩展驱动的浏览器操作——会话租约、导航、A11y/DOM 快照、ref 点击/输入/按键/悬停/滚动/鼠标移动、截图、Cookie/下载、代理健康与轮换、人机协同（HITL）在无头/有头之间交接。
-2. **指纹参数定义与验收（14 个，`get_capabilities` / `preview_fingerprint` / `create_window` 等）**：用语义化参数定义、预览、校验、保存、修改、启动与验收指纹环境；写库前统一经 `whorl_fpgen` 派生、`whorl_consistency` 对齐与 `Window::validate` 校验，并返回真实下发内核的 `launchArgs`。
+2. **指纹参数定义与管理（14 个，`get_capabilities` / `preview_fingerprint` / `create_window` 等）**：用语义化参数定义、预览、校验、保存、修改、启动与验收指纹环境；写库前统一经 `whorl_fpgen` 派生、`whorl_consistency` 对齐与 `Window::validate` 校验，并返回真实下发内核的 `launchArgs`。
 3. **网络抓包（2 个，`network_capture` / `network_requests`）**：基于 CDP `Network` 域采集浏览器网络请求/响应元数据与响应体，支持过滤、分页、按需读取正文、WebSocket 帧查看与 HAR 1.2 导出（不启用 `Fetch` 拦截，不额外暴露调试端口）。
 4. **窗口模板与相似度（3 个，`check_similarity` / `list_templates` / `create_template`）**：跨窗口指纹相似度检查（防关联）、窗口环境模板查询与保存；`create_window` 同时支持可选 `templateId` 套用模板并生成独立随机 seed。
+5. **窗口回收站（3 个，`list_trash` / `restore_windows` / `purge_trash`）**：查询软删除窗口、批量从 `trash/<id>.tar.gz` 解压还原、按 id 彻底删除或清空回收站。`delete_window` 默认软删进回收站，`permanent=true` 或 `removeProfile=true` 才立即彻底删除。
 
 无需先手动运行 `whorl serve`：MCP 直接读写同一个本地加密存储（`main-store.json`），与 HTTP 服务、桌面端和 Web UI 共享环境数据。需要 HTTP 端接入时加 `--http 127.0.0.1:52801`（端点 `/mcp`）。注意别在桌面端正在使用同一数据目录时让 MCP 并发执行大量写操作，加密库本身有跨进程文件锁保护。
 
@@ -102,7 +103,7 @@ MCP 服务器通过 **标准输入/输出** 与客户端通信（stdout 只输�
 }
 ```
 
-如果用单独编译的 `whorl.exe`，把 `command` 指向它并把 `args` 首项改成 `"mcp"` 即可。保存后重启客户端，工具列表里会出现 40 个工具。
+如果用单独编译的 `whorl.exe`，把 `command` 指向它并把 `args` 首项改成 `"mcp"` 即可。保存后重启客户端，工具列表里会出现 43 个工具。
 
 ### 2. Cursor / Windsurf / 其它兼容 stdio 的 MCP 客户端
 
@@ -115,9 +116,9 @@ MCP 服务器通过 **标准输入/输出** 与客户端通信（stdout 只输�
 
 ---
 
-## 四、工具一览（40 个）
+## 四、工具一览（43 个）
 
-### A. 指纹参数定义与管理（14 个）
+### A. 指纹参数、模板与相似度（17 个）
 
 返回 `content` 文本（含 `structuredContent` 结构化 JSON）；错误以 `isError: true` 返回，方便 AI 自我纠正重试。
 
@@ -138,7 +139,7 @@ MCP 服务器通过 **标准输入/输出** 与客户端通信（stdout 只输�
 |---|---|
 | `create_window` | 创建环境。支持 `dryRun: true`（只试算，不落库不建代理）与 `count` 批量（`seed` 递增，上限 50）。内联 `proxy` 自动创建或复用同地址代理。可选 `templateId`：套用窗口模板参数并为每个新窗口生成独立随机 seed（不复制来源代理或备注）。 |
 | `update_window` | 局部更新（只传 `patch` 想改的字段）。`regenerateFromSeed: true` + `seed` 可按新种子重派生整套指纹。运行中修改指纹字段会返回 `needsRestart: true`。默认开启的「禁止切换代理与指纹」会拦截代理/指纹字段变更。 |
-| `delete_window` | 删除环境（先尝试关闭运行实例）。默认保留 profile 目录；`removeProfile: true` 才删除。 |
+| `delete_window` | 删除环境（先尝试关闭运行实例）。默认软删除：把 profile 压缩到 `trash/<id>.tar.gz` 后移入回收站；传 `permanent: true` 或 `removeProfile: true` 才立即彻底删除记录、profile 目录与压缩包（不生成 `archives/` 归档）。 |
 | `create_proxy` | 新建代理（`http`/`https`/`socks5`/`socks4`，入参校验同 HTTP API）。 |
 | `create_group` | 新建分组（同名幂等）。 |
 | `list_templates` | **只读**：列出已存窗口环境模板（仅含非敏感环境参数）。 |
@@ -152,6 +153,14 @@ MCP 服务器通过 **标准输入/输出** 与客户端通信（stdout 只输�
 | `open_window` | 真实拉起环境（后台运行并等待注入/宿主就绪）。支持 `headless` 覆盖与 `debugCdp`；MiniBlink 内核走内置宿主分支。 |
 | `close_window` | 关闭环境并清理运行记录（幂等）。 |
 | `verify_window` | **仅 `chrome` 内核**：临时拉起 → CDP 读回真实指纹 → 与期望比对硬指标 → 关闭临时实例，返回 `pass`/`hardPass`/`hardFail` 与失败项。MiniBlink 会明确返回不支持（无 CDP）。 |
+
+### D. 窗口回收站（3 个）
+
+| 工具 | 作用 |
+|---|---|
+| `list_trash` | **只读**：列出回收站中的窗口（软删除项），含删除时间、备注、原代理 id 与压缩暂存体积 `profileBytes`；可用 `q` 按名称或备注过滤。 |
+| `restore_windows` | 批量恢复回收站窗口到正常列表（必传非空 `windowIds` 数组），保留原 id、配置与备注，并从 `trash/<id>.tar.gz` 解压还原 profile 目录。 |
+| `purge_trash` | 彻底删除回收站中的指定窗口（`windowIds`）或清空回收站（`emptyAll: true`），删除 `trash/<id>.tar.gz` 与 profile 目录并返回释放字节数；只清理回收站项，绝不会删除正常窗口。 |
 
 ### B. Agent 控制面（21 个）
 

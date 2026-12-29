@@ -1,7 +1,7 @@
 //! `/mcp` 内嵌 MCP Streamable HTTP 端点集成测试（不走独立网络端口，直接 oneshot 主 router）。
 //!
 //! 覆盖：Bearer 鉴权（复用主 API api-key）、initialize 握手与 `Mcp-Session-Id`、
-//! `notifications/initialized` 202、`tools/list`（40 工具）、凭据脱敏后的 `tools/call`、
+//! `notifications/initialized` 202、`tools/list`（43 工具）、凭据脱敏后的 `tools/call`、
 //! 真实写入 store 的 `create_window`（与 `/windows` 共享同一 Store）、DELETE 会话与过期 404、
 //! 非法 JSON → 400/-32700、未知方法 → JSON-RPC error、跨源写请求被 CORS 中间件拒绝、
 //! `--ui` 模式下 `/mcp` 仍走 API 而非静态站点。

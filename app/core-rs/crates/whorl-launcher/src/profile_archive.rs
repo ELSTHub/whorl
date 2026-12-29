@@ -230,58 +230,106 @@ pub fn archive_window_profile(home: &Path, src_dir: &Path) -> Result<String, Str
     }
 }
 
-/// 将 `profiles/<safe_id>` 压缩写入 `<home>/trash/<safe_id>.tar.gz` 后删除未压缩源目录。
-///
-/// 返回 `(是否生成了压缩包并移除源目录, 压缩包字节数)`；源目录不存在返回 `Ok((false, 0))`。
-/// 删源失败时自动移除刚创建的压缩包，保持源目录完整。
-pub fn compress_profile_to_trash(home: &Path, window_id: &str) -> Result<(bool, i64), String> {
+/// 在同一目录下暂存完整 profile。只有 store 提交后才允许递归删除。
+#[must_use]
+pub struct PendingTrash {
+    source: PathBuf,
+    staged: Option<PathBuf>,
+    archive: PathBuf,
+    archive_bytes: Option<i64>,
+}
+
+impl PendingTrash {
+    /// 提交后即使清理失败也保留完整归档，绝不从有可能已残缺的目录回滚。
+    pub fn commit(mut self) -> (bool, i64) {
+        let Some(staged) = self.staged.take() else {
+            return (false, 0);
+        };
+        if let Err(e) = remove_profile_dir(&staged) {
+            tracing::warn!(
+                "软删已提交，清理暂存目录 {} 失败，已保留回收站归档: {e}",
+                staged.display()
+            );
+        }
+        (true, self.archive_bytes.unwrap_or_default())
+    }
+}
+
+impl Drop for PendingTrash {
+    fn drop(&mut self) {
+        let Some(staged) = self.staged.take() else {
+            return;
+        };
+        if self.source.try_exists().unwrap_or(true) {
+            tracing::error!("软删回滚目标不可用，保留暂存目录 {}", staged.display());
+            return;
+        }
+        if let Err(e) = fs::rename(&staged, &self.source) {
+            tracing::error!("软删回滚失败，保留暂存目录 {}: {e}", staged.display());
+            return;
+        }
+        if self.archive_bytes.is_some()
+            && let Err(e) = fs::remove_file(&self.archive)
+        {
+            tracing::warn!("软删回滚清理压缩包 {} 失败: {e}", self.archive.display());
+        }
+    }
+}
+
+/// 先隔离源目录再压缩。调用方写入 deleted_at 成功后须调用 commit，否则原样改名回滚。
+pub fn prepare_profile_trash(home: &Path, window_id: &str) -> Result<PendingTrash, String> {
     let safe_id = sanitize_profile_name(window_id);
-    let src_dir = profile_dir(home, window_id);
-    let md = match fs::symlink_metadata(&src_dir) {
+    let mut pending = PendingTrash {
+        source: profile_dir(home, window_id),
+        staged: None,
+        archive: trash_archive_path(home, window_id),
+        archive_bytes: None,
+    };
+    match fs::symlink_metadata(&pending.archive) {
+        Ok(_) => return Err("回收站归档已存在，拒绝覆盖".to_string()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("检查回收站归档失败: {e}")),
+    }
+    let md = match fs::symlink_metadata(&pending.source) {
         Ok(m) => m,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((false, 0)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(pending),
         Err(e) => return Err(format!("检查 profile 目录失败: {e}")),
     };
     if md.file_type().is_symlink() || !md.is_dir() {
-        return Err(format!("profile 路径不是普通目录: {}", src_dir.display()));
+        return Err(format!(
+            "profile 路径不是普通目录: {}",
+            pending.source.display()
+        ));
     }
     let trash_dir = home.join(TRASH_DIR_NAME);
     fs::create_dir_all(&trash_dir).map_err(|e| format!("建回收站目录失败: {e}"))?;
-    let dest = trash_archive_path(home, window_id);
-    let tmp = trash_dir.join(format!(
-        ".{safe_id}-{}-{}.tmp.tar.gz",
-        std::process::id(),
-        temp_nonce()
-    ));
+    let token = format!(".{safe_id}-{}-{}", std::process::id(), temp_nonce());
+    let staged = pending.source.with_file_name(format!("{token}.pending"));
+    fs::rename(&pending.source, &staged).map_err(|e| format!("隔离 profile 目录失败: {e}"))?;
+    pending.staged = Some(staged.clone());
+    let tmp = trash_dir.join(format!("{token}.tmp.tar.gz"));
     let tmp_file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&tmp)
         .map_err(|e| format!("创建临时压缩包失败: {e}"))?;
-    if let Err(e) = write_tar_gz(&src_dir, &safe_id, tmp_file, Compression::fast()) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("压缩 profile 失败: {e}"));
+    let result = write_tar_gz(&staged, &safe_id, tmp_file, Compression::fast())
+        .and_then(|()| fs::metadata(&tmp))
+        .and_then(|md| {
+            // 同目录硬链接以原子方式发布完整文件，遇到并发创建的归档不会覆盖。
+            fs::hard_link(&tmp, &pending.archive)?;
+            Ok(i64::try_from(md.len()).unwrap_or(i64::MAX))
+        });
+    if let Err(e) = fs::remove_file(&tmp) {
+        tracing::warn!("清理临时压缩包 {} 失败: {e}", tmp.display());
     }
-    let archive_bytes = fs::metadata(&tmp)
-        .map(|m| i64::try_from(m.len()).unwrap_or(i64::MAX))
-        .unwrap_or(0);
-    if let Err(e) = fs::remove_file(&dest)
-        && e.kind() != io::ErrorKind::NotFound
-    {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("清理旧回收站压缩包失败: {e}"));
-    }
-    if let Err(e) = fs::rename(&tmp, &dest) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("落盘回收站压缩包失败: {e}"));
-    }
-    if let Err(e) = remove_profile_dir(&src_dir) {
-        let _ = fs::remove_file(&dest);
-        return Err(format!(
-            "删除原 profile 目录失败（已回滚回收站压缩包）: {e}"
-        ));
-    }
-    Ok((true, archive_bytes))
+    pending.archive_bytes = Some(result.map_err(|e| format!("生成回收站归档失败: {e}"))?);
+    Ok(pending)
+}
+
+/// 无关联 store 的独立归档操作。
+pub fn compress_profile_to_trash(home: &Path, window_id: &str) -> Result<(bool, i64), String> {
+    Ok(prepare_profile_trash(home, window_id)?.commit())
 }
 
 fn validate_tar_rel(raw: &Path, expected_root: &str) -> Result<Option<PathBuf>, String> {

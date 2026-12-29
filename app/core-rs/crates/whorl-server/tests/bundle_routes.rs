@@ -1053,6 +1053,72 @@ async fn import_existing_respects_config_lock_before_modifying_profile() {
 }
 
 #[tokio::test]
+async fn import_existing_rolls_back_on_concurrent_window_or_proxy_change() {
+    let env = build_envelope(
+        &sample_window("source", "source"),
+        Some(sample_proxy()),
+        &[cookie("hold", None, Some(true))],
+        &[("Default/Bookmarks", b"new")],
+        PASS,
+    );
+    for change in ["reorder", "delete_proxy", "edit_proxy"] {
+        let h = harness();
+        unlock_config(&h);
+        let mut win = sample_window("", "existing");
+        if change != "reorder" {
+            win.proxy_id = h.app.store.add_proxy(sample_proxy()).unwrap().id;
+        }
+        let target = h.app.store.add_window(win).unwrap();
+        let profile = whorl_server::runtime::profile_dir(&h.app, &target.id);
+        let bookmarks = profile.join("Default/Bookmarks");
+        std::fs::create_dir_all(profile.join("Default")).unwrap();
+        std::fs::write(&bookmarks, b"old").unwrap();
+        let bundle = h.app.home().join("conflict.whorl");
+        std::fs::write(&bundle, &env).unwrap();
+        let gate = Arc::new(tokio::sync::Notify::new());
+        h.runtime.state().cookie_gate = Some(gate.clone());
+        let mut pending = Box::pin(post_json(
+            &h,
+            "/windows/bundle/import",
+            json!({"path": bundle, "passphrase": PASS, "targetWindowId": target.id}),
+        ));
+        tokio::select! {
+            _ = &mut pending => panic!("request finished before cookie write"),
+            ready = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while h.runtime.state().cookie_gate.is_some() {
+                    tokio::task::yield_now().await;
+                }
+            }) => ready.expect("导入未进入 Cookie 写入阶段"),
+        }
+        assert_eq!(std::fs::read(&bookmarks).unwrap(), b"new");
+        let store = &h.app.store;
+        match change {
+            "reorder" => {
+                // 排序可能只改 seq，不更新 updated_at。
+                store.update(|d| d.windows[0].seq += 1).unwrap();
+            }
+            "delete_proxy" => assert!(store.delete_proxy(&target.proxy_id).unwrap()),
+            "edit_proxy" => {
+                let mut proxy = store.get_proxy(&target.proxy_id).unwrap();
+                proxy.port += 1;
+                store.put_proxy(proxy).unwrap();
+            }
+            _ => unreachable!(),
+        }
+        let expected = store.get_window(&target.id).unwrap();
+        let proxies = store.list_proxies();
+        gate.notify_one();
+        let r = pending.await;
+        assert_eq!(r.code(), 409, "{change}: {}", r.json);
+        assert_eq!(r.err_code(), "restore_conflict");
+        assert_eq!(store.get_window(&target.id).unwrap(), expected);
+        assert_eq!(store.list_proxies(), proxies);
+        assert_eq!(std::fs::read(&bookmarks).unwrap(), b"old");
+        assert!(h.runtime.state().sessions.is_empty());
+    }
+}
+
+#[tokio::test]
 async fn import_existing_waits_for_cli_startup_and_rechecks_record() {
     let h = harness();
     let target = h

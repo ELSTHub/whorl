@@ -12,7 +12,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use whorl_launcher::profile_archive::{
-    compress_profile_to_trash, profile_info, purge_window_artifacts, remove_trash_archive,
+    prepare_profile_trash, profile_info, purge_window_artifacts, remove_trash_archive,
     restore_profile_from_trash, trash_archive_bytes, trash_stored_bytes,
 };
 use whorl_model::{Window, now_millis};
@@ -121,77 +121,32 @@ pub async fn list_trash(State(app): State<SharedApp>, req: Request) -> Response 
     ok(&json!({ "items": items, "total": total, "totalBytes": total_bytes }))
 }
 
-/// store 标记 `deleted_at` 失败时回滚刚生成的回收站压缩包，把源目录解压还原。
-async fn rollback_soft_delete_archive(app: &App, id: &str, compressed: bool) {
-    if !compressed {
-        return;
-    }
-    let home = app.home().to_path_buf();
-    let id_owned = id.to_string();
-    let task_id = id_owned.clone();
-    let restored =
-        tokio::task::spawn_blocking(move || restore_profile_from_trash(&home, &id_owned)).await;
-    match restored {
-        Ok(Ok(_)) => {}
-        Ok(Err(e)) => {
-            tracing::error!(
-                "[whorl] 软删回滚 {task_id}：解压还原失败（保留压缩包以免丢数据）: {e}"
-            );
-            return;
-        }
-        Err(e) => {
-            tracing::error!(
-                "[whorl] 软删回滚 {task_id}：解压回滚任务异常中止（保留压缩包以免丢数据）: {e}"
-            );
-            return;
-        }
-    }
-    let home = app.home().to_path_buf();
-    let id_owned = id.to_string();
-    let task_id = id_owned.clone();
-    match tokio::task::spawn_blocking(move || remove_trash_archive(&home, &id_owned)).await {
-        Ok(Ok(_)) => {}
-        Ok(Err(e)) => {
-            tracing::warn!("[whorl] 软删回滚 {task_id}：删除回收站压缩包失败: {e}");
-        }
-        Err(e) => {
-            tracing::error!("[whorl] 软删回滚 {task_id}：清理压缩包任务异常中止: {e}");
-        }
-    }
-}
-
-/// 供 `server::delete_window` 默认（非 `permanent`）分支调用：调用方须已持有 `window_lock` 并停机。
-///
-/// 先把 `profiles/<id>` 压缩到 `trash/<id>.tar.gz` 并删除原目录，再写入 `deleted_at`；
-/// 压缩失败不写 `deleted_at`；写 `deleted_at` 失败则解压还原并保持原状。
+/// 调用方已持有 window_lock 并停机。隔离、写库和提交在同一个阻塞任务内完成。
 pub async fn soft_delete_response(app: &App, id: &str) -> Result<Value, AppError> {
     let home = app.home().to_path_buf();
-    let id_owned = id.to_string();
-    let compress_result =
-        tokio::task::spawn_blocking(move || compress_profile_to_trash(&home, &id_owned))
-            .await
-            .map_err(|e| fs_conflict_err("压缩 profile 任务异常中止", e))?;
-    let (removed_uncompressed, archive_bytes) =
-        compress_result.map_err(|e| fs_conflict_err("压缩 profile 到回收站失败", e))?;
-    let now = now_millis().max(1);
-    match app.store.trash_window(id, now) {
-        Ok((Some(w), true)) => Ok(json!({
+    let store = app.store.clone();
+    let id = id.to_string();
+    tokio::task::spawn_blocking(move || {
+        let pending = prepare_profile_trash(&home, &id)
+            .map_err(|e| fs_conflict_err("压缩 profile 到回收站失败", e))?;
+        let (Some(w), true) = store
+            .trash_window(&id, now_millis().max(1))
+            .map_err(store_err)?
+        else {
+            return Err(AppError::not_found(format!("窗口不存在: {id}")));
+        };
+        let (removed_uncompressed, archive_bytes) = pending.commit();
+        Ok(json!({
             "deleted": id,
             "trashed": true,
             "deletedAt": w.deleted_at,
             "profileBytes": archive_bytes,
             "profileRemoved": removed_uncompressed,
             "archived": "",
-        })),
-        Ok(_) => {
-            rollback_soft_delete_archive(app, id, removed_uncompressed).await;
-            Err(AppError::not_found(format!("窗口不存在: {id}")))
-        }
-        Err(e) => {
-            rollback_soft_delete_archive(app, id, removed_uncompressed).await;
-            Err(store_err(e))
-        }
-    }
+        }))
+    })
+    .await
+    .map_err(|e| fs_conflict_err("软删 profile 任务异常中止", e))?
 }
 
 /// 供 `server::delete_window` `?permanent=true` 分支调用：调用方须已持有 `window_lock`、

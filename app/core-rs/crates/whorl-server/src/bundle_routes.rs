@@ -958,10 +958,12 @@ async fn restore_existing_target(
         .validate_in_place()
         .map_err(|e| AppError::invalid(e.to_string()))?;
     // 同端点同凭据保留原绑定，避免多个相同代理时改绑到列表首项。
+    let bound_proxy = app.store.get_proxy(&current.proxy_id);
+    let expected_proxy = manifest_proxy.or(bound_proxy.as_ref());
     let manifest_proxy = manifest_proxy.filter(|p| {
-        !app.store
-            .get_proxy(&current.proxy_id)
-            .is_some_and(|bound| same_proxy(&bound, p))
+        !bound_proxy
+            .as_ref()
+            .is_some_and(|bound| same_proxy(bound, p))
     });
     if crate::lock_guard::is_locked(app) {
         check_restore_lock(&current, &updated, manifest_proxy.is_some())?;
@@ -984,7 +986,7 @@ async fn restore_existing_target(
         } else {
             None
         };
-        // 解包或写入 Cookie 期间可能重新启用配置锁，提交时在写锁内复核。
+        // 排序和代理管理不持有窗口锁，提交时在同一写锁内复核快照、代理及配置锁。
         let saved = app
             .store
             .update(|d| {
@@ -993,6 +995,19 @@ async fn restore_existing_target(
                     .iter_mut()
                     .find(|w| w.id == tid)
                     .ok_or_else(|| AppError::not_found(format!("目标窗口不存在: {tid}")))?;
+                if *w != current
+                    || (!updated.proxy_id.is_empty()
+                        && !d.proxies.iter().any(|p| {
+                            p.id == updated.proxy_id
+                                && expected_proxy.is_some_and(|expected| same_proxy(p, expected))
+                        }))
+                {
+                    return Err(AppError::new(
+                        StatusCode::CONFLICT,
+                        "restore_conflict",
+                        "目标窗口或绑定代理已变更，请刷新后重试",
+                    ));
+                }
                 if d.settings.lock_proxy_fingerprint() {
                     check_restore_lock(w, &updated, false)?;
                 }
@@ -1004,12 +1019,11 @@ async fn restore_existing_target(
             .and_then(|r| r);
         if saved.is_err()
             && let Some(id) = created_proxy.as_deref()
-            && !app
-                .store
-                .list_all_windows()
-                .iter()
-                .any(|w| w.proxy_id == id)
-            && let Err(e) = app.store.delete_proxy(id)
+            && let Err(e) = app.store.update(|d| {
+                if !d.windows.iter().any(|w| w.proxy_id == id) {
+                    d.proxies.retain(|p| p.id != id);
+                }
+            })
         {
             tracing::warn!("[bundle] 清理导入新建的代理 {id} 失败: {e}");
         }

@@ -11,8 +11,7 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 use whorl_launcher::launchargs::profile_dir;
 use whorl_launcher::profile_archive::{
-    compress_profile_to_trash, profile_info, purge_window_artifacts, remove_trash_archive,
-    restore_profile_from_trash, trash_archive_path,
+    prepare_profile_trash, profile_info, purge_window_artifacts, trash_archive_path,
 };
 
 use crate::profile::{
@@ -816,25 +815,17 @@ impl<'a> ProfileCtx<'a> {
             .with_data(|data| whorl_launcher::check_profile(&data.windows, &w.id))?;
         self.close_if_running(&w.id).await?;
         if !permanent {
-            let (compressed, profile_bytes) = compress_profile_to_trash(self.home(), &w.id)?;
-            let now = whorl_model::now_millis();
-            let trashed = self.service.store.trash_window(&w.id, now);
-            let (trashed_w, ok) = match trashed {
-                Ok(pair) => pair,
-                Err(e) => {
-                    if compressed {
-                        rollback_soft_delete_compression(self.home(), &w.id);
-                    }
-                    return Err(e.to_string());
-                }
-            };
-            if !ok {
-                if compressed {
-                    rollback_soft_delete_compression(self.home(), &w.id);
-                }
+            let pending = prepare_profile_trash(self.home(), &w.id)?;
+            let (Some(trashed), true) = self
+                .service
+                .store
+                .trash_window(&w.id, whorl_model::now_millis().max(1))
+                .map_err(|e| e.to_string())?
+            else {
                 return Err(format!("窗口 {} 不存在或已在回收站中", w.id));
-            }
-            let deleted_at = trashed_w.map_or(now, |tw| tw.deleted_at);
+            };
+            let deleted_at = trashed.deleted_at;
+            let (compressed, profile_bytes) = pending.commit();
             return Ok(json!({
                 "deleted": true,
                 "trashed": true,
@@ -1367,17 +1358,6 @@ fn tool_err(message: impl Into<String>) -> Value {
         "content": [{ "type": "text", "text": msg }],
         "isError": true
     })
-}
-
-/// store 软删失败时把刚生成的 `trash/<id>.tar.gz` 还原回 `profiles/<id>`。
-fn rollback_soft_delete_compression(home: &Path, window_id: &str) {
-    if let Err(e) = restore_profile_from_trash(home, window_id) {
-        tracing::warn!("[whorl-mcp] 软删回滚解压失败 {window_id}: {e}");
-        return;
-    }
-    if let Err(e) = remove_trash_archive(home, window_id) {
-        tracing::warn!("[whorl-mcp] 软删回滚清理压缩包失败 {window_id}: {e}");
-    }
 }
 
 /// 是否为本模块提供的指纹参数工具名。

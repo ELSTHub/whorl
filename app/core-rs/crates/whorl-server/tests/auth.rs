@@ -26,6 +26,60 @@ async fn test_auth() {
 }
 
 #[tokio::test]
+async fn store_key_rotation_updates_http_and_mcp_and_fails_closed() {
+    let s = new_test_server();
+    let mut cfg = whorl_server::Config::new(s.app.store.clone(), s.key.clone());
+    cfg.follow_store_api_key = true;
+    let router = whorl_server::build_router(std::sync::Arc::new(whorl_server::App::new(cfg)));
+    let path = s.dir.path().join(whorl_store::FILE_STORE);
+    let modified = path.metadata().unwrap().modified().unwrap();
+    let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}});
+    let before = send(
+        &router,
+        Method::POST,
+        "/mcp",
+        Some(&s.key),
+        &[],
+        Some(init.clone()),
+    )
+    .await;
+    assert_eq!(before.code(), 200);
+
+    let other = whorl_store::Store::open(s.dir.path()).unwrap();
+    let new_key = other.reset_api_key().unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    for (key, expected) in [(&s.key, 401), (&new_key, 200)] {
+        let http = send(&router, Method::GET, "/windows", Some(key), &[], None).await;
+        assert_eq!(http.code(), expected);
+        let mcp = send(
+            &router,
+            Method::POST,
+            "/mcp",
+            Some(key),
+            &[],
+            Some(init.clone()),
+        )
+        .await;
+        assert_eq!(mcp.code(), expected);
+    }
+    // 原夹具的静态配置不跟随存储变动。
+    assert_eq!(
+        do_req(&s, "GET", "/windows", &s.key, None).await.code(),
+        200
+    );
+    std::fs::write(path, b"invalid").unwrap();
+    for key in [Some(s.key.as_str()), Some(new_key.as_str()), None] {
+        let response = send(&router, Method::GET, "/windows", key, &[], None).await;
+        assert_eq!(response.code(), 401);
+    }
+}
+
+#[tokio::test]
 async fn test_error_shape() {
     // Go TestErrorShape：统一错误格式 {"error":{"code","message"}}。
     let s = new_test_server();

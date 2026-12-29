@@ -578,8 +578,12 @@ pub async fn delete_window(State(app): State<SharedApp>, req: Request) -> Respon
     let _profile_guard = crate::bundle_routes::window_lock(app.home(), &id)
         .lock_owned()
         .await;
-    if let Err(e) = crate::runtime::profile_window(&app, &id) {
-        return e.into_response();
+    match crate::runtime::profile_window(&app, &id) {
+        Ok(w) if !permanent && w.deleted_at > 0 => {
+            return AppError::not_found(format!("窗口不存在: {id}")).into_response();
+        }
+        Err(e) => return e.into_response(),
+        Ok(_) => {}
     }
     // CLI 启动的窗口可能只有磁盘记录。无法确认关闭时不得压缩或删除。
     if let Err(e) = app.runtime().close(&id).await

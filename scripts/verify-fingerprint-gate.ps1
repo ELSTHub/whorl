@@ -7,7 +7,7 @@
   - L1：调用 verify-fingerprint-e2e.ps1 -Mode full，必须全部 PASS（exit 0）。
   - L2：调用 detectprobe-baseline.ps1 -Auto（若设置 WHORL_TEST_PROXY 则走代理对齐出口，否则直连），
     对落盘的原始 JSON 按硬门禁项逐一判定：除 PIXELSCAN_PROXY_RELATED 出口 IP 信誉项外全部必须绿，
-    且 report.errors 必须为空。
+    必须有有效检测项，仅允许连续两次确认主框架不可达的站点降级。
   退出码：0 = 所选层级全部通过；1 = 任意层级失败或环境前置缺失。
 #>
 
@@ -214,7 +214,13 @@ if ($Mode -in @('all', 'l2')) {
         }
 
         $bad = [System.Collections.Generic.List[string]]::new()
+        if (@($report.sites).Count -eq 0) {
+            $bad.Add('没有站点返回有效结果')
+        }
         foreach ($site in @($report.sites)) {
+            if (@($site.items).Count -eq 0) {
+                $bad.Add("检测项为空: $($site.site)")
+            }
             # pixelscan.verdict 是其余卡片状态的逻辑与：被豁免的卡片不应导致 verdict 判红。
             $pixelUnexcusedRed = 0
             foreach ($it in @($site.items)) {
@@ -240,9 +246,8 @@ if ($Mode -in @('all', 'l2')) {
         $softErrors = @()
         $hardErrors = @()
         foreach ($e in $errors) {
-            # detectprobe 对「重试后仍超时、从未拿到站点结论」的站点错误加 unreachable: 前缀；
-            # 这类属于外部站点可达性问题，降为警告不拦截；其余 errors（协议异常、判读为空等）仍硬拦。
-            if ([string]$e -like 'unreachable:*') {
+            # 仅两次主框架导航都失败才允许降级，普通超时和判读异常必须硬拦。
+            if ([string]$e -clike 'unreachable: navigation_failed: *') {
                 $softErrors += $e
             } else {
                 $hardErrors += $e

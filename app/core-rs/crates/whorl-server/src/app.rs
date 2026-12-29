@@ -19,6 +19,8 @@ pub struct Config {
     pub store: Store,
     /// 构造时生效的 api-key（`POST /apiKey/reset` 会改写运行期的当前值）。
     pub api_key: String,
+    /// serve 使用存储中的当前密钥，跟随其他进程的重置。嵌入调用默认沿用显式配置。
+    pub follow_store_api_key: bool,
     /// 本机内核可执行文件路径（`/settings` 回显用）。
     pub kernel_path: String,
     /// 监听地址；只允许回环地址。默认 `127.0.0.1:52800`。
@@ -52,6 +54,7 @@ impl Config {
         Self {
             store,
             api_key: api_key.into(),
+            follow_store_api_key: false,
             kernel_path: String::new(),
             addr: "127.0.0.1:52800".to_string(),
             runtime: None,
@@ -75,6 +78,7 @@ pub struct App {
     pub addr: String,
     /// 当前生效的 key（reset 会改写）。
     api_key: RwLock<String>,
+    follow_store_api_key: bool,
     runtime: Arc<dyn WindowRuntime>,
     inject_lost: InjectionLostList,
     verify_locks: VerifyLocks,
@@ -112,6 +116,7 @@ impl App {
             kernel_path: RwLock::new(cfg.kernel_path),
             addr: cfg.addr,
             api_key: RwLock::new(cfg.api_key),
+            follow_store_api_key: cfg.follow_store_api_key,
             ui_dir: cfg.ui_dir,
             allowed_origins: cfg
                 .allowed_origins
@@ -178,6 +183,9 @@ impl App {
 
     /// 当前生效的 api-key。
     pub fn current_key(&self) -> String {
+        if self.follow_store_api_key {
+            return self.store.auth_api_key().unwrap_or_default();
+        }
         self.api_key.read().map(|g| g.clone()).unwrap_or_default()
     }
 
@@ -460,8 +468,18 @@ pub async fn auth_mw(State(app): State<SharedApp>, req: Request, next: Next) -> 
         .trim()
         .to_string();
     let tok = header_tok;
-    let cur = app.current_key();
-    if !cur.is_empty() && !api_key_matches(&cur, &tok) {
+    let cur = if app.follow_store_api_key {
+        tokio::task::spawn_blocking(move || app.current_key())
+            .await
+            .unwrap_or_default()
+    } else {
+        let key = app.current_key();
+        if key.is_empty() {
+            return next.run(req).await;
+        }
+        key
+    };
+    if cur.is_empty() || !api_key_matches(&cur, &tok) {
         return AppError::new(
             StatusCode::UNAUTHORIZED,
             codes::UNAUTHORIZED,

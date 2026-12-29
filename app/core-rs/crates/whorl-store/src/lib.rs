@@ -409,6 +409,11 @@ struct ReadCacheEntry {
     data: Arc<Data>,
 }
 
+struct AuthCacheEntry {
+    encrypted: Vec<u8>,
+    key: String,
+}
+
 /// 加密存储句柄。`Clone` 共享同一把进程内互斥锁与只读快照缓存，跨句柄 / 跨进程通过
 /// `<home>/main-store.json.lock` 排它文件锁串行。
 pub struct Store {
@@ -419,6 +424,7 @@ pub struct Store {
     last_good: std::sync::Arc<Mutex<Option<Arc<Data>>>>,
     /// 只读内存缓存（`Arc<Data>` 只读共享，永不原地修改；metadata 锚点校验失效）。
     read_cache: std::sync::Arc<RwLock<Option<ReadCacheEntry>>>,
+    auth_cache: Arc<Mutex<Option<AuthCacheEntry>>>,
 }
 
 impl std::fmt::Debug for Store {
@@ -437,6 +443,7 @@ impl Clone for Store {
             gate: std::sync::Arc::clone(&self.gate),
             last_good: std::sync::Arc::clone(&self.last_good),
             read_cache: std::sync::Arc::clone(&self.read_cache),
+            auth_cache: Arc::clone(&self.auth_cache),
         }
     }
 }
@@ -462,6 +469,7 @@ impl Store {
             gate: std::sync::Arc::new(Mutex::new(())),
             last_good: std::sync::Arc::new(Mutex::new(None)),
             read_cache: std::sync::Arc::new(RwLock::new(None)),
+            auth_cache: Arc::new(Mutex::new(None)),
         };
         let store = match store.load() {
             Ok(d) => {
@@ -576,6 +584,38 @@ impl Store {
     #[must_use]
     pub fn api_key(&self) -> String {
         self.with_data(|d| d.settings.api_key.clone())
+    }
+
+    /// 鉴权只信当前主文件，不回退到备份或上一次可读的密钥。
+    /// 轮换可能保留文件长度与修改时间，只有密文完全相同时才复用已解密的密钥。
+    ///
+    /// # Errors
+    /// 主文件不可读、解密失败或数据格式错误。
+    pub fn auth_api_key(&self) -> Result<String, StoreError> {
+        let path = self.dir.join(FILE_STORE);
+        let encrypted = match fs::read(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // 写入方可能正在将临时文件替换为主文件，等其释放锁后再读。
+                let _flock = lock::StoreFileLock::acquire(&self.dir)?;
+                fs::read(path)?
+            }
+            result => result?,
+        };
+        let mut cache = self
+            .auth_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = cache.as_ref()
+            && entry.encrypted == encrypted
+        {
+            return Ok(entry.key.clone());
+        }
+        let key = self.decode_data(&encrypted)?.settings.api_key;
+        *cache = Some(AuthCacheEntry {
+            encrypted,
+            key: key.clone(),
+        });
+        Ok(key)
     }
 
     /// 保证有一个 api-key，没有就生成并落盘（对应 Go `EnsureAPIKey`）。
@@ -1370,17 +1410,18 @@ impl Store {
                 LoadError::Other(e.to_string())
             }
         })?;
-        let plain = self
-            .decrypt(&raw)
-            .map_err(|e| LoadError::Other(e.to_string()))?;
+        self.decode_data(&raw)
+            .map_err(|e| LoadError::Other(e.to_string()))
+    }
+
+    fn decode_data(&self, raw: &[u8]) -> Result<Data, StoreError> {
+        let plain = self.decrypt(raw)?;
         // 先解成 Value 做键名归一（Go 口径：每层大小写不敏感），再转成 Data。
         // 直接 `from_slice::<Data>` 会把 `Windows` / `Name` / `Seed` 这类键当未知键
         // 静默丢掉，配合 `#[serde(default)]` 得到一份全零 Data 且不报错。
-        let mut value: Value =
-            serde_json::from_slice(&plain).map_err(|e| LoadError::Other(e.to_string()))?;
+        let mut value: Value = serde_json::from_slice(&plain)?;
         canonicalize_data(&mut value);
-        let mut d: Data =
-            serde_json::from_value(value).map_err(|e| LoadError::Other(e.to_string()))?;
+        let mut d: Data = serde_json::from_value(value)?;
         ensure_workspace_defaults(&mut d);
         Ok(d)
     }

@@ -709,7 +709,7 @@ async fn run_sites_end_to_end_with_fake_cdp() {
     assert_eq!(creep_calls.load(Ordering::SeqCst), 2);
 }
 
-/// 站点一直不出结论：重试 1 次后仍超时，必须记 unreachable error，不能算绿，也不能冒充站点结果。
+/// 页面一直不出结论，缺少导航失败证据时必须硬拦。
 #[tokio::test]
 async fn run_sites_timeout_is_reported_not_passed() {
     let targets = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -731,13 +731,59 @@ async fn run_sites_timeout_is_reported_not_passed() {
     assert_eq!(rep.summary, Summary::default());
     assert_eq!(rep.errors.len(), 1);
     assert!(
-        rep.errors[0].starts_with("unreachable: "),
+        !rep.errors[0].starts_with("unreachable: "),
         "{:?}",
         rep.errors
     );
     assert!(rep.errors[0].contains("creepjs"), "{:?}", rep.errors);
     assert!(rep.errors[0].contains("超时"), "{:?}", rep.errors);
     assert_eq!(targets.load(Ordering::SeqCst), 2, "超时应换新页重试 1 次");
+}
+
+#[tokio::test]
+async fn only_two_confirmed_navigation_failures_are_unreachable() {
+    for confirmed in [1, 2] {
+        let attempts = std::sync::atomic::AtomicUsize::new(0);
+        let srv = fake_cdp(move |method, _| match method {
+            "Target.createTarget" => Ok(json!({"targetId":"T1"})),
+            "Target.attachToTarget" => Ok(json!({"sessionId":"S1"})),
+            "Runtime.evaluate" => Ok(eval_result(Value::Null)),
+            "Page.getFrameTree" if attempts.fetch_add(1, Ordering::SeqCst) < confirmed => {
+                Ok(json!({"frameTree":{"frame":{"unreachableUrl":"https://example.test/"}}}))
+            }
+            _ => Ok(json!({})),
+        })
+        .await;
+        let rep = run_sites(srv.port, &s(&["creepjs"]), Duration::from_millis(20))
+            .await
+            .unwrap();
+        assert_eq!(
+            rep.errors[0].starts_with("unreachable: navigation_failed: "),
+            confirmed == 2
+        );
+    }
+}
+
+#[tokio::test]
+async fn script_exceptions_and_malformed_results_are_hard_errors() {
+    for reply in [
+        json!({"exceptionDetails":{"text":"broken script"}}),
+        eval_result(json!("{invalid")),
+        eval_result(json!("{}")),
+    ] {
+        let srv = fake_cdp(move |method, _| match method {
+            "Target.createTarget" => Ok(json!({"targetId":"T1"})),
+            "Target.attachToTarget" => Ok(json!({"sessionId":"S1"})),
+            "Runtime.evaluate" => Ok(reply.clone()),
+            _ => Ok(json!({})),
+        })
+        .await;
+        let rep = run_sites(srv.port, &s(&["creepjs"]), Duration::from_millis(20))
+            .await
+            .unwrap();
+        assert!(rep.sites.is_empty());
+        assert!(rep.errors[0].contains("判读"), "{:?}", rep.errors);
+    }
 }
 
 /// 首次超时、第二次新页成功出结论时：不记 error，结果正常入报告。

@@ -81,6 +81,21 @@ async fn trash_ids(s: &TestServer, q: &str) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn soft_delete_preserves_existing_archive_and_active_profile() {
+    let s = new_test_server();
+    let id = create_window(&s, "旧归档", "", "").await;
+    let cookies = write_profile_file(&s, &id, "Cookies", 128);
+    let archive = trash_archive(&s, &id);
+    std::fs::create_dir_all(archive.parent().unwrap()).unwrap();
+    std::fs::write(&archive, b"previous").unwrap();
+    let r = call(&s, "DELETE", &format!("/windows/{id}"), None).await;
+    assert_eq!(r.code(), 409, "{}", r.raw);
+    assert_eq!(std::fs::read(archive).unwrap(), b"previous");
+    assert_eq!(std::fs::read(cookies).unwrap(), vec![b'x'; 128]);
+    assert!(s.app.store.get_window(&id).is_some());
+}
+
+#[tokio::test]
 async fn soft_delete_compresses_profile_to_trash_archive() {
     let s = new_test_server();
     let id = create_window(&s, "主窗口A", "跨境电商", "").await;

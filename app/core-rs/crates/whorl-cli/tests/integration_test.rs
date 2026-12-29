@@ -151,6 +151,24 @@ fn kernel_path_honours_env_file() {
 }
 
 #[test]
+fn serve_prints_key_only_when_requested() {
+    let tmp = tempfile::tempdir().unwrap();
+    let key = stdout(&run_in(tmp.path(), &["apikey"]));
+    let key = key.trim();
+    assert!(key.starts_with("whorl_"));
+    // 非回环地址在启动信息输出后被拒绝，避免真的开端口或等待服务退出。
+    let mut args = vec!["serve", "--addr", "0.0.0.0:52800"];
+    let default = run_in(tmp.path(), &args);
+    assert!(!default.status.success());
+    assert!(stdout(&default).contains("whorl serve"));
+    assert!(!stdout(&default).contains(key));
+    assert!(!stderr(&default).contains(key));
+    args.push("--print-key");
+    let explicit = run_in(tmp.path(), &args);
+    assert_eq!(stdout(&explicit).matches(key).count(), 1);
+}
+
+#[test]
 fn apikey_home_generate_reset_and_json() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("isolated-home");

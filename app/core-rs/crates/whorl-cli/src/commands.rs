@@ -1734,6 +1734,7 @@ pub async fn cmd_serve(args: &crate::cli::ServeArgs) -> Result<()> {
         crate::cli::resolve_allowed_origins(&args.allow_origin, env_origins.as_deref())
             .map_err(|e| anyhow!(e))?;
     let mut cfg = whorl_server::Config::new(a.st.clone(), key.clone());
+    cfg.follow_store_api_key = true;
     cfg.addr = addr.clone();
     cfg.kernel_path = a.kernel.clone();
     cfg.ui_dir = args.ui.clone();
@@ -1806,7 +1807,6 @@ pub async fn cmd_serve(args: &crate::cli::ServeArgs) -> Result<()> {
     } else {
         println!("  地址      http://{addr}");
         println!("  MCP 端点  http://{addr}/mcp");
-        println!("  api-key   {key}");
     }
     println!("  数据目录  {}", a.home);
     if !a.kernel.is_empty() {
@@ -1826,7 +1826,7 @@ pub async fn cmd_serve(args: &crate::cli::ServeArgs) -> Result<()> {
         println!("            （非 API 路径免鉴权托管；API 优先）");
     }
     if args.ipc.is_none() {
-        println!("\n  curl -H 'Authorization: Bearer {key}' http://{addr}/windows\n");
+        println!("\n  curl -H 'Authorization: Bearer <api-key>' http://{addr}/windows\n");
     }
     let serving = async {
         match args.ipc.as_deref() {

@@ -333,10 +333,13 @@ pub async fn import_all(State(app): State<SharedApp>, req: Request) -> Response 
         Ok(d) => d,
         Err(e) => return parse_err(e).into_response(),
     };
+    let mut seen_profiles = HashSet::new();
     if replace_windows {
         let mut seen_ids = HashSet::new();
-        let mut seen_profiles = HashSet::new();
         for w in &mut d.windows {
+            if w.deleted_at != 0 {
+                return AppError::invalid("仅支持导入正常窗口，不能导入回收站记录").into_response();
+            }
             if w.id.is_empty()
                 || w.id.len() > 64
                 || !w
@@ -382,9 +385,19 @@ pub async fn import_all(State(app): State<SharedApp>, req: Request) -> Response 
             }
         }
     }
-    if let Err(e) = app.store.update(|cur| {
+    if let Err(e) = app.store.try_update(|cur| {
         if replace_windows {
-            cur.windows = d.windows.clone();
+            // 导出不含回收站，替换时在同一写锁内保留本机记录及其归档归属。
+            for w in cur.windows.iter().filter(|w| w.deleted_at > 0) {
+                if seen_profiles.contains(&crate::runtime::profile_key(&w.id)) {
+                    return Err(whorl_store::StoreError::Other(format!(
+                        "导入窗口与回收站窗口 {} 冲突，请先恢复或清理该窗口",
+                        w.id
+                    )));
+                }
+                d.windows.push(w.clone());
+            }
+            cur.windows = d.windows;
         }
         if replace_proxies {
             cur.proxies = d.proxies.clone();
@@ -395,11 +408,16 @@ pub async fn import_all(State(app): State<SharedApp>, req: Request) -> Response 
         if d.seq > cur.seq {
             cur.seq = d.seq;
         }
+        Ok(())
     }) {
+        if let whorl_store::StoreError::Other(msg) = e {
+            return AppError::new(StatusCode::CONFLICT, "conflict", msg).into_response();
+        }
         return store_err(e).into_response();
     }
     let after = app.store.data();
-    let (nw, np, ng) = (after.windows.len(), after.proxies.len(), after.groups.len());
+    let nw = after.windows.iter().filter(|w| w.deleted_at == 0).count();
+    let (np, ng) = (after.proxies.len(), after.groups.len());
     ok(&json!({
         "ok": true, "imported": {"windows": nw, "proxies": np, "groups": ng},
         "windows": nw, "proxies": np, "groups": ng, "conflicts": 0, "skipped": 0,

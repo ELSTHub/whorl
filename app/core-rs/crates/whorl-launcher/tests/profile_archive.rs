@@ -5,9 +5,54 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use tar::{Builder, EntryType, Header};
 use whorl_launcher::profile_archive::{
-    ARCHIVE_DIR_NAME, compress_profile_to_trash, purge_window_artifacts, remove_trash_archive,
-    restore_profile_from_trash, trash_archive_bytes, trash_archive_path, trash_stored_bytes,
+    ARCHIVE_DIR_NAME, compress_profile_to_trash, prepare_profile_trash, purge_window_artifacts,
+    remove_trash_archive, restore_profile_from_trash, trash_archive_bytes, trash_archive_path,
+    trash_stored_bytes,
 };
+
+#[test]
+fn uncommitted_trash_restores_original_directory_including_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let id = "rollback";
+    let profile = home.join("profiles").join(id);
+    fs::create_dir_all(profile.join("Default/Cache")).unwrap();
+    fs::write(profile.join("Default/Cache/data"), b"unarchived").unwrap();
+    let pending = prepare_profile_trash(home, id).unwrap();
+    assert!(!profile.exists());
+    assert!(trash_archive_path(home, id).exists());
+    drop(pending);
+    assert_eq!(
+        fs::read(profile.join("Default/Cache/data")).unwrap(),
+        b"unarchived"
+    );
+    assert!(!trash_archive_path(home, id).exists());
+}
+
+#[test]
+fn committed_trash_keeps_archive_on_cleanup_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let id = "cleanup";
+    let profile = home.join("profiles").join(id);
+    fs::create_dir_all(&profile).unwrap();
+    fs::write(profile.join("Cookies"), b"original").unwrap();
+    let pending = prepare_profile_trash(home, id).unwrap();
+    let staged = fs::read_dir(home.join("profiles"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    // 模拟目录清理已丢失部分数据，随后 remove_dir_all 遇到非目录而失败。
+    fs::remove_file(staged.join("Cookies")).unwrap();
+    fs::remove_dir(&staged).unwrap();
+    fs::write(&staged, b"blocked").unwrap();
+    let (removed, bytes) = pending.commit();
+    assert!(removed && bytes > 0);
+    assert!(restore_profile_from_trash(home, id).unwrap());
+    assert_eq!(fs::read(profile.join("Cookies")).unwrap(), b"original");
+}
 
 #[test]
 fn compress_skips_cache_and_restore_roundtrips_bytes() {

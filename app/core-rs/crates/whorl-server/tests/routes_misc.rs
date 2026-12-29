@@ -124,6 +124,34 @@ async fn api_key_get_and_reset_rotate_runtime_key() {
 // ---- export / import ----
 
 #[tokio::test]
+async fn import_preserves_local_trash_and_rejects_conflicts_atomically() {
+    let s = new_test_server();
+    let original =
+        json!({"data":{"windows":[{"id":"win_a","name":"A"},{"id":"win_b","name":"B"}]}});
+    let r = call(&s, "POST", "/import", Some(original.clone())).await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert!(s.app.store.trash_window("win_b", 123).unwrap().1);
+    let export = call(&s, "GET", "/export", None).await;
+    let r = call(&s, "POST", "/import", Some(export.json)).await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["imported"]["windows"], 1);
+    assert_eq!(s.app.store.get_window_any("win_b").unwrap().deleted_at, 123);
+
+    let mut conflict = original;
+    conflict["data"]["groups"] = json!([{"id":"new_group","name":"new"}]);
+    let r = call(&s, "POST", "/import", Some(conflict)).await;
+    assert_eq!(r.code(), 409, "{}", r.raw);
+    assert!(s.app.store.data().groups.is_empty());
+    assert!(s.app.store.get_window("win_a").is_some());
+    assert_eq!(s.app.store.get_window_any("win_b").unwrap().deleted_at, 123);
+
+    let fake_trash = json!({"data":{"windows":[{"id":"win_c","name":"C","deletedAt":123}]}});
+    let r = call(&s, "POST", "/import", Some(fake_trash)).await;
+    assert_eq!(r.code(), 400);
+    assert!(s.app.store.get_window_any("win_c").is_none());
+}
+
+#[tokio::test]
 async fn import_accepts_verbatim_export_and_checks_metadata_before_replace() {
     let source = new_test_server();
     let dest = new_test_server();

@@ -218,7 +218,8 @@ pub enum SitesError {
     Attach { site: String, source: ClientError },
     Eval { site: String, source: ClientError },
     EmptyResult { site: String },
-    Timeout { site: String },
+    InvalidResult { site: String },
+    Timeout { site: String, unreachable: bool },
     Closed { site: String },
 }
 
@@ -232,7 +233,8 @@ impl std::fmt::Display for SitesError {
             Self::Attach { site, source } => write!(f, "{site}: attach 检测页失败: {source}"),
             Self::Eval { site, source } => write!(f, "{site}: 读取判读失败: {source}"),
             Self::EmptyResult { site } => write!(f, "{site}: 判读结果为空"),
-            Self::Timeout { site } => {
+            Self::InvalidResult { site } => write!(f, "{site}: 判读脚本未返回有效 JSON 对象"),
+            Self::Timeout { site, .. } => {
                 write!(f, "{site}: 等待站点出结论超时（站点未加载或结构未匹配）")
             }
             Self::Closed { site } => write!(f, "{site}: 检测期间 CDP 连接被关闭"),
@@ -312,18 +314,21 @@ async fn read_site_value(
 ) -> Result<Value, SitesError> {
     loop {
         match c.eval(session_id, site.script).await {
-            Ok(Value::String(s)) if !s.is_empty() => {
-                if let Ok(v) = serde_json::from_str::<Value>(&s) {
-                    return Ok(v);
-                }
+            Ok(Value::Null) => {}
+            Ok(v) => {
+                return v
+                    .as_str()
+                    .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                    .filter(|v| v.as_object().is_some_and(|obj| !obj.is_empty()))
+                    .ok_or_else(|| SitesError::InvalidResult {
+                        site: site.id.to_string(),
+                    });
             }
-            Ok(_) => {}
             Err(ClientError::Closed) => {
                 return Err(SitesError::Closed {
                     site: site.id.to_string(),
                 });
             }
-            Err(ClientError::JsException(_)) => {}
             Err(e) => {
                 return Err(SitesError::Eval {
                     site: site.id.to_string(),
@@ -333,16 +338,29 @@ async fn read_site_value(
         }
         let now = Instant::now();
         if now >= deadline {
+            // 只有 Chromium 明确报告主框架导航失败才可豁免，DOM 未匹配仍是硬错误。
+            let frame = c
+                .call("Page.getFrameTree", None, session_id)
+                .await
+                .map_err(|source| SitesError::Eval {
+                    site: site.id.to_string(),
+                    source,
+                })?;
+            let unreachable = frame
+                .pointer("/frameTree/frame/unreachableUrl")
+                .and_then(Value::as_str)
+                .is_some_and(|url| !url.is_empty());
             return Err(SitesError::Timeout {
                 site: site.id.to_string(),
+                unreachable,
             });
         }
         tokio::time::sleep(POLL_INTERVAL.min(deadline - now)).await;
     }
 }
 
-/// 超时类错误（未拿到站点结论）在 `SitesReport.errors` 中的前缀，供硬门禁脚本降级为警告。
-pub const UNREACHABLE_ERROR_PREFIX: &str = "unreachable: ";
+/// 连续两次主框架导航失败的前缀，供门禁脚本降级为警告。
+pub const UNREACHABLE_ERROR_PREFIX: &str = "unreachable: navigation_failed: ";
 
 async fn run_one_site_attempt(
     c: &Client,
@@ -423,7 +441,7 @@ pub fn execution_order(defs: &[&'static SiteDef]) -> Vec<(usize, &'static SiteDe
 }
 
 /// 对一个运行中的窗口跑选中的第三方检测站；站点级失败记入 `errors`，其余站点继续。
-/// 单站超时会关掉标签页换新页重试 1 次；重试后仍超时标记为 `unreachable:`（未拿到结论）。
+/// 单站超时会换新页重试 1 次，仅两次均确认主框架不可达时标记为 `unreachable:`。
 /// 实际执行按 `execution_order`（creepjs 最后跑以预热字体表），报告的 `sites` 与
 /// `errors` 恢复为调用方请求顺序，`summary` 也按该顺序汇总。
 pub async fn run_sites(
@@ -443,6 +461,13 @@ pub async fn run_sites(
     for (orig_idx, def) in execution_order(&defs) {
         let site_started = Instant::now();
         let first = run_one_site_attempt(&c, def, timeout, site_started).await;
+        let first_unreachable = matches!(
+            first,
+            Err(SitesError::Timeout {
+                unreachable: true,
+                ..
+            })
+        );
         let outcome = match first {
             Err(SitesError::Timeout { .. }) => {
                 run_one_site_attempt(&c, def, timeout, site_started).await
@@ -451,7 +476,11 @@ pub async fn run_sites(
         };
         match outcome {
             Ok(res) => indexed_sites.push((orig_idx, res)),
-            Err(e @ SitesError::Timeout { .. }) => {
+            Err(
+                e @ SitesError::Timeout {
+                    unreachable: true, ..
+                },
+            ) if first_unreachable => {
                 let msg = format!("{UNREACHABLE_ERROR_PREFIX}{e}");
                 indexed_errors.push((orig_idx, msg));
             }

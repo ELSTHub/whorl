@@ -54,6 +54,7 @@ fn control_extension_writes_all_files_and_manifest_permissions() {
     for expected in [
         "scripting",
         "tabs",
+        "webNavigation",
         "cookies",
         "downloads",
         "alarms",
@@ -307,7 +308,7 @@ fn handshake_extension_remains_isolated_with_scripting_only() {
     let ctrl_mf: Value =
         serde_json::from_str(&std::fs::read_to_string(ctrl_dir.join("manifest.json")).unwrap())
             .unwrap();
-    assert_eq!(ctrl_mf["permissions"].as_array().unwrap().len(), 6);
+    assert_eq!(ctrl_mf["permissions"].as_array().unwrap().len(), 7);
     assert!(ctrl_dir.join("dom_ops.js").exists());
 
     let _ = std::fs::remove_dir_all(&root_ctrl);

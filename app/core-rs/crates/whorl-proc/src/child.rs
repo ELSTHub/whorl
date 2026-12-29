@@ -171,8 +171,8 @@ impl ChildGuard {
         {
             // Windows：CREATE_NEW_PROCESS_GROUP 只影响控制台事件分发（Rewind 依赖其语义）。
             // 进程树的连带清理靠 attach_job 的 KILL_ON_JOB_CLOSE。
-            use windows::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP;
-            cmd.creation_flags(CREATE_NEW_PROCESS_GROUP.0);
+            use windows::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+            cmd.creation_flags(CREATE_NEW_PROCESS_GROUP.0 | CREATE_NO_WINDOW.0);
         }
         // detach（`open --detach`）时调用方可能用管道/子进程捕获 stdout/stderr。
         // Windows 的 CreateProcess 会继承所有带 HANDLE_FLAG_INHERIT 的句柄：内核

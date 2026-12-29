@@ -35,6 +35,7 @@ struct ActiveLease {
 
 struct WarmEntry {
     pooled: PooledSession,
+    direct: bool,
     headless: bool,
     enable_control: bool,
 }
@@ -163,6 +164,11 @@ impl SessionPool {
         if self.closed.load(Ordering::Acquire) {
             return Err(PoolError::Closed);
         }
+        if req.direct && (req.proxy.is_some() || req.country_code.is_some()) {
+            return Err(PoolError::InvalidConfig(
+                "direct 与 proxy、countryCode 互斥".into(),
+            ));
+        }
         let permit = match tokio::time::timeout(
             self.config.acquire_timeout,
             Arc::clone(&self.semaphore).acquire_owned(),
@@ -235,6 +241,7 @@ impl SessionPool {
             if !st.closed && st.warm_queue.len() < self.config.warm_size {
                 st.warm_queue.push_back(WarmEntry {
                     pooled: lease.pooled,
+                    direct: lease.request.direct,
                     headless: lease
                         .request
                         .headless
@@ -258,11 +265,15 @@ impl SessionPool {
         if self.closed.load(Ordering::Acquire) {
             return Err(PoolError::Closed);
         }
-        let old = self
-            .lock_state()
-            .leased
-            .remove(lease_id)
-            .ok_or_else(|| PoolError::LeaseNotFound(lease_id.to_string()))?;
+        let old = {
+            let mut st = self.lock_state();
+            if st.leased.get(lease_id).is_some_and(|l| l.request.direct) {
+                return Err(PoolError::InvalidConfig("直连会话不能轮换代理".into()));
+            }
+            st.leased
+                .remove(lease_id)
+                .ok_or_else(|| PoolError::LeaseNotFound(lease_id.to_string()))?
+        };
         let mut exclude_ids = Vec::new();
         if let Some(ref old_pid) = old.pooled.proxy_id {
             self.scheduler.report_risk(old_pid, &trigger);
@@ -435,6 +446,9 @@ impl SessionPool {
                 )
             {
                 found = Some(e);
+            } else if e.pooled.window_id == req.window.id && (req.direct || e.direct) {
+                // 同一窗口切换直连策略时，先关闭占用该 profile 的不兼容预热会话。
+                dead.push(e);
             } else {
                 kept.push_back(e);
             }
@@ -557,6 +571,9 @@ impl SessionPool {
         req: &AcquireRequest,
         exclude_ids: &[String],
     ) -> Result<(Option<Proxy>, Option<String>, String), PoolError> {
+        if req.direct {
+            return Ok((None, None, String::new()));
+        }
         if let Some(ref explicit) = req.proxy {
             let pid = explicit.id.clone();
             let country = if !explicit.country.is_empty() {
@@ -686,6 +703,9 @@ fn warm_matches(
     }
     if e.pooled.window_id != req.window.id && !(ephemeral && e.pooled.ephemeral_dir.is_some()) {
         return false;
+    }
+    if req.direct || e.direct {
+        return req.direct && e.direct && !ephemeral;
     }
     if let Some(ref explicit) = req.proxy {
         return e.pooled.proxy_id.as_deref() == Some(explicit.id.as_str());

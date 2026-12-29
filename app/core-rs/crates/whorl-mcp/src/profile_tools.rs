@@ -268,7 +268,7 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
                     "windowId": ref_schema(),
                     "headless": { "type": ["boolean", "null"], "description": "覆盖显示模式（不传则按窗口/全局设置）" },
                     "noActivate": { "type": "boolean", "description": "有头 Chrome 后台启动，尽量避免抢占前台焦点（默认 false）" },
-                    "detach": { "type": "boolean", "description": "默认 true：后台运行并在返回前确认注入就绪" },
+                    "detach": { "type": "boolean", "default": true, "description": "默认 true：后台独立运行；false：随托管它的服务进程退出而关闭" },
                     "debugCdp": { "type": "boolean", "description": "仅显式排障时开启 CDP 端口（默认 false）" },
                 }),
                 &["windowId"],
@@ -985,6 +985,7 @@ impl<'a> ProfileCtx<'a> {
             w.headless = Some(h);
         }
         let headless = w.headless.unwrap_or(self.service.store.settings().headless);
+        let mut opts = open_window_options(a, headless)?;
         let px = if w.proxy_id.is_empty() {
             None
         } else {
@@ -1007,16 +1008,6 @@ impl<'a> ProfileCtx<'a> {
                 net_err.unwrap_or_default()
             ));
         }
-        let mut opts = whorl_launcher::OpenOptions::default()
-            .with_headless(headless)
-            .with_no_activate(
-                a.get("noActivate")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-            )
-            .with_detach(true)
-            .with_ready_timeout(Duration::from_secs(45))
-            .with_debug_cdp(a.get("debugCdp").and_then(Value::as_bool).unwrap_or(false));
         if let Ok(host) = std::env::var("WHORL_MINIBLINK_HOST")
             && !host.trim().is_empty()
         {
@@ -1170,6 +1161,24 @@ impl<'a> ProfileCtx<'a> {
             "closedTemporaryInstance": closed_own,
         }))
     }
+}
+
+fn open_window_options(a: &Value, headless: bool) -> Result<whorl_launcher::OpenOptions, String> {
+    let detach = match a.get("detach") {
+        None => true,
+        Some(Value::Bool(v)) => *v,
+        Some(_) => return Err("detach 必须是布尔值".into()),
+    };
+    Ok(whorl_launcher::OpenOptions::default()
+        .with_headless(headless)
+        .with_no_activate(
+            a.get("noActivate")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        )
+        .with_detach(detach)
+        .with_ready_timeout(Duration::from_secs(45))
+        .with_debug_cdp(a.get("debugCdp").and_then(Value::as_bool).unwrap_or(false)))
 }
 
 fn default_notes_for(w: &whorl_model::Window) -> Vec<String> {
@@ -1435,4 +1444,13 @@ pub(crate) fn read_resource(service: &McpService, uri: &str) -> Option<(String, 
         )),
         _ => None,
     }
+}
+
+#[test]
+fn open_window_honors_detach_and_defaults_to_background() {
+    let options = |args: Value| open_window_options(&args, true);
+    assert!(options(json!({})).unwrap().detach);
+    assert!(options(json!({"detach": true})).unwrap().detach);
+    assert!(!options(json!({"detach": false})).unwrap().detach);
+    assert!(options(json!({"detach": "false"})).is_err());
 }

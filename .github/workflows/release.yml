@@ -203,6 +203,10 @@ jobs:
           echo "VERSION=$tag" >> "$GITHUB_ENV"
           echo "NAME_PREFIX=Whorl_${tag}_${build_time}" >> "$GITHUB_ENV"
 
+      - name: Stamp Rust package versions for CLI and MCP
+        shell: bash
+        run: node scripts/stamp-release-version.mjs "$VERSION"
+
       - name: Build unified Whorl executable (desktop + embedded backend/CLI)
         shell: pwsh
         run: |
@@ -215,7 +219,7 @@ jobs:
         run: |
           set -euo pipefail
           bin="app/desktop-tauri/src-tauri/target/${TARGET}/release/Whorl.exe"
-          "$bin" CLI --version
+          "$bin" CLI --version | tr -d "\r" | grep -Fx "whorl $VERSION"
           "$bin" CLI --help > /dev/null
 
       - name: Stage CLI slim package (single Whorl.exe)
@@ -613,6 +617,10 @@ jobs:
           echo "VERSION=$tag" >> "$GITHUB_ENV"
           echo "NAME_PREFIX=Whorl_${tag}_${build_time}" >> "$GITHUB_ENV"
 
+      - name: Stamp Rust package versions for CLI and MCP
+        shell: bash
+        run: node scripts/stamp-release-version.mjs "$VERSION"
+
       - name: Build unified Whorl executable (desktop + embedded backend/CLI)
         shell: bash
         run: |
@@ -624,7 +632,7 @@ jobs:
         run: |
           set -euo pipefail
           bin="app/desktop-tauri/src-tauri/target/${TARGET}/release/Whorl"
-          "$bin" CLI --version
+          "$bin" CLI --version | tr -d "\r" | grep -Fx "whorl $VERSION"
           "$bin" CLI --help > /dev/null
 
       - name: Stage CLI slim package (single Whorl)

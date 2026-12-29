@@ -4,7 +4,7 @@
 //! `write_native_handshake_extension`（仅 `scripting` 权限 + 一次性握手）。
 //!
 //! 在 `<profile_dir>/whorl-inject-ext/` 下写入：
-//! - `manifest.json`：MV3 清单（`scripting`/`tabs`/`cookies`/`downloads`/`alarms` 权限）
+//! - `manifest.json`：MV3 清单（`scripting`/`tabs`/`webNavigation`/`cookies`/`downloads`/`alarms` 权限）
 //! - `inject.js`：空操作原生占位（零 JS 指纹 monkey-patch）
 //! - `bridge.js`：零 CDP native 握手校验上报
 //! - 会话专用 Worker：保留握手和 `ws://127.0.0.1:<port>/v1/control/ws` 持久控制通道
@@ -31,7 +31,7 @@ const CONTROL_EXT_MANIFEST: &str = r#"{
   "manifest_version": 3,
   "name": "WhorlInject",
   "version": "1.4",
-  "permissions": ["scripting", "tabs", "cookies", "downloads", "alarms", "management"],
+  "permissions": ["scripting", "tabs", "webNavigation", "cookies", "downloads", "alarms", "management"],
   "host_permissions": ["<all_urls>", "http://127.0.0.1/*"],
   "background": {
     "service_worker": "whorl_control_sw.js"

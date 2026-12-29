@@ -193,24 +193,35 @@ async function getActiveTab() {
   return tab;
 }
 
-function waitTabComplete(tabId, timeoutMs) {
-  const limit = (typeof timeoutMs === 'number' && timeoutMs > 0) ? timeoutMs : 15000;
-  return new Promise((resolve) => {
-    let settled = false;
-    const done = () => {
-      if (settled) return;
-      settled = true;
+async function waitTabComplete(tabId, timeoutMs) {
+  const limit = timeoutMs > 0 ? timeoutMs : 15000;
+  await new Promise((resolve, reject) => {
+    const done = (err) => {
       chrome.tabs.onUpdated.removeListener(onUpdated);
+      chrome.tabs.onRemoved.removeListener(onRemoved);
       clearTimeout(timer);
-      resolve();
+      if (err) reject(err);
+      else resolve();
     };
-    const onUpdated = (id, info) => {
-      if (id === tabId && info && info.status === 'complete') done();
+    const check = (tab) => {
+      if (tab.status === 'complete' && !tab.pendingUrl) done();
     };
-    const timer = setTimeout(done, limit);
+    const onUpdated = (id, info, tab) => {
+      if (id === tabId && info.status === 'complete') check(tab);
+    };
+    const onRemoved = (id) => {
+      if (id === tabId) done(new CmdError('execution', 'tab closed during navigation'));
+    };
+    const timer = setTimeout(() => done(new CmdError('execution', 'page load timeout after ' + limit + 'ms')), limit);
     chrome.tabs.onUpdated.addListener(onUpdated);
-    chrome.tabs.get(tabId).then((t) => { if (t && t.status === 'complete') done(); }).catch(done);
+    chrome.tabs.onRemoved.addListener(onRemoved);
+    chrome.tabs.get(tabId).then(check).catch(done);
   });
+  // Chromium also marks network error pages complete. Check the top frame only.
+  const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 });
+  if (!frame || frame.errorOccurred) {
+    throw new CmdError('execution', 'main frame navigation failed');
+  }
 }
 
 async function runDomOp(fnName, opArgs) {
@@ -306,7 +317,8 @@ async function dispatchCommand(msg) {
       const tab = newTab
         ? await chrome.tabs.create({ url: msg.url, active: true })
         : await chrome.tabs.update((await getActiveTab()).id, { url: msg.url });
-      if (tab && typeof tab.id === 'number') await waitTabComplete(tab.id, 15000);
+      if (!tab || typeof tab.id !== 'number') throw new CmdError('execution', 'navigation returned no tab');
+      await waitTabComplete(tab.id, 15000);
       return { tabId: tab && tab.id, url: msg.url };
     }
     case 'snapshot':

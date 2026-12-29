@@ -2921,13 +2921,17 @@ fn kill_external_checked(
     #[cfg(windows)]
     {
         let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let tk = format!(r"{root}\System32\taskkill.exe");
         let _ = std::process::Command::new(&tk)
+            .creation_flags(CREATE_NO_WINDOW)
             .args(["/PID", &pid.to_string(), "/T"])
             .output();
         if !crate::graceful::wait_gone(pid, grace) {
             verify()?;
             let _ = std::process::Command::new(&tk)
+                .creation_flags(CREATE_NO_WINDOW)
                 .args(["/PID", &pid.to_string(), "/T", "/F"])
                 .output();
             // taskkill /F 返回时进程可能还在收尾；不等它退出就做 pid_alive 判断，

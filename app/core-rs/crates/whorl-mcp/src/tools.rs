@@ -29,7 +29,7 @@ static EPH_SEED_SEQ: AtomicI64 = AtomicI64::new(1);
 /// `fields_dsl`: `key[*]:type`（`s`=string, `b`=boolean, `i`=integer, `o`=object, `e:a|b`=enum）。
 const TOOL_SPEC_LINES: &str = "\
 browser_list_windows\t0\t\tList windows with live running and lease status (credentials stripped).
-browser_open\t0\twindowId:s,ephemeral:b,country:s,headless:b,noActivate:b,proxyId:s,url:s,seed:i,screenPreset:s,webRtc:s,lang:s,timezone:s,cpu:i,memory:i,noise:b\tAcquire and open a managed browser session from the crawler pool.
+browser_open\t0\twindowId:s,ephemeral:b,direct:b,country:s,headless:b,noActivate:b,proxyId:s,url:s,seed:i,screenPreset:s,webRtc:s,lang:s,timezone:s,cpu:i,memory:i,noise:b\tAcquire and open a managed browser session from the crawler pool. Set direct=true to skip proxy selection (incompatible with proxyId, country and bound proxies).
 browser_close\t1\t\tClose and release an active browser session by leaseId or windowId.
 browser_pool_stats\t0\t\tReturn pool concurrency, proxy health summary, and risk-paused windows.
 browser_navigate\t1\turl*:s,newTab:b\tNavigate active tab (or new tab) to a URL.
@@ -314,6 +314,19 @@ async fn exec_open(service: &McpService, args: &Value) -> Result<ToolCallResult,
         w.normalize_defaults();
         w
     };
+    let direct = match args.get("direct") {
+        None => false,
+        Some(Value::Bool(value)) => *value,
+        _ => return Err("direct must be a boolean".into()),
+    };
+    if direct
+        && (!window.proxy_id.is_empty()
+            || ["proxyId", "country", "countryCode"]
+                .iter()
+                .any(|key| arg_str(args, key).is_some()))
+    {
+        return Err("direct cannot be combined with a bound proxy, proxyId or country".into());
+    }
     let locked_window = (arg_str(args, "windowId").is_some()
         && service.store.settings().lock_proxy_fingerprint())
     .then(|| window.clone());
@@ -374,6 +387,7 @@ async fn exec_open(service: &McpService, args: &Value) -> Result<ToolCallResult,
     };
     let mut req = AcquireRequest::new(window);
     req.proxy = proxy;
+    req.direct = direct;
     req.country_code = arg_str(args, "country")
         .or_else(|| arg_str(args, "countryCode"))
         .map(str::to_string);

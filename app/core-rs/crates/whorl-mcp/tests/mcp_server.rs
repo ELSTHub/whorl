@@ -102,6 +102,33 @@ async fn rpc_call(svc: &McpService, req: Value) -> Value {
 }
 
 #[tokio::test]
+async fn direct_rejects_ambiguous_proxy_settings_before_launch() {
+    let fixture = new_fixture(None);
+    for arguments in [
+        json!({"direct":"true"}),
+        json!({"direct":true,"country":"US"}),
+        json!({"direct":true,"countryCode":"US"}),
+        json!({"direct":true,"proxyId":"some-proxy"}),
+    ] {
+        let response = rpc_call(
+            &fixture.service,
+            json!({
+                "jsonrpc":"2.0", "id":1, "method":"tools/call",
+                "params":{"name":"browser_open","arguments":arguments}
+            }),
+        )
+        .await;
+        assert_eq!(response["result"]["isError"], true, "{response}");
+        assert!(
+            response["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("direct")
+        );
+    }
+}
+
+#[tokio::test]
 async fn fingerprint_lock_applies_to_mcp_edits_and_launch_overrides() {
     let fixture = new_fixture(None);
     let mut window = default_window_fingerprint("windows");

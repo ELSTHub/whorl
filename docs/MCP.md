@@ -175,6 +175,12 @@ MCP 服务器通过 **标准输入/输出** 与客户端通信（stdout 只输�
 | 代理风控 | `proxy_list_health`、`proxy_rotate` |
 | 人机协同 | `browser_handover_human`、`browser_handover_resume` |
 
+`browser_open` 默认保留代理池调度。测试本机页面时可用 `{ "direct": true, "ephemeral": true, "headless": true }` 跳过代理池。直连与已绑定代理、`proxyId`、`country`、`countryCode` 互斥，直连租约不能轮换代理。
+
+`browser_navigate` 等待页面加载，主框架网络错误、标签页关闭或等待超过 15 秒时返回工具错误。HTTP 404 等能正常显示响应正文的状态码仍可加载成功。
+
+`open_window` 默认 `detach: true`。设为 `false` 时窗口随托管服务进程退出而关闭。内嵌 HTTP 模式下结束单个 MCP 会话不会退出桌面后端，需要立即关窗时调用 `close_window`。
+
 `browser_handover_human` 默认把切换后的有头窗口置前。传入 `noActivate: true` 可请求最小化启动，同时恢复原 Profile 和标签页。通过 `open_window` 或 `browser_open` 新开有头窗口时，也可传入 `headless: false` 与 `noActivate: true`。
 
 Windows 已使用 AliasMode Chromium 159 实测 `open_window` 后台启动和 `browser_handover_human` 后台移交。两条路径中窗口均处于最小化状态，采样期间前台进程保持不变，CDP 端口为 0。

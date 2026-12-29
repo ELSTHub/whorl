@@ -74,7 +74,10 @@ impl Default for PoolConfig {
 pub struct AcquireRequest {
     /// 环境指纹与窗口配置（克隆进池，不要求与存储中的窗口 id 一致）。
     pub window: Window,
-    /// 显式指定代理；None 时由 `ProxyScheduler` 按 `country_code` 与策略自动选择。
+    /// 显式直连，跳过代理调度和池默认地区；与 proxy、country_code 互斥。
+    #[serde(default)]
+    pub direct: bool,
+    /// 显式指定代理；未指定且未要求直连时由调度器自动选择。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<Proxy>,
     /// 本次请求期望的出口国家码（覆盖 `PoolConfig::country_code`）。
@@ -104,6 +107,7 @@ impl AcquireRequest {
     pub fn new(window: Window) -> Self {
         Self {
             window,
+            direct: false,
             proxy: None,
             country_code: None,
             ephemeral: None,

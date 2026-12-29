@@ -383,6 +383,60 @@ async fn semaphore_concurrency_timeout_ephemeral_cleanup_and_closed() {
 }
 
 #[tokio::test]
+async fn direct_bypasses_scheduler_and_never_reuses_proxied_warm_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let kernel = write_fake_kernel(dir.path());
+    let store = Store::open(dir.path()).unwrap();
+    let proxy = make_proxy("px_us", 18081, "US", 10, true);
+    store.put_proxy(proxy.clone()).unwrap();
+    let manager = Arc::new(Manager::new(dir.path(), &kernel));
+    let responder = ReadyResponder::start(dir.path().to_path_buf());
+    let pool = CrawlerPool::new(
+        manager,
+        store,
+        PoolConfig {
+            country_code: Some("US".into()),
+            warm_size: 1,
+            ..PoolConfig::default()
+        },
+    )
+    .unwrap();
+    let auto = make_req("win_direct", false);
+    let mut direct = auto.clone();
+    direct.direct = true;
+
+    let first = pool.acquire(auto.clone()).await.unwrap();
+    assert_eq!(first.proxy_id.as_deref(), Some("px_us"));
+    pool.release(&first.lease_id).await.unwrap();
+    assert_eq!(pool.stats().warm_idle, 1);
+
+    let plain = pool.acquire(direct.clone()).await.unwrap();
+    assert!(plain.proxy_id.is_none());
+    assert!(plain.country.is_empty());
+    assert_eq!(pool.proxy_health_list()[0].in_use, 0);
+    assert!(matches!(
+        pool.report_risk_and_rotate(&plain.lease_id, RiskTrigger::Timeout)
+            .await,
+        Err(PoolError::InvalidConfig(_))
+    ));
+    pool.release(&plain.lease_id).await.unwrap();
+    let reused = pool.acquire(direct.clone()).await.unwrap();
+    assert_eq!(reused.session.pid, plain.session.pid);
+    pool.release(&reused.lease_id).await.unwrap();
+
+    let again = pool.acquire(auto).await.unwrap();
+    assert_eq!(again.proxy_id.as_deref(), Some("px_us"));
+    pool.release(&again.lease_id).await.unwrap();
+    direct.proxy = Some(proxy);
+    assert!(matches!(
+        pool.acquire(direct).await,
+        Err(PoolError::InvalidConfig(_))
+    ));
+    pool.shutdown().await.unwrap();
+    responder.stop().await;
+}
+
+#[tokio::test]
 async fn warm_queue_reuse_and_dead_session_self_healing() {
     let dir = tempfile::tempdir().unwrap();
     let kernel = write_fake_kernel(dir.path());

@@ -26,6 +26,14 @@ pub struct TrayItems<R: Runtime> {
     minimize_to_tray: Mutex<Option<CheckMenuItem<R>>>,
 }
 
+fn tray_tooltip(is_dev: bool) -> &'static str {
+    if is_dev {
+        "Whorl (开发模式)"
+    } else {
+        "Whorl"
+    }
+}
+
 /// Installs the tray icon and its handlers.
 ///
 /// # Errors
@@ -66,7 +74,7 @@ pub fn install<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
-        .tooltip("Whorl")
+        .tooltip(tray_tooltip(tauri::is_dev()))
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             MENU_SHOW_MAIN => {
@@ -151,4 +159,15 @@ fn toggle_minimize_to_tray<R: Runtime>(app: &AppHandle<R>) {
         tracing::warn!("tray: save shell config failed: {e}");
     }
     sync_minimize_check(app, config.minimize_to_tray);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tooltip_distinguishes_dev_mode() {
+        assert_eq!(tray_tooltip(true), "Whorl (开发模式)");
+        assert_eq!(tray_tooltip(false), "Whorl");
+    }
 }

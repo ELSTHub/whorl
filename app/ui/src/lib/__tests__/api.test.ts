@@ -13,6 +13,62 @@ const loadApi = async (search = '', seedStorage?: () => void) => {
   return import('../api');
 };
 
+function stubTauriInvoke(impl: (cmd: string, args?: Record<string, unknown>) => unknown) {
+  const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => impl(cmd, args));
+  (window as Window & { __TAURI__?: unknown }).__TAURI__ = { core: { invoke } };
+  return invoke;
+}
+
+function indexOfBytes(haystack: Uint8Array, needle: Uint8Array, from = 0): number {
+  outer: for (let i = from; i <= haystack.length - needle.length; i += 1) {
+    for (let j = 0; j < needle.length; j += 1) {
+      if (haystack[i + j] !== needle[j]) continue outer;
+    }
+    return i;
+  }
+  return -1;
+}
+
+function parseMultipartBytes(body: Uint8Array, contentType: string) {
+  const boundary = /boundary=([^;]+)/i.exec(contentType)?.[1] || '';
+  const encoder = new TextEncoder();
+  const delim = encoder.encode(`--${boundary}`);
+  const closing = `--${boundary}--\r\n`;
+  const closingBytes = encoder.encode(closing);
+  const separator = encoder.encode('\r\n\r\n');
+  const parts: Array<{ headers: string; data: Uint8Array }> = [];
+  let sawClosing = false;
+  let pos = indexOfBytes(body, delim);
+  while (pos !== -1) {
+    const after = pos + delim.length;
+    if (body[after] === 0x2d && body[after + 1] === 0x2d) {
+      sawClosing = true;
+      break;
+    }
+    if (body[after] !== 0x0d || body[after + 1] !== 0x0a) break;
+    const chunkStart = after + 2;
+    const next = indexOfBytes(body, delim, chunkStart);
+    if (next === -1) break;
+    let chunkEnd = next;
+    if (chunkEnd >= chunkStart + 2 && body[chunkEnd - 2] === 0x0d && body[chunkEnd - 1] === 0x0a) {
+      chunkEnd -= 2;
+    }
+    const chunk = body.subarray(chunkStart, chunkEnd);
+    const hdrEnd = indexOfBytes(chunk, separator);
+    if (hdrEnd !== -1) {
+      parts.push({
+        headers: new TextDecoder().decode(chunk.subarray(0, hdrEnd)),
+        data: chunk.subarray(hdrEnd + separator.length)
+      });
+    }
+    pos = next;
+  }
+  const tail = new TextDecoder().decode(body.subarray(body.length - closingBytes.length));
+  expect(sawClosing).toBe(true);
+  expect(tail).toBe(closing);
+  return { boundary, parts, tail };
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
@@ -639,6 +695,203 @@ describe('query 参数注入（?base=&key=&mock=）与宿主连接', () => {
     } finally {
       delete (window as Window & { __TAURI__?: unknown }).__TAURI__;
     }
+  });
+});
+
+describe('Tauri 自定义协议 multipart 预序列化与目录选择兜底', () => {
+  afterEach(() => {
+    delete (window as Window & { __TAURI__?: unknown }).__TAURI__;
+  });
+
+  it('Tauri 宿主下 extOps.upload 将 ZIP 二进制序列化为完整 Uint8Array multipart 并设置 30s 超时', async () => {
+    stubTauriInvoke((cmd) => {
+      if (cmd === 'backend_info') {
+        return { baseUrl: 'http://whorl-api.localhost', apiKey: 'tauri-upload-key', port: 0, running: true, error: '' };
+      }
+      return {};
+    });
+    const mod = await loadApi('?mock=0');
+    expect(mod.state.mockMode).toBe('off');
+    mod.setMockMode('off');
+
+    let seenUrl = '';
+    let seenInit: RequestInit | undefined;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      seenUrl = String(url);
+      seenInit = init;
+      return new Response(JSON.stringify({ ok: true, extension: { id: 'ext-up', name: 'Google QR' } }), {
+        status: 200, headers: { 'content-type': 'application/json' }
+      });
+    }));
+
+    const zipBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x00, 0xff, 0x0d, 0x0a, 0x2d, 0x2d, 0x80]);
+    const filename = 'google-qr-sms-helper-v1.1.0.zip';
+    const file = new File([zipBytes], filename, { type: 'application/zip' });
+    const res = await mod.extOps.upload(file);
+    expect(res.ok).toBe(true);
+    expect(seenUrl).toBe('http://whorl-api.localhost/extensions/upload');
+    expect(seenInit?.method).toBe('POST');
+
+    const headers = new Headers(seenInit?.headers);
+    expect(headers.get('authorization')).toBe('Bearer tauri-upload-key');
+    const contentType = headers.get('content-type') || '';
+    expect(contentType).toMatch(/^multipart\/form-data; boundary=----WhorlFormBoundary[0-9a-f]{24}$/);
+
+    const body: unknown = seenInit?.body;
+    expect(body).toBeInstanceOf(Uint8Array);
+    expect(body).not.toBeInstanceOf(FormData);
+    const parsed = parseMultipartBytes(body as Uint8Array, contentType);
+    expect(parsed.parts).toHaveLength(1);
+    expect(parsed.tail).toBe(`--${parsed.boundary}--\r\n`);
+    expect(parsed.parts[0].headers).toContain('Content-Disposition: form-data; name="file";');
+    expect(parsed.parts[0].headers).toContain(`filename="${filename}"`);
+    expect(parsed.parts[0].headers).toContain('Content-Type: application/zip');
+    expect(Array.from(parsed.parts[0].data)).toEqual(Array.from(zipBytes));
+  });
+
+  it('extOps.upload 超时为 30s，8s 默认超时点不中断，30s 才中止请求', async () => {
+    vi.useFakeTimers();
+    const mod = await loadApi('?mock=0');
+    mod.setMockMode('off');
+    mod.setBaseUrl('http://whorl-api.localhost');
+
+    let capturedSignal: AbortSignal | undefined;
+    const fetchMock = vi.fn((_url: string, init: RequestInit) => {
+      capturedSignal = init.signal as AbortSignal;
+      return new Promise((_resolve, reject) => {
+        capturedSignal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const pending = mod.extOps.upload(new File([new Uint8Array([0x50, 0x4b])], 'slow.zip'));
+    const assertion = expect(pending).rejects.toThrow(/30s/);
+    await vi.advanceTimersByTimeAsync(8_100);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(capturedSignal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(21_000);
+    expect(capturedSignal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(capturedSignal?.aborted).toBe(true);
+    await assertion;
+  });
+
+  it('非 Tauri 但 baseUrl 为自定义协议时同样预序列化 FormData；普通 Web 回环地址保留原生 FormData', async () => {
+    const mod = await loadApi('?mock=0');
+    mod.setMockMode('off');
+    const seen: RequestInit[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+      seen.push(init);
+      return new Response(JSON.stringify({ ok: true, extension: { id: 'ext-web', name: 'Demo' } }), {
+        status: 200, headers: { 'content-type': 'application/json' }
+      });
+    }));
+
+    mod.setBaseUrl('whorl-api://localhost');
+    await mod.extOps.upload(new File([new Uint8Array([1, 2, 255])], 'a.zip', { type: 'application/zip' }));
+    expect(seen[0].body).toBeInstanceOf(Uint8Array);
+    expect(new Headers(seen[0].headers).get('content-type')).toMatch(/^multipart\/form-data; boundary=/);
+
+    mod.setBaseUrl('http://127.0.0.1:52800');
+    await mod.extOps.upload(new File(['plain'], 'b.zip', { type: 'application/zip' }));
+    expect(seen[1].body).toBeInstanceOf(FormData);
+    expect(new Headers(seen[1].headers).get('content-type')).toBeNull();
+  });
+
+  it('Tauri 宿主下 api.importWindowBundle 序列化文件二进制与全部表单字段', async () => {
+    stubTauriInvoke((cmd) => {
+      if (cmd === 'backend_info') {
+        return { baseUrl: 'whorl-api://localhost', apiKey: 'tauri-bundle-key', port: 0, running: true, error: '' };
+      }
+      return {};
+    });
+    const mod = await loadApi('?mock=0');
+    mod.setMockMode('off');
+
+    let seenUrl = '';
+    let seenInit: RequestInit | undefined;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      seenUrl = String(url);
+      seenInit = init;
+      return new Response(JSON.stringify({ ok: true, windowId: 'w-imported', created: true }), {
+        status: 200, headers: { 'content-type': 'application/json' }
+      });
+    }));
+
+    const bundleBytes = new Uint8Array([0x57, 0x48, 0x4f, 0x52, 0x4c, 0x00, 0xff, 0x0d, 0x0a, 0x01]);
+    const file = new File([bundleBytes], 'profile.whorl', { type: 'application/octet-stream' });
+    const r = await mod.api.importWindowBundle({
+      file,
+      passphrase: 'passphrase-8+',
+      targetWindowId: 'w-target-01',
+      newName: '跨机恢复环境',
+      includeProxy: false,
+      restoreConfig: true
+    });
+    expect(r.windowId).toBe('w-imported');
+    expect(seenUrl).toBe('whorl-api://localhost/windows/bundle/import');
+
+    const contentType = new Headers(seenInit?.headers).get('content-type') || '';
+    expect(contentType).toMatch(/^multipart\/form-data; boundary=/);
+    const body: unknown = seenInit?.body;
+    expect(body).toBeInstanceOf(Uint8Array);
+    expect(body).not.toBeInstanceOf(FormData);
+
+    const { parts, tail, boundary } = parseMultipartBytes(body as Uint8Array, contentType);
+    expect(tail).toBe(`--${boundary}--\r\n`);
+    const decoder = new TextDecoder();
+    const byName: Record<string, { headers: string; text: string; bytes: Uint8Array }> = {};
+    for (const p of parts) {
+      const m = /name="([^"]+)"/.exec(p.headers);
+      if (m) byName[m[1]] = { headers: p.headers, text: decoder.decode(p.data), bytes: p.data };
+    }
+    expect(byName.file?.headers).toContain('filename="profile.whorl"');
+    expect(Array.from(byName.file?.bytes || [])).toEqual(Array.from(bundleBytes));
+    expect(byName.passphrase?.text).toBe('passphrase-8+');
+    expect(byName.targetWindowId?.text).toBe('w-target-01');
+    expect(byName.newName?.text).toBe('跨机恢复环境');
+    expect(byName.includeProxy?.text).toBe('false');
+    expect(byName.restoreConfig?.text).toBe('true');
+  });
+
+  it('Tauri 自定义协议下已中止的外部 signal 在序列化前直接抛错且不发起 fetch', async () => {
+    stubTauriInvoke((cmd) => (cmd === 'backend_info'
+      ? { baseUrl: 'http://whorl-api.localhost', apiKey: 'k', port: 0, running: true, error: '' }
+      : {}));
+    const mod = await loadApi('?mock=0');
+    mod.setMockMode('off');
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const ctrl = new AbortController();
+    const reason = new DOMException('Aborted', 'AbortError');
+    ctrl.abort(reason);
+    await expect(mod.api.importWindowBundle(
+      { file: new File(['x'], 'x.whorl'), passphrase: 'passphrase-8+' },
+      ctrl.signal
+    )).rejects.toBe(reason);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('pickFolder 在 pick_folder_unsupported 时返回 undefined，null 返回 null，其他错误继续抛出', async () => {
+    let mode: 'unsupported' | 'cancel' | 'empty' | 'denied' | 'picked' = 'unsupported';
+    stubTauriInvoke((cmd) => {
+      if (cmd !== 'pick_folder') return {};
+      if (mode === 'unsupported') throw new Error('command pick_folder error: pick_folder_unsupported');
+      if (mode === 'denied') throw new Error('permission denied');
+      if (mode === 'cancel') return null;
+      if (mode === 'empty') return '';
+      return 'D:\\Extensions\\demo';
+    });
+    const { pickFolder } = await import('../host');
+    expect(await pickFolder()).toBeUndefined();
+    mode = 'cancel';
+    expect(await pickFolder()).toBeNull();
+    mode = 'empty';
+    expect(await pickFolder()).toBeNull();
+    mode = 'picked';
+    expect(await pickFolder()).toBe('D:\\Extensions\\demo');
+    mode = 'denied';
+    await expect(pickFolder()).rejects.toThrow('permission denied');
   });
 });
 

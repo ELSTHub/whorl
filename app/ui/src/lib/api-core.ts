@@ -276,7 +276,86 @@ export async function rawRequest<T = any>(path: string, { method = 'GET', body, 
   }
 }
 
-/** 裸 fetch：统一超时（默认 8s）+ 外部 AbortSignal 透传，不自动改 Content-Type（上传 multipart/字节流可用）。 */
+const TAURI_CUSTOM_PROTOCOL_RE = /^(?:whorl-api:\/\/|https?:\/\/whorl-api\.localhost(?:\/|$))/i;
+
+/** 是否走 Tauri 自定义协议（WebView2 在此协议下会丢弃 FormData 内 File/Blob 字节，需预序列化）。 */
+export function isTauriCustomProtocol(): boolean {
+  return shellKind() === 'tauri' || TAURI_CUSTOM_PROTOCOL_RE.test(state.baseUrl || '');
+}
+
+function makeMultipartBoundary(): string {
+  const bytes = new Uint8Array(12);
+  const c = globalThis.crypto;
+  if (c && typeof c.getRandomValues === 'function') {
+    c.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  let hex = '';
+  for (let i = 0; i < bytes.length; i += 1) hex += bytes[i].toString(16).padStart(2, '0');
+  return `----WhorlFormBoundary${hex}`;
+}
+
+/** RFC 7578 Content-Disposition 参数转义，防止引号与换行破坏头部。 */
+function escapeDispositionParam(v: string): string {
+  return String(v).replace(/\r/g, '%0D').replace(/\n/g, '%0A').replace(/"/g, '%22');
+}
+
+/** 读取 Blob/File 原始字节：优先 arrayBuffer()，兼容未实现它的 jsdom 环境（FileReader），最后兜底 Response。 */
+export function readBlobBytes(blob: Blob): Promise<Uint8Array> {
+  if (typeof blob.arrayBuffer === 'function') {
+    return blob.arrayBuffer().then((buf) => new Uint8Array(buf));
+  }
+  if (typeof FileReader !== 'undefined') {
+    return new Promise<Uint8Array>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = reader.result;
+        resolve(result ? new Uint8Array(result as ArrayBuffer) : new Uint8Array(0));
+      };
+      reader.onerror = () => reject(reader.error || new Error('读取文件失败'));
+      reader.onabort = () => reject(reader.error || new DOMException('Aborted', 'AbortError'));
+      reader.readAsArrayBuffer(blob);
+    });
+  }
+  return new Response(blob).arrayBuffer().then((buf) => new Uint8Array(buf));
+}
+
+/** 将 FormData 按 RFC 7578 序列化为连续字节流，附带完整字节与显式 Content-Type。 */
+export async function serializeMultipartFormData(fd: FormData): Promise<{ body: Uint8Array; contentType: string }> {
+  const boundary = makeMultipartBoundary();
+  const encoder = new TextEncoder();
+  const chunks: Uint8Array[] = [];
+  for (const [rawName, value] of fd.entries()) {
+    const name = escapeDispositionParam(rawName);
+    if (typeof value === 'string') {
+      chunks.push(encoder.encode(`--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n`));
+      chunks.push(encoder.encode(value));
+      chunks.push(encoder.encode('\r\n'));
+    } else {
+      const rawFilename = typeof File !== 'undefined' && value instanceof File && value.name ? value.name : 'blob';
+      const filename = escapeDispositionParam(rawFilename);
+      const mime = (value.type || 'application/octet-stream').replace(/[\r\n]/g, '') || 'application/octet-stream';
+      chunks.push(encoder.encode(
+        `--${boundary}\r\nContent-Disposition: form-data; name="${name}"; filename="${filename}"\r\nContent-Type: ${mime}\r\n\r\n`
+      ));
+      chunks.push(await readBlobBytes(value));
+      chunks.push(encoder.encode('\r\n'));
+    }
+  }
+  chunks.push(encoder.encode(`--${boundary}--\r\n`));
+  let total = 0;
+  for (const c of chunks) total += c.byteLength;
+  const body = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    body.set(c, offset);
+    offset += c.byteLength;
+  }
+  return { body, contentType: `multipart/form-data; boundary=${boundary}` };
+}
+
+/** 裸 fetch：统一超时（默认 8s）+ 外部 AbortSignal 透传；仅 Tauri 自定义协议下把 FormData 预序列化为字节流并显式写 Content-Type。 */
 export async function bareFetch(path: string, opts: RequestInit & { timeoutMs?: number } = {}): Promise<Response> {
   await waitForHostConnection();
   if (!state.baseUrl) throw new Error('未配置 API 地址');
@@ -290,7 +369,19 @@ export async function bareFetch(path: string, opts: RequestInit & { timeoutMs?: 
   const timer = setTimeout(() => { timedOut = true; ctrl.abort(timeoutError(limit)); }, limit);
   const detach = combineSignal(ctrl, fetchOpts.signal || null);
   try {
-    return await fetch(state.baseUrl + path, Object.assign({}, fetchOpts, { headers, signal: ctrl.signal }));
+    let body: BodyInit | null | undefined = fetchOpts.body;
+    if (body instanceof FormData && isTauriCustomProtocol()) {
+      if (fetchOpts.signal?.aborted) {
+        throw fetchOpts.signal.reason || new DOMException('Aborted', 'AbortError');
+      }
+      const serialized = await serializeMultipartFormData(body);
+      if (ctrl.signal.aborted) {
+        throw timedOut ? timeoutError(limit) : (ctrl.signal.reason || new DOMException('Aborted', 'AbortError'));
+      }
+      body = serialized.body as BodyInit;
+      headers.set('Content-Type', serialized.contentType);
+    }
+    return await fetch(state.baseUrl + path, Object.assign({}, fetchOpts, { body, headers, signal: ctrl.signal }));
   } catch (err) {
     if (timedOut) throw timeoutError(limit);
     throw err;

@@ -51,11 +51,13 @@ npm --prefix app/ui ci
 npm run dev --prefix app/desktop-tauri
 ```
 
-`tauri.conf.json` 把 `devUrl` 指向 `http://localhost:5173`，`beforeDevCommand` 在 `app/ui` 跑 `npm run dev`。改 `app/ui/src` 下的代码会热更新。Debug 构建会把 `localhost:5173` 和 `127.0.0.1:5173` 加进后端的 `WHORL_ALLOW_ORIGINS`。不需要提前编译或复制后端二进制，桌面壳直接拉起自身镜像。
+`tauri.conf.json` 把 `devUrl` 指向 `http://localhost:15173`，`beforeDevCommand` 在 `app/ui` 跑 `npm run dev`（`vite.config.ts` 固定 `port: 15173`、`strictPort: true`，端口冲突时直接报错而非静默漂移）。改 `app/ui/src` 下的代码会热更新。开发构建会把 `localhost:15173` 和 `127.0.0.1:15173` 加进后端的 `WHORL_ALLOW_ORIGINS`。不需要提前编译或复制后端二进制，桌面壳直接拉起自身镜像。
+
+开发模式可与已安装的正式版并行运行：开发构建（`tauri dev` 或不带 `tauri/custom-protocol` 的 `cargo run`）跳过 `tauri_plugin_single_instance` 注册，不创建也不争抢正式版的 `io.whorl.desktop-sim` 互斥锁，无论谁先启动都不会把对方窗口置前后退出。两者数据目录（开发版默认仓库 `data/`，正式版 `%LOCALAPPDATA%\Whorl`）、WebView2 用户数据目录（`<data_dir>/webview`）与后端 IPC 端点（按 `data_dir` 哈希派生）均已隔离。开发模式托盘 tooltip 显示 `Whorl (开发模式)`，主窗口原生标题保持 `Whorl` 不变；正式构建仍照常启用单实例锁。
 
 ## 通信与数据目录
 
-- 后端子进程的环境变量 `WHORL_ALLOW_ORIGINS` 设为 `tauri://localhost,http://tauri.localhost,https://tauri.localhost`（Debug 构建再加 Vite 地址）。
+- 后端子进程的环境变量 `WHORL_ALLOW_ORIGINS` 设为 `tauri://localhost,http://tauri.localhost,https://tauri.localhost`（开发构建再加 Vite 地址）。
 - 桌面 API 默认走私有命名管道（Windows）或 Unix Socket（Linux），WebView 用 `http://whorl-api.localhost`（Windows）或 `whorl-api://localhost`（其它平台）发起请求，由 Tauri 拦截后经本地流转发。
 - 外部 Local API 客户端想直接连桌面版后端时，启动壳之前设 `WHORL_DESKTOP_HTTP_ADDR=127.0.0.1:52800`，壳会把子进程启动参数变成 `Whorl CLI serve --ipc <endpoint> --ipc-http-addr 127.0.0.1:52800`。这个监听只接受回环地址，鉴权方式同样是 Bearer API Key。不需要桌面窗口时直接跑 `Whorl CLI serve --port 52800`。
 - 数据目录优先级：`WHORL_HOME` > `<exe_dir>/whorl.portable` 便携标记 > `<exe_dir>/data` > 开发仓库 `data/` > 系统默认目录（Windows `%LOCALAPPDATA%\Whorl`，Linux `$XDG_DATA_HOME/whorl`）。`WHORL_BIN` 只是遗留变量，不会用来找外部后端。

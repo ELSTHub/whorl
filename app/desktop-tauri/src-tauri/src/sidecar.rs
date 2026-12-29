@@ -24,6 +24,8 @@ pub const CLI_MODE_ARG: &str = whorl_cli::CLI_MODE_ARG;
 /// Origins the backend must accept for Tauri webviews on all three platforms.
 pub const ALLOWED_ORIGINS: &str =
     "tauri://localhost,http://tauri.localhost,https://tauri.localhost";
+/// Vite dev server origins (port 15173) allowed in development builds.
+pub const DEV_ORIGINS: [&str; 2] = ["http://localhost:15173", "http://127.0.0.1:15173"];
 /// Environment variable injected into the backend for CORS.
 pub const ENV_ALLOW_ORIGINS: &str = "WHORL_ALLOW_ORIGINS";
 /// Legacy override for an external backend binary; ignored by the unified executable.
@@ -94,7 +96,7 @@ pub fn build_serve_env() -> Vec<(String, String)> {
 }
 
 fn webview_origins() -> impl Iterator<Item = &'static str> {
-    let dev = cfg!(dev).then_some(["http://localhost:5173", "http://127.0.0.1:5173"]);
+    let dev = cfg!(dev).then_some(DEV_ORIGINS);
     ALLOWED_ORIGINS.split(',').chain(dev.into_iter().flatten())
 }
 
@@ -678,13 +680,13 @@ mod tests {
         assert_eq!(env.len(), 1);
         let map: std::collections::HashMap<_, _> = env.into_iter().collect();
         let expected = if cfg!(dev) {
-            "tauri://localhost,http://tauri.localhost,https://tauri.localhost,http://localhost:5173,http://127.0.0.1:5173"
+            format!("{ALLOWED_ORIGINS},{}", DEV_ORIGINS.join(","))
         } else {
-            "tauri://localhost,http://tauri.localhost,https://tauri.localhost"
+            ALLOWED_ORIGINS.to_string()
         };
         assert_eq!(
             map.get(ENV_ALLOW_ORIGINS).map(String::as_str),
-            Some(expected)
+            Some(expected.as_str())
         );
         assert!(!map.contains_key(ENV_WHORL_HOME));
     }

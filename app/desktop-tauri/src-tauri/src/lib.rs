@@ -1,4 +1,4 @@
-﻿//! Whorl unified executable: Tauri v2 desktop host + embedded backend/CLI.
+//! Whorl unified executable: Tauri v2 desktop host + embedded backend/CLI.
 //!
 //! Default mode is desktop: the shell starts its own image in CLI mode
 //! (`Whorl CLI serve --ipc <endpoint>`) as the backend process. Passing `CLI` as
@@ -621,6 +621,14 @@ fn run_windows_legacy_migration<R: Runtime>(
     Ok(())
 }
 
+/// Whether to register `tauri_plugin_single_instance`. Dev builds skip it so they
+/// never contend for the production `io.whorl.desktop-sim` mutex and can run alongside
+/// an installed Whorl regardless of launch order.
+#[must_use]
+pub fn should_enable_single_instance(is_dev: bool) -> bool {
+    !is_dev
+}
+
 /// Builds and runs the Tauri application.
 ///
 /// # Errors
@@ -634,16 +642,18 @@ pub fn run() -> tauri::Result<()> {
         .init();
 
     let proxy = backend_proxy::BackendProxy::new();
-    tauri::Builder::default()
-        .register_asynchronous_uri_scheme_protocol(
-            backend_proxy::SCHEME,
-            move |context, request, responder| {
-                proxy.handle(context, request, responder);
-            },
-        )
-        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+    let mut builder = tauri::Builder::default().register_asynchronous_uri_scheme_protocol(
+        backend_proxy::SCHEME,
+        move |context, request, responder| {
+            proxy.handle(context, request, responder);
+        },
+    );
+    if should_enable_single_instance(tauri::is_dev()) {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             tray::show_main_window(app);
-        }))
+        }));
+    }
+    builder
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             commands::ui_config,
@@ -761,6 +771,12 @@ mod tests {
             ),
             PathBuf::from("C:/Local/Whorl")
         );
+    }
+
+    #[test]
+    fn single_instance_is_skipped_only_in_dev() {
+        assert!(!should_enable_single_instance(true));
+        assert!(should_enable_single_instance(false));
     }
 
     #[test]

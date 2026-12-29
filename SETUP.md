@@ -156,7 +156,9 @@ npm --prefix app/ui ci
 npm run dev --prefix app/desktop-tauri
 ```
 
-这会跑 `tauri dev`，自动在 `app/ui` 起 Vite（`http://localhost:5173`）并用开发模式编译桌面壳。桌面壳不需要预先拷贝后端二进制，它会拉起自己镜像的 `CLI serve --ipc ...` 子进程。
+这会跑 `tauri dev`，自动在 `app/ui` 起 Vite（`http://localhost:15173`，`strictPort: true`，端口被占会直接报错而不漂移）并用开发模式编译桌面壳。桌面壳不需要预先拷贝后端二进制，它会拉起自己镜像的 `CLI serve --ipc ...` 子进程。
+
+开发模式（`tauri dev` / 不带 `tauri/custom-protocol` 的 `cargo run`）不注册 `tauri_plugin_single_instance`，因此不会抢占正式版的 `io.whorl.desktop-sim` 单实例互斥锁，可以与已安装的正式版（含旧版本）按任意顺序同时启动；托盘提示为 `Whorl (开发模式)`（主窗口原生标题仍为 `Whorl`）。数据目录（仓库 `data/` vs `%LOCALAPPDATA%\Whorl`）、WebView2 数据目录和后端 IPC 管道也相互隔离。
 
 ## 五、Tag 发包
 

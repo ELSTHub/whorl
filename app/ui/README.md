@@ -7,7 +7,7 @@ Whorl 的控制台前端，用 React 19、TypeScript、Tailwind CSS、Radix UI�
 在 `app/ui` 目录下执行（或在仓库根目录加 `--prefix app/ui`）：
 
 ```bash
-npm run dev        # 启动 Vite 开发服务器（默认 5173 端口）
+npm run dev        # 启动 Vite 开发服务器（15173 端口，strictPort 固定不漂移）
 npm run build      # 构建生产包到 dist/（vite.config.ts 里 base: './'）
 npm run typecheck  # tsc --noEmit 类型检查，CI 会跑
 npm run test       # vitest run 单元测试，CI 会跑

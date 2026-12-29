@@ -274,7 +274,7 @@ pub fn pick_folder(window: tauri::WebviewWindow) -> Result<Option<String>, Strin
     #[cfg(not(target_os = "windows"))]
     {
         let _ = window;
-        Ok(None)
+        Err("pick_folder_unsupported".to_string())
     }
 }
 

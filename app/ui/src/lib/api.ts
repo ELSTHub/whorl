@@ -234,8 +234,11 @@ export const extOps = {
     }
     const fd = new FormData();
     fd.append('file', file, file && file.name ? file.name : 'extension.zip');
-    return mutateJson<{ ok: boolean; extension: ExtensionModel }>('/extensions/upload', { method: 'POST', headers: authHeaders(), body: fd },
-      () => mock.uploadExtension(file).then((extension) => ({ ok: true, extension })));
+    return mutateJson<{ ok: boolean; extension: ExtensionModel }>(
+      '/extensions/upload',
+      { method: 'POST', headers: authHeaders(), body: fd, timeoutMs: 30_000 },
+      () => mock.uploadExtension(file).then((extension) => ({ ok: true, extension }))
+    );
   },
   async bind(id: string, windowId: string) {
     if (state.mockMode === 'on') return mock.bindExtension(id, windowId);

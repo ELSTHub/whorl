@@ -12,7 +12,7 @@ import { message } from './ui/message';
 import { EASE_OUT, SPRING_POP, staggerDelay } from './motion';
 
 export type PermanentDeleteMode = 'single' | 'batch' | 'empty';
-export interface PermanentDeleteTarget { mode: PermanentDeleteMode; ids: string[] }
+export interface PermanentDeleteTarget { mode: PermanentDeleteMode; items: WindowModel[] }
 export interface TrashViewProps { onBack: () => void }
 
 /** 相对删除时间（刚刚 / N 分钟前 / N 小时前 / N 天前）。 */
@@ -40,10 +40,9 @@ const secondaryBtn = {
 } as const;
 
 function PermanentDeleteModal({
-  target, trashItems, busy, onClose, onConfirm
+  target, busy, onClose, onConfirm
 }: {
   target: PermanentDeleteTarget | null;
-  trashItems: WindowModel[];
   busy: boolean;
   onClose: () => void;
   onConfirm: (target: PermanentDeleteTarget) => void;
@@ -57,12 +56,7 @@ function PermanentDeleteModal({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [target, onClose]);
 
-  const victims = useMemo(() => {
-    if (!target) return [];
-    if (target.mode === 'empty') return trashItems;
-    const wanted = new Set(target.ids);
-    return trashItems.filter((w) => wanted.has(w.id));
-  }, [target, trashItems]);
+  const victims = target?.items ?? [];
 
   const totalBytes = victims.reduce((sum, w) => sum + profileBytesOf(w), 0);
   const count = victims.length;
@@ -71,7 +65,7 @@ function PermanentDeleteModal({
     ? '清空回收站？'
     : mode === 'batch'
       ? `彻底删除选中的 ${count} 个窗口？`
-      : `彻底删除「${victims[0]?.name ?? target?.ids[0] ?? ''}」？`;
+      : `彻底删除「${victims[0]?.name ?? victims[0]?.id ?? ''}」？`;
   const confirmLabel = mode === 'empty' ? '确认清空' : mode === 'batch' ? `彻底删除 ${count} 项` : '彻底删除';
 
   return (
@@ -95,21 +89,18 @@ function PermanentDeleteModal({
               <div className="min-w-0 flex-1">
                 <h2 className="text-[15px] font-semibold" style={{ color: 'var(--w-text)' }}>{title}</h2>
                 <p className="mt-1 text-[12.5px] leading-relaxed" style={{ color: 'var(--w-text-muted)' }}>
-                  {mode === 'empty' ? `回收站中全部 ${count} 个窗口将被永久清除。` : mode === 'batch' ? `选中的 ${count} 个窗口将被永久清除。` : '该窗口将从回收站永久移除。'}
+                  {mode === 'empty' ? `仅永久清除下列 ${count} 个窗口，之后移入的窗口会保留。` : mode === 'batch' ? `选中的 ${count} 个窗口将被永久清除。` : '该窗口将从回收站永久移除。'}
                 </p>
               </div>
             </div>
 
             {(mode === 'batch' || mode === 'empty') && victims.length > 0 && (
-              <div className="mt-3.5 flex flex-wrap gap-1.5 rounded-[10px] p-2.5" style={{ background: 'var(--w-surface-subtle)', border: '1px solid var(--w-border)' }}>
-                {victims.slice(0, 5).map((w) => (
+              <div className="whorl-scroll mt-3.5 flex max-h-32 flex-wrap gap-1.5 overflow-y-auto rounded-[10px] p-2.5" style={{ background: 'var(--w-surface-subtle)', border: '1px solid var(--w-border)' }}>
+                {victims.map((w) => (
                   <span key={w.id} className="max-w-[180px] truncate rounded-[6px] px-2 py-0.5 text-[11.5px]" style={{ background: 'var(--w-surface)', color: 'var(--w-text-secondary)' }}>
                     {w.name}
                   </span>
                 ))}
-                {victims.length > 5 && (
-                  <span className="px-1.5 py-0.5 text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>等 {count} 个窗口</span>
-                )}
               </div>
             )}
 
@@ -152,6 +143,7 @@ export function TrashView({ onBack }: TrashViewProps) {
   const [query, setQuery] = useState('');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [permanentTarget, setPermanentTarget] = useState<PermanentDeleteTarget | null>(null);
+  const [failures, setFailures] = useState<Map<string, string>>(() => new Map());
   const [busy, setBusy] = useState(false);
 
   const items = useMemo(() => trashQuery.data?.items ?? [], [trashQuery.data]);
@@ -215,9 +207,21 @@ export function TrashView({ onBack }: TrashViewProps) {
     try {
       const res = await api.restoreTrash(ids);
       await refreshAll();
-      const restoredSet = new Set(res.restoredIds || ids);
+      const restoredSet = new Set(res.restoredIds);
       setSelectedIds((prev) => new Set(Array.from(prev).filter((id) => !restoredSet.has(id))));
-      message.success(res.count === 1 && res.restored[0]?.name ? `已恢复「${res.restored[0].name}」` : `已恢复 ${res.count} 个窗口`);
+      const failed = res.failed ?? [];
+      setFailures(new Map(failed.map(({ id, error }) => [id, error])));
+      if (res.count === 0 && failed.length) {
+        message.error(`恢复失败：${failed[0].error}`);
+      } else if (res.count === 0) {
+        message.warning('未恢复任何窗口，所选窗口已不在回收站中');
+      } else if (failed.length) {
+        message.warning(`已恢复 ${res.count} 个窗口，${failed.length} 个失败：${failed[0].error}`);
+      } else if (res.count < ids.length) {
+        message.warning(`已恢复 ${res.count} 个窗口，另有 ${ids.length - res.count} 个已不在回收站中`);
+      } else {
+        message.success(res.count === 1 && res.restored[0]?.name ? `已恢复「${res.restored[0].name}」` : `已恢复 ${res.count} 个窗口`);
+      }
     } catch (err) {
       message.error(`恢复失败：${formatApiError(err)}`);
     } finally {
@@ -229,17 +233,18 @@ export function TrashView({ onBack }: TrashViewProps) {
     if (busy) return;
     setBusy(true);
     try {
-      const res = target.mode === 'empty' ? await api.emptyTrash() : await api.purgeTrash(target.ids);
+      const res = await api.purgeTrash(target.items.map((w) => w.id));
       await refreshAll();
-      const done = new Set(res.purgedIds || target.ids);
+      const done = new Set(res.purgedIds);
       setSelectedIds((prev) => new Set(Array.from(prev).filter((id) => !done.has(id))));
       setPermanentTarget(null);
-      if (res.failed?.length) {
-        message.warning(`已删除 ${res.count} 个 · 释放 ${fmtBytes(res.freedBytes)}，${res.failed.length} 个失败`);
-      } else if (target.mode === 'empty') {
-        message.success(`已清空回收站 · 释放 ${fmtBytes(res.freedBytes)}`);
+      setFailures(new Map(res.failed.map(({ id, error }) => [id, error])));
+      if (res.count === 0) {
+        message.error(`未删除任何窗口：${res.failed[0]?.error || '所选窗口已不在回收站中'}`);
+      } else if (res.failed.length) {
+        message.warning(`已删除 ${res.count} 个 · 释放 ${fmtBytes(res.freedBytes)}，${res.failed.length} 个失败：${res.failed[0].error}`);
       } else {
-        const singleName = target.mode === 'single' ? items.find((w) => w.id === target.ids[0])?.name : '';
+        const singleName = target.mode === 'single' ? target.items[0]?.name : '';
         message.success(`${singleName ? `已彻底删除「${singleName}」` : `已彻底删除 ${res.count} 个窗口`} · 释放 ${fmtBytes(res.freedBytes)}`);
       }
     } catch (err) {
@@ -311,7 +316,7 @@ export function TrashView({ onBack }: TrashViewProps) {
                 </button>
                 <span style={{ color: 'var(--w-text-faint)' }}>·</span>
                 <button
-                  type="button" disabled={busy} onClick={() => setPermanentTarget({ mode: 'batch', ids: Array.from(selectedIds) })}
+                  type="button" disabled={busy} onClick={() => setPermanentTarget({ mode: 'batch', items: items.filter((w) => selectedIds.has(w.id)) })}
                   className="inline-flex items-center gap-1 rounded-[6px] px-1.5 py-0.5 font-medium transition-colors hover:bg-[var(--w-danger-soft)] disabled:opacity-50"
                   style={{ color: 'var(--w-danger)' }}
                 >
@@ -322,7 +327,7 @@ export function TrashView({ onBack }: TrashViewProps) {
             )}
             <motion.button
               type="button" whileTap={{ scale: 0.97 }} disabled={totalCount === 0 || busy}
-              onClick={() => setPermanentTarget({ mode: 'empty', ids: items.map((w) => w.id) })}
+              onClick={() => setPermanentTarget({ mode: 'empty', items: [...items] })}
               className="inline-flex items-center gap-1.5 rounded-[8px] px-3 py-1.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--w-danger-soft)] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
               style={{ color: 'var(--w-danger)', border: '1px solid var(--w-border-strong)' }}
             >
@@ -399,6 +404,9 @@ export function TrashView({ onBack }: TrashViewProps) {
                         <div className="min-w-0 flex-1">
                           <p className="truncate text-[13.5px] font-medium leading-snug" style={{ color: 'var(--w-text)' }}>{w.name}</p>
                           <p className="truncate text-[11.5px] leading-snug" style={{ color: 'var(--w-text-faint)' }}>{w.remark || '无备注'}</p>
+                          {failures.has(w.id) && (
+                            <p className="break-all text-[11.5px] leading-snug" style={{ color: 'var(--w-danger)' }}>{failures.get(w.id)}</p>
+                          )}
                         </div>
                       </div>
                       <div className="col-span-3 min-w-0">
@@ -420,7 +428,7 @@ export function TrashView({ onBack }: TrashViewProps) {
                           <span>恢复</span>
                         </button>
                         <button
-                          type="button" disabled={busy} aria-label={`彻底删除 ${w.name}`} onClick={() => setPermanentTarget({ mode: 'single', ids: [w.id] })}
+                          type="button" disabled={busy} aria-label={`彻底删除 ${w.name}`} onClick={() => setPermanentTarget({ mode: 'single', items: [w] })}
                           className="inline-flex items-center gap-1 whitespace-nowrap rounded-[8px] px-2 py-1 text-[12px] font-medium transition-colors hover:bg-[var(--w-danger-soft)] disabled:opacity-50"
                           style={{ color: 'var(--w-danger)' }}
                         >
@@ -438,7 +446,7 @@ export function TrashView({ onBack }: TrashViewProps) {
       )}
 
       <PermanentDeleteModal
-        target={permanentTarget} trashItems={items} busy={busy}
+        target={permanentTarget} busy={busy}
         onClose={() => setPermanentTarget(null)}
         onConfirm={(t) => void handlePermanentConfirm(t)}
       />

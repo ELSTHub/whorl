@@ -41,7 +41,7 @@ pub fn usage_text() -> String {
   --home string     whorl 数据目录（读 <home>/runtime.json）
   --window string   runtime.json 里的窗口 id（配合 --home）
   --sites string    逗号分隔的站点 id 或下标，如 creepjs,pixelscan 或 1,2
-  --timeout int     每个站点等待出结论的秒数（默认 {DEFAULT_TIMEOUT_SECS}）
+  --timeout int     单站总秒数，含一次超时重试和关页（默认 {DEFAULT_TIMEOUT_SECS}）
   --json            输出纯 JSON 报告到 stdout
   --exit-zero       有红项也返回 0
   --help            显示帮助

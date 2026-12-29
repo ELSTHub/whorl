@@ -286,7 +286,7 @@ const mockCore = {
     }
     setTrashedWindows(keep);
     recomputeGroups();
-    return { restored, restoredIds, count: restoredIds.length };
+    return { restored, restoredIds, failed: [], count: restoredIds.length };
   },
   async purgeTrash(ids: string[]): Promise<TrashPurgeResult> {
     await wait(100);

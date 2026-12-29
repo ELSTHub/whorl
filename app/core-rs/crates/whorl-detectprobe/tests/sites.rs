@@ -569,6 +569,8 @@ async fn handle_conn(stream: tokio::net::TcpStream, port: u16, h: Handler) {
             obj.insert("sessionId".to_string(), sid);
         }
         let frame = match h(&m, params) {
+            // 顶层 null 模拟 CDP 命令无回包，按页面脚本返回 null 时用 eval_result 包装。
+            Ok(Value::Null) => continue,
             Ok(res) => json!({"id": id, "result": res}),
             Err((code, msg)) => json!({"id": id, "error": {"code": code, "message": msg}}),
         };
@@ -738,6 +740,55 @@ async fn run_sites_timeout_is_reported_not_passed() {
     assert!(rep.errors[0].contains("creepjs"), "{:?}", rep.errors);
     assert!(rep.errors[0].contains("超时"), "{:?}", rep.errors);
     assert_eq!(targets.load(Ordering::SeqCst), 2, "超时应换新页重试 1 次");
+    assert!(
+        rep.duration_ms < 1000,
+        "两次尝试应共用 600 ms 预算: {} ms",
+        rep.duration_ms
+    );
+}
+
+#[tokio::test]
+async fn stalled_cdp_commands_share_the_site_deadline_and_still_close_pages() {
+    for stalled in [
+        "Target.createTarget",
+        "Target.attachToTarget",
+        "Runtime.evaluate",
+        "Page.getFrameTree",
+        "Target.closeTarget",
+    ] {
+        let closes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observed = closes.clone();
+        let srv = fake_cdp(move |method, _| {
+            if method == "Target.closeTarget" {
+                observed.fetch_add(1, Ordering::SeqCst);
+            }
+            if method == stalled {
+                return Ok(Value::Null);
+            }
+            match method {
+                "Target.createTarget" => Ok(json!({"targetId":"T1"})),
+                "Target.attachToTarget" => Ok(json!({"sessionId":"S1"})),
+                "Runtime.evaluate" => Ok(eval_result(Value::Null)),
+                _ => Ok(json!({})),
+            }
+        })
+        .await;
+        let rep = tokio::time::timeout(
+            Duration::from_secs(1),
+            run_sites(srv.port, &s(&["creepjs"]), Duration::from_millis(600)),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("{stalled} 无回包时超出单站预算"))
+        .unwrap();
+        assert_eq!(rep.errors.len(), 1, "{stalled}");
+        assert!(!rep.errors[0].starts_with("unreachable:"), "{stalled}");
+        let expected = if stalled == "Target.createTarget" {
+            0
+        } else {
+            2
+        };
+        assert_eq!(closes.load(Ordering::SeqCst), expected, "{stalled}");
+    }
 }
 
 #[tokio::test]
@@ -754,7 +805,7 @@ async fn only_two_confirmed_navigation_failures_are_unreachable() {
             _ => Ok(json!({})),
         })
         .await;
-        let rep = run_sites(srv.port, &s(&["creepjs"]), Duration::from_millis(20))
+        let rep = run_sites(srv.port, &s(&["creepjs"]), Duration::from_millis(600))
             .await
             .unwrap();
         assert_eq!(
@@ -778,7 +829,7 @@ async fn script_exceptions_and_malformed_results_are_hard_errors() {
             _ => Ok(json!({})),
         })
         .await;
-        let rep = run_sites(srv.port, &s(&["creepjs"]), Duration::from_millis(20))
+        let rep = run_sites(srv.port, &s(&["creepjs"]), Duration::from_millis(600))
             .await
             .unwrap();
         assert!(rep.sites.is_empty());

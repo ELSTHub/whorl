@@ -69,6 +69,8 @@ if ($Mode -in @('all', 'l1')) {
     }
 }
 
+. (Join-Path $PSScriptRoot 'detectprobe-process.ps1')
+
 function Get-BareKernelBaseline([string]$KernelExe, [string]$ProbeExe, [string[]]$BareExtraArgs = @()) {
     # 返回 @{ fonts = [int]|$null; pixelFingerprint = 'green'|'red'|$null }
     $result = @{ fonts = $null; pixelFingerprint = $null }
@@ -106,23 +108,10 @@ function Get-BareKernelBaseline([string]$KernelExe, [string]$ProbeExe, [string[]
             [Console]::Error.WriteLine('裸核基线: CDP 20s 未就绪')
             return $result
         }
-        $bareFile = Join-Path $tmpProfile 'bare-sites.json'
-        $psiP = [System.Diagnostics.ProcessStartInfo]::new()
-        $psiP.FileName = $ProbeExe
-        foreach ($a in @('sites', '--port', "$port", '--sites', 'creepjs,pixelscan', '--json')) { [void]$psiP.ArgumentList.Add($a) }
-        $psiP.UseShellExecute = $false
-        $psiP.CreateNoWindow = $true
-        $psiP.RedirectStandardOutput = $true
-        $psiP.RedirectStandardError = $true
-        $psiP.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
-        $pP = [System.Diagnostics.Process]::new()
-        $pP.StartInfo = $psiP
-        [void]$pP.Start()
-        $outTask = $pP.StandardOutput.ReadToEndAsync()
-        $errTask = $pP.StandardError.ReadToEndAsync()
-        [void]$pP.WaitForExit(120000)
-        [IO.File]::WriteAllText($bareFile, $outTask.GetAwaiter().GetResult(), [Text.UTF8Encoding]::new($false))
-        $bare = Get-Content -LiteralPath $bareFile -Raw -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop
+        $probeArgs = @('sites', '--port', "$port", '--sites', 'creepjs,pixelscan', '--timeout', '50', '--json')
+        $probe = Invoke-ExeCapture -FilePath $ProbeExe -ArgumentList $probeArgs -WorkingDirectory $repo -TimeoutSeconds 120
+        if ($probe.ExitCode -notin 0, 1) { throw "裸核检测异常退出 (exit=$($probe.ExitCode))" }
+        $bare = $probe.StdOut | ConvertFrom-Json -ErrorAction Stop
         foreach ($s in @($bare.sites)) {
             foreach ($it in @($s.items)) {
                 if ($it.id -eq 'creepjs.fonts') {

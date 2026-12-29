@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MotionConfig } from 'motion/react';
 import type { ReactNode } from 'react';
 import { TrashView, formatDeletedRelativeTime } from '../TrashView';
 import { api } from '../../lib/api';
+import { queryKeys } from '../../queries/keys';
+import { message } from '../ui/message';
 import type { WindowModel } from '../../lib/types';
 
 vi.mock('../ui/message', () => ({
@@ -54,11 +56,12 @@ let trashItems: WindowModel[] = [];
 
 function wrap(ui: ReactNode) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  return render(
+  render(
     <QueryClientProvider client={qc}>
       <MotionConfig reducedMotion="always" transition={{ duration: 0 }}>{ui}</MotionConfig>
     </QueryClientProvider>
   );
+  return qc;
 }
 
 beforeEach(() => {
@@ -75,7 +78,7 @@ beforeEach(() => {
   mockedApi.restoreTrash.mockImplementation((ids: string[]) => {
     const restored = trashItems.filter((w) => ids.includes(w.id)).map((w) => ({ ...w, deletedAt: 0 }));
     trashItems = trashItems.filter((w) => !ids.includes(w.id));
-    return Promise.resolve({ restored, restoredIds: restored.map((w) => w.id), count: restored.length });
+    return Promise.resolve({ restored, restoredIds: restored.map((w) => w.id), failed: [], count: restored.length });
   });
   mockedApi.purgeTrash.mockImplementation((ids: string[]) => {
     const victims = trashItems.filter((w) => ids.includes(w.id));
@@ -173,6 +176,41 @@ describe('TrashView 独立回收站页面', () => {
     expect(toast.success).toHaveBeenCalledWith(expect.stringContaining('已恢复'));
   });
 
+  it('恢复失败显示后端原因，不显示成功', async () => {
+    mockedApi.restoreTrash.mockResolvedValueOnce({
+      restored: [], restoredIds: [], count: 0, failed: [{ id: 't1', error: '压缩包损坏' }]
+    });
+    wrap(<TrashView onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: '恢复 日本养号环境' }));
+    expect(await screen.findByText('压缩包损坏')).toBeInTheDocument();
+    expect(message.error).toHaveBeenCalledWith(expect.stringContaining('压缩包损坏'));
+    expect(message.success).not.toHaveBeenCalled();
+  });
+
+  it('恢复命中零项时提示窗口已不在回收站', async () => {
+    mockedApi.restoreTrash.mockResolvedValueOnce({ restored: [], restoredIds: [], count: 0, failed: [] });
+    wrap(<TrashView onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: '恢复 日本养号环境' }));
+    await waitFor(() => expect(message.warning).toHaveBeenCalledWith(expect.stringContaining('已不在回收站')));
+    expect(message.success).not.toHaveBeenCalled();
+  });
+
+  it('批量恢复部分失败时保留失败项选中状态并逐项显示原因', async () => {
+    mockedApi.restoreTrash.mockImplementationOnce(async () => ({
+      restored: trashItems.splice(0, 1), restoredIds: ['t1'], count: 1,
+      failed: [{ id: 't2', error: '压缩包损坏' }, { id: 't3', error: '目标目录已存在' }]
+    }));
+    wrap(<TrashView onBack={vi.fn()} />);
+    await screen.findByText('日本养号环境');
+    fireEvent.click(screen.getByLabelText('全选回收站窗口'));
+    fireEvent.click(screen.getByRole('button', { name: '恢复选中' }));
+    expect(await screen.findByText('压缩包损坏')).toBeInTheDocument();
+    expect(screen.getByText('目标目录已存在')).toBeInTheDocument();
+    expect(screen.getByLabelText('选择 美国广告号')).toBeChecked();
+    expect(message.warning).toHaveBeenCalledWith(expect.stringContaining('已恢复 1 个窗口，2 个失败：压缩包损坏'));
+    expect(message.success).not.toHaveBeenCalled();
+  });
+
   it('勾选与全选后出现已选汇总栏，支持批量恢复选中', async () => {
     wrap(<TrashView onBack={vi.fn()} />);
     await screen.findByText('日本养号环境');
@@ -225,21 +263,40 @@ describe('TrashView 独立回收站页面', () => {
     expect(await screen.findByText('回收站为空')).toBeInTheDocument();
   });
 
-  it('清空回收站二次确认后调用 emptyTrash 并提示释放空间', async () => {
+  it('清空只删除弹窗打开时的快照，刷新后新增的窗口不会被删除', async () => {
     const { message: toast } = await import('../ui/message');
-    wrap(<TrashView onBack={vi.fn()} />);
+    const qc = wrap(<TrashView onBack={vi.fn()} />);
     await screen.findByText('日本养号环境');
 
     fireEvent.click(screen.getByRole('button', { name: '清空回收站' }));
     const dialog = await screen.findByRole('dialog', { name: '清空回收站？' });
+    trashItems.push({ ...trashItems[0], id: 't4', name: '刚移入的窗口' });
+    await act(async () => { await qc.invalidateQueries({ queryKey: queryKeys.trash.all }); });
+    expect(await screen.findByLabelText('选择 刚移入的窗口')).toBeInTheDocument();
+    expect(dialog).not.toHaveTextContent('刚移入的窗口');
+    expect(dialog).toHaveTextContent('下列 3 个窗口');
     expect(dialog).toHaveTextContent('预计释放空间');
     expect(dialog).toHaveTextContent('224.0 MB');
 
     fireEvent.click(within(dialog).getByRole('button', { name: '确认清空' }));
-    await waitFor(() => expect(mockedApi.emptyTrash).toHaveBeenCalledTimes(1));
-    expect(mockedApi.purgeTrash).not.toHaveBeenCalled();
-    expect(await screen.findByText('回收站为空')).toBeInTheDocument();
-    expect(toast.success).toHaveBeenCalledWith(expect.stringContaining('224.0 MB'));
+    await waitFor(() => expect(mockedApi.purgeTrash).toHaveBeenCalledWith(['t1', 't2', 't3']));
+    expect(mockedApi.emptyTrash).not.toHaveBeenCalled();
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith(expect.stringContaining('224.0 MB')));
+    expect(trashItems.map((w) => w.id)).toEqual(['t4']);
+    expect(toast.success).not.toHaveBeenCalledWith(expect.stringContaining('已清空回收站'));
+  });
+
+  it('清理部分失败时显示对应窗口的失败原因', async () => {
+    mockedApi.purgeTrash.mockResolvedValueOnce({
+      purgedIds: ['t1', 't3'], count: 2, freedBytes: 10, failed: [{ id: 't2', error: '文件被占用' }]
+    });
+    wrap(<TrashView onBack={vi.fn()} />);
+    await screen.findByText('日本养号环境');
+    fireEvent.click(screen.getByRole('button', { name: '清空回收站' }));
+    fireEvent.click(await screen.findByRole('button', { name: '确认清空' }));
+    expect(await screen.findByText('文件被占用')).toBeInTheDocument();
+    expect(message.warning).toHaveBeenCalledWith(expect.stringContaining('1 个失败：文件被占用'));
+    expect(message.success).not.toHaveBeenCalled();
   });
 
   it('formatDeletedRelativeTime 覆盖刚刚 / 分钟 / 小时 / 天边界', () => {

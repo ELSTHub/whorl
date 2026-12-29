@@ -697,7 +697,11 @@ export function DeleteConfirmModal({ target, onClose, onConfirm }: DeleteConfirm
     try {
       const res = await api.restoreTrash([win.id]);
       await invalidateWindowAndTrash();
-      if (!res || res.count === 0) {
+      if (res?.failed?.length) {
+        message.error(`撤销失败：${res.failed[0].error}`);
+        return;
+      }
+      if (!res || res.count === 0 || !res.restoredIds.includes(win.id)) {
         message.warning(`无法撤销：窗口「${win.name}」已不在回收站中`);
         return;
       }

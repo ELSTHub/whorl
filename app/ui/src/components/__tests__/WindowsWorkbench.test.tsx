@@ -87,7 +87,7 @@ describe('WindowsWorkbench 真实数据接线', () => {
     mockedApi.getSettings.mockResolvedValue({ headless: false });
     mockedApi.listTrash.mockResolvedValue({ items: [], total: 0, totalBytes: 0 });
     mockedApi.restoreTrash.mockImplementation((ids: string[]) => Promise.resolve({
-      restored: [], restoredIds: ids, count: ids.length
+      restored: [], restoredIds: ids, failed: [], count: ids.length
     }));
     mockedApi.purgeTrash.mockResolvedValue({ purgedIds: [], freedBytes: 0, failed: [], count: 0 });
     mockedApi.emptyTrash.mockResolvedValue({ purgedIds: [], freedBytes: 0, failed: [], count: 0 });
@@ -317,6 +317,28 @@ describe('WindowsWorkbench 真实数据接线', () => {
     const opts = successCall[1] as { action: { onClick: () => void } };
     opts.action.onClick();
     await waitFor(() => expect(mockedApi.restoreTrash).toHaveBeenCalledWith(['w2']));
+  });
+
+  it.each([
+    { failed: [{ id: 'w2', error: '压缩包损坏' }], level: 'error', reason: '压缩包损坏' },
+    { failed: [], level: 'warning', reason: '已不在回收站中' }
+  ] as const)('撤销未恢复窗口时正确提示 $reason', async ({ failed, level, reason }) => {
+    mockedApi.deleteWindow.mockResolvedValueOnce({ deleted: 'w2', trashed: true, deletedAt: Date.now() });
+    mockedApi.restoreTrash.mockResolvedValueOnce({ restored: [], restoredIds: [], count: 0, failed });
+    wrap(<WindowsWorkbench />);
+    fireEvent.click(await screen.findByLabelText('更多操作 美西店铺'));
+    fireEvent.click(screen.getByRole('menuitem', { name: '删除窗口' }));
+    fireEvent.click(await screen.findByRole('button', { name: '移入回收站' }));
+    await waitFor(() => expect(message.success).toHaveBeenCalledWith(
+      expect.stringContaining('已移入回收站'), expect.any(Object)
+    ));
+    const opts = vi.mocked(message.success).mock.calls.find(([title]) => String(title).includes('已移入回收站'))![1];
+    const action = opts?.action;
+    if (!action || typeof action !== 'object' || !('onClick' in action)) throw new Error('缺少撤销操作');
+    render(<button onClick={action.onClick}>撤销删除</button>);
+    fireEvent.click(screen.getByRole('button', { name: '撤销删除' }));
+    await waitFor(() => expect(message[level]).toHaveBeenCalledWith(expect.stringContaining(reason)));
+    expect(message.success).not.toHaveBeenCalledWith(expect.stringContaining('已恢复'));
   });
 
   it('勾选跳过回收站后切为彻底删除，运行中窗口先停止再永久删除并提示单行结果', async () => {

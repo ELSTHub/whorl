@@ -251,6 +251,7 @@ export interface TrashListResponse {
 export interface TrashRestoreResult {
   restored: WindowModel[];
   restoredIds: string[];
+  failed: Array<{ id: string; error: string }>;
   count: number;
 }
 

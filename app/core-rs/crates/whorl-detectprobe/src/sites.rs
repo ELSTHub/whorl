@@ -13,12 +13,12 @@ use std::time::Duration;
 use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::time::Instant;
+use tokio::time::{Instant, timeout_at};
 
 use crate::cdp::{Client, ClientError};
 use crate::report::{Item, Summary, summarize};
 
-/// 每个站点等待出结论的默认上限（秒），`--timeout` 可覆盖。
+/// 单站总预算（含重试、导航诊断和关页），`--timeout` 可覆盖。
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 /// 轮询页面就绪状态的间隔。
 pub const POLL_INTERVAL: Duration = Duration::from_millis(1000);
@@ -365,41 +365,46 @@ pub const UNREACHABLE_ERROR_PREFIX: &str = "unreachable: navigation_failed: ";
 async fn run_one_site_attempt(
     c: &Client,
     def: &SiteDef,
-    timeout: Duration,
+    deadline: Instant,
     site_started: Instant,
 ) -> Result<SiteResult, SitesError> {
-    let deadline = Instant::now() + timeout;
-    let target_id = c
-        .create_target(def.url)
+    // 预留导航诊断和关页时间。命令本身无响应不能作为站点不可达的证据。
+    let reserve = deadline.saturating_duration_since(Instant::now()) / 8;
+    let read_end = deadline - reserve.min(Duration::from_secs(3));
+    let poll_end = read_end - reserve.min(Duration::from_secs(1));
+    let timed_out = |_| SitesError::Timeout {
+        site: def.id.to_string(),
+        unreachable: false,
+    };
+    let target_id = timeout_at(poll_end, c.create_target(def.url))
         .await
+        .map_err(timed_out)?
         .map_err(|source| SitesError::CreateTarget {
             site: def.id.to_string(),
             source,
         })?;
-    let close = || async {
-        let _ = tokio::time::timeout(
-            Duration::from_secs(3),
-            c.call(
-                "Target.closeTarget",
-                Some(json!({ "targetId": target_id })),
-                "",
-            ),
-        )
-        .await;
-    };
-    let session_id = match c.attach(&target_id).await {
-        Ok(s) => s,
-        Err(source) => {
-            close().await;
-            return Err(SitesError::Attach {
+    let outcome = timeout_at(read_end, async {
+        let session_id = c
+            .attach(&target_id)
+            .await
+            .map_err(|source| SitesError::Attach {
                 site: def.id.to_string(),
                 source,
-            });
-        }
-    };
-    let outcome = read_site_value(c, &session_id, def, deadline).await;
-    close().await;
-    let v = outcome?;
+            })?;
+        read_site_value(c, &session_id, def, poll_end).await
+    })
+    .await;
+    // 取消 attach/read 后也要尽力关页，不能让关页额外占用下一站的预算。
+    let _ = timeout_at(
+        deadline.min(Instant::now() + Duration::from_secs(3)),
+        c.call(
+            "Target.closeTarget",
+            Some(json!({ "targetId": target_id })),
+            "",
+        ),
+    )
+    .await;
+    let v = outcome.map_err(timed_out)??;
     let items = (def.evaluate)(&v, def);
     if items.is_empty() {
         return Err(SitesError::EmptyResult {
@@ -441,7 +446,8 @@ pub fn execution_order(defs: &[&'static SiteDef]) -> Vec<(usize, &'static SiteDe
 }
 
 /// 对一个运行中的窗口跑选中的第三方检测站；站点级失败记入 `errors`，其余站点继续。
-/// 单站超时会换新页重试 1 次，仅两次均确认主框架不可达时标记为 `unreachable:`。
+/// 首次最多占单站预算的 2/3，超时后用剩余时间换页重试 1 次。
+/// 仅两次均确认主框架不可达时标记为 `unreachable:`。
 /// 实际执行按 `execution_order`（creepjs 最后跑以预热字体表），报告的 `sites` 与
 /// `errors` 恢复为调用方请求顺序，`summary` 也按该顺序汇总。
 pub async fn run_sites(
@@ -460,17 +466,13 @@ pub async fn run_sites(
     let mut indexed_errors: Vec<(usize, String)> = Vec::new();
     for (orig_idx, def) in execution_order(&defs) {
         let site_started = Instant::now();
-        let first = run_one_site_attempt(&c, def, timeout, site_started).await;
-        let first_unreachable = matches!(
-            first,
-            Err(SitesError::Timeout {
-                unreachable: true,
-                ..
-            })
-        );
+        let deadline = site_started + timeout;
+        let first = run_one_site_attempt(&c, def, deadline - timeout / 3, site_started).await;
+        let mut first_unreachable = false;
         let outcome = match first {
-            Err(SitesError::Timeout { .. }) => {
-                run_one_site_attempt(&c, def, timeout, site_started).await
+            Err(SitesError::Timeout { unreachable, .. }) if Instant::now() < deadline => {
+                first_unreachable = unreachable;
+                run_one_site_attempt(&c, def, deadline, site_started).await
             }
             other => other,
         };

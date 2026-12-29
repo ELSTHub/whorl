@@ -1,4 +1,4 @@
-﻿# detectprobe-baseline.ps1 —— 对显式 debug-CDP 的 whorl 窗口采集第三方检测站原始报告，
+# detectprobe-baseline.ps1 —— 对显式 debug-CDP 的 whorl 窗口采集第三方检测站原始报告，
 # 支持 -Auto 隔离自动建窗/关窗清理，以及 -Baseline / -DiffLatest 回归比对。
 #
 #   pwsh -NoProfile -File .\scripts\detectprobe-baseline.ps1 -Help
@@ -180,49 +180,7 @@ function Assert-ValidSitesReport {
     }
 }
 
-function Invoke-ExeCapture {
-    param(
-        [string]$FilePath,
-        [string[]]$ArgumentList,
-        [string]$WorkingDirectory,
-        [hashtable]$EnvOverrides = @{}
-    )
-    $psi = [System.Diagnostics.ProcessStartInfo]::new()
-    $psi.FileName = $FilePath
-    foreach ($arg in $ArgumentList) { $psi.ArgumentList.Add($arg) }
-    $psi.WorkingDirectory = $WorkingDirectory
-    $psi.UseShellExecute = $false
-    $psi.CreateNoWindow = $true
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $psi.RedirectStandardInput = $true
-    foreach ($k in $EnvOverrides.Keys) {
-        $v = $EnvOverrides[$k]
-        if ($null -eq $v) {
-            [void]$psi.Environment.Remove($k)
-        } else {
-            $psi.Environment[$k] = [string]$v
-        }
-    }
-    $utf8 = [System.Text.UTF8Encoding]::new($false)
-    $psi.StandardOutputEncoding = $utf8
-    $psi.StandardErrorEncoding = $utf8
-    $proc = [System.Diagnostics.Process]::new()
-    $proc.StartInfo = $psi
-    try {
-        if (-not $proc.Start()) { throw "无法启动进程: $FilePath" }
-        try { $proc.StandardInput.Close() } catch {}
-        $outTask = $proc.StandardOutput.ReadToEndAsync()
-        $errTask = $proc.StandardError.ReadToEndAsync()
-        $proc.WaitForExit()
-        $stdout = $outTask.GetAwaiter().GetResult()
-        $stderr = $errTask.GetAwaiter().GetResult()
-        $exitCode = $proc.ExitCode
-    } finally {
-        $proc.Dispose()
-    }
-    return [pscustomobject]@{ ExitCode = $exitCode; StdOut = $stdout; StdErr = $stderr }
-}
+. (Join-Path $PSScriptRoot 'detectprobe-process.ps1')
 
 function Resolve-AutoWhorl([string]$Explicit) {
     if (-not [string]::IsNullOrWhiteSpace($Explicit)) {
@@ -714,7 +672,11 @@ try {
         $probeLabel = "cargo run --quiet -p whorl-detectprobe -- sites --port $resolvedPort --json"
     }
 
-    $run = Invoke-ExeCapture -FilePath $fileName -ArgumentList $exeArgs -WorkingDirectory $script:RepoRoot
+    # 单站含重试共 120 秒，额外留 30 秒连接和退出。源码运行时另留编译时间。
+    $siteCount = if ($sitesExtra.Count) { @($Sites.Split(',')).Count } else { 5 }
+    $limit = 120 * $siteCount + 30
+    if ($null -eq $built) { $limit += 300 }
+    $run = Invoke-ExeCapture -FilePath $fileName -ArgumentList $exeArgs -WorkingDirectory $script:RepoRoot -TimeoutSeconds $limit
     if (-not [string]::IsNullOrWhiteSpace($run.StdErr)) {
         [Console]::Error.Write($run.StdErr)
         if (-not $run.StdErr.EndsWith("`n")) { [Console]::Error.WriteLine() }

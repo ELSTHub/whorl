@@ -7,6 +7,18 @@ $root = Join-Path ([IO.Path]::GetTempPath()) ("whorl-gate-test-" + [guid]::NewGu
 try {
     $gate = Join-Path $root 'verify-fingerprint-gate.ps1'
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'verify-fingerprint-gate.ps1') -Destination $gate
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'detectprobe-process.ps1') -Destination $root
+    . (Join-Path $root 'detectprobe-process.ps1')
+    $shell = (Get-Process -Id $PID).Path
+    $run = Invoke-ExeCapture -FilePath $shell -ArgumentList @('-NoProfile', '-Command', 'Write-Output ok; exit 1') -WorkingDirectory $root -TimeoutSeconds 10
+    if ($run.ExitCode -ne 1 -or $run.StdOut.Trim() -ne 'ok') { throw '未保留探针输出或退出码' }
+    try {
+        Invoke-ExeCapture -FilePath $shell -ArgumentList @('-NoProfile', '-Command', 'Start-Sleep 20') -WorkingDirectory $root -TimeoutSeconds 1
+        throw '未中止超时探针'
+    } catch {
+        if ($_.Exception.Message -notlike '检测进程超过 1 秒*') { throw }
+    }
+    Write-Output 'PASS process-timeout'
     @'
 param([switch]$Auto, [string]$Out)
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'report.json') -Destination $Out

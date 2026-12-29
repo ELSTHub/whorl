@@ -709,11 +709,16 @@ async fn run_sites_end_to_end_with_fake_cdp() {
     assert_eq!(creep_calls.load(Ordering::SeqCst), 2);
 }
 
-/// 站点一直不出结论：必须记 error，不能算绿，也不能冒充站点结果。
+/// 站点一直不出结论：重试 1 次后仍超时，必须记 unreachable error，不能算绿，也不能冒充站点结果。
 #[tokio::test]
 async fn run_sites_timeout_is_reported_not_passed() {
-    let srv = fake_cdp(|method, _params| match method {
-        "Target.createTarget" => Ok(json!({"targetId": "T1"})),
+    let targets = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let targets_inner = targets.clone();
+    let srv = fake_cdp(move |method, _params| match method {
+        "Target.createTarget" => {
+            let n = targets_inner.fetch_add(1, Ordering::SeqCst) + 1;
+            Ok(json!({"targetId": format!("T{n}")}))
+        }
         "Target.attachToTarget" => Ok(json!({"sessionId": "S1"})),
         "Runtime.evaluate" => Ok(eval_result(Value::Null)),
         _ => Ok(json!({})),
@@ -725,8 +730,48 @@ async fn run_sites_timeout_is_reported_not_passed() {
     assert!(rep.sites.is_empty());
     assert_eq!(rep.summary, Summary::default());
     assert_eq!(rep.errors.len(), 1);
+    assert!(
+        rep.errors[0].starts_with("unreachable: "),
+        "{:?}",
+        rep.errors
+    );
     assert!(rep.errors[0].contains("creepjs"), "{:?}", rep.errors);
     assert!(rep.errors[0].contains("超时"), "{:?}", rep.errors);
+    assert_eq!(targets.load(Ordering::SeqCst), 2, "超时应换新页重试 1 次");
+}
+
+/// 首次超时、第二次新页成功出结论时：不记 error，结果正常入报告。
+#[tokio::test]
+async fn run_sites_timeout_retries_and_succeeds() {
+    let targets = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let targets_inner = targets.clone();
+    let srv = fake_cdp(move |method, params| match method {
+        "Target.createTarget" => {
+            let n = targets_inner.fetch_add(1, Ordering::SeqCst) + 1;
+            Ok(json!({"targetId": format!("T{n}")}))
+        }
+        "Target.attachToTarget" => {
+            let tid = params["targetId"].as_str().unwrap_or("");
+            Ok(json!({"sessionId": format!("S-{tid}")}))
+        }
+        "Runtime.evaluate" => {
+            let sid = params["sessionId"].as_str().unwrap_or("");
+            if sid == "S-T1" {
+                return Ok(eval_result(Value::Null));
+            }
+            let payload = json!({"passed": 31, "failed": 0, "warn": 0, "rows": []}).to_string();
+            Ok(eval_result(Value::String(payload)))
+        }
+        _ => Ok(json!({})),
+    })
+    .await;
+    let rep = run_sites(srv.port, &s(&["sannysoft"]), Duration::from_millis(600))
+        .await
+        .unwrap();
+    assert_eq!(targets.load(Ordering::SeqCst), 2);
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    assert_eq!(rep.sites.len(), 1);
+    assert_eq!(rep.sites[0].site, "sannysoft");
 }
 
 /// 未知站点 / 无效端口 / 未监听端口在建立连接前就失败。

@@ -156,7 +156,7 @@ if ($Mode -in @('all', 'l2')) {
     if ($Sites) { $l2Args += @('-Sites', $Sites) }
     if ($NoTestProxy) { $l2Args += '-NoTestProxy' }
     & pwsh @l2Args
-    # detectprobe-baseline exit 1 仅表示有红项；最终以硬门禁白名单复核落盘的原始 JSON 为准。
+    # detectprobe-baseline exit 1 表示有红项或站点 errors；最终以硬门禁白名单复核落盘的原始 JSON 为准。
     if (-not (Test-Path -LiteralPath $outJson -PathType Leaf)) {
         Write-Error 'L2 未产出有效报告 JSON'
         $failed++
@@ -237,12 +237,27 @@ if ($Mode -in @('all', 'l2')) {
                 $bad.Add(("{0}: {1}" -f $id, $item.detail))
             }
         }
-        if ($errors.Count -gt 0 -or $bad.Count -gt 0) {
+        $softErrors = @()
+        $hardErrors = @()
+        foreach ($e in $errors) {
+            # detectprobe 对「重试后仍超时、从未拿到站点结论」的站点错误加 unreachable: 前缀；
+            # 这类属于外部站点可达性问题，降为警告不拦截；其余 errors（协议异常、判读为空等）仍硬拦。
+            if ([string]$e -like 'unreachable:*') {
+                $softErrors += $e
+            } else {
+                $hardErrors += $e
+            }
+        }
+        foreach ($w in $softErrors) {
+            Write-Output "WARN site-unreachable（站点超时未出结论，重试后仍失败，跳过该站本次硬判）: $w"
+        }
+        if ($hardErrors.Count -gt 0 -or $bad.Count -gt 0) {
             foreach ($b in $bad) { Write-Error "L2 RED: $b" -ErrorAction Continue }
-            foreach ($e in $errors) { Write-Error "L2 ERROR: $e" -ErrorAction Continue }
+            foreach ($e in $hardErrors) { Write-Error "L2 ERROR: $e" -ErrorAction Continue }
             $failed++
         } else {
-            Write-Output "L2 门禁通过：除出口 IP 信誉项与裸核一致的字体基线外无红项、无站点 errors；原始证据: $outJson"
+            $warnNote = if ($softErrors.Count -gt 0) { "（$($softErrors.Count) 个站点超时不可达已降级为 WARN）" } else { '' }
+            Write-Output "L2 门禁通过：无未豁免指纹红项$warnNote；原始证据: $outJson"
         }
     }
 }

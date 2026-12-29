@@ -217,6 +217,7 @@ pub enum SitesError {
     CreateTarget { site: String, source: ClientError },
     Attach { site: String, source: ClientError },
     Eval { site: String, source: ClientError },
+    EmptyResult { site: String },
     Timeout { site: String },
     Closed { site: String },
 }
@@ -230,6 +231,7 @@ impl std::fmt::Display for SitesError {
             Self::CreateTarget { site, source } => write!(f, "{site}: 创建检测页失败: {source}"),
             Self::Attach { site, source } => write!(f, "{site}: attach 检测页失败: {source}"),
             Self::Eval { site, source } => write!(f, "{site}: 读取判读失败: {source}"),
+            Self::EmptyResult { site } => write!(f, "{site}: 判读结果为空"),
             Self::Timeout { site } => {
                 write!(f, "{site}: 等待站点出结论超时（站点未加载或结构未匹配）")
             }
@@ -339,6 +341,64 @@ async fn read_site_value(
     }
 }
 
+/// 超时类错误（未拿到站点结论）在 `SitesReport.errors` 中的前缀，供硬门禁脚本降级为警告。
+pub const UNREACHABLE_ERROR_PREFIX: &str = "unreachable: ";
+
+async fn run_one_site_attempt(
+    c: &Client,
+    def: &SiteDef,
+    timeout: Duration,
+    site_started: Instant,
+) -> Result<SiteResult, SitesError> {
+    let deadline = Instant::now() + timeout;
+    let target_id = c
+        .create_target(def.url)
+        .await
+        .map_err(|source| SitesError::CreateTarget {
+            site: def.id.to_string(),
+            source,
+        })?;
+    let close = || async {
+        let _ = tokio::time::timeout(
+            Duration::from_secs(3),
+            c.call(
+                "Target.closeTarget",
+                Some(json!({ "targetId": target_id })),
+                "",
+            ),
+        )
+        .await;
+    };
+    let session_id = match c.attach(&target_id).await {
+        Ok(s) => s,
+        Err(source) => {
+            close().await;
+            return Err(SitesError::Attach {
+                site: def.id.to_string(),
+                source,
+            });
+        }
+    };
+    let outcome = read_site_value(c, &session_id, def, deadline).await;
+    close().await;
+    let v = outcome?;
+    let items = (def.evaluate)(&v, def);
+    if items.is_empty() {
+        return Err(SitesError::EmptyResult {
+            site: def.id.to_string(),
+        });
+    }
+    let summary = summarize(&items);
+    Ok(SiteResult {
+        site: def.id.to_string(),
+        url: def.url.to_string(),
+        duration_ms: i64::try_from(site_started.elapsed().as_millis()).unwrap_or(i64::MAX),
+        limits: def.limits.iter().map(|s| (*s).to_string()).collect(),
+        items,
+        summary,
+    })
+}
+
 /// 站点执行顺序：把 `creepjs` 放到其他站点之后执行，保留 `(原索引, 站点定义)`，
 /// 其余站点保持相对顺序，单站列表保持原样。
 ///
@@ -363,6 +423,7 @@ pub fn execution_order(defs: &[&'static SiteDef]) -> Vec<(usize, &'static SiteDe
 }
 
 /// 对一个运行中的窗口跑选中的第三方检测站；站点级失败记入 `errors`，其余站点继续。
+/// 单站超时会关掉标签页换新页重试 1 次；重试后仍超时标记为 `unreachable:`（未拿到结论）。
 /// 实际执行按 `execution_order`（creepjs 最后跑以预热字体表），报告的 `sites` 与
 /// `errors` 恢复为调用方请求顺序，`summary` 也按该顺序汇总。
 pub async fn run_sites(
@@ -381,74 +442,18 @@ pub async fn run_sites(
     let mut indexed_errors: Vec<(usize, String)> = Vec::new();
     for (orig_idx, def) in execution_order(&defs) {
         let site_started = Instant::now();
-        let deadline = site_started + timeout;
-        let target_id = match c.create_target(def.url).await {
-            Ok(t) => t,
-            Err(e) => {
-                indexed_errors.push((
-                    orig_idx,
-                    SitesError::CreateTarget {
-                        site: def.id.to_string(),
-                        source: e,
-                    }
-                    .to_string(),
-                ));
-                continue;
+        let first = run_one_site_attempt(&c, def, timeout, site_started).await;
+        let outcome = match first {
+            Err(SitesError::Timeout { .. }) => {
+                run_one_site_attempt(&c, def, timeout, site_started).await
             }
+            other => other,
         };
-        let session_id = match c.attach(&target_id).await {
-            Ok(s) => s,
-            Err(e) => {
-                indexed_errors.push((
-                    orig_idx,
-                    SitesError::Attach {
-                        site: def.id.to_string(),
-                        source: e,
-                    }
-                    .to_string(),
-                ));
-                let _ = tokio::time::timeout(
-                    Duration::from_secs(3),
-                    c.call(
-                        "Target.closeTarget",
-                        Some(json!({ "targetId": target_id })),
-                        "",
-                    ),
-                )
-                .await;
-                continue;
-            }
-        };
-        let outcome = read_site_value(&c, &session_id, def, deadline).await;
-        let _ = tokio::time::timeout(
-            Duration::from_secs(3),
-            c.call(
-                "Target.closeTarget",
-                Some(json!({ "targetId": target_id })),
-                "",
-            ),
-        )
-        .await;
         match outcome {
-            Ok(v) => {
-                let items = (def.evaluate)(&v, def);
-                if items.is_empty() {
-                    indexed_errors.push((orig_idx, format!("{}: 判读结果为空", def.id)));
-                    continue;
-                }
-                let summary = summarize(&items);
-                indexed_sites.push((
-                    orig_idx,
-                    SiteResult {
-                        site: def.id.to_string(),
-                        url: def.url.to_string(),
-                        duration_ms: i64::try_from(site_started.elapsed().as_millis())
-                            .unwrap_or(i64::MAX),
-                        limits: def.limits.iter().map(|s| (*s).to_string()).collect(),
-                        items,
-                        summary,
-                    },
-                ));
+            Ok(res) => indexed_sites.push((orig_idx, res)),
+            Err(e @ SitesError::Timeout { .. }) => {
+                let msg = format!("{UNREACHABLE_ERROR_PREFIX}{e}");
+                indexed_errors.push((orig_idx, msg));
             }
             Err(e) => indexed_errors.push((orig_idx, e.to_string())),
         }

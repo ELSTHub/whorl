@@ -277,7 +277,7 @@ export function WindowsWorkbench({
     const session = { sourceId: w.id, startY: e.clientY, active: false, ids: baseIds };
     dragSessionRef.current = session;
 
-    const onMove = (ev: PointerEvent) => { console.log("DBG_MOVE", ev.type, ev.clientY);
+    const onMove = (ev: PointerEvent) => {
       if (Math.abs(ev.clientY - session.startY) < 4 && !session.active) return;
       session.active = true;
       setDraggingId(session.sourceId);
@@ -820,7 +820,6 @@ export function WindowsWorkbench({
                       exit={{
                         opacity: 0,
                         height: 0,
-                        overflow: 'hidden',
                         transition: { duration: 0.2, ease: EASE_OUT }
                       }}
                       transition={{
@@ -829,7 +828,7 @@ export function WindowsWorkbench({
                         ease: EASE_OUT
                       }}
                       data-window-row={w.id}
-                      className="grid min-h-[58px] grid-cols-1 items-center gap-3 px-4 py-2.5 transition-colors hover:bg-[var(--w-surface-hover)] md:grid-cols-12"
+                      className="grid min-h-[58px] grid-cols-1 items-center gap-3 overflow-hidden px-4 py-2.5 transition-colors hover:bg-[var(--w-surface-hover)] md:grid-cols-12"
                       style={{
                         borderColor: 'var(--w-border)',
                         opacity: draggingId === w.id ? 0.55 : 1,

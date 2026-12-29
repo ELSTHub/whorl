@@ -352,10 +352,17 @@ pub(crate) fn with_platform_webview_data_dir<'a, R: Runtime, M: Manager<R>>(
 static WINDOW_BORN_AT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
 fn window_started_over_secs(secs: u64) -> bool {
-    WINDOW_BORN_AT.get_or_init(std::time::Instant::now).elapsed().as_secs() >= secs
+    WINDOW_BORN_AT
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs()
+        >= secs
 }
 
-fn bounds_visible_on_any_monitor<R: Runtime>(app: &AppHandle<R>, b: crate::config::WindowBounds) -> bool {
+fn bounds_visible_on_any_monitor<R: Runtime>(
+    app: &AppHandle<R>,
+    b: crate::config::WindowBounds,
+) -> bool {
     if b.width < 400 || b.height < 300 || b.width > 16_384 || b.height > 16_384 {
         return false;
     }
@@ -391,10 +398,19 @@ fn persist_main_window_geometry<R: Runtime>(window: &tauri::WebviewWindow<R>) {
             if unsafe { GetWindowPlacement(hwnd.0 as _, &mut wp) } != 0 {
                 // rcNormalPosition stays valid even when the window is maximized.
                 let r = wp.rcNormalPosition;
-                let (x, y, w, h) = (r.left, r.top, (r.right - r.left).max(1), (r.bottom - r.top).max(1));
+                let (x, y, w, h) = (
+                    r.left,
+                    r.top,
+                    (r.right - r.left).max(1),
+                    (r.bottom - r.top).max(1),
+                );
                 let maximized = wp.showCmd == 3;
                 if let Err(e) = state.save_window_bounds(crate::config::WindowBounds {
-                    x, y, width: w as u32, height: h as u32, maximized,
+                    x,
+                    y,
+                    width: w as u32,
+                    height: h as u32,
+                    maximized,
                 }) {
                     tracing::warn!("save window bounds failed: {e}");
                 }
@@ -405,7 +421,11 @@ fn persist_main_window_geometry<R: Runtime>(window: &tauri::WebviewWindow<R>) {
     let maximized = window.is_maximized().unwrap_or(false);
     if let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) {
         if let Err(e) = state.save_window_bounds(crate::config::WindowBounds {
-            x: pos.x, y: pos.y, width: size.width, height: size.height, maximized,
+            x: pos.x,
+            y: pos.y,
+            width: size.width,
+            height: size.height,
+            maximized,
         }) {
             tracing::warn!("save window bounds failed: {e}");
         }
@@ -413,18 +433,28 @@ fn persist_main_window_geometry<R: Runtime>(window: &tauri::WebviewWindow<R>) {
 }
 
 #[cfg(windows)]
-fn apply_saved_window_placement<R: Runtime>(window: &tauri::WebviewWindow<R>, b: crate::config::WindowBounds) {
+fn apply_saved_window_placement<R: Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    b: crate::config::WindowBounds,
+) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        SetWindowPlacement, WINDOWPLACEMENT, SW_SHOWMAXIMIZED, SW_SHOWNORMAL,
+        SW_SHOWMAXIMIZED, SW_SHOWNORMAL, SetWindowPlacement, WINDOWPLACEMENT,
     };
     if let Ok(hwnd) = window.hwnd() {
         let wp = WINDOWPLACEMENT {
             length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
-            showCmd: if b.maximized { SW_SHOWMAXIMIZED as u32 } else { SW_SHOWNORMAL as u32 },
+            showCmd: if b.maximized {
+                SW_SHOWMAXIMIZED as u32
+            } else {
+                SW_SHOWNORMAL as u32
+            },
             ptMinPosition: windows_sys::Win32::Foundation::POINT { x: -1, y: -1 },
             ptMaxPosition: windows_sys::Win32::Foundation::POINT { x: -1, y: -1 },
             rcNormalPosition: windows_sys::Win32::Foundation::RECT {
-                left: b.x, top: b.y, right: b.x + b.width as i32, bottom: b.y + b.height as i32,
+                left: b.x,
+                top: b.y,
+                right: b.x + b.width as i32,
+                bottom: b.y + b.height as i32,
             },
             ..Default::default()
         };
@@ -435,8 +465,13 @@ fn apply_saved_window_placement<R: Runtime>(window: &tauri::WebviewWindow<R>, b:
 }
 
 #[cfg(not(windows))]
-fn apply_saved_window_placement<R: Runtime>(window: &tauri::WebviewWindow<R>, b: crate::config::WindowBounds) {
-    if b.maximized { let _ = window.maximize(); }
+fn apply_saved_window_placement<R: Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    b: crate::config::WindowBounds,
+) {
+    if b.maximized {
+        let _ = window.maximize();
+    }
 }
 
 fn spawn_main_window<R: Runtime>(app: &AppHandle<R>, entry: &str) -> tauri::Result<()> {
@@ -629,24 +664,22 @@ pub fn run() -> tauri::Result<()> {
             commands::window_start_dragging,
         ])
         .setup(|app| setup_desktop(app))
-        .on_window_event(|window, event| {
-            match event {
-                WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
-                    if let Some(wv) = window.app_handle().get_webview_window(window.label())
-                        && window.label() == MAIN_WINDOW_LABEL
-                        && window_started_over_secs(3)
-                    {
-                        persist_main_window_geometry(&wv);
-                    }
+        .on_window_event(|window, event| match event {
+            WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                if let Some(wv) = window.app_handle().get_webview_window(window.label())
+                    && window.label() == MAIN_WINDOW_LABEL
+                    && window_started_over_secs(3)
+                {
+                    persist_main_window_geometry(&wv);
                 }
-                WindowEvent::CloseRequested { api, .. } => {
-                    if let Some(wv) = window.app_handle().get_webview_window(window.label()) {
-                        persist_main_window_geometry(&wv);
-                    }
-                    let _ = handle_close_request(window, api);
-                }
-                _ => {}
             }
+            WindowEvent::CloseRequested { api, .. } => {
+                if let Some(wv) = window.app_handle().get_webview_window(window.label()) {
+                    persist_main_window_geometry(&wv);
+                }
+                let _ = handle_close_request(window, api);
+            }
+            _ => {}
         })
         .build(tauri::generate_context!())?
         .run(|app, event| match event {

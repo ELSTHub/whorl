@@ -9,9 +9,9 @@ vi.mock('../../lib/api', () => ({
   api: {
     getWindow: vi.fn(),
     updateWindow: vi.fn(),
-    getSettings: vi.fn().mockResolvedValue({ developerMode: true }),
+    getSettings: vi.fn(async () => ({ developerMode: true })),
     extensions: {
-      list: vi.fn().mockResolvedValue({ items: [] }),
+      list: vi.fn(async () => ({ items: [] })),
       openStoreBrowser: vi.fn()
     }
   }

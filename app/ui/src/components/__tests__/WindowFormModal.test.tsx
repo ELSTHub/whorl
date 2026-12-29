@@ -706,7 +706,9 @@ describe('WindowFormModal 指纹噪声开关', () => {
 
     fireEvent.click(screen.getByRole('checkbox', { name: '本机硬件模式' }));
     const dialog = await screen.findByRole('dialog', { name: '确认开启「本机硬件模式」？' });
-    fireEvent.click(within(dialog).getByRole('button', { name: '确定' }));
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: '确定' }));
+    });
 
     const noiseAfter = screen.getByRole('checkbox', { name: '指纹噪声' });
     expect(noiseAfter).toBeDisabled();
@@ -724,7 +726,9 @@ describe('WindowFormModal 指纹噪声开关', () => {
 
     fireEvent.click(screen.getByRole('checkbox', { name: '本机硬件模式' }));
     const dialog = await screen.findByRole('dialog', { name: '确认开启「本机硬件模式」？' });
-    fireEvent.click(within(dialog).getByRole('button', { name: '确定' }));
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: '确定' }));
+    });
     expect(screen.getByRole('checkbox', { name: '指纹噪声' })).not.toBeChecked();
 
     fireEvent.click(screen.getByRole('checkbox', { name: '本机硬件模式' }));

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { V01Titlebar } from '../Titlebar';
 
@@ -76,7 +76,9 @@ describe('V01Titlebar 平台窗口控制按钮', () => {
     // 原生 Overlay 下仍保留拖拽与双击最大化
     fireEvent.mouseDown(container.querySelector('header')!, { button: 0, detail: 1 });
     expect(hostMocks.startWindowDragging).toHaveBeenCalled();
-    fireEvent.doubleClick(container.querySelector('header')!);
+    await act(async () => {
+      fireEvent.doubleClick(container.querySelector('header')!);
+    });
     expect(hostMocks.toggleMaximizeWindow).toHaveBeenCalled();
   });
 
@@ -147,6 +149,7 @@ describe('V01Titlebar 平台窗口控制按钮', () => {
     hostMocks.getHostVersions.mockResolvedValue({ shell: 'web', app: '', platform: 'macos' });
 
     renderTitlebar();
+    expect(await screen.findByText('Web')).toBeInTheDocument();
     expect(screen.queryByLabelText('最小化窗口')).toBeNull();
     expect(screen.getByTestId('titlebar-inner').className).toContain('px-4');
   });

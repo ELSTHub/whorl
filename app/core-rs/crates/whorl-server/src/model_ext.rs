@@ -4,4 +4,4 @@
 //! 只改这个文件。
 
 pub use whorl_consistency::{AlignResult, Summary, align, summarize};
-pub use whorl_kernel::{expected_physical, window_size};
+pub use whorl_kernel::{expected_physical, expected_physical_from_expected, window_size};

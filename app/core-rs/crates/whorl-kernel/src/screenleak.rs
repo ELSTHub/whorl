@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use whorl_fpgen::Fingerprint;
 use whorl_model::Window;
 
-use crate::anchor::screen_for_launch;
+use crate::anchor::{screen_for_launch, screen_for_launch_from_expected};
 
 /// 「有头模式下 CSS 引擎会不会漏真实分辨率」的判定结果。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -60,6 +60,20 @@ impl std::fmt::Display for HeadfulScreenLeak {
 #[must_use]
 pub fn expected_physical(w: &Window, fp: &Fingerprint) -> (i64, i64) {
     let (sw, sh, dpr) = screen_for_launch(w, fp);
+    physical_pixels(sw, sh, dpr)
+}
+
+/// 基于已计算好的 `Expected` 与 `Fingerprint` 计算期望物理像素尺寸，避免重复调用 `expected_for`。
+#[must_use]
+pub fn expected_physical_from_expected(
+    exp: &whorl_fpgen::Expected,
+    fp: &Fingerprint,
+) -> (i64, i64) {
+    let (sw, sh, dpr) = screen_for_launch_from_expected(exp, fp);
+    physical_pixels(sw, sh, dpr)
+}
+
+fn physical_pixels(sw: i64, sh: i64, dpr: f64) -> (i64, i64) {
     (
         (sw as f64 * dpr + 0.5) as i64,
         (sh as f64 * dpr + 0.5) as i64,

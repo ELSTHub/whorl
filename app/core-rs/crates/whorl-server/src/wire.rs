@@ -10,7 +10,7 @@ pub use whorl_model::country::country_code;
 use whorl_model::{Group, Proxy, Window};
 use whorl_store::Store;
 
-use crate::model_ext::expected_physical;
+use crate::model_ext::expected_physical_from_expected;
 
 // ---- 数值 wire 口径（Go `encoding/json`） ----
 
@@ -224,7 +224,6 @@ pub fn new_decorator_from(data: &whorl_store::Data) -> Decorator {
 impl Decorator {
     /// Go `decorate`：把 proxyId / groupId 展开成对象。
     pub fn decorate(&self, w: &Window) -> Map<String, Value> {
-        let mut v = into_object(serde_json::to_value(w).unwrap_or(Value::Null));
         let proxy = if w.proxy_id.is_empty() {
             Value::Null
         } else {
@@ -233,7 +232,6 @@ impl Decorator {
                 .cloned()
                 .unwrap_or(Value::Null)
         };
-        v.insert("proxy".into(), proxy);
         let group = if w.group_id.is_empty() {
             Value::Null
         } else {
@@ -242,20 +240,103 @@ impl Decorator {
                 .cloned()
                 .unwrap_or(Value::Null)
         };
-        v.insert("group".into(), group);
-        v.insert("running".into(), json!(false));
-        v.insert("effectiveWindowWidth".into(), json!(0));
-        v.insert("effectiveWindowHeight".into(), json!(0));
-        v.insert("expectedScreen".into(), expected_screen(w));
-        v
+        decorate_window(w, proxy, group)
     }
 }
 
-/// 列表与单条共用的派生屏幕视图（`expected_for` 的宽高/DPR + `expected_physical` 的物理像素）。
+fn decorate_window(w: &Window, proxy: Value, group: Value) -> Map<String, Value> {
+    let mut v = into_object(serde_json::to_value(w).unwrap_or(Value::Null));
+    v.insert("proxy".into(), proxy);
+    v.insert("group".into(), group);
+    v.insert("running".into(), json!(false));
+    v.insert("effectiveWindowWidth".into(), json!(0));
+    v.insert("effectiveWindowHeight".into(), json!(0));
+    v.insert("expectedScreen".into(), expected_screen(w));
+    v
+}
+
+#[derive(Clone, Copy)]
+struct BaseScreen {
+    screen_width: i64,
+    screen_height: i64,
+    avail_width: i64,
+    avail_height: i64,
+    device_pixel_ratio: f64,
+}
+
+fn os_slot(os_type: &str) -> u8 {
+    match os_type {
+        "macos" => 1,
+        "linux" => 2,
+        _ => 0,
+    }
+}
+
+fn avail_height_for(w: &Window, screen_height: i64) -> i64 {
+    if screen_height <= 0 {
+        return screen_height;
+    }
+    let ah = screen_height - whorl_fpgen::taskbar_for(w, screen_height);
+    if ah <= 0 { screen_height } else { ah }
+}
+
+/// 按归一化 `(os_type, seed)` 缓存基础屏幕尺寸，并叠加当前窗口的 `screenPreset` 与 `taskbarHeight` 覆盖。
+pub(crate) fn screen_fingerprint(w: &Window) -> whorl_fpgen::Fingerprint {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static SCREENS: RefCell<HashMap<(u8, i64), BaseScreen>> = RefCell::new(HashMap::new());
+    }
+
+    let key = (os_slot(&w.os_type), w.seed);
+    let base = SCREENS
+        .with(|c| c.borrow().get(&key).copied())
+        .unwrap_or_else(|| {
+            let full = whorl_fpgen::generate(&w.os_type, w.seed);
+            let b = BaseScreen {
+                screen_width: full.screen_width,
+                screen_height: full.screen_height,
+                avail_width: full.avail_width,
+                avail_height: full.avail_height,
+                device_pixel_ratio: full.device_pixel_ratio,
+            };
+            SCREENS.with(|c| {
+                let mut g = c.borrow_mut();
+                if g.len() >= 4096 {
+                    g.clear();
+                }
+                g.insert(key, b);
+            });
+            b
+        });
+
+    let mut fp = whorl_fpgen::Fingerprint {
+        screen_width: base.screen_width,
+        screen_height: base.screen_height,
+        avail_width: base.avail_width,
+        avail_height: base.avail_height,
+        device_pixel_ratio: base.device_pixel_ratio,
+        ..whorl_fpgen::Fingerprint::default()
+    };
+    if let Some((sw, sh, dpr)) = w
+        .screen_preset
+        .as_deref()
+        .and_then(whorl_fpgen::screen_preset_dims)
+    {
+        fp.screen_width = sw;
+        fp.screen_height = sh;
+        fp.avail_width = sw;
+        fp.avail_height = avail_height_for(w, sh);
+        fp.device_pixel_ratio = dpr;
+    }
+    fp
+}
+
+/// 列表与单条共用的派生屏幕视图（`expected_of` 的宽高/DPR + `expected_physical_from_expected` 的物理像素）。
 fn expected_screen(w: &Window) -> Value {
-    let fp = whorl_fpgen::from_window(w);
-    let exp = whorl_fpgen::expected_for(w);
-    let (pw, ph) = expected_physical(w, &fp);
+    let fp = screen_fingerprint(w);
+    let exp = whorl_fpgen::expected_of(w, &fp, 0);
+    let (pw, ph) = expected_physical_from_expected(&exp, &fp);
     json!({
         "width": exp.screen_width,
         "height": exp.screen_height,
@@ -273,9 +354,38 @@ pub fn align_at(
     aligns.get(i)
 }
 
-/// 装饰单条窗口（`decorate` 已含真实 `expectedScreen`，与列表项保持一致）。
+/// 装饰单条窗口（只读取一次快照并只序列化当前窗口引用的 proxy / group）。
 pub fn decorate_one(store: &Store, w: &Window) -> Map<String, Value> {
-    new_decorator(store).decorate(w)
+    if w.proxy_id.is_empty() && w.group_id.is_empty() {
+        return decorate_window(w, Value::Null, Value::Null);
+    }
+    let snap = store.read_snapshot();
+    let proxy = if w.proxy_id.is_empty() {
+        Value::Null
+    } else {
+        snap.proxies
+            .iter()
+            .find(|p| p.id == w.proxy_id)
+            .map(|p| Value::Object(new_proxy_view(p)))
+            .unwrap_or(Value::Null)
+    };
+    let group = if w.group_id.is_empty() {
+        Value::Null
+    } else {
+        snap.groups
+            .iter()
+            .find(|g| g.id == w.group_id)
+            .map(|g| {
+                let count = snap
+                    .windows
+                    .iter()
+                    .filter(|win| win.group_id == w.group_id)
+                    .count() as i64;
+                group_view(g, count)
+            })
+            .unwrap_or(Value::Null)
+    };
+    decorate_window(w, proxy, group)
 }
 
 /// Go `s.withRuntime(v)`：补运行态（risk 摘要 / 端口 / 是否真活着 / 注入链 / 生效窗口尺寸）。

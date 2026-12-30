@@ -52,22 +52,11 @@ pub fn window_matches_query(w: &Window, needle: &str) -> bool {
 
 /// Go `handleListWindows`。
 pub async fn list_windows(State(app): State<SharedApp>, req: Request) -> Response {
-    // 单次只读快照（缓存命中时仅一次 metadata 校验 + Arc clone）+ 单次运行态索引，
-    // 消除原先 list_windows/list_groups/list_proxies 3 次解密读盘与 200×record_of 查盘。
-    let snap = app.store.read_snapshot();
-    let mut list = snap.windows.clone();
-    list.retain(|w| w.deleted_at == 0);
-    whorl_model::sort_windows(&mut list);
-    let d = crate::wire::new_decorator_from(&snap);
-    let rt = crate::runtime::ListRuntimeIndex::new(&app);
-    let mut out: Vec<Value> = list
-        .iter()
-        .map(|win| Value::Object(rt.apply(d.decorate(win), win)))
-        .collect();
-    let all = out.len();
     let query = req.uri().query().unwrap_or("");
     let status_v = query_get(query, "status").trim().to_string();
-    if !status_v.is_empty() {
+    let want_status = if status_v.is_empty() {
+        None
+    } else {
         let Some(want) = normalize_status_filter(&status_v) else {
             return AppError::new(
                 StatusCode::BAD_REQUEST,
@@ -76,17 +65,39 @@ pub async fn list_windows(State(app): State<SharedApp>, req: Request) -> Respons
             )
             .into_response();
         };
-        out.retain(|v| v.get("status").and_then(Value::as_str) == Some(want));
-    }
+        Some(want)
+    };
     let q = query_get(query, "q").trim().to_string();
-    if !q.is_empty() {
-        let needle = q.to_lowercase();
-        out.retain(|v| {
-            let name = v.get("name").and_then(Value::as_str).unwrap_or("");
-            let remark = v.get("remark").and_then(Value::as_str).unwrap_or("");
-            name.to_lowercase().contains(&needle) || remark.to_lowercase().contains(&needle)
-        });
+    let needle = q.to_lowercase();
+
+    // 单次只读快照（缓存命中时仅一次 metadata 校验 + Arc clone）+ 单次运行态索引，
+    // 先按 `q` 与运行态有效 `status` 过滤，再只对命中窗口执行排序与装饰。
+    let snap = app.store.read_snapshot();
+    let mut list = snap.windows.clone();
+    list.retain(|w| w.deleted_at == 0);
+    let all = list.len();
+    if !needle.is_empty() {
+        list.retain(|w| window_matches_query(w, &needle));
     }
+
+    let out: Vec<Value> = if list.is_empty() {
+        Vec::new()
+    } else {
+        let rt = crate::runtime::ListRuntimeIndex::new(&app);
+        if let Some(want) = want_status {
+            list.retain(|w| rt.effective_status(w) == want);
+        }
+        if list.is_empty() {
+            Vec::new()
+        } else {
+            whorl_model::sort_windows(&mut list);
+            let d = crate::wire::new_decorator_from(&snap);
+            list.iter()
+                .map(|win| Value::Object(rt.apply(d.decorate(win), win)))
+                .collect()
+        }
+    };
+
     let total = out.len();
     let mut body = String::with_capacity(1024 + total * 1800);
     body.push_str("{\"items\":");

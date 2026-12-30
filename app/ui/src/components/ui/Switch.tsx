@@ -8,7 +8,7 @@ export interface SwitchProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement
   description?: ReactNode;
 }
 
-export function Switch({ checked, onChange, label, description, className, disabled, id, onClick, ...props }: SwitchProps) {
+export function Switch({ checked, onChange, label, description, className, disabled, id, onClick, style, ...props }: SwitchProps) {
   const control = (
     <button
       type="button"
@@ -21,22 +21,27 @@ export function Switch({ checked, onChange, label, description, className, disab
         if (!e.defaultPrevented && !disabled) onChange?.(!checked);
       }}
       className={cn(
-        'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors',
-        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--w-brand)] focus-visible:ring-offset-2',
+        'hit-target-24 focus-ring relative inline-flex min-h-[24px] w-9 -my-0.5 shrink-0 items-center justify-center rounded-full',
         'disabled:cursor-not-allowed disabled:opacity-50',
         className
       )}
       style={{
-        background: checked ? 'var(--w-brand)' : 'var(--w-border-strong)',
+        background: 'transparent',
         border: 'none',
-        padding: 0
+        padding: 0,
+        ...style
       }}
       {...props}
     >
       <span
-        className="pointer-events-none absolute left-0.5 block size-4 rounded-full bg-white shadow transition-transform"
-        style={{ transform: checked ? 'translateX(16px)' : 'translateX(0px)' }}
-      />
+        className="relative inline-flex h-5 w-9 items-center rounded-full transition-colors"
+        style={{ background: checked ? 'var(--w-brand)' : 'var(--w-border-strong)' }}
+      >
+        <span
+          className="pointer-events-none absolute left-0.5 block size-4 rounded-full bg-white shadow transition-transform"
+          style={{ transform: checked ? 'translateX(16px)' : 'translateX(0px)' }}
+        />
+      </span>
     </button>
   );
 

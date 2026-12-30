@@ -630,7 +630,7 @@ export function ExtensionsView() {
 
         <div className="flex items-center gap-2">
           <div
-            className="flex w-[240px] items-center gap-2 rounded-[9px] border px-3 py-1.5"
+            className="focus-ring-within flex w-[240px] items-center gap-2 rounded-[9px] border px-3 py-1.5"
             style={{ borderColor: 'var(--w-border)', background: 'var(--w-surface)' }}
           >
             <Search className="size-3.5 shrink-0" style={{ color: 'var(--w-text-faint)' }} />

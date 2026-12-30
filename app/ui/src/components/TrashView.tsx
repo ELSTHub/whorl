@@ -8,6 +8,7 @@ import { fmtBytes, formatApiError } from '../lib/format';
 import type { ProxyModel, WindowModel } from '../lib/types';
 import { useProxies, useTrash } from '../queries/hooks';
 import { queryKeys } from '../queries/keys';
+import { Checkbox } from './ui';
 import { message } from './ui/message';
 import { EASE_OUT, SPRING_POP, staggerDelay } from './motion';
 
@@ -287,7 +288,7 @@ export function TrashView({ onBack }: TrashViewProps) {
             style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
           />
           {query && (
-            <button type="button" aria-label="清空回收站搜索" onClick={() => setQuery('')} className="absolute right-2 rounded p-0.5 hover:bg-[var(--w-surface-subtle)]" style={{ color: 'var(--w-text-muted)' }}>
+            <button type="button" aria-label="清空回收站搜索" onClick={() => setQuery('')} className="hit-target-24 absolute right-2 inline-flex items-center justify-center rounded p-0.5 hover:bg-[var(--w-surface-subtle)]" style={{ color: 'var(--w-text-muted)' }}>
               <X className="size-3" />
             </button>
           )}
@@ -360,10 +361,10 @@ export function TrashView({ onBack }: TrashViewProps) {
         <section className="v01-card flex min-h-0 flex-1 flex-col overflow-hidden" aria-label="回收站窗口列表">
           <div className="grid shrink-0 grid-cols-12 items-center gap-3 px-4 py-2.5 text-[11.5px] font-medium" style={{ color: 'var(--w-text-faint)', borderBottom: '1px solid var(--w-border)' }}>
             <div className="col-span-4 flex items-center gap-2.5">
-              <input
-                type="checkbox" aria-label="全选回收站窗口" checked={allSelected}
-                ref={(el) => { if (el) el.indeterminate = selectedVisibleCount > 0 && !allSelected; }}
-                onChange={toggleAllVisible} className="size-3.5 shrink-0 cursor-pointer accent-[var(--w-accent)]"
+              <Checkbox
+                aria-label="全选回收站窗口"
+                checked={allSelected ? true : selectedVisibleCount > 0 ? 'indeterminate' : false}
+                onCheckedChange={() => toggleAllVisible()}
               />
               <span>窗口与原备注</span>
             </div>
@@ -397,9 +398,10 @@ export function TrashView({ onBack }: TrashViewProps) {
                       style={{ borderColor: 'var(--w-border)', background: checked ? 'var(--w-surface-subtle)' : undefined }}
                     >
                       <div className="col-span-4 flex min-w-0 items-center gap-2.5">
-                        <input
-                          type="checkbox" aria-label={`选择 ${w.name}`} checked={checked} onChange={() => toggleOne(w.id)}
-                          className="size-3.5 shrink-0 cursor-pointer accent-[var(--w-accent)]"
+                        <Checkbox
+                          aria-label={`选择 ${w.name}`}
+                          checked={checked}
+                          onCheckedChange={() => toggleOne(w.id)}
                         />
                         <div className="min-w-0 flex-1">
                           <p className="truncate text-[13.5px] font-medium leading-snug" style={{ color: 'var(--w-text)' }}>{w.name}</p>

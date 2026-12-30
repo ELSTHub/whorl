@@ -346,7 +346,7 @@ pub fn unpack(home_dir: &str, raw: &[u8], opt: &Options) -> Result<Unpacked, Ext
             if !ext.is_empty() && !is_allowed(&ext) {
                 return Err(bad(format!("条目 {name:?} 的扩展名 {ext:?} 不在白名单内")));
             }
-            total += declared;
+            total = total.saturating_add(declared);
             if total > MAX_UNPACKED_BYTES as u64 {
                 return Err(bad(format!(
                     "解压后大小超过 {MAX_UNPACKED_BYTES} 字节（zip bomb 防护）"
@@ -426,6 +426,7 @@ pub fn unpack(home_dir: &str, raw: &[u8], opt: &Options) -> Result<Unpacked, Ext
 
     // ---- 第二遍：真正解包 ----
     let mut files: usize = 0;
+    let mut remaining: u64 = MAX_UNPACKED_BYTES as u64;
     for (i, orig_name) in names.iter().enumerate() {
         let mut f = match archive.by_index(i) {
             Ok(f) => f,
@@ -478,7 +479,7 @@ pub fn unpack(home_dir: &str, raw: &[u8], opt: &Options) -> Result<Unpacked, Ext
             let _ = fs::remove_dir_all(&tmp_dir);
             return Err(ExtError::Store(format!("建目录失败: {e}")));
         }
-        if let Err(e) = extract_one(&mut f, &dst, &name) {
+        if let Err(e) = extract_one(&mut f, &dst, &name, &mut remaining) {
             let _ = fs::remove_dir_all(&tmp_dir);
             return Err(e);
         }
@@ -640,11 +641,12 @@ fn path_within(root: &Path, dst: &Path) -> bool {
     has_normal
 }
 
-/// 解一条文件，边解边数（不信 zip 里声明的 size，脚本可以填假值）。
+/// 解一条文件，边解边数（不信 zip 里声明的 size，脚本可以填假值），累计消耗剩余配额。
 fn extract_one(
     f: &mut zip::read::ZipFile<'_, std::io::Cursor<Vec<u8>>>,
     dst: &Path,
     name: &str,
+    remaining: &mut u64,
 ) -> Result<(), ExtError> {
     let mut out = fs::OpenOptions::new()
         .create(true)
@@ -652,8 +654,9 @@ fn extract_one(
         .write(true)
         .open(dst)
         .map_err(|e| ExtError::Store(format!("建文件 {} 失败: {e}", dst.display())))?;
-    // 多读 1 字节：读满上限还读得动就说明实际比声明的大。
-    let mut limited = f.take(MAX_UNPACKED_BYTES as u64 + 1);
+    // 多读 1 字节：读满上限还读得动就说明实际累计解压大小超过配额。
+    let limit = *remaining;
+    let mut limited = f.take(limit.saturating_add(1));
     let mut buf = vec![0u8; 64 * 1024];
     let mut n: u64 = 0;
     loop {
@@ -668,7 +671,14 @@ fn extract_one(
         if k == 0 {
             break;
         }
-        n += k as u64;
+        n = n.saturating_add(k as u64);
+        if n > limit {
+            drop(out);
+            let _ = fs::remove_file(dst);
+            return Err(bad(format!(
+                "条目 {name:?} 解压后累计超过 {MAX_UNPACKED_BYTES} 字节"
+            )));
+        }
         if let Err(e) = out.write_all(&buf[..k]) {
             drop(out);
             let _ = fs::remove_file(dst);
@@ -681,12 +691,7 @@ fn extract_one(
         return Err(ExtError::Store(format!("关闭 {} 失败: {e}", dst.display())));
     }
     drop(out);
-    if n > MAX_UNPACKED_BYTES as u64 {
-        let _ = fs::remove_file(dst);
-        return Err(bad(format!(
-            "条目 {name:?} 解压后超过 {MAX_UNPACKED_BYTES} 字节"
-        )));
-    }
+    *remaining -= n;
     Ok(())
 }
 
@@ -1122,6 +1127,7 @@ fn hex_to_crx(bytes: &[u8]) -> String {
 #[must_use]
 pub fn id_for_path(dir: &Path) -> String {
     let abs = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut s = abs.to_string_lossy().replace('/', "\\");
     #[cfg(windows)]
     {
@@ -1191,7 +1197,7 @@ fn copy_local_dir(src: &Path, dst: &Path) -> Result<(usize, i64), ExtError> {
                     )));
                 }
                 let len = ent.metadata().map(|m| m.len()).unwrap_or(0);
-                *bytes += len;
+                *bytes = bytes.saturating_add(len);
                 if *bytes > MAX_UNPACKED_BYTES as u64 || *files >= MAX_ENTRIES {
                     return Err(bad(format!(
                         "目录文件数或大小超过上限（{} 文件 / {} 字节）",
@@ -1335,4 +1341,259 @@ pub fn import_local_dir(home_dir: &str, raw_path: &str) -> Result<LocalImport, E
         extension: ext,
         files,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zip::write::SimpleFileOptions;
+
+    const TEST_MANIFEST: &str = r#"{"manifest_version":3,"name":"Budget Test","version":"1.0.0"}"#;
+
+    /// Patch the uncompressed size of a named entry in both the Local File Header and
+    /// Central Directory Header (including ZIP64 extended information extra field if present).
+    fn patch_entry_uncompressed_size(zip_bytes: &mut [u8], target_name: &str, new_size: u64) {
+        let name_bytes = target_name.as_bytes();
+        let mut patched_cd = false;
+
+        // Patch Central Directory Header(s) (signature 0x02014b50).
+        let mut i = 0;
+        while i + 46 <= zip_bytes.len() {
+            if &zip_bytes[i..i + 4] == b"PK\x01\x02" {
+                let fname_len = u16::from_le_bytes([zip_bytes[i + 28], zip_bytes[i + 29]]) as usize;
+                let extra_len = u16::from_le_bytes([zip_bytes[i + 30], zip_bytes[i + 31]]) as usize;
+                let name_start = i + 46;
+                let extra_start = name_start + fname_len;
+                if extra_start + extra_len <= zip_bytes.len()
+                    && &zip_bytes[name_start..extra_start] == name_bytes
+                {
+                    if new_size >= u64::from(u32::MAX) {
+                        zip_bytes[i + 24..i + 28].copy_from_slice(&u32::MAX.to_le_bytes());
+                        // Patch ZIP64 extra field (header id 0x0001): first 8 bytes of payload
+                        // are uncompressed_size when CDH uncompressed_size == 0xFFFF_FFFF.
+                        let mut ex = extra_start;
+                        let ex_end = extra_start + extra_len;
+                        while ex + 4 <= ex_end {
+                            let tag = u16::from_le_bytes([zip_bytes[ex], zip_bytes[ex + 1]]);
+                            let sz =
+                                u16::from_le_bytes([zip_bytes[ex + 2], zip_bytes[ex + 3]]) as usize;
+                            if tag == 0x0001 && sz >= 8 && ex + 4 + sz <= ex_end {
+                                zip_bytes[ex + 4..ex + 12].copy_from_slice(&new_size.to_le_bytes());
+                                patched_cd = true;
+                                break;
+                            }
+                            ex += 4 + sz;
+                        }
+                    } else {
+                        zip_bytes[i + 24..i + 28].copy_from_slice(&(new_size as u32).to_le_bytes());
+                        patched_cd = true;
+                    }
+                }
+            }
+            i += 1;
+        }
+        assert!(
+            patched_cd,
+            "failed to locate central directory entry for {target_name:?}"
+        );
+
+        // Patch Local File Header(s) (signature 0x04034b50) when not using ZIP64.
+        if new_size < u64::from(u32::MAX) {
+            let mut j = 0;
+            while j + 30 <= zip_bytes.len() {
+                if &zip_bytes[j..j + 4] == b"PK\x03\x04" {
+                    let fname_len =
+                        u16::from_le_bytes([zip_bytes[j + 26], zip_bytes[j + 27]]) as usize;
+                    let name_start = j + 30;
+                    if name_start + fname_len <= zip_bytes.len()
+                        && &zip_bytes[name_start..name_start + fname_len] == name_bytes
+                    {
+                        zip_bytes[j + 22..j + 26].copy_from_slice(&(new_size as u32).to_le_bytes());
+                    }
+                }
+                j += 1;
+            }
+        }
+    }
+
+    #[test]
+    fn unpack_rejects_zip64_declared_size_overflow() {
+        let mut zw = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let normal = SimpleFileOptions::default();
+        let zip64 = SimpleFileOptions::default().large_file(true);
+
+        zw.start_file("manifest.json", normal)
+            .expect("start manifest");
+        zw.write_all(TEST_MANIFEST.as_bytes())
+            .expect("write manifest");
+        zw.start_file("overflow.js", zip64).expect("start overflow");
+        zw.write_all(b"console.log(1);").expect("write overflow");
+        let mut raw = zw.finish().expect("finish zip").into_inner();
+
+        // Choose a declared size that would wrap `total` below MAX_UNPACKED_BYTES under
+        // unchecked u64 addition in release builds (and panic in debug builds).
+        let wrap_size = u64::MAX - (TEST_MANIFEST.len() as u64) + 10;
+        patch_entry_uncompressed_size(&mut raw, "overflow.js", wrap_size);
+
+        let home = tempfile::tempdir().expect("tempdir");
+        let home_s = home.path().to_string_lossy().into_owned();
+        let err = unpack(&home_s, &raw, &Options::default())
+            .expect_err("ZIP64 declared size overflow must be rejected");
+        assert!(
+            matches!(err, ExtError::BadPackage(_)),
+            "unexpected err: {err:?}"
+        );
+        assert!(
+            err.to_string().contains("zip bomb 防护"),
+            "unexpected err message: {err}"
+        );
+        let ext_dir = home.path().join(DIR_NAME);
+        assert!(
+            !ext_dir.exists() || fs::read_dir(&ext_dir).expect("read_dir").count() == 0,
+            "rejected archive must not leave files in extensions dir"
+        );
+    }
+
+    #[test]
+    fn unpack_rejects_cumulative_multi_entry_budget_exceeded() {
+        // Two 51 MiB entries: each individually < MAX_UNPACKED_BYTES (100 MiB),
+        // cumulatively 102 MiB > MAX_UNPACKED_BYTES.
+        let mut zw = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let opts = SimpleFileOptions::default().compression_level(Some(1));
+
+        zw.start_file("manifest.json", opts)
+            .expect("start manifest");
+        zw.write_all(TEST_MANIFEST.as_bytes())
+            .expect("write manifest");
+
+        let chunk = vec![0u8; 1 << 20];
+        for name in ["part1.js", "part2.js"] {
+            zw.start_file(name, opts).expect("start part");
+            for _ in 0..51 {
+                zw.write_all(&chunk).expect("write part");
+            }
+        }
+        let raw_honest = zw.finish().expect("finish zip").into_inner();
+        assert!(
+            raw_honest.len() <= MAX_PACKAGE_BYTES,
+            "test zip {} bytes exceeds MAX_PACKAGE_BYTES",
+            raw_honest.len()
+        );
+
+        // 1) Honest headers: rejected in Pass 1 before any extraction.
+        let home1 = tempfile::tempdir().expect("tempdir");
+        let home1_s = home1.path().to_string_lossy().into_owned();
+        let err = unpack(&home1_s, &raw_honest, &Options::default())
+            .expect_err("honest cumulative multi-entry overflow must be rejected");
+        assert!(
+            matches!(err, ExtError::BadPackage(_)),
+            "unexpected err: {err:?}"
+        );
+        assert!(
+            err.to_string().contains("zip bomb 防护"),
+            "unexpected err message: {err}"
+        );
+        let ext_dir1 = home1.path().join(DIR_NAME);
+        assert!(
+            !ext_dir1.exists() || fs::read_dir(&ext_dir1).expect("read_dir").count() == 0,
+            "rejected archive must not leave files in extensions dir"
+        );
+
+        // 2) Spoofed small declared sizes: bypasses Pass 1, rejected in Pass 2 with tmp_dir cleaned up.
+        let mut raw_spoofed = raw_honest;
+        patch_entry_uncompressed_size(&mut raw_spoofed, "part1.js", 1);
+        patch_entry_uncompressed_size(&mut raw_spoofed, "part2.js", 1);
+
+        let home2 = tempfile::tempdir().expect("tempdir");
+        let home2_s = home2.path().to_string_lossy().into_owned();
+        let err = unpack(&home2_s, &raw_spoofed, &Options::default())
+            .expect_err("spoofed multi-entry archive must be rejected in Pass 2");
+        assert!(
+            matches!(err, ExtError::BadPackage(_)),
+            "unexpected err: {err:?}"
+        );
+        let ext_dir2 = home2.path().join(DIR_NAME);
+        assert_eq!(
+            fs::read_dir(&ext_dir2).expect("read_dir").count(),
+            0,
+            "tmp_dir must be cleaned up on Pass 2 failure"
+        );
+    }
+
+    #[test]
+    fn extract_one_enforces_cumulative_budget_and_zero_remaining_edge_case() {
+        let mut zw = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let opts = SimpleFileOptions::default();
+        zw.start_file("a.js", opts).expect("start a");
+        zw.write_all(b"123456").expect("write a");
+        zw.start_file("b.js", opts).expect("start b");
+        zw.write_all(b"abcdef").expect("write b");
+        zw.start_file("c.js", opts).expect("start c");
+        zw.write_all(b"wxyz").expect("write c");
+        zw.start_file("empty.js", opts).expect("start empty");
+        zw.start_file("one.js", opts).expect("start one");
+        zw.write_all(b"x").expect("write one");
+        let raw = zw.finish().expect("finish zip").into_inner();
+
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(raw)).expect("open zip");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut remaining: u64 = 10;
+
+        // 1) First 6-byte entry fits within 10-byte budget -> remaining becomes 4.
+        let a_dst = dir.path().join("a.js");
+        {
+            let mut f = archive.by_index(0).expect("by_index 0");
+            extract_one(&mut f, &a_dst, "a.js", &mut remaining).expect("a.js should succeed");
+        }
+        assert_eq!(remaining, 4);
+        assert_eq!(fs::read(&a_dst).expect("read a"), b"123456");
+
+        // 2) Second 6-byte entry fits individually (6 <= 10) but exceeds cumulative budget (12 > 10).
+        let b_dst = dir.path().join("b.js");
+        {
+            let mut f = archive.by_index(1).expect("by_index 1");
+            let err = extract_one(&mut f, &b_dst, "b.js", &mut remaining)
+                .expect_err("b.js must fail cumulative budget");
+            assert!(matches!(err, ExtError::BadPackage(_)));
+            assert!(
+                err.to_string().contains("累计超过"),
+                "unexpected err message: {err}"
+            );
+        }
+        assert_eq!(remaining, 4);
+        assert!(
+            !b_dst.exists(),
+            "dst must be removed on cumulative budget failure"
+        );
+
+        // 3) 4-byte entry consumes the exact remaining budget -> remaining becomes 0.
+        let c_dst = dir.path().join("c.js");
+        {
+            let mut f = archive.by_index(2).expect("by_index 2");
+            extract_one(&mut f, &c_dst, "c.js", &mut remaining).expect("c.js should succeed");
+        }
+        assert_eq!(remaining, 0);
+        assert_eq!(fs::read(&c_dst).expect("read c"), b"wxyz");
+
+        // 4) 0-byte entry must succeed when remaining == 0.
+        let empty_dst = dir.path().join("empty.js");
+        {
+            let mut f = archive.by_index(3).expect("by_index 3");
+            extract_one(&mut f, &empty_dst, "empty.js", &mut remaining)
+                .expect("empty file should succeed with remaining == 0");
+        }
+        assert_eq!(remaining, 0);
+        assert!(empty_dst.exists());
+
+        // 5) 1-byte entry must fail when remaining == 0 and delete dst.
+        let one_dst = dir.path().join("one.js");
+        {
+            let mut f = archive.by_index(4).expect("by_index 4");
+            let err = extract_one(&mut f, &one_dst, "one.js", &mut remaining)
+                .expect_err("1-byte file must fail with remaining == 0");
+            assert!(matches!(err, ExtError::BadPackage(_)));
+        }
+        assert_eq!(remaining, 0);
+        assert!(!one_dst.exists(), "dst must be removed on budget failure");
+    }
 }

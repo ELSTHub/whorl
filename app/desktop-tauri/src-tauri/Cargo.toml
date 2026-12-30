@@ -39,3 +39,12 @@ whorl-cli = { path = "../../core-rs/crates/whorl-cli" }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging", "Win32_System_Console", "Win32_System_IO", "Win32_Storage_FileSystem"] }
 windows = { version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_Com"] }
+
+# 本机调试构建优化：与 app/core-rs/Cargo.toml 保持一致，避免 debug/incremental 体积暴涨。
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+[profile.test]
+debug = "line-tables-only"
+incremental = false

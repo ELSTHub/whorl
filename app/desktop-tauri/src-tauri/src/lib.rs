@@ -27,6 +27,7 @@ use crate::sidecar::Sidecar;
 use crate::state::AppState;
 
 const MAIN_WINDOW_LABEL: &str = "main";
+const WINDOW_BOUNDS_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(300);
 pub(crate) const BACKGROUND: tauri::window::Color = tauri::window::Color(248, 249, 255, 255);
 
 /// Runs the unified executable.
@@ -380,13 +381,12 @@ fn bounds_visible_on_any_monitor<R: Runtime>(
     })
 }
 
-fn persist_main_window_geometry<R: Runtime>(window: &tauri::WebviewWindow<R>) {
+fn read_main_window_bounds<R: Runtime>(
+    window: &tauri::WebviewWindow<R>,
+) -> Option<crate::config::WindowBounds> {
     if window.label() != MAIN_WINDOW_LABEL {
-        return;
+        return None;
     }
-    let Some(state) = window.try_state::<AppState>() else {
-        return;
-    };
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, WINDOWPLACEMENT};
@@ -405,29 +405,62 @@ fn persist_main_window_geometry<R: Runtime>(window: &tauri::WebviewWindow<R>) {
                     (r.bottom - r.top).max(1),
                 );
                 let maximized = wp.showCmd == 3;
-                if let Err(e) = state.save_window_bounds(crate::config::WindowBounds {
+                return Some(crate::config::WindowBounds {
                     x,
                     y,
                     width: w as u32,
                     height: h as u32,
                     maximized,
-                }) {
-                    tracing::warn!("save window bounds failed: {e}");
-                }
-                return;
+                });
             }
         }
     }
     let maximized = window.is_maximized().unwrap_or(false);
-    if let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size())
-        && let Err(e) = state.save_window_bounds(crate::config::WindowBounds {
-            x: pos.x,
-            y: pos.y,
-            width: size.width,
-            height: size.height,
-            maximized,
-        })
-    {
+    let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) else {
+        return None;
+    };
+    Some(crate::config::WindowBounds {
+        x: pos.x,
+        y: pos.y,
+        width: size.width,
+        height: size.height,
+        maximized,
+    })
+}
+
+fn schedule_main_window_geometry_persist<R: Runtime>(window: &tauri::WebviewWindow<R>) {
+    let Some(bounds) = read_main_window_bounds(window) else {
+        return;
+    };
+    let Some(state) = window.try_state::<AppState>() else {
+        return;
+    };
+    let Some(revision) = state.record_window_bounds(bounds) else {
+        return;
+    };
+    let store = state.config_store();
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = store
+            .flush_after_debounce(revision, WINDOW_BOUNDS_DEBOUNCE)
+            .await
+        {
+            tracing::warn!("save window bounds failed: {e}");
+        }
+    });
+}
+
+fn persist_main_window_geometry<R: Runtime>(window: &tauri::WebviewWindow<R>) {
+    if window.label() != MAIN_WINDOW_LABEL {
+        return;
+    }
+    let Some(state) = window.try_state::<AppState>() else {
+        return;
+    };
+    let result = match read_main_window_bounds(window) {
+        Some(bounds) => state.save_window_bounds(bounds),
+        None => state.flush_window_bounds().map(|_| ()),
+    };
+    if let Err(e) = result {
         tracing::warn!("save window bounds failed: {e}");
     }
 }
@@ -681,7 +714,7 @@ pub fn run() -> tauri::Result<()> {
                     && window.label() == MAIN_WINDOW_LABEL
                     && window_started_over_secs(3)
                 {
-                    persist_main_window_geometry(&wv);
+                    schedule_main_window_geometry_persist(&wv);
                 }
             }
             WindowEvent::CloseRequested { api, .. } => {
@@ -697,6 +730,10 @@ pub fn run() -> tauri::Result<()> {
             RunEvent::ExitRequested { .. } | RunEvent::Exit => {
                 if let Some(main) = app.get_webview_window(MAIN_WINDOW_LABEL) {
                     persist_main_window_geometry(&main);
+                } else if let Some(state) = app.try_state::<AppState>()
+                    && let Err(e) = state.flush_window_bounds()
+                {
+                    tracing::warn!("save window bounds failed: {e}");
                 }
                 commands::shutdown_sidecar_on_exit(app);
             }

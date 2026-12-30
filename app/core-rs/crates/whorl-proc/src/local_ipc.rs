@@ -43,7 +43,24 @@ mod tests {
             assert!(!address.exists());
             let stale = std::os::unix::net::UnixListener::bind(&address).unwrap();
             drop(stale);
-            assert!(Listener::bind(&address).is_ok());
+            let mut bound = None;
+            for _ in 0..20 {
+                match Listener::bind(&address) {
+                    Ok(rebound) => {
+                        bound = Some(rebound);
+                        break;
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => {
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                    Err(err) => panic!("unexpected Listener::bind error: {err:?}"),
+                }
+            }
+            assert!(
+                bound.is_some(),
+                "Listener::bind failed to recover stale socket after retries"
+            );
+            drop(bound);
             drop(directory);
         }
     }

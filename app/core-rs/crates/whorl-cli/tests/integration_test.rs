@@ -47,6 +47,10 @@ fn run_in_without_kernel(home: &Path, args: &[&str]) -> Output {
         .env("WHORL_HOME", home)
         .env("WHORL_KERNEL", home.join("definitely-missing-kernel.exe"))
         .env("WHORL_KERNEL_DIR", home.join("missing-kernel-dir"))
+        .env("PLAYWRIGHT_BROWSERS_PATH", home.join("missing-playwright"))
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("LOCALAPPDATA", home)
         .output()
         .expect("启动 whorl 二进制失败")
 }

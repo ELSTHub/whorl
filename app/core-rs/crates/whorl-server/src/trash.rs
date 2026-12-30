@@ -4,8 +4,8 @@
 //! `window_lock` 串行化与 `profiles/<sanitized>` / `trash/<sanitized>.tar.gz` 的压缩与清理。
 //! 回收站压缩与还原实现位于 `whorl_launcher::profile_archive`，绝不在 `archives/` 生成文件。
 
-use std::collections::HashSet;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
@@ -203,16 +203,34 @@ async fn rollback_extracted_profile(app: &App, id: &str, extracted: bool) {
     }
 }
 
-/// `POST /windows/trash/restore`：逐项恢复回收站窗口，先解压压缩包再清 `deleted_at`。
+/// 按字典序去重后依次获取批量操作涉及的 `window_lock`，避免并发交错与交叉死锁。
+async fn acquire_window_locks(
+    home: &Path,
+    ids: &[String],
+) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
+    let mut lock_ids = ids.to_vec();
+    lock_ids.sort();
+    lock_ids.dedup();
+    let mut guards = Vec::with_capacity(lock_ids.len());
+    for id in &lock_ids {
+        guards.push(window_lock(home, id).lock_owned().await);
+    }
+    guards
+}
+
+/// `POST /windows/trash/restore`：两阶段批量恢复回收站窗口：
+/// 1. 在确定顺序的 `window_lock` 下逐项校验并解压压缩包，收集 `ready` 与 `failed`；
+/// 2. 对全部 `ready` 项单次调用 `Store::restore_windows` 落盘；
+/// 3. 已提交项清理回收站压缩包，未提交或落盘失败项回滚刚解压的 profile 目录。
 pub async fn restore_trash(State(app): State<SharedApp>, req: Request) -> Response {
     let ids = match body_ids(req).await {
         Ok(ids) => ids,
         Err(resp) => return resp,
     };
-    let mut restored_items: Vec<Window> = Vec::new();
+    let _guards = acquire_window_locks(app.home(), &ids).await;
+    let mut ready: Vec<(String, bool)> = Vec::new();
     let mut failed: Vec<Value> = Vec::new();
     for id in &ids {
-        let _guard = window_lock(app.home(), id).lock_owned().await;
         let Some(cur) = app.store.get_window_any(id) else {
             continue;
         };
@@ -221,54 +239,65 @@ pub async fn restore_trash(State(app): State<SharedApp>, req: Request) -> Respon
         }
         let restore_home = app.home().to_path_buf();
         let restore_id = id.clone();
-        let extracted = match tokio::task::spawn_blocking(move || {
+        match tokio::task::spawn_blocking(move || {
             restore_profile_from_trash(&restore_home, &restore_id)
         })
         .await
         {
-            Ok(Ok(done)) => done,
+            Ok(Ok(extracted)) => ready.push((id.clone(), extracted)),
             Ok(Err(e)) => {
                 failed.push(json!({ "id": id, "error": e }));
-                continue;
             }
             Err(e) => {
                 failed.push(json!({ "id": id, "error": format!("解压任务异常中止: {e}") }));
-                continue;
             }
-        };
-        match app.store.restore_windows(std::slice::from_ref(id)) {
-            Ok(list) if !list.is_empty() => {
-                if extracted {
-                    let remove_home = app.home().to_path_buf();
-                    let remove_id = id.clone();
-                    let log_id = id.clone();
-                    match tokio::task::spawn_blocking(move || {
-                        remove_trash_archive(&remove_home, &remove_id)
-                    })
-                    .await
-                    {
-                        Ok(Ok(_)) => {}
-                        Ok(Err(e)) => {
-                            tracing::warn!(
-                                "[whorl] 恢复 {log_id}：目录已还原，但删除回收站压缩包失败: {e}"
-                            );
+        }
+    }
+
+    let mut restored_items: Vec<Window> = Vec::new();
+    if !ready.is_empty() {
+        let ready_ids: Vec<String> = ready.iter().map(|(id, _)| id.clone()).collect();
+        match app.store.restore_windows(&ready_ids) {
+            Ok(list) => {
+                let mut restored_map: HashMap<String, Window> =
+                    list.into_iter().map(|w| (w.id.clone(), w)).collect();
+                for (id, extracted) in ready {
+                    if let Some(w) = restored_map.remove(&id) {
+                        if extracted {
+                            let remove_home = app.home().to_path_buf();
+                            let remove_id = id.clone();
+                            let log_id = id.clone();
+                            match tokio::task::spawn_blocking(move || {
+                                remove_trash_archive(&remove_home, &remove_id)
+                            })
+                            .await
+                            {
+                                Ok(Ok(_)) => {}
+                                Ok(Err(e)) => {
+                                    tracing::warn!(
+                                        "[whorl] 恢复 {log_id}：目录已还原，但删除回收站压缩包失败: {e}"
+                                    );
+                                }
+                                Err(e) => {
+                                    tracing::warn!(
+                                        "[whorl] 恢复 {log_id}：目录已还原，但删除回收站压缩包任务异常中止: {e}"
+                                    );
+                                }
+                            }
                         }
-                        Err(e) => {
-                            tracing::warn!(
-                                "[whorl] 恢复 {log_id}：目录已还原，但删除回收站压缩包任务异常中止: {e}"
-                            );
-                        }
+                        restored_items.push(w);
+                    } else {
+                        rollback_extracted_profile(&app, &id, extracted).await;
+                        failed.push(json!({ "id": id, "error": "窗口不在回收站或已被恢复" }));
                     }
                 }
-                restored_items.extend(list);
-            }
-            Ok(_) => {
-                rollback_extracted_profile(&app, id, extracted).await;
-                failed.push(json!({ "id": id, "error": "窗口不在回收站或已被恢复" }));
             }
             Err(e) => {
-                rollback_extracted_profile(&app, id, extracted).await;
-                failed.push(json!({ "id": id, "error": format!("恢复窗口记录失败: {e}") }));
+                let msg = format!("恢复窗口记录失败: {e}");
+                for (id, extracted) in ready {
+                    rollback_extracted_profile(&app, &id, extracted).await;
+                    failed.push(json!({ "id": id, "error": msg }));
+                }
             }
         }
     }
@@ -288,19 +317,17 @@ pub async fn restore_trash(State(app): State<SharedApp>, req: Request) -> Respon
     }))
 }
 
-/// 逐项安全彻底删除回收站窗口（调用方不给锁，内部逐项获取 `window_lock`）：
+/// 两阶段安全批量彻底删除回收站窗口（内部按确定顺序获取 `window_lock`）：
 ///
-/// - 二次确认目标当前 `deleted_at > 0`：正常窗口与不存在的 id 一律记入 `failed`，绝不删记录或目录；
-/// - 先尝试关闭可能残留的进程，再 `check_profile` 校验目录不与其他窗口冲突；
-/// - 先 `purge_window_artifacts` 同时清理 `profiles/<id>` 与 `trash/<id>.tar.gz`，
-///   成功后再 `purge_trashed_windows` 移除记录，任何一步失败都不进 `purgedIds`；
-/// - 不做额外归档，仅在目录与记录均清理成功后加入 `purgedIds` 并累加 `freedBytes`。
+/// - 阶段 1：逐项确认 `deleted_at > 0`、停机、`check_profile` 校验并 `purge_window_artifacts`
+///   清理 `profiles/<id>` 与 `trash/<id>.tar.gz`，收集 `ready` 与 `failed`；
+/// - 阶段 2：对全部 `ready` 项单次调用 `purge_trashed_windows` 移除记录，仅成功移除的项
+///   进入 `purgedIds` 并累加 `freedBytes`。
 async fn purge_items(app: &SharedApp, ids: &[String]) -> Value {
-    let mut purged_ids: Vec<String> = Vec::new();
+    let _guards = acquire_window_locks(app.home(), ids).await;
+    let mut ready: Vec<(String, i64)> = Vec::new();
     let mut failed: Vec<Value> = Vec::new();
-    let mut freed_bytes = 0i64;
     for id in ids {
-        let _guard = window_lock(app.home(), id).lock_owned().await;
         let Some(cur) = app.store.get_window_any(id) else {
             failed.push(json!({ "id": id, "error": "窗口不存在或不在回收站" }));
             continue;
@@ -324,41 +351,47 @@ async fn purge_items(app: &SharedApp, ids: &[String]) -> Value {
         }
         let purge_home = app.home().to_path_buf();
         let purge_id = id.clone();
-        let freed = match tokio::task::spawn_blocking(move || {
-            purge_window_artifacts(&purge_home, &purge_id)
-        })
-        .await
+        match tokio::task::spawn_blocking(move || purge_window_artifacts(&purge_home, &purge_id))
+            .await
         {
-            Ok(Ok(bytes)) => bytes,
+            Ok(Ok(bytes)) => ready.push((id.clone(), bytes)),
             Ok(Err(e)) => {
                 failed.push(json!({
                     "id": id,
                     "error": format!("删除 profile 文件失败（已保留回收站记录，可重试）: {e}"),
                 }));
-                continue;
             }
             Err(e) => {
                 failed.push(json!({
                     "id": id,
                     "error": format!("删除 profile 任务异常中止（已保留回收站记录，可重试）: {e}"),
                 }));
-                continue;
             }
-        };
-        match app.store.purge_trashed_windows(std::slice::from_ref(id)) {
+        }
+    }
+
+    let mut purged_ids: Vec<String> = Vec::new();
+    let mut freed_bytes = 0i64;
+    if !ready.is_empty() {
+        let ready_ids: Vec<String> = ready.iter().map(|(id, _)| id.clone()).collect();
+        match app.store.purge_trashed_windows(&ready_ids) {
             Err(e) => {
-                tracing::warn!("[whorl] 回收站清理 {id}：文件已删，但删记录失败: {e}");
-                failed.push(json!({
-                    "id": id,
-                    "error": format!("profile 文件已删除，但删除回收站记录失败: {e}"),
-                }));
+                let msg = format!("profile 文件已删除，但删除回收站记录失败: {e}");
+                for (id, _) in ready {
+                    tracing::warn!("[whorl] 回收站清理 {id}：文件已删，但删记录失败: {e}");
+                    failed.push(json!({ "id": id, "error": msg }));
+                }
             }
-            Ok(removed) if removed.is_empty() => {
-                failed.push(json!({ "id": id, "error": "窗口不在回收站或已被清理" }));
-            }
-            Ok(_) => {
-                freed_bytes += freed;
-                purged_ids.push(id.clone());
+            Ok(removed) => {
+                let removed_ids: HashSet<String> = removed.into_iter().map(|w| w.id).collect();
+                for (id, freed) in ready {
+                    if removed_ids.contains(&id) {
+                        freed_bytes += freed;
+                        purged_ids.push(id);
+                    } else {
+                        failed.push(json!({ "id": id, "error": "窗口不在回收站或已被清理" }));
+                    }
+                }
             }
         }
     }

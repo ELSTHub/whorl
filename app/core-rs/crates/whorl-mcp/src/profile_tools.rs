@@ -15,8 +15,8 @@ use whorl_launcher::profile_archive::{
 };
 
 use crate::profile::{
-    FingerprintSpec, build_preview, compile_profile, finalize_with_proxy, proxy_summary,
-    resolve_window_ref, window_summary,
+    FingerprintSpec, build_preview, compile_profile, finalize_window_with_proxy,
+    finalize_with_proxy, prepare_inline_proxy, proxy_summary, resolve_window_ref, window_summary,
 };
 use crate::service::McpService;
 
@@ -488,28 +488,18 @@ impl<'a> ProfileCtx<'a> {
         }
 
         let spec = self.parse_spec(a)?;
-        // 先纯编译校验所有输入（避免 count>1 时第 2 个失败导致第 1 个已建半截）。
-        for idx in 0..count {
-            let mut s = spec.clone();
-            if let Some(base_seed) = spec.seed {
-                s.seed = Some(base_seed + idx);
-            }
-            if count > 1
-                && let Some(n) = &spec.name
-            {
-                s.name = Some(format!("{n} {}", idx + 1));
-            }
-            compile_profile(
-                None,
-                &s,
-                None,
-                &|id| self.service.store.get_proxy(id),
-                &|q| self.find_group(q),
-            )
-            .map_err(|e| format!("第 {} 个环境参数校验失败: {e}", idx + 1))?;
-        }
+        let cap = usize::try_from(count).unwrap_or(1);
+        let explicit_dims = a.get("windowWidth").is_some()
+            || a.get("windowHeight").is_some()
+            || a.get("extraFields")
+                .and_then(|e| e.get("windowWidth"))
+                .is_some()
+            || a.get("extraFields")
+                .and_then(|e| e.get("windowHeight"))
+                .is_some();
 
-        let mut created = Vec::new();
+        // 先编译并校验全部候选窗口与内联代理，全部通过后再单次落盘。
+        let mut compiled_list = Vec::with_capacity(cap);
         for idx in 0..count {
             let mut s = spec.clone();
             if let Some(base_seed) = spec.seed {
@@ -527,22 +517,30 @@ impl<'a> ProfileCtx<'a> {
                 &|id| self.service.store.get_proxy(id),
                 &|q| self.find_group(q),
             )
-            .map_err(|e| e.to_string())?;
-            let (mut w, proxy, created_proxy_id, align) = finalize_with_proxy(
+            .map_err(|e| format!("第 {} 个环境参数校验失败: {e}", idx + 1))?;
+            compiled_list.push(compiled);
+        }
+
+        let (resolved_inline_proxy, pending_new_proxy) =
+            match compiled_list.first().and_then(|c| c.inline_proxy.as_ref()) {
+                Some(ps) => {
+                    let (resolved, new_px) =
+                        prepare_inline_proxy(ps, &self.service.store).map_err(|e| e.to_string())?;
+                    (Some(resolved), new_px)
+                }
+                None => (None, None),
+            };
+        let created_proxy_id = pending_new_proxy.as_ref().map(|p| p.id.clone());
+
+        let mut pending_windows = Vec::with_capacity(compiled_list.len());
+        let mut meta = Vec::with_capacity(compiled_list.len());
+        for compiled in compiled_list {
+            let (mut w, proxy, align) = finalize_window_with_proxy(
                 compiled.window,
-                compiled.inline_proxy,
+                resolved_inline_proxy.as_ref(),
                 &self.service.store,
-                true,
             )
             .map_err(|e| e.to_string())?;
-            let explicit_dims = a.get("windowWidth").is_some()
-                || a.get("windowHeight").is_some()
-                || a.get("extraFields")
-                    .and_then(|e| e.get("windowWidth"))
-                    .is_some()
-                || a.get("extraFields")
-                    .and_then(|e| e.get("windowHeight"))
-                    .is_some();
             if spec.seed.is_none() && !explicit_dims {
                 let fp = whorl_fpgen::from_window(&w);
                 let (nw, nh) = whorl_fpgen::natural_window_dims(
@@ -555,17 +553,37 @@ impl<'a> ProfileCtx<'a> {
                 w.window_height = nh;
             }
             w.workspace_id = whorl_model::WORKSPACE_DEFAULT_ID.to_string();
-            let saved = self
-                .service
-                .store
-                .add_window(w)
-                .map_err(|e| e.to_string())?;
-            let notes = compiled.notes.clone();
+            pending_windows.push(w);
+            meta.push((proxy, align, compiled.notes));
+        }
+
+        let saved_windows = self
+            .service
+            .store
+            .add_windows_with_proxy(pending_windows, pending_new_proxy)
+            .map_err(|e| e.to_string())?;
+        let persisted_new_proxy = created_proxy_id
+            .as_deref()
+            .and_then(|pid| self.service.store.get_proxy(pid));
+
+        let mut created = Vec::with_capacity(saved_windows.len());
+        for (idx, (saved, (proxy, align, notes))) in saved_windows.into_iter().zip(meta).enumerate()
+        {
+            let effective_proxy = if persisted_new_proxy.is_some() {
+                persisted_new_proxy.as_ref()
+            } else {
+                proxy.as_ref()
+            };
+            let item_created_proxy_id = if idx == 0 {
+                created_proxy_id.clone()
+            } else {
+                None
+            };
             created.push(json!({
-                "window": window_summary(&saved, proxy.as_ref()),
-                "preview": build_preview(&saved, proxy.as_ref(), self.home()),
+                "window": window_summary(&saved, effective_proxy),
+                "preview": build_preview(&saved, effective_proxy, self.home()),
                 "timezoneAlign": align,
-                "createdProxyId": created_proxy_id,
+                "createdProxyId": item_created_proxy_id,
                 "notes": notes,
             }));
         }
@@ -579,7 +597,7 @@ impl<'a> ProfileCtx<'a> {
         count: i64,
         tpl: &whorl_model::WindowTemplate,
     ) -> Result<Value, String> {
-        // 先编译并校验全部候选窗口，确认无误后再统一落库，避免第 N 个失败留下半截窗口。
+        // 先编译并校验全部候选窗口与内联代理，确认无误后再单次落库，避免第 N 个失败留下半截窗口。
         let mut used_seeds = std::collections::HashSet::new();
         let template_dims = tpl.window_width > 0 || tpl.window_height > 0;
         let spec_dims = spec.window_width.is_some()
@@ -626,25 +644,53 @@ impl<'a> ProfileCtx<'a> {
             candidates.push((w, notes));
         }
 
-        let mut created = Vec::with_capacity(candidates.len());
+        let (resolved_inline_proxy, pending_new_proxy) = match spec.proxy.as_ref() {
+            Some(ps) => {
+                let (resolved, new_px) =
+                    prepare_inline_proxy(ps, &self.service.store).map_err(|e| e.to_string())?;
+                (Some(resolved), new_px)
+            }
+            None => (None, None),
+        };
+        let created_proxy_id = pending_new_proxy.as_ref().map(|p| p.id.clone());
+
+        let mut pending_windows = Vec::with_capacity(candidates.len());
+        let mut meta = Vec::with_capacity(candidates.len());
         for (w, notes) in candidates {
-            let (w, proxy, created_proxy_id, align) =
-                crate::templates_tools::finalize_template_window(
-                    self.service,
-                    w,
-                    spec.proxy.clone(),
-                )
-                .map_err(|e| e.to_string())?;
-            let saved = self
-                .service
-                .store
-                .add_window(w)
-                .map_err(|e| e.to_string())?;
+            let (w, proxy, align) =
+                finalize_window_with_proxy(w, resolved_inline_proxy.as_ref(), &self.service.store)
+                    .map_err(|e| e.to_string())?;
+            pending_windows.push(w);
+            meta.push((proxy, align, notes));
+        }
+
+        let saved_windows = self
+            .service
+            .store
+            .add_windows_with_proxy(pending_windows, pending_new_proxy)
+            .map_err(|e| e.to_string())?;
+        let persisted_new_proxy = created_proxy_id
+            .as_deref()
+            .and_then(|pid| self.service.store.get_proxy(pid));
+
+        let mut created = Vec::with_capacity(saved_windows.len());
+        for (idx, (saved, (proxy, align, notes))) in saved_windows.into_iter().zip(meta).enumerate()
+        {
+            let effective_proxy = if persisted_new_proxy.is_some() {
+                persisted_new_proxy.as_ref()
+            } else {
+                proxy.as_ref()
+            };
+            let item_created_proxy_id = if idx == 0 {
+                created_proxy_id.clone()
+            } else {
+                None
+            };
             created.push(json!({
-                "window": window_summary(&saved, proxy.as_ref()),
-                "preview": build_preview(&saved, proxy.as_ref(), self.home()),
+                "window": window_summary(&saved, effective_proxy),
+                "preview": build_preview(&saved, effective_proxy, self.home()),
                 "timezoneAlign": align,
-                "createdProxyId": created_proxy_id,
+                "createdProxyId": item_created_proxy_id,
                 "notes": notes,
             }));
         }

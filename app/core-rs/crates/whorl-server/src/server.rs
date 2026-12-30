@@ -215,7 +215,7 @@ pub async fn create_window(State(app): State<SharedApp>, req: Request) -> Respon
         Ok(b) => b,
         Err(e) => return AppError::bad_request(format!("JSON 解析失败: {e}")).into_response(),
     };
-    let (in_map, mut new_proxy) = match window_input(&body, with_proxy) {
+    let (in_map, new_proxy) = match window_input(&body, with_proxy) {
         Ok(input) => input,
         Err(e) => return e.into_response(),
     };
@@ -349,20 +349,17 @@ pub async fn create_window(State(app): State<SharedApp>, req: Request) -> Respon
         aligns.push(al);
     }
 
-    let mut created: Vec<Window> = Vec::with_capacity(pending.len());
-    for w in pending {
-        match app.store.add_window_with_proxy(w, new_proxy.take()) {
-            Ok(saved) => created.push(saved),
-            Err(e) => {
-                return AppError::new(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    codes::STORE_ERROR,
-                    e.to_string(),
-                )
-                .into_response();
-            }
+    let created = match app.store.add_windows_with_proxy(pending, new_proxy) {
+        Ok(saved) => saved,
+        Err(e) => {
+            return AppError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                codes::STORE_ERROR,
+                e.to_string(),
+            )
+            .into_response();
         }
-    }
+    };
 
     let d = new_decorator(&app.store);
     let mut views: Vec<Value> = Vec::with_capacity(created.len());

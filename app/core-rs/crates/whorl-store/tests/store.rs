@@ -1921,3 +1921,95 @@ fn read_cache_multi_thread_concurrent_reads_and_writes_are_consistent() {
     assert_eq!(s.list_windows().len(), 30);
     assert_eq!(open(&dir).list_windows().len(), 30, "磁盘与内存快照一致");
 }
+
+#[test]
+fn add_windows_with_proxy_commits_batch_in_single_persist() {
+    let dir = TempDir::new().unwrap();
+    let s = open(&dir);
+
+    let before_empty = s.persist_count();
+    assert!(
+        s.add_windows_with_proxy(Vec::new(), None)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        s.persist_count(),
+        before_empty,
+        "空批量且无代理不得触发落盘"
+    );
+
+    let batch: Vec<Window> = (1..=10).map(|i| win(&format!("batch-{i}"))).collect();
+    let px = Proxy {
+        id: "px_batch_1".into(),
+        host: "127.0.0.1".into(),
+        port: 8080,
+        ..Proxy::default()
+    };
+    let before = s.persist_count();
+    let saved = s.add_windows_with_proxy(batch, Some(px)).unwrap();
+    assert_eq!(
+        s.persist_count(),
+        before + 1,
+        "10 个窗口 + 1 个代理必须只落盘一次"
+    );
+    assert_eq!(saved.len(), 10);
+    for (idx, w) in saved.iter().enumerate() {
+        assert_eq!(w.seq, i64::try_from(idx + 1).unwrap());
+        assert!(w.id.starts_with("win_"));
+        assert_eq!(w.proxy_id, "px_batch_1");
+        assert_eq!(w.status, "idle");
+        assert!(w.created_at > 0 && w.updated_at >= w.created_at);
+    }
+
+    // 重复代理 ID 必须整批回滚且不落盘。
+    let dup = Proxy {
+        id: "px_batch_1".into(),
+        ..Proxy::default()
+    };
+    let before_fail = s.persist_count();
+    assert!(
+        s.add_windows_with_proxy(vec![win("dup-1"), win("dup-2")], Some(dup))
+            .is_err()
+    );
+    assert_eq!(s.persist_count(), before_fail, "失败事务不得落盘");
+    assert_eq!(open(&dir).list_windows().len(), 10);
+    assert_eq!(open(&dir).list_proxies().len(), 1);
+}
+
+#[test]
+fn add_proxies_commits_batch_in_single_persist_and_skips_duplicates() {
+    let dir = TempDir::new().unwrap();
+    let s = open(&dir);
+
+    let before_empty = s.persist_count();
+    assert!(s.add_proxies(Vec::new()).unwrap().is_empty());
+    assert_eq!(s.persist_count(), before_empty, "空代理列表不得落盘");
+
+    let proxies = vec![
+        Proxy {
+            id: "px_dup".into(),
+            host: "10.0.0.1".into(),
+            port: 8001,
+            ..Proxy::default()
+        },
+        Proxy {
+            id: "px_dup".into(),
+            host: "10.0.0.2".into(),
+            port: 8002,
+            ..Proxy::default()
+        },
+        Proxy {
+            host: "10.0.0.3".into(),
+            port: 8003,
+            ..Proxy::default()
+        },
+    ];
+    let before = s.persist_count();
+    let added = s.add_proxies(proxies).unwrap();
+    assert_eq!(s.persist_count(), before + 1, "批量导入代理只落盘一次");
+    assert_eq!(added.len(), 2, "重复 ID 跳过，其余合法代理正常落盘");
+    assert_eq!(added[0].id, "px_dup");
+    assert!(added[1].id.starts_with("px_"));
+    assert_eq!(open(&dir).list_proxies().len(), 2);
+}

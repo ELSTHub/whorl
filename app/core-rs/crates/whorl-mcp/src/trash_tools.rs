@@ -2,6 +2,8 @@
 //!
 //! profile 压缩暂存、解压还原与彻底清理统一复用 `whorl_launcher::profile_archive`。
 
+use std::collections::{HashMap, HashSet};
+
 use serde_json::{Map, Value, json};
 use whorl_launcher::launchargs::profile_dir;
 use whorl_launcher::profile_archive::{
@@ -200,8 +202,7 @@ fn rollback_extracted_profile(home: &std::path::Path, id: &str) {
 fn restore_windows(service: &McpService, a: &Value) -> Result<Value, String> {
     let ids = parse_ids(a, "windowIds", true)?;
     let home = &service.config.home;
-    let mut restored_ids = Vec::new();
-    let mut items = Vec::new();
+    let mut ready: Vec<(String, bool)> = Vec::new();
     let mut failed = Vec::new();
     for id in &ids {
         let Some(cur) = service.store.get_window_any(id) else {
@@ -212,38 +213,47 @@ fn restore_windows(service: &McpService, a: &Value) -> Result<Value, String> {
             failed.push(json!({ "id": id, "error": "窗口不在回收站" }));
             continue;
         }
-        let extracted = match restore_profile_from_trash(home, id) {
-            Ok(extracted) => extracted,
+        match restore_profile_from_trash(home, id) {
+            Ok(extracted) => ready.push((id.clone(), extracted)),
             Err(e) => {
                 failed.push(json!({ "id": id, "error": e }));
-                continue;
             }
-        };
-        let restored = match service.store.restore_windows(std::slice::from_ref(id)) {
-            Ok(restored) => restored,
-            Err(e) => {
-                if extracted {
-                    rollback_extracted_profile(home, id);
-                }
-                failed.push(json!({
-                    "id": id,
-                    "error": format!("恢复窗口记录失败: {e}"),
-                }));
-                continue;
-            }
-        };
-        let Some(w) = restored.into_iter().next() else {
-            if extracted {
-                rollback_extracted_profile(home, id);
-            }
-            failed.push(json!({ "id": id, "error": "窗口不在回收站或已被恢复" }));
-            continue;
-        };
-        if extracted && let Err(e) = remove_trash_archive(home, id) {
-            tracing::warn!("[whorl-mcp] 清理已恢复的回收站压缩包失败 {id}: {e}");
         }
-        restored_ids.push(w.id.clone());
-        items.push(serde_json::to_value(w).unwrap_or(Value::Null));
+    }
+
+    let mut restored_ids = Vec::new();
+    let mut items = Vec::new();
+    if !ready.is_empty() {
+        let ready_ids: Vec<String> = ready.iter().map(|(id, _)| id.clone()).collect();
+        match service.store.restore_windows(&ready_ids) {
+            Ok(restored) => {
+                let mut restored_map: HashMap<String, whorl_model::Window> =
+                    restored.into_iter().map(|w| (w.id.clone(), w)).collect();
+                for (id, extracted) in ready {
+                    if let Some(w) = restored_map.remove(&id) {
+                        if extracted && let Err(e) = remove_trash_archive(home, &id) {
+                            tracing::warn!("[whorl-mcp] 清理已恢复的回收站压缩包失败 {id}: {e}");
+                        }
+                        restored_ids.push(w.id.clone());
+                        items.push(serde_json::to_value(w).unwrap_or(Value::Null));
+                    } else {
+                        if extracted {
+                            rollback_extracted_profile(home, &id);
+                        }
+                        failed.push(json!({ "id": id, "error": "窗口不在回收站或已被恢复" }));
+                    }
+                }
+            }
+            Err(e) => {
+                let msg = format!("恢复窗口记录失败: {e}");
+                for (id, extracted) in ready {
+                    if extracted {
+                        rollback_extracted_profile(home, &id);
+                    }
+                    failed.push(json!({ "id": id, "error": msg }));
+                }
+            }
+        }
     }
     Ok(json!({
         "count": items.len(),
@@ -270,8 +280,7 @@ async fn purge_trash(service: &McpService, a: &Value) -> Result<Value, String> {
         ids
     };
     let home = &service.config.home;
-    let mut purged_ids = Vec::new();
-    let mut freed_bytes = 0i64;
+    let mut ready: Vec<(String, i64)> = Vec::new();
     let mut failed = Vec::new();
     for id in &target_ids {
         let Some(cur) = service.store.get_window_any(id) else {
@@ -295,32 +304,38 @@ async fn purge_trash(service: &McpService, a: &Value) -> Result<Value, String> {
             failed.push(json!({ "id": id, "error": msg }));
             continue;
         }
-        let bytes = match purge_window_artifacts(home, id) {
-            Ok(bytes) => bytes,
+        match purge_window_artifacts(home, id) {
+            Ok(bytes) => ready.push((id.clone(), bytes)),
             Err(err) => {
                 failed.push(json!({
                     "id": id,
                     "error": format!("{err}（已保留回收站记录，可重试）"),
                 }));
-                continue;
             }
-        };
-        match service
-            .store
-            .purge_trashed_windows(std::slice::from_ref(id))
-        {
-            Ok(removed) if !removed.is_empty() => {
-                freed_bytes = freed_bytes.saturating_add(bytes);
-                purged_ids.push(id.clone());
-            }
-            Ok(_) => {
-                failed.push(json!({ "id": id, "error": "窗口不在回收站或已被清理" }));
+        }
+    }
+
+    let mut purged_ids = Vec::new();
+    let mut freed_bytes = 0i64;
+    if !ready.is_empty() {
+        let ready_ids: Vec<String> = ready.iter().map(|(id, _)| id.clone()).collect();
+        match service.store.purge_trashed_windows(&ready_ids) {
+            Ok(removed) => {
+                let removed_ids: HashSet<String> = removed.into_iter().map(|w| w.id).collect();
+                for (id, bytes) in ready {
+                    if removed_ids.contains(&id) {
+                        freed_bytes = freed_bytes.saturating_add(bytes);
+                        purged_ids.push(id);
+                    } else {
+                        failed.push(json!({ "id": id, "error": "窗口不在回收站或已被清理" }));
+                    }
+                }
             }
             Err(e) => {
-                failed.push(json!({
-                    "id": id,
-                    "error": format!("profile 目录与压缩包已删除，但清理回收站记录失败: {e}"),
-                }));
+                let msg = format!("profile 目录与压缩包已删除，但清理回收站记录失败: {e}");
+                for (id, _) in ready {
+                    failed.push(json!({ "id": id, "error": msg }));
+                }
             }
         }
     }

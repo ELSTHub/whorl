@@ -61,4 +61,18 @@ describe('导入扩展 - 本地目录', () => {
     });
     expect(api.uploadExtension).not.toHaveBeenCalled();
   });
+
+  it('搜索输入框具备显式 aria-label 且装饰性搜索图标对辅助技术隐藏', () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <ExtensionsView />
+      </QueryClientProvider>
+    );
+
+    const searchInput = screen.getByRole('textbox', { name: '搜索名称或描述' });
+    expect(searchInput).toBeInTheDocument();
+    const icon = searchInput.parentElement?.querySelector('svg');
+    expect(icon).toHaveAttribute('aria-hidden', 'true');
+  });
 });

@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import NumberFlow from '@number-flow/react';
 import {
   AlertCircle,
@@ -13,6 +13,7 @@ import {
   Trash2
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import { SegmentedControl } from './ui';
 import { message } from './ui/message';
 import { api } from '../lib/api';
 import { formatTagVersion, isDevMode } from '../lib/appVersion';
@@ -56,6 +57,9 @@ export function SettingsView({
   onBack
 }: SettingsViewProps = {}) {
   const queryClient = useQueryClient();
+  const closeActionLabelId = useId();
+  const displayModeLabelId = useId();
+  const defaultProxyProtocolLabelId = useId();
 
   const kernelsQuery = useKernels();
   const settingsQuery = useSettings();
@@ -699,71 +703,33 @@ export function SettingsView({
         {/* Close Action */}
         <div className="flex flex-wrap items-center justify-between gap-3 py-3">
           <div>
-            <p className="text-[13px] font-medium">关闭主窗口时</p>
+            <p id={closeActionLabelId} className="text-[13px] font-medium">关闭主窗口时</p>
           </div>
-          <div className="inline-flex items-center gap-0.5 rounded-[9px] p-0.5" style={{ background: 'var(--w-surface-subtle)' }}>
-            {(
-              [
-                { id: 'tray', label: '最小化到托盘', val: true },
-                { id: 'exit', label: '直接退出', val: false }
-              ] as const
-            ).map((opt) => {
-              const active = closeAction === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => void handleCloseActionChange(opt.val)}
-                  className="relative rounded-[7px] px-3 py-1 text-[12.5px] font-medium transition-colors"
-                  style={{ color: active ? 'var(--w-text)' : 'var(--w-text-muted)' }}
-                >
-                  {active && (
-                    <motion.span
-                      layoutId="v01-close-action-pill"
-                      transition={SPRING_GLIDE}
-                      className="absolute inset-0 rounded-[7px]"
-                      style={{ background: 'var(--w-surface)', boxShadow: '0 1px 2px rgba(0,0,0,0.06)' }}
-                    />
-                  )}
-                  <span className="relative z-10">{opt.label}</span>
-                </button>
-              );
-            })}
-          </div>
+          <SegmentedControl
+            value={closeAction}
+            onChange={(next) => void handleCloseActionChange(next === 'tray')}
+            aria-labelledby={closeActionLabelId}
+            layoutId="v01-close-action-pill"
+            options={[
+              { value: 'tray', label: '最小化到托盘' },
+              { value: 'exit', label: '直接退出' }
+            ]}
+          />
         </div>
 
         {/* Default Display Mode */}
         <div className="flex flex-wrap items-center justify-between gap-3 py-3">
-          <p className="text-[13px] font-medium">默认显示模式</p>
-          <div className="inline-flex items-center gap-0.5 rounded-[9px] p-0.5" style={{ background: 'var(--w-surface-subtle)' }}>
-            {(
-              [
-                { id: 'headful', label: '有头窗口', val: false },
-                { id: 'headless', label: '无头模式', val: true }
-              ] as const
-            ).map((opt) => {
-              const active = displayMode === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => void handleDisplayModeChange(opt.val)}
-                  className="relative rounded-[7px] px-3 py-1 text-[12.5px] font-medium transition-colors"
-                  style={{ color: active ? 'var(--w-text)' : 'var(--w-text-muted)' }}
-                >
-                  {active && (
-                    <motion.span
-                      layoutId="v01-display-mode-pill"
-                      transition={SPRING_GLIDE}
-                      className="absolute inset-0 rounded-[7px]"
-                      style={{ background: 'var(--w-surface)', boxShadow: '0 1px 2px rgba(0,0,0,0.06)' }}
-                    />
-                  )}
-                  <span className="relative z-10">{opt.label}</span>
-                </button>
-              );
-            })}
-          </div>
+          <p id={displayModeLabelId} className="text-[13px] font-medium">默认显示模式</p>
+          <SegmentedControl
+            value={displayMode}
+            onChange={(next) => void handleDisplayModeChange(next === 'headless')}
+            aria-labelledby={displayModeLabelId}
+            layoutId="v01-display-mode-pill"
+            options={[
+              { value: 'headful', label: '有头窗口' },
+              { value: 'headless', label: '无头模式' }
+            ]}
+          />
         </div>
 
         {/* Lock Proxy & Fingerprint Switching */}
@@ -824,33 +790,22 @@ export function SettingsView({
           {defaultProxyEnabled && (
             <div className="flex flex-col gap-2.5 rounded-[10px] p-3" style={{ background: 'var(--w-surface-subtle)' }}>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>代理方式</span>
-                <div className="inline-flex items-center gap-0.5 rounded-[9px] p-0.5" style={{ background: 'var(--w-surface)', border: '1px solid var(--w-border)' }}>
-                  {(
-                    [
-                      { id: 'http', label: 'HTTP' },
-                      { id: 'https', label: 'HTTPS' },
-                      { id: 'socks5', label: 'SOCKS5' },
-                      { id: 'system', label: '系统代理' }
-                    ] as const
-                  ).map((opt) => {
-                    const active = defaultProxyProtocol === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => void handleDefaultProxyProtocolChange(opt.id)}
-                        className="rounded-[7px] px-2.5 py-1 text-[12px] font-medium transition-colors"
-                        style={{
-                          background: active ? 'var(--w-brand-soft)' : 'transparent',
-                          color: active ? 'var(--w-brand)' : 'var(--w-text-muted)'
-                        }}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
+                <span id={defaultProxyProtocolLabelId} className="text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>代理方式</span>
+                <SegmentedControl
+                  value={defaultProxyProtocol}
+                  onChange={(next) => void handleDefaultProxyProtocolChange(next)}
+                  aria-labelledby={defaultProxyProtocolLabelId}
+                  style={{ background: 'var(--w-surface)', border: '1px solid var(--w-border)' }}
+                  optionClassName="px-2.5 text-[12px]"
+                  activeOptionStyle={{ background: 'var(--w-brand-soft)', color: 'var(--w-brand)' }}
+                  inactiveOptionStyle={{ background: 'transparent', color: 'var(--w-text-muted)' }}
+                  options={[
+                    { value: 'http', label: 'HTTP' },
+                    { value: 'https', label: 'HTTPS' },
+                    { value: 'socks5', label: 'SOCKS5' },
+                    { value: 'system', label: '系统代理' }
+                  ]}
+                />
               </div>
 
               {needsDefaultProxyFields && (

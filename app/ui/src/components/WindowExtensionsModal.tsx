@@ -254,11 +254,12 @@ export function WindowExtensionsModal({ window: target, onClose, onSaved }: Wind
                     background: 'var(--w-surface)'
                   }}
                 >
-                  <Search className="size-3.5 shrink-0" style={{ color: 'var(--w-text-faint)' }} />
+                  <Search className="size-3.5 shrink-0" style={{ color: 'var(--w-text-faint)' }} aria-hidden="true" />
                   <input
                     value={q}
                     onChange={(e) => setQ(e.target.value)}
                     placeholder="搜索扩展"
+                    aria-label="搜索扩展"
                     className="w-full bg-transparent text-[12.5px] outline-none"
                     style={{ color: 'var(--w-text)' }}
                   />
@@ -311,6 +312,8 @@ export function WindowExtensionsModal({ window: target, onClose, onSaved }: Wind
                       <button
                         key={ext.id}
                         type="button"
+                        role="checkbox"
+                        aria-checked={checked}
                         onClick={() => toggleOne(ext.id)}
                         className="flex w-full items-center gap-3 px-3 py-2.5 text-left transition-colors hover:bg-[var(--w-surface-hover)]"
                         style={{
@@ -319,6 +322,7 @@ export function WindowExtensionsModal({ window: target, onClose, onSaved }: Wind
                         }}
                       >
                         <span
+                          aria-hidden="true"
                           className="flex size-[18px] shrink-0 items-center justify-center rounded-[5px] border"
                           style={{
                             background: checked ? 'var(--w-brand)' : 'transparent',
@@ -326,7 +330,7 @@ export function WindowExtensionsModal({ window: target, onClose, onSaved }: Wind
                             color: '#fff'
                           }}
                         >
-                          {checked && <Check className="size-3" strokeWidth={3} />}
+                          {checked && <Check className="size-3" strokeWidth={3} aria-hidden="true" />}
                         </span>
                         {ext.iconUrl ? (
                           <img src={ext.iconUrl} alt="" className="size-8 shrink-0 rounded-[8px]" />

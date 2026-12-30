@@ -487,7 +487,7 @@ describe('SettingsView 默认代理（独立于窗口代理，供商店临时浏
       defaultProxyPort: 7890
     })));
 
-    fireEvent.click(screen.getByRole('button', { name: 'SOCKS5' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'SOCKS5' }));
     await waitFor(() => expect(mockedApi.saveSettings).toHaveBeenCalledWith(expect.objectContaining({
       defaultProxyProtocol: 'socks5',
       defaultProxyHost: '127.0.0.1'
@@ -506,7 +506,7 @@ describe('SettingsView 默认代理（独立于窗口代理，供商店临时浏
       defaultProxyPassword: 'pw123'
     })));
 
-    fireEvent.click(screen.getByRole('button', { name: '系统代理' }));
+    fireEvent.click(screen.getByRole('radio', { name: '系统代理' }));
     expect(screen.queryByLabelText('默认代理地址')).toBeNull();
     await waitFor(() => expect(mockedApi.saveSettings).toHaveBeenCalledWith(expect.objectContaining({
       defaultProxyProtocol: 'system'
@@ -524,5 +524,29 @@ describe('SettingsView 默认代理（独立于窗口代理，供商店临时浏
 
     fireEvent.click(screen.getByRole('button', { name: '保存默认代理' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('请填写有效的代理地址');
+  });
+
+  it('常规偏好分段控件暴露 radiogroup 与 radio aria-checked 状态并支持方向键切换', async () => {
+    wrap(<SettingsView />);
+    await waitFor(() => expect(mockedApi.getSettings).toHaveReturnedTimes(1));
+
+    const closeGroup = screen.getByRole('radiogroup', { name: '关闭主窗口时' });
+    expect(closeGroup).toBeInTheDocument();
+    const trayRadio = screen.getByRole('radio', { name: '最小化到托盘' });
+    const exitRadio = screen.getByRole('radio', { name: '直接退出' });
+    expect(trayRadio).toHaveAttribute('aria-checked', 'true');
+    expect(exitRadio).toHaveAttribute('aria-checked', 'false');
+
+    trayRadio.focus();
+    fireEvent.keyDown(trayRadio, { key: 'ArrowRight' });
+    await waitFor(() => expect(exitRadio).toHaveAttribute('aria-checked', 'true'));
+    expect(mockedHost.setUiConfig).toHaveBeenCalledWith({ minimizeToTray: false });
+
+    const displayGroup = screen.getByRole('radiogroup', { name: '默认显示模式' });
+    expect(displayGroup).toBeInTheDocument();
+    const headfulRadio = screen.getByRole('radio', { name: '有头窗口' });
+    const headlessRadio = screen.getByRole('radio', { name: '无头模式' });
+    expect(headfulRadio).toHaveAttribute('aria-checked', 'true');
+    expect(headlessRadio).toHaveAttribute('aria-checked', 'false');
   });
 });

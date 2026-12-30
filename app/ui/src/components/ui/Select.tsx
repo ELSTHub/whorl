@@ -1,4 +1,6 @@
+import * as RadixPopover from '@radix-ui/react-popover';
 import * as RadixSelect from '@radix-ui/react-select';
+import { Command } from 'cmdk';
 import { Check, ChevronDown, ChevronUp, Search } from 'lucide-react';
 import { useMemo, useState, type ReactNode } from 'react';
 import { cn } from './cn';
@@ -48,7 +50,7 @@ export function SelectItem({ value, children, disabled, keywords, className }: {
       )}
     >
       <span className="absolute left-2 flex size-4 items-center justify-center text-primary">
-        <RadixSelect.ItemIndicator><Check className="size-3.5" /></RadixSelect.ItemIndicator>
+        <RadixSelect.ItemIndicator><Check className="size-3.5" aria-hidden="true" /></RadixSelect.ItemIndicator>
       </span>
       <RadixSelect.ItemText>{children}</RadixSelect.ItemText>
     </RadixSelect.Item>
@@ -60,7 +62,12 @@ export function Select({
   required, name, id, className, contentClassName, searchable = false, searchPlaceholder = '搜索选项…',
   size = 'md', invalid, align = 'start', ...aria
 }: SelectProps) {
+  const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [uncontrolledValue, setUncontrolledValue] = useState(defaultValue);
+  const isControlled = value !== undefined;
+  const currentValue = isControlled ? value : uncontrolledValue;
+
   const normalizedOptions = useMemo(() => options || [], [options]);
   const filtered = useMemo(() => {
     if (!searchable || !query.trim()) return normalizedOptions;
@@ -71,28 +78,104 @@ export function Select({
     });
   }, [normalizedOptions, query, searchable]);
 
-  const handleOpenChange = (open: boolean) => {
-    if (!open) setQuery('');
-  };
+  const triggerClassName = cn(
+    inputBaseCls,
+    'inline-flex items-center justify-between gap-2 text-left',
+    size === 'sm' && 'px-2.5 py-1 text-label-md',
+    invalid && 'border-error focus:border-error focus:ring-error/15',
+    'data-[placeholder]:text-on-surface-variant/75',
+    className
+  );
 
-  // 搜索输入框：拦截字符键/方向键的冒泡并主动 stopImmediatePropagation，
-  // 使 Radix Content 的 typeahead 与 roving-focus 不会在用户打字时抢走焦点。
-  const onSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    e.stopPropagation();
-    const nativeEvt = e.nativeEvent as KeyboardEvent & { stopImmediatePropagation?: () => void };
-    if (nativeEvt.stopImmediatePropagation) nativeEvt.stopImmediatePropagation();
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault();
-      const contentEl = e.currentTarget.closest('[role="listbox"]') || e.currentTarget.ownerDocument.querySelector('[role="listbox"]');
-      const first = contentEl?.querySelector<HTMLElement>('[role="option"]:not([data-disabled])');
-      first?.focus();
-    }
-  };
+  if (searchable && options) {
+    const selectedOption = normalizedOptions.find((o) => o.value === currentValue);
+    const handleOpenChange = (nextOpen: boolean) => {
+      setOpen(nextOpen);
+      if (!nextOpen) setQuery('');
+    };
+    const handleSelect = (nextValue: string) => {
+      if (!isControlled) setUncontrolledValue(nextValue);
+      onValueChange?.(nextValue);
+      setOpen(false);
+      setQuery('');
+    };
 
-  const onContentKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    const t = e.target as HTMLElement | null;
-    if (t && t.tagName === 'INPUT') e.stopPropagation();
-  };
+    return (
+      <RadixPopover.Root open={open} onOpenChange={handleOpenChange}>
+        {name ? <input type="hidden" name={name} value={currentValue ?? ''} required={required} /> : null}
+        <RadixPopover.Trigger asChild>
+          <button
+            type="button"
+            id={id}
+            disabled={disabled}
+            aria-label={aria['aria-label']}
+            aria-invalid={invalid || undefined}
+            aria-haspopup="listbox"
+            aria-expanded={open}
+            data-placeholder={selectedOption ? undefined : ''}
+            className={triggerClassName}
+          >
+            <span className="truncate">{selectedOption ? selectedOption.label : placeholder}</span>
+            <ChevronDown className="size-4 shrink-0 text-on-surface-variant" aria-hidden="true" />
+          </button>
+        </RadixPopover.Trigger>
+        <RadixPopover.Portal>
+          <RadixPopover.Content
+            sideOffset={6}
+            collisionPadding={12}
+            avoidCollisions
+            align={align}
+            className={cn(
+              'z-[110] max-h-[var(--radix-popover-content-available-height)] min-w-[var(--radix-popover-trigger-width)] max-w-[min(92vw,520px)] overflow-hidden rounded-md',
+              'bg-surface-lowest text-on-surface shadow-pop border border-outline-variant animate-overlay-in',
+              contentClassName
+            )}
+          >
+            <Command label="搜索选项" shouldFilter={false} className="flex flex-col">
+              <div className="flex items-center gap-2 border-b border-outline-variant px-3 py-2">
+                <Search className="size-3.5 shrink-0 text-on-surface-variant" aria-hidden="true" />
+                <Command.Input
+                  value={query}
+                  onValueChange={setQuery}
+                  placeholder={typeof searchable === 'string' ? searchable : searchPlaceholder}
+                  className="w-full bg-transparent text-body-sm text-on-surface outline-none placeholder:text-on-surface-variant/70"
+                  aria-label="搜索选项"
+                  autoComplete="off"
+                />
+              </div>
+              <Command.List className="max-h-60 overflow-y-auto p-1">
+                {filtered.length > 0 ? (
+                  filtered.map((o) => {
+                    const isSelected = currentValue === o.value;
+                    return (
+                      <Command.Item
+                        key={o.value}
+                        value={o.value}
+                        disabled={o.disabled}
+                        onSelect={() => handleSelect(o.value)}
+                        className={cn(
+                          'relative flex cursor-pointer select-none items-center rounded-md py-1.5 pl-8 pr-2.5 text-body-sm text-on-surface outline-none',
+                          'transition-colors duration-state-change data-[selected=true]:bg-surface-low data-[selected=true]:text-on-surface',
+                          'data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-45'
+                        )}
+                      >
+                        <span className="absolute left-2 flex size-4 items-center justify-center text-primary">
+                          {isSelected ? <Check className="size-3.5" aria-hidden="true" /> : null}
+                        </span>
+                        <span>{o.label}</span>
+                      </Command.Item>
+                    );
+                  })
+                ) : (
+                  <div className="px-3 py-4 text-center text-body-sm text-on-surface-variant">无匹配选项</div>
+                )}
+              </Command.List>
+            </Command>
+          </RadixPopover.Content>
+        </RadixPopover.Portal>
+      </RadixPopover.Root>
+    );
+  }
 
   return (
     <RadixSelect.Root
@@ -102,20 +185,12 @@ export function Select({
       disabled={disabled}
       required={required}
       name={name}
-      onOpenChange={handleOpenChange}
     >
       <RadixSelect.Trigger
         id={id}
         aria-label={aria['aria-label']}
         aria-invalid={invalid || undefined}
-        className={cn(
-          inputBaseCls,
-          'inline-flex items-center justify-between gap-2 text-left',
-          size === 'sm' && 'px-2.5 py-1 text-label-md',
-          invalid && 'border-error focus:border-error focus:ring-error/15',
-          'data-[placeholder]:text-on-surface-variant/75',
-          className
-        )}
+        className={triggerClassName}
       >
         <RadixSelect.Value placeholder={placeholder} />
         <RadixSelect.Icon className="shrink-0 text-on-surface-variant">
@@ -129,33 +204,18 @@ export function Select({
           collisionPadding={12}
           avoidCollisions
           align={align}
-          onKeyDown={onContentKeyDown}
           className={cn(
             'z-[110] max-h-[var(--radix-select-content-available-height)] min-w-[var(--radix-select-trigger-width)] max-w-[min(92vw,520px)] overflow-hidden rounded-md',
             'bg-surface-lowest text-on-surface shadow-pop border border-outline-variant animate-overlay-in',
             contentClassName
           )}
         >
-          {searchable && options ? (
-            <div className="flex items-center gap-2 border-b border-outline-variant px-3 py-2" onKeyDownCapture={(e) => { if (e.key !== 'Escape') e.stopPropagation(); }}>
-              <Search className="size-3.5 text-on-surface-variant" aria-hidden="true" />
-              <input
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                onKeyDown={onSearchKeyDown}
-                placeholder={typeof searchable === 'string' ? searchable : searchPlaceholder}
-                className="w-full bg-transparent text-body-sm text-on-surface outline-none placeholder:text-on-surface-variant/70"
-                aria-label="搜索选项"
-                autoComplete="off"
-              />
-            </div>
-          ) : null}
           <RadixSelect.ScrollUpButton className="flex h-6 items-center justify-center bg-surface-lowest text-on-surface-variant">
-            <ChevronUp className="size-4" />
+            <ChevronUp className="size-4" aria-hidden="true" />
           </RadixSelect.ScrollUpButton>
           <RadixSelect.Viewport className="p-1">
             {options ? (
-              filtered.length > 0 ? filtered.map((o) => (
+              normalizedOptions.length > 0 ? normalizedOptions.map((o) => (
                 <SelectItem key={o.value} value={o.value} disabled={o.disabled} keywords={o.keywords}>
                   {o.label}
                 </SelectItem>
@@ -165,7 +225,7 @@ export function Select({
             ) : children}
           </RadixSelect.Viewport>
           <RadixSelect.ScrollDownButton className="flex h-6 items-center justify-center bg-surface-lowest text-on-surface-variant">
-            <ChevronDown className="size-4" />
+            <ChevronDown className="size-4" aria-hidden="true" />
           </RadixSelect.ScrollDownButton>
         </RadixSelect.Content>
       </RadixSelect.Portal>

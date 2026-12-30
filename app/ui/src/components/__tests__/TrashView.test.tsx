@@ -306,4 +306,31 @@ describe('TrashView 独立回收站页面', () => {
     expect(formatDeletedRelativeTime(NOW - 2 * 3600_000, NOW)).toBe('2 小时前');
     expect(formatDeletedRelativeTime(NOW - 3 * 86400_000, NOW)).toBe('3 天前');
   });
+
+  it('无障碍结构：暴露 h1 与 5 列 ARIA 表格语义', async () => {
+    wrap(<TrashView onBack={vi.fn()} />);
+    await screen.findByText('日本养号环境');
+
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
+    const table = screen.getByRole('table', { name: '回收站窗口列表' });
+    expect(table).toHaveAttribute('aria-colcount', '5');
+    expect(table).toHaveAttribute('aria-rowcount', '4');
+
+    const rowgroups = table.querySelectorAll(':scope > [role="rowgroup"]');
+    expect(rowgroups).toHaveLength(2);
+
+    const headers = screen.getAllByRole('columnheader');
+    expect(headers).toHaveLength(5);
+
+    const rows = screen.getAllByRole('row');
+    expect(rows).toHaveLength(4);
+    expect(rows[0]).toHaveAttribute('aria-rowindex', '1');
+    expect(rows[1]).toHaveAttribute('aria-rowindex', '2');
+    expect(rows[2]).toHaveAttribute('aria-rowindex', '3');
+    expect(rows[3]).toHaveAttribute('aria-rowindex', '4');
+
+    for (const row of rows.slice(1)) {
+      expect(row.querySelectorAll(':scope > [role="cell"]')).toHaveLength(5);
+    }
+  });
 });

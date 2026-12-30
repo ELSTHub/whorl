@@ -571,4 +571,33 @@ describe('WindowsWorkbench 真实数据接线', () => {
     const formDialog = await screen.findByRole('dialog', { name: '新建窗口' });
     expect(formDialog).toBeInTheDocument();
   });
+
+  it('无障碍结构：暴露唯一 h1、命名列表区域与完整 ARIA 表格语义', async () => {
+    wrap(<WindowsWorkbench />);
+    await screen.findByText('东京主号');
+
+    const h1s = screen.getAllByRole('heading', { level: 1 });
+    expect(h1s).toHaveLength(1);
+    expect(screen.getByRole('region', { name: '浏览器窗口列表' })).toBeInTheDocument();
+
+    const table = screen.getByRole('table', { name: '浏览器窗口列表' });
+    expect(table).toHaveAttribute('aria-colcount', '4');
+    expect(table).toHaveAttribute('aria-rowcount', '3');
+
+    const rowgroups = table.querySelectorAll(':scope > [role="rowgroup"]');
+    expect(rowgroups).toHaveLength(2);
+
+    const headers = screen.getAllByRole('columnheader');
+    expect(headers.map((h) => h.textContent)).toEqual(['状态与名称', '网络与出口', '环境摘要', '操作']);
+
+    const rows = screen.getAllByRole('row');
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toHaveAttribute('aria-rowindex', '1');
+    expect(rows[1]).toHaveAttribute('aria-rowindex', '2');
+    expect(rows[2]).toHaveAttribute('aria-rowindex', '3');
+
+    // Every data row has 4 direct role="cell" children
+    expect(rows[1].querySelectorAll(':scope > [role="cell"]')).toHaveLength(4);
+    expect(rows[2].querySelectorAll(':scope > [role="cell"]')).toHaveLength(4);
+  });
 });

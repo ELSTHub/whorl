@@ -17,6 +17,7 @@ import { state as apiState, subscribeApiState } from '../lib/api';
 import { formatTagVersion, isDevMode } from '../lib/appVersion';
 import { useHealth } from '../queries/hooks';
 import { MODERN_NAV_ITEMS, type RouteId } from './ModernNavs';
+import { Popover, PopoverContent, PopoverTrigger } from './ui/Popover';
 import { EASE_OUT } from './motion';
 
 export interface V01TitlebarProps {
@@ -46,7 +47,6 @@ export function V01Titlebar({
   onToggleLightDark
 }: V01TitlebarProps) {
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [versionHover, setVersionHover] = useState(false);
   const paletteRef = useRef<HTMLDivElement>(null);
   const [versionLabel, setVersionLabel] = useState<{ text: string; full: string; dev: boolean; web: boolean }>({
     text: '',
@@ -199,75 +199,72 @@ export function V01Titlebar({
           </button>
 
           {versionLabel.text && (
-            <div
-              data-no-drag="true"
-              className="relative hidden sm:block"
-              onMouseEnter={() => setVersionHover(true)}
-              onMouseLeave={() => setVersionHover(false)}
-            >
-              <span
-                className="t-mono inline-flex cursor-default items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11.5px] font-medium"
-                style={{
-                  background: 'var(--w-surface-subtle)',
-                  color: 'var(--w-text-secondary)',
-                  border: '1px solid var(--w-border)'
-                }}
-              >
-                <span
-                  className={`size-1.5 shrink-0 rounded-full ${pillDotPulse ? 'dot-running' : ''}`}
-                  style={{ background: pillDotColor }}
-                  aria-hidden="true"
-                />
-                <span>{versionLabel.text}</span>
-              </span>
-
-              <AnimatePresence>
-                {versionHover && (
-                  <motion.div
-                    initial={{ opacity: 0, y: -4, scale: 0.97 }}
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: -3, scale: 0.97 }}
-                    transition={{ duration: 0.14, ease: EASE_OUT }}
-                    className="v01-popover pointer-events-none absolute left-0 top-8 z-50 w-[264px] space-y-2 p-3 text-left"
+            <div data-no-drag="true" className="hidden sm:block">
+              <Popover>
+                <PopoverTrigger asChild>
+                  <button
+                    type="button"
+                    data-no-drag="true"
+                    aria-label={`版本与服务状态：${versionLabel.text}`}
+                    className="t-mono inline-flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11.5px] font-medium transition-colors hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--w-brand)]"
+                    style={{
+                      background: 'var(--w-surface-subtle)',
+                      color: 'var(--w-text-secondary)',
+                      border: '1px solid var(--w-border)'
+                    }}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[12px] font-medium" style={{ color: 'var(--w-text)' }}>
-                        {versionLabel.dev
-                          ? '开发模式 · 热更新生效'
-                          : versionLabel.web
-                            ? 'Web 模式'
-                            : 'Whorl 桌面端'}
-                      </span>
+                    <span
+                      className={`size-1.5 shrink-0 rounded-full ${pillDotPulse ? 'dot-running' : ''}`}
+                      style={{ background: pillDotColor }}
+                      aria-hidden="true"
+                    />
+                    <span>{versionLabel.text}</span>
+                  </button>
+                </PopoverTrigger>
+
+                <PopoverContent
+                  side="bottom"
+                  align="start"
+                  sideOffset={8}
+                  className="w-[264px] space-y-2 p-3 text-left"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[12px] font-medium" style={{ color: 'var(--w-text)' }}>
+                      {versionLabel.dev
+                        ? '开发模式 · 热更新生效'
+                        : versionLabel.web
+                          ? 'Web 模式'
+                          : 'Whorl 桌面端'}
+                    </span>
+                    <span
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                      style={{ background: serviceBadgeBg, color: serviceBadgeColor }}
+                    >
                       <span
-                        className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
-                        style={{ background: serviceBadgeBg, color: serviceBadgeColor }}
-                      >
-                        <span
-                          className="size-1.5 rounded-full"
-                          style={{ background: serviceBadgeColor }}
-                          aria-hidden="true"
-                        />
-                        {serviceBadgeText}
-                      </span>
-                    </div>
+                        className="size-1.5 rounded-full"
+                        style={{ background: serviceBadgeColor }}
+                        aria-hidden="true"
+                      />
+                      {serviceBadgeText}
+                    </span>
+                  </div>
 
-                    <div
-                      className="t-mono truncate rounded-[8px] px-2.5 py-1.5 text-[11.5px]"
-                      style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text)' }}
-                    >
-                      {versionLabel.full}
-                    </div>
+                  <div
+                    className="t-mono truncate rounded-[8px] px-2.5 py-1.5 text-[11.5px]"
+                    style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text)' }}
+                  >
+                    {versionLabel.full}
+                  </div>
 
-                    <div
-                      className="t-mono flex items-center justify-between text-[11px]"
-                      style={{ color: 'var(--w-text-muted)' }}
-                    >
-                      <span>本机接口</span>
-                      <span>{endpointDisplay}</span>
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
+                  <div
+                    className="t-mono flex items-center justify-between text-[11px]"
+                    style={{ color: 'var(--w-text-muted)' }}
+                  >
+                    <span>本机接口</span>
+                    <span>{endpointDisplay}</span>
+                  </div>
+                </PopoverContent>
+              </Popover>
             </div>
           )}
 

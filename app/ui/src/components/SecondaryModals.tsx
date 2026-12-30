@@ -604,7 +604,7 @@ export function BundleModal({ mode, targetWindow = null, targetName, onClose, on
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
                   className="flex items-center justify-between rounded-[10px] px-3 py-2 text-left text-[12px] transition-colors hover:bg-[var(--w-surface-hover)]"
-                  style={{ border: '1px dashed var(--w-border-strong)', color: 'var(--w-text-secondary)' }}
+                  style={{ border: '1px dashed var(--w-border-control)', color: 'var(--w-text-secondary)' }}
                 >
                   <span className="truncate">{selectedFile ? selectedFile.name : '点击选择 .whorl 文件（选完自动导入）'}</span>
                   <FileArchive className="size-3.5 shrink-0" />
@@ -620,7 +620,7 @@ export function BundleModal({ mode, targetWindow = null, targetName, onClose, on
                   aria-checked={includeProxy}
                   onClick={() => setIncludeProxy((v) => !v)}
                   className="relative h-5 w-9 shrink-0 rounded-full p-0.5 transition-colors"
-                  style={{ background: includeProxy ? 'var(--w-running)' : 'var(--w-border-strong)' }}
+                  style={{ background: includeProxy ? 'var(--w-running)' : 'var(--w-border-control)' }}
                 >
                   <motion.span
                     layout

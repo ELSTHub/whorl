@@ -27,7 +27,7 @@ export function Switch({ checked, onChange, label, description, className, disab
         className
       )}
       style={{
-        background: checked ? 'var(--w-brand)' : 'var(--w-border-strong)',
+        background: checked ? 'var(--w-brand)' : 'var(--w-border-control)',
         border: 'none',
         padding: 0
       }}

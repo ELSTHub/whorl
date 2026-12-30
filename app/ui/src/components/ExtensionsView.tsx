@@ -276,7 +276,7 @@ function ImportExtensionModal({
                     type="button"
                     onClick={() => pkgInputRef.current?.click()}
                     className="flex w-full flex-col items-center justify-center gap-1.5 rounded-[12px] border border-dashed px-4 py-5 transition-colors hover:bg-[var(--w-surface-subtle)]"
-                    style={{ borderColor: 'var(--w-border-strong)', background: 'var(--w-surface-subtle)' }}
+                    style={{ borderColor: 'var(--w-border-control)', background: 'var(--w-surface-subtle)' }}
                   >
                     <Upload className="size-5" style={{ color: 'var(--w-brand)' }} />
                     <span className="text-[13px] font-medium">{pkgFile ? pkgFile.name : '选择 ZIP 或 CRX 文件'}</span>
@@ -291,7 +291,7 @@ function ImportExtensionModal({
                     type="button"
                     onClick={() => void handlePickLocalFolder()}
                     className="flex w-full flex-col items-center justify-center gap-1.5 rounded-[12px] border border-dashed px-4 py-5 transition-colors hover:bg-[var(--w-surface-subtle)]"
-                    style={{ borderColor: 'var(--w-border-strong)', background: 'var(--w-surface-subtle)' }}
+                    style={{ borderColor: 'var(--w-border-control)', background: 'var(--w-surface-subtle)' }}
                   >
                     <FolderOpen className="size-5" style={{ color: 'var(--w-brand)' }} />
                     <span className="text-[13px] font-medium">选择本地文件夹</span>
@@ -609,7 +609,7 @@ export function ExtensionsView() {
             <span>开发者模式</span>
             <span
               className="relative inline-flex h-3.5 w-6 items-center rounded-full transition-colors"
-              style={{ background: developerMode ? 'var(--w-brand)' : 'var(--w-border-strong)' }}
+              style={{ background: developerMode ? 'var(--w-brand)' : 'var(--w-border-control)' }}
             >
               <motion.span
                 initial={false}

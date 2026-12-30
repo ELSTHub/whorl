@@ -782,7 +782,7 @@ export function SettingsView({
             disabled={lockSaving}
             onClick={handleLockToggle}
             className="relative h-5 w-9 shrink-0 rounded-full p-0.5 transition-colors disabled:opacity-60"
-            style={{ background: lockProxyFingerprint ? 'var(--w-running)' : 'var(--w-border-strong)' }}
+            style={{ background: lockProxyFingerprint ? 'var(--w-running)' : 'var(--w-border-control)' }}
           >
             <motion.span
               layout
@@ -810,7 +810,7 @@ export function SettingsView({
               disabled={defaultProxySaving}
               onClick={() => void handleDefaultProxyToggle()}
               className="relative h-5 w-9 shrink-0 rounded-full p-0.5 transition-colors disabled:opacity-60"
-              style={{ background: defaultProxyEnabled ? 'var(--w-running)' : 'var(--w-border-strong)' }}
+              style={{ background: defaultProxyEnabled ? 'var(--w-running)' : 'var(--w-border-control)' }}
             >
               <motion.span
                 layout
@@ -967,7 +967,7 @@ export function SettingsView({
             aria-checked={autoCheckUpdate}
             onClick={() => void handleAutoUpdateToggle()}
             className="relative h-5 w-9 shrink-0 rounded-full p-0.5 transition-colors"
-            style={{ background: autoCheckUpdate ? 'var(--w-running)' : 'var(--w-border-strong)' }}
+            style={{ background: autoCheckUpdate ? 'var(--w-running)' : 'var(--w-border-control)' }}
           >
             <motion.span
               layout

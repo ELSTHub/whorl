@@ -23,6 +23,7 @@ pub(crate) type CapturedOutput = (Option<i32>, Vec<u8>, Vec<u8>);
 /// 必须在调用前把 stdin/stdout/stderr 配成 `Stdio::null()` / `Stdio::piped()`。
 /// stdout/stderr 由后台线程持续读空，避免管道写满死锁。
 /// 超时后 kill 并回收子进程，但不阻塞 join 后台读线程（孙进程可能仍持有管道句柄）。
+#[cfg_attr(not(windows), allow(unused_variables))]
 pub(crate) fn hide_console(cmd: &mut Command) {
     #[cfg(windows)]
     {

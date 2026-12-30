@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { message } from './ui/message';
-import { ScrollArea } from './ui';
+import { LiveStatus, ScrollArea } from './ui';
 import { api } from '../lib/api';
 import { pickFolder } from '../lib/host';
 import { formatApiError, fmtBytes } from '../lib/format';
@@ -298,28 +298,33 @@ function ImportExtensionModal({
                     <span className="text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>读取目录内的 manifest.json</span>
                   </button>
 
-                  {picked && (
-                    <div
-                      className="rounded-[10px] border px-3 py-2.5 text-[12px]"
-                      style={{
-                        borderColor: picked.error ? 'var(--w-danger)' : 'var(--w-border)',
-                        background: 'var(--w-surface)'
-                      }}
-                    >
-                      {picked.error ? (
-                        <p style={{ color: 'var(--w-danger)' }}>{picked.error}</p>
-                      ) : (
-                        <>
-                          <p className="font-medium" style={{ color: 'var(--w-text)' }}>
-                            {picked.manifestName || picked.rootName} {picked.version ? `· v${picked.version}` : ''}
-                          </p>
-                          <p className="mt-0.5 text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>
-                            共 {picked.files.length} 个文件 · {fmtBytes(picked.files.reduce((a, f) => a + f.size, 0))}
-                          </p>
-                        </>
-                      )}
-                    </div>
-                  )}
+                  <LiveStatus
+                    politeness={picked?.error ? 'assertive' : 'polite'}
+                    active={Boolean(picked)}
+                  >
+                    {picked && (
+                      <div
+                        className="rounded-[10px] border px-3 py-2.5 text-[12px]"
+                        style={{
+                          borderColor: picked.error ? 'var(--w-danger)' : 'var(--w-border)',
+                          background: 'var(--w-surface)'
+                        }}
+                      >
+                        {picked.error ? (
+                          <p style={{ color: 'var(--w-danger)' }}>{picked.error}</p>
+                        ) : (
+                          <>
+                            <p className="font-medium" style={{ color: 'var(--w-text)' }}>
+                              {picked.manifestName || picked.rootName} {picked.version ? `· v${picked.version}` : ''}
+                            </p>
+                            <p className="mt-0.5 text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>
+                              共 {picked.files.length} 个文件 · {fmtBytes(picked.files.reduce((a, f) => a + f.size, 0))}
+                            </p>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </LiveStatus>
 
                   <div>
                     <label className="mb-1.5 block text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>
@@ -624,9 +629,11 @@ export function ExtensionsView() {
 
       {/* 工具栏（固定吸附顶部） */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-3">
-        <span className="text-[12.5px]" style={{ color: 'var(--w-text-muted)' }}>
-          已安装 {extensions.length} 个扩展
-        </span>
+        <LiveStatus politeness="polite" className="text-[12.5px]" style={{ color: 'var(--w-text-muted)' }}>
+          {q.trim()
+            ? `已安装 ${extensions.length} 个扩展 · 匹配 ${filtered.length} 个`
+            : `已安装 ${extensions.length} 个扩展`}
+        </LiveStatus>
 
         <div className="flex items-center gap-2">
           <div
@@ -647,12 +654,15 @@ export function ExtensionsView() {
 
       {/* 卡片网格（仅卡片区域滚动） */}
       <ScrollArea>
-        {filtered.length === 0 ? (
-          <div className="v01-card flex flex-col items-center justify-center gap-2 py-16 text-center">
-            <Puzzle className="size-7" style={{ color: 'var(--w-text-faint)' }} />
-            <p className="text-[13px]" style={{ color: 'var(--w-text-muted)' }}>没有匹配的扩展</p>
-          </div>
-        ) : (
+        <LiveStatus politeness="polite">
+          {filtered.length === 0 && (
+            <div className="v01-card flex flex-col items-center justify-center gap-2 py-16 text-center">
+              <Puzzle className="size-7" style={{ color: 'var(--w-text-faint)' }} />
+              <p className="text-[13px]" style={{ color: 'var(--w-text-muted)' }}>没有匹配的扩展</p>
+            </div>
+          )}
+        </LiveStatus>
+        {filtered.length > 0 && (
           <div className="grid grid-cols-1 gap-3.5 pb-2 md:grid-cols-2 xl:grid-cols-3">
             {filtered.map((ext) => (
               <ExtensionCard
@@ -667,23 +677,25 @@ export function ExtensionsView() {
         )}
       </ScrollArea>
 
-      {storeSessionId && (
-        <div
-          className="fixed bottom-24 right-5 z-[70] flex items-center gap-3 rounded-[12px] border px-4 py-2.5 shadow-lg"
-          style={{ background: 'var(--w-surface)', borderColor: 'var(--w-border)', boxShadow: 'var(--w-shadow-float)' }}
-        >
-          <Loader2 className="size-4 animate-spin" style={{ color: 'var(--w-brand)' }} />
-          <span className="text-[12.5px]" style={{ color: 'var(--w-text)' }}>在商店窗口点「添加至 Chrome」，装好后自动关闭</span>
-          <button
-            type="button"
-            onClick={() => void handleCancelStoreSession()}
-            className="text-[12px]"
-            style={{ color: 'var(--w-text-muted)' }}
+      <LiveStatus politeness="polite" active={Boolean(storeSessionId)}>
+        {storeSessionId && (
+          <div
+            className="fixed bottom-24 right-5 z-[70] flex items-center gap-3 rounded-[12px] border px-4 py-2.5 shadow-lg"
+            style={{ background: 'var(--w-surface)', borderColor: 'var(--w-border)', boxShadow: 'var(--w-shadow-float)' }}
           >
-            关闭
-          </button>
-        </div>
-      )}
+            <Loader2 className="size-4 animate-spin" style={{ color: 'var(--w-brand)' }} />
+            <span className="text-[12.5px]" style={{ color: 'var(--w-text)' }}>在商店窗口点「添加至 Chrome」，装好后自动关闭</span>
+            <button
+              type="button"
+              onClick={() => void handleCancelStoreSession()}
+              className="text-[12px]"
+              style={{ color: 'var(--w-text-muted)' }}
+            >
+              关闭
+            </button>
+          </div>
+        )}
+      </LiveStatus>
       <ImportExtensionModal
         open={importOpen}
         developerMode={developerMode}

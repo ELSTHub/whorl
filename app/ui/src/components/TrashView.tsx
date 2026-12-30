@@ -9,6 +9,7 @@ import type { ProxyModel, WindowModel } from '../lib/types';
 import { useProxies, useTrash } from '../queries/hooks';
 import { queryKeys } from '../queries/keys';
 import { message } from './ui/message';
+import { LiveStatus } from './ui';
 import { EASE_OUT, SPRING_POP, staggerDelay } from './motion';
 
 export type PermanentDeleteMode = 'single' | 'batch' | 'empty';
@@ -374,16 +375,19 @@ export function TrashView({ onBack }: TrashViewProps) {
           </div>
 
           <div className="whorl-scroll min-h-0 flex-1 divide-y overflow-y-auto" style={{ borderColor: 'var(--w-border)' }}>
-            {trashQuery.isLoading ? (
-              <div className="py-14 text-center text-[13px]" style={{ color: 'var(--w-text-muted)' }}>正在加载回收站…</div>
-            ) : visibleItems.length === 0 ? (
-              <div className="flex flex-col items-center gap-2 py-12 text-center text-[13px]" style={{ color: 'var(--w-text-muted)' }}>
-                <span>没有符合搜索条件的已删窗口</span>
-                <button type="button" onClick={() => setQuery('')} className="text-[12px] font-medium hover:underline" style={{ color: 'var(--w-brand)' }}>
-                  清除搜索条件
-                </button>
-              </div>
-            ) : (
+            <LiveStatus politeness="polite">
+              {trashQuery.isLoading ? (
+                <div className="py-14 text-center text-[13px]" style={{ color: 'var(--w-text-muted)' }}>正在加载回收站…</div>
+              ) : visibleItems.length === 0 ? (
+                <div className="flex flex-col items-center gap-2 py-12 text-center text-[13px]" style={{ color: 'var(--w-text-muted)' }}>
+                  <span>没有符合搜索条件的已删窗口</span>
+                  <button type="button" onClick={() => setQuery('')} className="text-[12px] font-medium hover:underline" style={{ color: 'var(--w-brand)' }}>
+                    清除搜索条件
+                  </button>
+                </div>
+              ) : null}
+            </LiveStatus>
+            {!trashQuery.isLoading && visibleItems.length > 0 && (
               <AnimatePresence initial={false}>
                 {visibleItems.map((w, idx) => {
                   const checked = selectedIds.has(w.id);
@@ -404,9 +408,11 @@ export function TrashView({ onBack }: TrashViewProps) {
                         <div className="min-w-0 flex-1">
                           <p className="truncate text-[13.5px] font-medium leading-snug" style={{ color: 'var(--w-text)' }}>{w.name}</p>
                           <p className="truncate text-[11.5px] leading-snug" style={{ color: 'var(--w-text-faint)' }}>{w.remark || '无备注'}</p>
-                          {failures.has(w.id) && (
-                            <p className="break-all text-[11.5px] leading-snug" style={{ color: 'var(--w-danger)' }}>{failures.get(w.id)}</p>
-                          )}
+                          <LiveStatus politeness="assertive" active={failures.has(w.id)}>
+                            {failures.has(w.id) && (
+                              <p className="break-all text-[11.5px] leading-snug" style={{ color: 'var(--w-danger)' }}>{failures.get(w.id)}</p>
+                            )}
+                          </LiveStatus>
                         </div>
                       </div>
                       <div className="col-span-3 min-w-0">

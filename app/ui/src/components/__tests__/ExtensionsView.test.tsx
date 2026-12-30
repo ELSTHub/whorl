@@ -61,4 +61,17 @@ describe('导入扩展 - 本地目录', () => {
     });
     expect(api.uploadExtension).not.toHaveBeenCalled();
   });
+
+  it('扩展数量与空搜索结果通过 polite LiveStatus 播报', () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <ExtensionsView />
+      </QueryClientProvider>
+    );
+
+    const statuses = screen.getAllByRole('status');
+    expect(statuses.some((el) => el.getAttribute('aria-live') === 'polite' && el.textContent?.includes('已安装 0 个扩展'))).toBe(true);
+    expect(statuses.some((el) => el.getAttribute('aria-live') === 'polite' && el.textContent?.includes('没有匹配的扩展'))).toBe(true);
+  });
 });

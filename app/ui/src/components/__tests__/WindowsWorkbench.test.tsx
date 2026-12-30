@@ -571,4 +571,17 @@ describe('WindowsWorkbench 真实数据接线', () => {
     const formDialog = await screen.findByRole('dialog', { name: '新建窗口' });
     expect(formDialog).toBeInTheDocument();
   });
+
+  it('无匹配筛选结果时通过 polite LiveStatus 区域播报空态', async () => {
+    wrap(<WindowsWorkbench />);
+    await screen.findByText('东京主号');
+
+    const search = screen.getByPlaceholderText(/搜索/);
+    fireEvent.change(search, { target: { value: '不存在的关键词xyz' } });
+
+    await waitFor(() => {
+      const statuses = screen.getAllByRole('status');
+      expect(statuses.some((el) => el.getAttribute('aria-live') === 'polite' && el.textContent?.includes('没有符合筛选条件的窗口'))).toBe(true);
+    });
+  });
 });

@@ -29,10 +29,20 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
 
 export { Textarea, type TextareaProps } from './Textarea';
 
-export function FieldHint({ children, error }: { children?: React.ReactNode; error?: string | null }) {
-  if (error) return <p role="alert" className="mt-1 text-body-sm text-error">{error}</p>;
+export function FieldHint({
+  id,
+  children,
+  error,
+  className
+}: {
+  id?: string;
+  children?: React.ReactNode;
+  error?: string | null;
+  className?: string;
+}) {
+  if (error) return <p id={id} role="alert" className={cn('mt-1 text-body-sm text-error', className)}>{error}</p>;
   if (!children) return null;
-  return <p className="mt-1 text-body-sm text-on-surface-variant">{children}</p>;
+  return <p id={id} className={cn('mt-1 text-body-sm text-on-surface-variant', className)}>{children}</p>;
 }
 
 export function FieldLabel({ htmlFor, children, required, className }: { htmlFor?: string; children: React.ReactNode; required?: boolean; className?: string }) {

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Loader2, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { message } from './ui/message';
+import { LiveStatus } from './ui';
 import { api } from '../lib/api';
 import { formatApiError } from '../lib/format';
 import type { SimilarityPair, SimilarityReport } from '../lib/types';
@@ -204,16 +205,17 @@ export function SimilarityModal({ open, onClose, groupId }: SimilarityModalProps
                 </p>
               </div>
 
-              {errorText && (
-                <div
-                  role="alert"
-                  className="flex items-start gap-2 rounded-[10px] px-3 py-2.5 text-[12.5px]"
-                  style={{ background: 'var(--w-warning-soft)', color: 'var(--w-warning)' }}
-                >
-                  <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-                  <span>{errorText}</span>
-                </div>
-              )}
+              <LiveStatus politeness="assertive" active={Boolean(errorText)}>
+                {errorText && (
+                  <div
+                    className="flex items-start gap-2 rounded-[10px] px-3 py-2.5 text-[12.5px]"
+                    style={{ background: 'var(--w-warning-soft)', color: 'var(--w-warning)' }}
+                  >
+                    <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+                    <span>{errorText}</span>
+                  </div>
+                )}
+              </LiveStatus>
 
               {report && (
                 <div className="grid grid-cols-3 gap-2.5">
@@ -232,17 +234,35 @@ export function SimilarityModal({ open, onClose, groupId }: SimilarityModalProps
                 </div>
               )}
 
-              {loading && !report ? (
-                <div className="flex items-center justify-center gap-2 py-10 text-[13px]" style={{ color: 'var(--w-text-muted)' }}>
-                  <Loader2 className="size-4 animate-spin" />
-                  <span>正在检查窗口指纹相似度…</span>
-                </div>
-              ) : !report && !errorText ? null : hasRisk ? (
-                <div className="flex flex-col gap-2.5">
+              <LiveStatus politeness="polite">
+                {loading && !report ? (
+                  <div className="flex items-center justify-center gap-2 py-10 text-[13px]" style={{ color: 'var(--w-text-muted)' }}>
+                    <Loader2 className="size-4 animate-spin" />
+                    <span>正在检查窗口指纹相似度…</span>
+                  </div>
+                ) : !report && !errorText ? null : hasRisk ? (
                   <div className="flex items-center gap-2 text-[12.5px] font-medium" style={{ color: 'var(--w-danger)' }}>
                     <AlertTriangle className="size-3.5" />
                     <span>发现 {pairs.length} 对高关联风险窗口</span>
                   </div>
+                ) : report ? (
+                  <div
+                    className="flex items-center gap-2.5 rounded-[12px] px-4 py-5 text-[13px] font-medium"
+                    style={{ background: 'var(--w-running-soft)', color: 'var(--w-running)' }}
+                  >
+                    <ShieldCheck className="size-5 shrink-0" />
+                    <div>
+                      <p>通过：未发现高关联风险窗口对</p>
+                      <p className="mt-0.5 text-[11.5px] font-normal opacity-80">
+                        当前阈值 {report.threshold.toFixed(2)} 下，各窗口指纹保持独立
+                      </p>
+                    </div>
+                  </div>
+                ) : null}
+              </LiveStatus>
+
+              {hasRisk && (
+                <div className="flex flex-col gap-2.5">
                   {pairs.map((pair) => {
                     const bName = pairNameB(pair);
                     const busy = regenIds.has(pair.windowB);
@@ -303,20 +323,7 @@ export function SimilarityModal({ open, onClose, groupId }: SimilarityModalProps
                     );
                   })}
                 </div>
-              ) : report ? (
-                <div
-                  className="flex items-center gap-2.5 rounded-[12px] px-4 py-5 text-[13px] font-medium"
-                  style={{ background: 'var(--w-running-soft)', color: 'var(--w-running)' }}
-                >
-                  <ShieldCheck className="size-5 shrink-0" />
-                  <div>
-                    <p>通过：未发现高关联风险窗口对</p>
-                    <p className="mt-0.5 text-[11.5px] font-normal opacity-80">
-                      当前阈值 {report.threshold.toFixed(2)} 下，各窗口指纹保持独立
-                    </p>
-                  </div>
-                </div>
-              ) : null}
+              )}
             </div>
           </motion.div>
         </div>

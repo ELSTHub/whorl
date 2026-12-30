@@ -842,3 +842,71 @@ describe('WindowFormModal 模板套用与保存', () => {
     expect(mockedApi.updateWindow).not.toHaveBeenCalled();
   });
 });
+
+describe('WindowFormModal 无障碍表单校验与状态播报', () => {
+  beforeEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    mockedApi.getSettings.mockResolvedValue({ lockProxyFingerprint: false });
+    mockedApi.createProxy.mockResolvedValue({ id: 'p-a11y', protocol: 'socks5', host: '203.0.113.9', port: 1080 });
+    mockedApi.checkProxy.mockResolvedValue({ id: 'p-a11y', status: 'ok', lastCheckOk: true, latencyMs: 86, city: 'Tokyo' });
+    mockedApi.deleteProxy.mockResolvedValue({ ok: true });
+    mockedApi.listTemplates.mockResolvedValue({ items: [], total: 0 });
+  });
+
+  it('代理主机为空或端口越界时展示明确错误文案、绑定 aria-invalid/aria-describedby 并聚焦首个错误框', async () => {
+    wrap(<WindowFormModal open onClose={() => {}} />);
+    fireEvent.click(screen.getByRole('radio', { name: 'SOCKS5' }));
+
+    const hostInput = screen.getByLabelText('代理主机');
+    const portInput = screen.getByLabelText('代理端口');
+
+    fireEvent.click(screen.getByRole('button', { name: '创建窗口' }));
+    const hostAlert = await screen.findByRole('alert');
+    expect(hostAlert).toHaveTextContent('请填写代理主机地址');
+    expect(hostInput).toHaveAttribute('aria-invalid', 'true');
+    expect(portInput).toHaveAttribute('aria-invalid', 'true');
+    expect(hostInput).toHaveAttribute('aria-describedby', hostAlert.id);
+    expect(portInput).toHaveAttribute('aria-describedby', hostAlert.id);
+    expect(document.activeElement).toBe(hostInput);
+
+    fireEvent.change(hostInput, { target: { value: '203.0.113.9' } });
+    fireEvent.change(portInput, { target: { value: '70000' } });
+    fireEvent.click(screen.getByRole('button', { name: '创建窗口' }));
+
+    const portAlert = await screen.findByRole('alert');
+    expect(portAlert).toHaveTextContent('代理端口必须为 1–65535 之间的整数');
+    expect(portInput).toHaveAttribute('aria-invalid', 'true');
+    expect(portInput).toHaveAttribute('aria-describedby', portAlert.id);
+    expect(document.activeElement).toBe(portInput);
+  });
+
+  it('自定义窗口尺寸越界时为宽高输入框绑定 aria-invalid/aria-describedby，代理连通测试结果通过 LiveStatus 播报', async () => {
+    wrap(<WindowFormModal open onClose={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: /自定义宽高/ }));
+    const wInput = screen.getByLabelText('自定义宽度');
+    const hInput = screen.getByLabelText('自定义高度');
+    fireEvent.change(wInput, { target: { value: '500' } });
+    fireEvent.click(screen.getByRole('button', { name: '创建窗口' }));
+
+    const sizeAlert = await screen.findByRole('alert');
+    expect(sizeAlert).toHaveTextContent('800–3840');
+    expect(wInput).toHaveAttribute('aria-invalid', 'true');
+    expect(hInput).toHaveAttribute('aria-invalid', 'true');
+    expect(wInput).toHaveAttribute('aria-describedby', sizeAlert.id);
+    expect(hInput).toHaveAttribute('aria-describedby', sizeAlert.id);
+    expect(document.activeElement).toBe(wInput);
+
+    fireEvent.change(wInput, { target: { value: '1280' } });
+    fireEvent.click(screen.getByRole('radio', { name: 'SOCKS5' }));
+    fireEvent.change(screen.getByLabelText('代理主机'), { target: { value: '203.0.113.9' } });
+    fireEvent.change(screen.getByLabelText('代理端口'), { target: { value: '1080' } });
+    fireEvent.click(screen.getByRole('button', { name: '测试连通' }));
+
+    await waitFor(() => {
+      const status = screen.getByRole('status');
+      expect(status).toHaveAttribute('aria-live', 'polite');
+      expect(status.textContent).toContain('86ms');
+    });
+  });
+});

@@ -295,8 +295,22 @@ describe('TrashView 独立回收站页面', () => {
     fireEvent.click(screen.getByRole('button', { name: '清空回收站' }));
     fireEvent.click(await screen.findByRole('button', { name: '确认清空' }));
     expect(await screen.findByText('文件被占用')).toBeInTheDocument();
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveAttribute('aria-live', 'assertive');
+    expect(alert).toHaveTextContent('文件被占用');
     expect(message.warning).toHaveBeenCalledWith(expect.stringContaining('1 个失败：文件被占用'));
     expect(message.success).not.toHaveBeenCalled();
+  });
+
+  it('回收站搜索无匹配时通过 polite LiveStatus 区域播报', async () => {
+    wrap(<TrashView onBack={vi.fn()} />);
+    await screen.findByText('日本养号环境');
+    fireEvent.change(screen.getByPlaceholderText(/搜索/), { target: { value: '无匹配项xyz' } });
+    await waitFor(() => {
+      const status = screen.getByRole('status');
+      expect(status).toHaveAttribute('aria-live', 'polite');
+      expect(status).toHaveTextContent('没有符合搜索条件的已删窗口');
+    });
   });
 
   it('formatDeletedRelativeTime 覆盖刚刚 / 分钟 / 小时 / 天边界', () => {

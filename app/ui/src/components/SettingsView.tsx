@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { message } from './ui/message';
+import { LiveStatus, ProgressBar } from './ui';
 import { api } from '../lib/api';
 import { formatTagVersion, isDevMode } from '../lib/appVersion';
 import { formatApiError, formatUpdateError, fmtBytes, isKernelMissingError } from '../lib/format';
@@ -1067,14 +1068,14 @@ export function SettingsView({
                         <NumberFlow value={updateProgress} />%
                       </span>
                     </div>
-                    <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full" style={{ background: 'var(--w-border-strong)' }}>
-                      <motion.div
-                        className="h-full rounded-full"
-                        style={{ background: 'var(--w-running)' }}
-                        animate={{ width: `${updateProgress}%` }}
-                        transition={SPRING_GLIDE}
-                      />
-                    </div>
+                    <ProgressBar
+                      value={updateProgress}
+                      label="软件更新下载进度"
+                      statusText="正在下载并验证 minisign 签名"
+                      className="mt-1.5"
+                      trackStyle={{ background: 'var(--w-border-strong)' }}
+                      fillStyle={{ background: 'var(--w-running)' }}
+                    />
                   </div>
                 )}
               </div>
@@ -1083,30 +1084,32 @@ export function SettingsView({
         </AnimatePresence>
 
         {/* Network Error Fallback */}
-        <AnimatePresence>
-          {updateError && (
-            <motion.div
-              initial={{ opacity: 0, y: -4 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0 }}
-              className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] px-3.5 py-2.5 text-[12.5px]"
-              style={{ background: 'var(--w-danger-soft)', color: 'var(--w-danger)' }}
-            >
-              <span className="inline-flex items-center gap-1.5">
-                <AlertCircle className="size-4 shrink-0" />
-                <span>{updateError}</span>
-              </span>
-              <button
-                type="button"
-                onClick={() => void openExternalUrl(GITHUB_RELEASES_URL)}
-                className="inline-flex shrink-0 items-center gap-1 font-medium underline underline-offset-2"
+        <LiveStatus politeness="assertive" active={Boolean(updateError)}>
+          <AnimatePresence>
+            {updateError && (
+              <motion.div
+                initial={{ opacity: 0, y: -4 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0 }}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] px-3.5 py-2.5 text-[12.5px]"
+                style={{ background: 'var(--w-danger-soft)', color: 'var(--w-danger)' }}
               >
-                <span>前往 GitHub Releases 手动下载</span>
-                <ExternalLink className="size-3.5" />
-              </button>
-            </motion.div>
-          )}
-        </AnimatePresence>
+                <span className="inline-flex items-center gap-1.5">
+                  <AlertCircle className="size-4 shrink-0" />
+                  <span>{updateError}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void openExternalUrl(GITHUB_RELEASES_URL)}
+                  className="inline-flex shrink-0 items-center gap-1 font-medium underline underline-offset-2"
+                >
+                  <span>前往 GitHub Releases 手动下载</span>
+                  <ExternalLink className="size-3.5" />
+                </button>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </LiveStatus>
       </motion.section>
 
       {/* Card 4: About Whorl */}

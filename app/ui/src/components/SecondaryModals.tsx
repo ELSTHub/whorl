@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { message } from './ui/message';
+import { FormFieldGroup, LiveStatus, ProgressBar } from './ui';
 import { api } from '../lib/api';
 import { fmtBytes, formatApiError, fmtRiskTime } from '../lib/format';
 import { DEFAULT_KERNEL_LABEL, downloadDefaultKernel } from '../lib/kernel-download';
@@ -123,29 +124,43 @@ export function KernelOnboardingModal({ open, onComplete, onClose }: KernelOnboa
               {DEFAULT_KERNEL_LABEL}
             </p>
 
-            {stage !== 'idle' && (
-              <div className="mt-5 text-left">
-                <div className="flex items-center justify-between text-[12px]">
-                  <span style={{ color: stage === 'error' ? 'var(--w-danger)' : 'var(--w-text-secondary)' }}>
-                    {stage === 'downloading' && '正在下载…'}
-                    {stage === 'verifying' && '校验中…'}
-                    {stage === 'done' && '安装完成'}
-                    {stage === 'error' && (errText || '下载连接中断，请检查网络后重试')}
-                  </span>
+            <div className={stage !== 'idle' ? 'mt-5 text-left' : undefined}>
+              <div className={stage !== 'idle' ? 'flex items-center justify-between text-[12px]' : undefined}>
+                <LiveStatus
+                  politeness={stage === 'error' ? 'assertive' : 'polite'}
+                  active={stage !== 'idle'}
+                  style={stage !== 'idle' ? { color: stage === 'error' ? 'var(--w-danger)' : 'var(--w-text-secondary)' } : undefined}
+                >
+                  {stage === 'downloading' && '正在下载…'}
+                  {stage === 'verifying' && '校验中…'}
+                  {stage === 'done' && '安装完成'}
+                  {stage === 'error' && (errText || '下载连接中断，请检查网络后重试')}
+                </LiveStatus>
+                {stage !== 'idle' && (
                   <span className="t-mono font-semibold shrink-0 ml-2">
                     <NumberFlow value={progress} />%
                   </span>
-                </div>
-                <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full" style={{ background: 'var(--w-surface-subtle)' }}>
-                  <motion.div
-                    className="h-full rounded-full"
-                    style={{ background: stage === 'done' ? 'var(--w-running)' : 'var(--w-brand)' }}
-                    animate={{ width: `${progress}%` }}
-                    transition={SPRING_GLIDE}
-                  />
-                </div>
+                )}
               </div>
-            )}
+              {stage !== 'idle' && (
+                <ProgressBar
+                  value={progress}
+                  label="浏览器内核下载进度"
+                  statusText={
+                    stage === 'downloading'
+                      ? '正在下载'
+                      : stage === 'verifying'
+                        ? '校验中'
+                        : stage === 'done'
+                          ? '安装完成'
+                          : undefined
+                  }
+                  className="mt-2"
+                  trackStyle={{ background: 'var(--w-surface-subtle)' }}
+                  fillStyle={{ background: stage === 'done' ? 'var(--w-running)' : 'var(--w-brand)' }}
+                />
+              )}
+            </div>
 
             <div className="mt-6 flex flex-col gap-2">
               <motion.button
@@ -290,21 +305,23 @@ export function RiskCheckModal({ target, onClose, onAlign }: RiskCheckModalProps
                   重新探测
                 </button>
               </div>
-              <p className="t-mono mt-1.5 text-[15px] font-semibold">
-                {checking && !probe ? '正在探测…' : probe?.exitIp || target.proxy?.exitIp || '未探测到出口 IP'}
-              </p>
-              <p className="mt-0.5 text-[12px]" style={{ color: 'var(--w-text-muted)' }}>
-                {probe?.error
-                  ? probe.error
-                  : [probe?.country, probe?.city, probe?.isp].filter(Boolean).join(' · ') || '直连或尚未返回地理信息'}
-              </p>
-              {(probe?.baseline || prevText) && (
-                <p className="mt-2 inline-flex items-center gap-1 text-[11.5px] font-medium" style={{ color: 'var(--w-warning)' }}>
-                  <AlertTriangle className="size-3.5" />
-                  {probe?.baseline ? '已记录当前出口为基线' : `上次记录变化：${prevText}`}
-                  {target.risk?.last?.at ? ` · ${fmtRiskTime(target.risk.last.at)}` : ''}
+              <LiveStatus politeness={probe?.error ? 'assertive' : 'polite'}>
+                <p className="t-mono mt-1.5 text-[15px] font-semibold">
+                  {checking && !probe ? '正在探测…' : probe?.exitIp || target.proxy?.exitIp || '未探测到出口 IP'}
                 </p>
-              )}
+                <p className="mt-0.5 text-[12px]" style={{ color: 'var(--w-text-muted)' }}>
+                  {probe?.error
+                    ? probe.error
+                    : [probe?.country, probe?.city, probe?.isp].filter(Boolean).join(' · ') || '直连或尚未返回地理信息'}
+                </p>
+                {(probe?.baseline || prevText) && (
+                  <p className="mt-2 inline-flex items-center gap-1 text-[11.5px] font-medium" style={{ color: 'var(--w-warning)' }}>
+                    <AlertTriangle className="size-3.5" />
+                    {probe?.baseline ? '已记录当前出口为基线' : `上次记录变化：${prevText}`}
+                    {target.risk?.last?.at ? ` · ${fmtRiskTime(target.risk.last.at)}` : ''}
+                  </p>
+                )}
+              </LiveStatus>
             </div>
 
             <div className="mt-3.5 flex flex-col gap-2">
@@ -423,6 +440,8 @@ export function BundleModal({ mode, targetWindow = null, targetName, onClose, on
   const [busy, setBusy] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const passInputRef = useRef<HTMLInputElement>(null);
+  const confirmInputRef = useRef<HTMLInputElement>(null);
   const passphraseError = [...passphrase].length < 8
     ? '加密口令至少需要 8 个字符'
     : new TextEncoder().encode(passphrase).length > 1024 ? '加密口令不能超过 1024 字节' : '';
@@ -490,11 +509,13 @@ export function BundleModal({ mode, targetWindow = null, targetName, onClose, on
     if (passphraseError) {
       setErrorText(passphraseError);
       setShakeTick((t) => t + 1);
+      passInputRef.current?.focus();
       return;
     }
     if (mode === 'export' && passphrase !== confirmPass) {
       setErrorText('两次输入的加密口令不一致');
       setShakeTick((t) => t + 1);
+      confirmInputRef.current?.focus();
       return;
     }
     if (mode === 'export') {
@@ -559,82 +580,90 @@ export function BundleModal({ mode, targetWindow = null, targetName, onClose, on
               }}
             />
 
-            <motion.div
-              animate={errorText ? { x: ERROR_SHAKE_X } : { x: 0 }}
-              transition={{ duration: 0.45 }}
-              className="mt-4 flex flex-col gap-3"
+            <FormFieldGroup
+              error={errorText}
+              errorClassName="mt-3 text-[12px]"
+              errorStyle={{ color: 'var(--w-danger)' }}
             >
-              <div className="flex flex-col gap-1.5">
-                <label htmlFor="v01-bundle-pass" className="text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>
-                  {mode === 'import' ? '解密口令' : '设置归档加密口令'}
-                </label>
-                <input
-                  id="v01-bundle-pass"
-                  type="password"
-                  autoComplete="new-password"
-                  autoFocus
-                  value={passphrase}
-                  onChange={(e) => { setPassphrase(e.target.value); setErrorText(''); }}
-                  placeholder="输入至少 8 个字符"
-                  className="rounded-[9px] px-3 py-2 text-[13px] outline-none"
-                  style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text)', border: errorText ? '1px solid var(--w-danger)' : '1px solid var(--w-border)' }}
-                />
-              </div>
-
-              {mode === 'export' && (
-                <div className="flex flex-col gap-1.5">
-                  <label htmlFor="v01-bundle-confirm" className="text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>
-                    确认口令
-                  </label>
-                  <input
-                    id="v01-bundle-confirm"
-                    type="password"
-                    autoComplete="new-password"
-                    value={confirmPass}
-                    onChange={(e) => { setConfirmPass(e.target.value); setErrorText(''); }}
-                    placeholder="再次输入以确认"
-                    className="rounded-[9px] px-3 py-2 text-[13px] outline-none"
-                    style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text)', border: errorText ? '1px solid var(--w-danger)' : '1px solid var(--w-border)' }}
-                  />
-                </div>
-              )}
-
-              {mode === 'import' && (
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="flex items-center justify-between rounded-[10px] px-3 py-2 text-left text-[12px] transition-colors hover:bg-[var(--w-surface-hover)]"
-                  style={{ border: '1px dashed var(--w-border-strong)', color: 'var(--w-text-secondary)' }}
+              {({ getInputProps }) => (
+                <motion.div
+                  animate={errorText ? { x: ERROR_SHAKE_X } : { x: 0 }}
+                  transition={{ duration: 0.45 }}
+                  className="mt-4 flex flex-col gap-3"
                 >
-                  <span className="truncate">{selectedFile ? selectedFile.name : '点击选择 .whorl 文件（选完自动导入）'}</span>
-                  <FileArchive className="size-3.5 shrink-0" />
-                </button>
-              )}
+                  <div className="flex flex-col gap-1.5">
+                    <label htmlFor="v01-bundle-pass" className="text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>
+                      {mode === 'import' ? '解密口令' : '设置归档加密口令'}
+                    </label>
+                    <input
+                      ref={passInputRef}
+                      id="v01-bundle-pass"
+                      type="password"
+                      autoComplete="new-password"
+                      autoFocus
+                      value={passphrase}
+                      onChange={(e) => { setPassphrase(e.target.value); setErrorText(''); }}
+                      placeholder="输入至少 8 个字符"
+                      {...getInputProps()}
+                      className="rounded-[9px] px-3 py-2 text-[13px] outline-none"
+                      style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text)', border: errorText ? '1px solid var(--w-danger)' : '1px solid var(--w-border)' }}
+                    />
+                  </div>
 
-              <div className="flex items-center justify-between rounded-[10px] px-3 py-2.5" style={{ background: 'var(--w-surface-subtle)' }}>
-                <span className="text-[12.5px]">包含代理节点与鉴权凭据</span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-label="包含代理节点与鉴权凭据"
-                  aria-checked={includeProxy}
-                  onClick={() => setIncludeProxy((v) => !v)}
-                  className="relative h-5 w-9 shrink-0 rounded-full p-0.5 transition-colors"
-                  style={{ background: includeProxy ? 'var(--w-running)' : 'var(--w-border-strong)' }}
-                >
-                  <motion.span
-                    layout
-                    transition={SPRING_GLIDE}
-                    className="block size-4 rounded-full bg-white shadow-sm"
-                    style={{ marginLeft: includeProxy ? 'auto' : 0 }}
-                  />
-                </button>
-              </div>
+                  {mode === 'export' && (
+                    <div className="flex flex-col gap-1.5">
+                      <label htmlFor="v01-bundle-confirm" className="text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>
+                        确认口令
+                      </label>
+                      <input
+                        ref={confirmInputRef}
+                        id="v01-bundle-confirm"
+                        type="password"
+                        autoComplete="new-password"
+                        value={confirmPass}
+                        onChange={(e) => { setConfirmPass(e.target.value); setErrorText(''); }}
+                        placeholder="再次输入以确认"
+                        {...getInputProps()}
+                        className="rounded-[9px] px-3 py-2 text-[13px] outline-none"
+                        style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text)', border: errorText ? '1px solid var(--w-danger)' : '1px solid var(--w-border)' }}
+                      />
+                    </div>
+                  )}
 
-              {errorText && (
-                <p role="alert" className="text-[12px] font-medium" style={{ color: 'var(--w-danger)' }}>{errorText}</p>
+                  {mode === 'import' && (
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="flex items-center justify-between rounded-[10px] px-3 py-2 text-left text-[12px] transition-colors hover:bg-[var(--w-surface-hover)]"
+                      style={{ border: '1px dashed var(--w-border-strong)', color: 'var(--w-text-secondary)' }}
+                    >
+                      <span className="truncate">{selectedFile ? selectedFile.name : '点击选择 .whorl 文件（选完自动导入）'}</span>
+                      <FileArchive className="size-3.5 shrink-0" />
+                    </button>
+                  )}
+
+                  <div className="flex items-center justify-between rounded-[10px] px-3 py-2.5" style={{ background: 'var(--w-surface-subtle)' }}>
+                    <span className="text-[12.5px]">包含代理节点与鉴权凭据</span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-label="包含代理节点与鉴权凭据"
+                      aria-checked={includeProxy}
+                      onClick={() => setIncludeProxy((v) => !v)}
+                      className="relative h-5 w-9 shrink-0 rounded-full p-0.5 transition-colors"
+                      style={{ background: includeProxy ? 'var(--w-running)' : 'var(--w-border-strong)' }}
+                    >
+                      <motion.span
+                        layout
+                        transition={SPRING_GLIDE}
+                        className="block size-4 rounded-full bg-white shadow-sm"
+                        style={{ marginLeft: includeProxy ? 'auto' : 0 }}
+                      />
+                    </button>
+                  </div>
+                </motion.div>
               )}
-            </motion.div>
+            </FormFieldGroup>
 
             <div className="mt-5 flex items-center justify-end gap-2">
               <button

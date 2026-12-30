@@ -923,16 +923,24 @@ impl StopAllInput {
     const JSON_KEYS: &'static [&'static str] = &["windowIds"];
 }
 
-async fn stop_one(app: &SharedApp, id: &str, closed: &mut Vec<Value>, failed: &mut Vec<Value>) {
+const STOP_ALL_CONCURRENCY: usize = 8;
+
+enum StopOutcome {
+    Closed(Value),
+    Failed(Value),
+    Skipped,
+}
+
+async fn stop_one(app: &SharedApp, id: &str) -> StopOutcome {
     match app.runtime().close(id).await {
         // WindowNotRunning：live_session 刚判活但进程已退，按已关闭收尾。
         Ok(()) | Err(RuntimeError::WindowNotRunning(_)) => {
             let _ = app
                 .store
                 .patch_window(id, |w| w.status = whorl_model::status::IDLE.to_string());
-            closed.push(json!(id));
+            StopOutcome::Closed(json!(id))
         }
-        Err(e) => failed.push(json!({"id": id, "error": e.message()})),
+        Err(e) => StopOutcome::Failed(json!({"id": id, "error": e.message()})),
     }
 }
 
@@ -957,26 +965,66 @@ pub async fn stop_all_windows(State(app): State<SharedApp>, req: Request) -> Res
         .collect();
     let mut closed: Vec<Value> = Vec::new();
     let mut failed: Vec<Value> = Vec::new();
+    let mut results: Vec<Option<StopOutcome>>;
+    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(STOP_ALL_CONCURRENCY));
+    let mut set = tokio::task::JoinSet::new();
     if requested.is_empty() {
-        for w in app.store.list_windows() {
-            if runtime::live_session(&app, &w.id).await.is_some() {
-                stop_one(&app, &w.id, &mut closed, &mut failed).await;
-            }
+        let windows = app.store.list_windows();
+        results = (0..windows.len()).map(|_| None).collect();
+        for (idx, w) in windows.into_iter().enumerate() {
+            let Ok(permit) = std::sync::Arc::clone(&sem).acquire_owned().await else {
+                break;
+            };
+            let app = std::sync::Arc::clone(&app);
+            let id = w.id;
+            set.spawn(async move {
+                let _permit = permit;
+                if runtime::live_session(&app, &id).await.is_some() {
+                    (idx, stop_one(&app, &id).await)
+                } else {
+                    (idx, StopOutcome::Skipped)
+                }
+            });
         }
     } else {
         let mut seen = std::collections::HashSet::new();
-        for id in requested {
-            if !seen.insert(id.clone()) {
-                continue;
-            }
+        let unique: Vec<String> = requested
+            .into_iter()
+            .filter(|id| seen.insert(id.clone()))
+            .collect();
+        results = (0..unique.len()).map(|_| None).collect();
+        for (idx, id) in unique.into_iter().enumerate() {
             if app.store.get_window(&id).is_none() {
-                failed.push(json!({"id": id, "error": format!("窗口不存在: {id}")}));
-                continue;
-            };
-            if runtime::live_session(&app, &id).await.is_none() {
+                results[idx] = Some(StopOutcome::Failed(
+                    json!({"id": id, "error": format!("窗口不存在: {id}")}),
+                ));
                 continue;
             }
-            stop_one(&app, &id, &mut closed, &mut failed).await;
+            let Ok(permit) = std::sync::Arc::clone(&sem).acquire_owned().await else {
+                break;
+            };
+            let app = std::sync::Arc::clone(&app);
+            set.spawn(async move {
+                let _permit = permit;
+                if runtime::live_session(&app, &id).await.is_some() {
+                    (idx, stop_one(&app, &id).await)
+                } else {
+                    (idx, StopOutcome::Skipped)
+                }
+            });
+        }
+    }
+    while let Some(joined) = set.join_next().await {
+        match joined {
+            Ok((idx, outcome)) => results[idx] = Some(outcome),
+            Err(e) => tracing::warn!("[whorl] stop-all: task join failed: {e}"),
+        }
+    }
+    for outcome in results.into_iter().flatten() {
+        match outcome {
+            StopOutcome::Closed(v) => closed.push(v),
+            StopOutcome::Failed(v) => failed.push(v),
+            StopOutcome::Skipped => {}
         }
     }
     let total = closed.len() + failed.len();

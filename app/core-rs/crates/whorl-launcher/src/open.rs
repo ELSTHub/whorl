@@ -2007,8 +2007,12 @@ impl Manager {
                     }
                     #[cfg(not(windows))]
                     {
-                        let mut g = guard.lock().await;
-                        g.kill();
+                        let guard_owned = Arc::clone(guard);
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let mut g = guard_owned.blocking_lock();
+                            g.kill();
+                        })
+                        .await;
                     }
                 }
             }
@@ -2231,9 +2235,28 @@ impl Manager {
 
     /// 关掉本进程内所有实例（serve 退出时调）。
     pub async fn close_all(&self) {
-        for s in self.list() {
-            if let Err(e) = self.close_instance(&s.window_id, Some(&s)).await {
-                tracing::warn!(target: "launcher", "关闭窗口 {} 失败: {e}", s.window_id);
+        const CLOSE_ALL_CONCURRENCY: usize = 8;
+        let sessions = self.list();
+        if sessions.is_empty() {
+            return;
+        }
+        let sem = Arc::new(Semaphore::new(CLOSE_ALL_CONCURRENCY));
+        let mut set = tokio::task::JoinSet::new();
+        for s in sessions {
+            let Ok(permit) = Arc::clone(&sem).acquire_owned().await else {
+                break;
+            };
+            let mgr = self.clone();
+            set.spawn(async move {
+                let _permit = permit;
+                if let Err(e) = mgr.close_instance(&s.window_id, Some(&s)).await {
+                    tracing::warn!(target: "launcher", "关闭窗口 {} 失败: {e}", s.window_id);
+                }
+            });
+        }
+        while let Some(joined) = set.join_next().await {
+            if let Err(e) = joined {
+                tracing::warn!(target: "launcher", "关闭窗口任务异常结束: {e}");
             }
         }
     }
@@ -3957,6 +3980,37 @@ mod tests {
             }
             Self { guard, pid }
         }
+
+        async fn start_with_slow_cdp(profile: &str, delay_ms: u64) -> (Self, u16) {
+            let exe = fake_chrome_exe();
+            let port = {
+                let ln = std::net::TcpListener::bind("127.0.0.1:0").expect("bind free port");
+                ln.local_addr().unwrap().port()
+            };
+            let spec = ChildSpec::new(
+                exe.to_string_lossy().into_owned(),
+                vec![
+                    format!("--user-data-dir={profile}"),
+                    format!("--remote-debugging-port={port}"),
+                    format!("--fake-cdp-delay-ms={delay_ms}"),
+                ],
+            );
+            let guard = ChildGuard::spawn(spec, Duration::from_secs(1))
+                .await
+                .expect("起假 chrome 失败");
+            let pid = i64::from(guard.pid().expect("假 chrome 必须有 pid"));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !pid_is_chrome_for(pid, profile)
+                || port_owner(i64::from(port)).map(i64::from) != Some(pid)
+            {
+                assert!(
+                    Instant::now() < deadline,
+                    "假 chrome（pid {pid} port {port}）5s 内未就绪"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            (Self { guard, pid }, port)
+        }
     }
 
     impl Drop for FakeChrome {
@@ -4108,6 +4162,66 @@ mod tests {
         assert!(exited);
         assert!(mgr.session("attached").is_none());
         assert!(crate::runtime::get_runtime(h, "attached").is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn close_all_closes_sessions_concurrently_without_orphans() {
+        let d = tempfile::tempdir().unwrap();
+        let h = d.path().to_str().unwrap();
+        let mgr = Manager::new(h, "no-such-kernel");
+        let n = 8usize;
+        let delay_ms = 200u64;
+        let mut fakes = Vec::with_capacity(n);
+        let mut ids = Vec::with_capacity(n);
+        for i in 0..n {
+            let id = format!("close_all_conc_{i}");
+            let profile = mgr.profile_dir(&id);
+            std::fs::create_dir_all(&profile).unwrap();
+            let (fake, port) = FakeChrome::start_with_slow_cdp(&profile, delay_ms).await;
+            let mut r = rec(&id, fake.pid);
+            r.port = i64::from(port);
+            r.headless = true;
+            r.user_data_dir = profile;
+            r.injection_mode = "native".into();
+            crate::runtime::put_runtime(h, &r).unwrap();
+            let mut s = session_stub(&id, u32::try_from(fake.pid).unwrap());
+            s.port = port;
+            s.started_at = r.started_at;
+            s.user_data_dir = r.user_data_dir.clone();
+            mgr.inner.sessions.lock().unwrap().insert(id.clone(), s);
+            fakes.push(fake);
+            ids.push(id);
+        }
+
+        let started = Instant::now();
+        // 并发回收子进程，避免 Unix 僵尸进程阻塞 pid_alive 探活。
+        let wait_all = async {
+            let mut set = tokio::task::JoinSet::new();
+            for mut fake in fakes {
+                set.spawn(async move { fake.guard.wait_timeout(Duration::from_secs(6)).await });
+            }
+            let mut all_exited = true;
+            while let Some(res) = set.join_next().await {
+                all_exited &= res.unwrap_or(false);
+            }
+            all_exited
+        };
+        let (_, all_exited) = tokio::join!(mgr.close_all(), wait_all);
+        let elapsed = started.elapsed();
+
+        assert!(all_exited, "所有假 chrome 子进程应已退出");
+        assert!(mgr.list().is_empty(), "close_all 后不得残留内存会话");
+        for id in &ids {
+            assert!(
+                crate::runtime::get_runtime(h, id).is_none(),
+                "close_all 后不得残留运行记录 {id}"
+            );
+        }
+        // 8 × 200ms = 1600ms 串行基线；8 并发应远低于串行时间（>= 3x 加速）。
+        assert!(
+            elapsed < Duration::from_millis(900),
+            "Manager::close_all 应并发关闭 8 个慢会话，实际耗时 {elapsed:?}"
+        );
     }
 
     #[tokio::test]

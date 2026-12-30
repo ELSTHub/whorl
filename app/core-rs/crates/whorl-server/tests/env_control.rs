@@ -43,15 +43,32 @@ struct FakeRuntime {
     sessions: Mutex<Vec<SessionView>>,
     closed: Mutex<Vec<String>>,
     fail_close: Mutex<Vec<String>>,
+    close_delay: Duration,
+    session_calls: Mutex<std::collections::HashMap<String, usize>>,
 }
 
 impl FakeRuntime {
     fn with(sessions: Vec<SessionView>) -> Self {
+        Self::with_delay(sessions, Duration::ZERO)
+    }
+
+    fn with_delay(sessions: Vec<SessionView>, close_delay: Duration) -> Self {
         Self {
             sessions: Mutex::new(sessions),
             closed: Mutex::new(Vec::new()),
             fail_close: Mutex::new(Vec::new()),
+            close_delay,
+            session_calls: Mutex::new(std::collections::HashMap::new()),
         }
+    }
+
+    fn session_call_count(&self, id: &str) -> usize {
+        self.session_calls
+            .lock()
+            .unwrap()
+            .get(id)
+            .copied()
+            .unwrap_or(0)
     }
 
     fn closed_ids(&self) -> Vec<String> {
@@ -73,6 +90,12 @@ impl WindowRuntime for FakeRuntime {
         "env-control-fake"
     }
     fn session(&self, id: &str) -> Option<SessionView> {
+        *self
+            .session_calls
+            .lock()
+            .unwrap()
+            .entry(id.to_string())
+            .or_insert(0) += 1;
         self.sessions
             .lock()
             .unwrap()
@@ -94,7 +117,11 @@ impl WindowRuntime for FakeRuntime {
     }
     fn close<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<(), RuntimeError>> {
         let id = id.to_string();
+        let delay = self.close_delay;
         Box::pin(async move {
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
             if self.fail_close.lock().unwrap().contains(&id) {
                 return Err(RuntimeError::Failed(format!("fake close 失败: {id}")));
             }
@@ -508,6 +535,10 @@ struct MockCdp {
 
 impl MockCdp {
     async fn start() -> MockCdp {
+        Self::start_with(7, Duration::ZERO).await
+    }
+
+    async fn start_with(window_id: i64, delay: Duration) -> MockCdp {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let calls = Arc::new(Mutex::new(Vec::new()));
@@ -524,7 +555,7 @@ impl MockCdp {
                 let calls = Arc::clone(&calls2);
                 let bounds = Arc::clone(&bounds2);
                 tokio::spawn(async move {
-                    handle_conn(stream, port, calls, bounds).await;
+                    handle_conn(stream, port, window_id, delay, calls, bounds).await;
                 });
             }
         });
@@ -546,6 +577,8 @@ impl MockCdp {
 async fn handle_conn(
     mut stream: TcpStream,
     port: u16,
+    window_id: i64,
+    delay: Duration,
     calls: Arc<Mutex<Vec<Value>>>,
     bounds: Arc<Mutex<Value>>,
 ) {
@@ -639,12 +672,15 @@ async fn handle_conn(
             continue;
         };
         let method = v.get("method").and_then(Value::as_str).unwrap_or("");
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
         let result = match method {
             "Target.getTargets" => json!({
                 "targetInfos": [{"targetId": "T1", "type": "page", "title": "p", "url": "https://example.com"}]
             }),
             "Browser.getWindowForTarget" => json!({
-                "windowId": 7,
+                "windowId": window_id,
                 "bounds": bounds.lock().unwrap().clone(),
             }),
             "Browser.setWindowBounds" => {
@@ -754,4 +790,161 @@ async fn stop_all_on_plain_server_is_noop() {
     .await;
     assert_eq!(r.code(), 200, "{}", r.raw);
     assert_eq!(r.json["total"], 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn arrange_dedups_in_candidate_order_and_caches_live_session() {
+    let fake = Arc::new(FakeRuntime::with(Vec::new()));
+    let (router, key, _dir) = server_with_runtime(fake.clone());
+    let w1 = create_window(&router, &key, "first-slow").await;
+    let w2 = create_window(&router, &key, "dup-fast").await;
+    let w3 = create_window(&router, &key, "third-distinct").await;
+
+    // w1 探活更慢但排在候选第一位，w2 与 w1 共用 cdpWindowId=10 且探活更快；
+    // 按候选顺序去重必须保留 w1、跳过 w2。
+    let cdp1 = MockCdp::start_with(10, Duration::from_millis(80)).await;
+    let cdp2 = MockCdp::start_with(10, Duration::ZERO).await;
+    let cdp3 = MockCdp::start_with(20, Duration::ZERO).await;
+    fake.sessions.lock().unwrap().extend([
+        view(&w1, live_pid(), cdp1.port),
+        view(&w2, live_pid(), cdp2.port),
+        view(&w3, live_pid(), cdp3.port),
+    ]);
+    fake.session_calls.lock().unwrap().clear();
+
+    let r = post_json(
+        &router,
+        &key,
+        "/windows/arrange",
+        json!({"windowIds": [w1, w2, w3]}),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["ok"], true, "{}", r.raw);
+    let applied = r.json["applied"].as_array().expect("applied");
+    let applied_ids: Vec<&str> = applied
+        .iter()
+        .filter_map(|v| v["windowId"].as_str())
+        .collect();
+    assert_eq!(applied_ids, vec![w1.as_str(), w3.as_str()]);
+
+    let skipped = r.json["skipped"].as_array().expect("skipped");
+    assert_eq!(skipped.len(), 1, "{}", r.raw);
+    assert_eq!(skipped[0]["id"], w2);
+    let skip_reason = skipped[0]["reason"].as_str().unwrap_or("");
+    assert!(
+        skip_reason.contains("duplicate_window")
+            && skip_reason.contains(&w1)
+            && skip_reason.contains("10"),
+        "应按候选顺序去重并指向首个窗口: {skip_reason}"
+    );
+    // 候选发现缓存 SessionView，每个窗口只查一次 live_session。
+    assert_eq!(fake.session_call_count(&w1), 1);
+    assert_eq!(fake.session_call_count(&w2), 1);
+    assert_eq!(fake.session_call_count(&w3), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn arrange_fans_out_concurrently_for_slow_windows() {
+    let fake = Arc::new(FakeRuntime::with(Vec::new()));
+    let (router, key, _dir) = server_with_runtime(fake.clone());
+    let n = 8usize;
+    let mut ids = Vec::with_capacity(n);
+    let mut _cdps = Vec::with_capacity(n);
+    // 每个窗口约 4 次 CDP RPC × 50ms = 200ms；8 窗口串行 >= 1600ms，8 并发约 ~250ms。
+    for i in 0..n {
+        let id = create_window(&router, &key, &format!("slow-{i}")).await;
+        let cdp = MockCdp::start_with(100 + i as i64, Duration::from_millis(50)).await;
+        fake.sessions
+            .lock()
+            .unwrap()
+            .push(view(&id, live_pid(), cdp.port));
+        ids.push(id);
+        _cdps.push(cdp);
+    }
+
+    let started = std::time::Instant::now();
+    let r = post_json(&router, &key, "/windows/arrange", json!({})).await;
+    let elapsed = started.elapsed();
+
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    assert_eq!(r.json["ok"], true, "{}", r.raw);
+    assert_eq!(r.json["errors"], 0, "{}", r.raw);
+    let applied = r.json["applied"].as_array().expect("applied");
+    let applied_ids: Vec<&str> = applied
+        .iter()
+        .filter_map(|v| v["windowId"].as_str())
+        .collect();
+    assert_eq!(
+        applied_ids,
+        ids.iter().map(String::as_str).collect::<Vec<_>>(),
+        "并发排列必须保持确定性候选顺序"
+    );
+    assert!(
+        elapsed < Duration::from_millis(900),
+        "8 个 200ms 窗口并发排列应显著快于串行 1600ms，实际耗时 {elapsed:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stop_all_matches_explicit_window_ids_and_fans_out_concurrently() {
+    // 对比全量 stop-all 与显式 windowIds 两种模式在相同窗口集下的一致性及并发加速。
+    let mut results = Vec::new();
+    for explicit_mode in [false, true] {
+        let fake = Arc::new(FakeRuntime::with_delay(
+            Vec::new(),
+            Duration::from_millis(200),
+        ));
+        let (router, key, _dir) = server_with_runtime(fake.clone());
+        let mut ids = Vec::new();
+        for i in 0..8 {
+            let id = create_window(&router, &key, &format!("w-{i}")).await;
+            fake.sessions.lock().unwrap().push(view(&id, live_pid(), 0));
+            ids.push(id);
+        }
+        let idle = create_window(&router, &key, "idle").await;
+        // 第 3 个窗口模拟关闭失败，验证 closed/failed/total 与确定性顺序一致。
+        fake.fail_close.lock().unwrap().push(ids[3].clone());
+
+        let body = if explicit_mode {
+            let mut req_ids = ids.clone();
+            req_ids.push(ids[0].clone()); // 重复 ID 应去重
+            req_ids.push(idle.clone()); // 未运行窗口应跳过
+            json!({"windowIds": req_ids})
+        } else {
+            json!({})
+        };
+
+        let started = std::time::Instant::now();
+        let r = post_json(&router, &key, "/windows/stop-all", body).await;
+        let elapsed = started.elapsed();
+
+        assert_eq!(r.code(), 200, "{}", r.raw);
+        assert_eq!(r.json["ok"], true, "{}", r.raw);
+        assert_eq!(r.json["total"], 8, "{}", r.raw);
+        let expected_closed: Vec<Value> = ids
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != 3)
+            .map(|(_, id)| json!(id))
+            .collect();
+        assert_eq!(r.json["closed"], Value::Array(expected_closed));
+        let failed = r.json["failed"].as_array().expect("failed");
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0]["id"], ids[3]);
+        // 8 × 200ms = 1600ms 串行基线；8 并发应 < 700ms（>= 3x 加速）。
+        assert!(
+            elapsed < Duration::from_millis(700),
+            "stop-all (explicit={explicit_mode}) 应并发停止 8 个 200ms 窗口，实际耗时 {elapsed:?}"
+        );
+        results.push((
+            r.json["closed"].as_array().unwrap().len(),
+            failed.len(),
+            r.json["total"].as_u64().unwrap(),
+        ));
+    }
+    assert_eq!(
+        results[0], results[1],
+        "全量与显式 windowIds 模式的 closed/failed/total 计数必须一致"
+    );
 }

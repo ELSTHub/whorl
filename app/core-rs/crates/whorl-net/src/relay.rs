@@ -17,7 +17,7 @@
 
 use std::collections::HashMap;
 use std::io::{self, Cursor};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -77,6 +77,60 @@ pub(crate) fn join_host_port(host: &str, port: i64) -> String {
     }
 }
 
+/// 校验中继目标主机名/IP：拒绝空串、超长（>253）、空白/控制字符、非 ASCII 及非法 authority 字符。
+///
+/// 接受合法 IPv4、IPv6（带或不带方括号）与 DNS 主机名（允许单个尾随点号、punycode 标签及内部 DNS 下划线）。
+pub(crate) fn validate_dest_host(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    // 拒绝所有 ASCII 控制字符（< 0x20，含 NUL/TAB/LF/CR）、空格（0x20）、DEL（0x7f）及非 ASCII 字节（含 lossy 产生的 U+FFFD）。
+    if host.bytes().any(|b| b <= 0x20 || b >= 0x7f) {
+        return false;
+    }
+    if host.starts_with('[') && host.ends_with(']') {
+        let inner = &host[1..host.len() - 1];
+        return inner.contains(':') && inner.parse::<Ipv6Addr>().is_ok();
+    }
+    if host.parse::<IpAddr>().is_ok() {
+        return true;
+    }
+    let domain = host.strip_suffix('.').unwrap_or(host);
+    if domain.is_empty() {
+        return false;
+    }
+    if domain.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return false;
+    }
+    for label in domain.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return false;
+        }
+        let bytes = label.as_bytes();
+        for (i, &b) in bytes.iter().enumerate() {
+            let ok = b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+            if !ok {
+                return false;
+            }
+            if b == b'-' && (i == 0 || i == bytes.len() - 1) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// 校验 CONNECT 目标的 host 与 port（1..=65535）。
+pub(crate) fn validate_dest(host: &str, port: i64) -> Result<(), RelayError> {
+    if !validate_dest_host(host) {
+        return Err(RelayError::InvalidTargetHost(host.to_string()));
+    }
+    if !(1..=65535).contains(&port) {
+        return Err(RelayError::InvalidTargetHost(format!("{host}:{port}")));
+    }
+    Ok(())
+}
+
 /// Options 是 [`start`] 的输入。
 #[derive(Debug, Clone, Default)]
 pub struct Options {
@@ -119,6 +173,8 @@ pub enum RelayError {
     UnsupportedCommand(u8),
     #[error("未知 ATYP 0x{0:02x}")]
     UnknownAtyp(u8),
+    #[error("目标地址不合法: {0:?}")]
+    InvalidTargetHost(String),
     #[error("上游不是 SOCKS5（ver={0}）")]
     UpstreamNotSocks5(u8),
     #[error("上游要求认证但没配用户名")]
@@ -440,9 +496,15 @@ where
     let host = read_addr(c, req[3]).await?;
     let mut port_buf = [0u8; 2];
     c.read_exact(&mut port_buf).await?;
+    let port = i64::from(u16::from_be_bytes(port_buf));
+    if let Err(err) = validate_dest(&host, port) {
+        // 0x04 = Host unreachable：拒绝非法目标主机或端口，避免继续向上游转发。
+        let _ = write_reply(c, 0x04).await;
+        return Err(err);
+    }
     Ok(Upstream {
         host,
-        port: i64::from(u16::from_be_bytes(port_buf)),
+        port,
         ..Upstream::default()
     })
 }
@@ -614,6 +676,8 @@ async fn http_connect(
     dest: &Upstream,
     use_tls: bool,
 ) -> Result<Io, RelayError> {
+    // 纵深防御：在写任何字节（或建 TLS）之前校验 dest，阻断针对上游 HTTP 代理的 CRLF/请求头注入。
+    validate_dest(&dest.host, dest.port)?;
     let mut conn = c;
     if use_tls {
         let stream = match conn {

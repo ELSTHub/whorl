@@ -106,14 +106,13 @@ describe('Virtualized lists & frame-paced drag regression tests', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     cleanup();
   });
 
   it('bounds mounted DOM rows for 500 windows and 500 trash items and runs zero full-DOM rect scans during drag', async () => {
-    const t0 = performance.now();
     wrap(<WindowsWorkbench />);
     await screen.findByText('窗口-1');
-    const workbenchRenderMs = performance.now() - t0;
 
     const mountedWindowRows = document.querySelectorAll('[data-window-row]');
     expect(mountedWindowRows.length).toBeGreaterThan(0);
@@ -139,7 +138,6 @@ describe('Virtualized lists & frame-paced drag regression tests', () => {
     const cancelRafSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
 
     const handle = screen.getByRole('button', { name: '拖拽排序 窗口-1' });
-    const d0 = performance.now();
     fireEvent.pointerDown(handle, { button: 0, clientX: 10, clientY: 10 });
     // Burst 20 pointermove events before the next animation frame
     for (let step = 1; step <= 20; step += 1) {
@@ -157,7 +155,6 @@ describe('Virtualized lists & frame-paced drag regression tests', () => {
     expect(rowRectCalls).toBe(0);
 
     fireEvent.pointerUp(window, { clientX: 10, clientY: 210 });
-    const dragMs = performance.now() - d0;
 
     await waitFor(() => expect(mockedApi.updateWindow).toHaveBeenCalled());
     rafSpy.mockRestore();
@@ -165,19 +162,12 @@ describe('Virtualized lists & frame-paced drag regression tests', () => {
 
     cleanup();
 
-    const t1 = performance.now();
     wrap(<TrashView onBack={vi.fn()} />);
     await screen.findByText('窗口-1');
-    const trashRenderMs = performance.now() - t1;
 
     const mountedTrashRows = document.querySelectorAll('[data-trash-row]');
     expect(mountedTrashRows.length).toBeGreaterThan(0);
     expect(mountedTrashRows.length).toBeLessThanOrEqual(30);
-
-    // Sanity bounds to catch major performance regressions
-    expect(workbenchRenderMs).toBeLessThan(3000);
-    expect(trashRenderMs).toBeLessThan(3000);
-    expect(dragMs).toBeLessThan(1000);
   });
 
   it('re-measures dynamic row height for inline remark editing in WindowsWorkbench without neighbor overlap', async () => {

@@ -485,7 +485,12 @@ fn write_tar_gz_entries(path: &Path, entries: &[(&str, u8, &str, &[u8])]) -> boo
     for (name, typeflag, link, data) in entries {
         let mut h = [0u8; 512];
         h[..name.len()].copy_from_slice(name.as_bytes());
-        h[100..108].copy_from_slice(b"0000644\0");
+        let mode = if *typeflag == b'5' {
+            b"0000755\0"
+        } else {
+            b"0000644\0"
+        };
+        h[100..108].copy_from_slice(mode);
         h[108..116].copy_from_slice(b"0000000\0");
         h[116..124].copy_from_slice(b"0000000\0");
         h[124..136].copy_from_slice(format!("{:011o}\0", data.len()).as_bytes());

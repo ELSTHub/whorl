@@ -1122,6 +1122,7 @@ fn hex_to_crx(bytes: &[u8]) -> String {
 #[must_use]
 pub fn id_for_path(dir: &Path) -> String {
     let abs = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut s = abs.to_string_lossy().replace('/', "\\");
     #[cfg(windows)]
     {

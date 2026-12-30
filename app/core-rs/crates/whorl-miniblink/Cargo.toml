@@ -10,6 +10,8 @@ description = "Whorl 的 MiniBlink（mb132_x64.dll）宿主：加载 DLL、创�
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
 chrono = { workspace = true }
 chrono-tz = { workspace = true }
 

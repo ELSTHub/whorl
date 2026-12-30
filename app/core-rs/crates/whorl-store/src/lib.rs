@@ -11,6 +11,7 @@
 //! 以 `main-store.json` 的 `(len, modified)` 为失效锚点，锚点不变直接命中内存，
 //! 外部进程改盘导致 metadata 变化或进程内写盘成功时立即重新读盘 / 原子更新缓存。
 
+use std::borrow::Cow;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -424,7 +425,7 @@ pub struct Store {
     last_good: std::sync::Arc<Mutex<Option<Arc<Data>>>>,
     /// 只读内存缓存（`Arc<Data>` 只读共享，永不原地修改；metadata 锚点校验失效）。
     read_cache: std::sync::Arc<RwLock<Option<ReadCacheEntry>>>,
-    auth_cache: Arc<Mutex<Option<AuthCacheEntry>>>,
+    auth_cache: Arc<RwLock<Option<AuthCacheEntry>>>,
 }
 
 impl std::fmt::Debug for Store {
@@ -469,7 +470,7 @@ impl Store {
             gate: std::sync::Arc::new(Mutex::new(())),
             last_good: std::sync::Arc::new(Mutex::new(None)),
             read_cache: std::sync::Arc::new(RwLock::new(None)),
-            auth_cache: Arc::new(Mutex::new(None)),
+            auth_cache: Arc::new(RwLock::new(None)),
         };
         let store = match store.load() {
             Ok(d) => {
@@ -601,20 +602,19 @@ impl Store {
             }
             result => result?,
         };
-        let mut cache = self
-            .auth_cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(entry) = cache.as_ref()
-            && entry.encrypted == encrypted
         {
-            return Ok(entry.key.clone());
+            let cache = self
+                .auth_cache
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(entry) = cache.as_ref()
+                && entry.encrypted == encrypted
+            {
+                return Ok(entry.key.clone());
+            }
         }
-        let key = self.decode_data(&encrypted)?.settings.api_key;
-        *cache = Some(AuthCacheEntry {
-            encrypted,
-            key: key.clone(),
-        });
+        let key = self.decode_api_key(&encrypted)?;
+        self.auth_cache_put(encrypted, key.clone());
         Ok(key)
     }
 
@@ -1308,6 +1308,14 @@ impl Store {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
+    fn auth_cache_put(&self, encrypted: Vec<u8>, key: String) {
+        *self
+            .auth_cache
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(AuthCacheEntry { encrypted, key });
+    }
+
     /// 缓存未命中时的重载：在 `gate` + 文件锁内做 double-check（并发未命中只解密一次），
     /// 读取前后比对 `(len, modified)`，读取期间文件未变才写入缓存。
     fn reload_snapshot(&self, main: &Path) -> Arc<Data> {
@@ -1426,6 +1434,16 @@ impl Store {
         Ok(d)
     }
 
+    /// 解密并仅流式提取 `settings.apiKey`，避免整库 `Value` 分配与全表键名归一。
+    ///
+    /// 键名匹配遵循 Go `encoding/json` 语义：精确匹配优先，其次 ASCII 大小写不敏感；
+    /// `settings` 或 `apiKey` 缺失或为 `null` 时返回空串，其余字段流式跳过但仍校验 JSON 合法性。
+    fn decode_api_key(&self, raw: &[u8]) -> Result<String, StoreError> {
+        let plain = self.decrypt(raw)?;
+        let doc: AuthApiKeyDoc = serde_json::from_slice(&plain)?;
+        Ok(doc.api_key)
+    }
+
     fn persist(&self, data: &mut Data) -> Result<(), StoreError> {
         data.updated_at = whorl_model::now_millis();
         let plain = serde_json::to_vec(data)?;
@@ -1459,12 +1477,13 @@ impl Store {
             use std::os::unix::fs::PermissionsExt;
             let _ = fs::set_permissions(&main, fs::Permissions::from_mode(0o600));
         }
-        // 写盘已提交（调用方持 gate + 文件锁）：立即同步 `last_good` 与只读快照缓存，
+        // 写盘已提交（调用方持 gate + 文件锁）：立即同步 `last_good`、只读快照缓存与鉴权缓存，
         // 锚点取自落盘后的真实 metadata；随后释放锁后其它句柄立即读到新快照。
         let stamp = file_stamp(&main);
         let arc = Arc::new(data.clone());
         self.remember(Arc::clone(&arc));
         self.cache_put(stamp, &arc);
+        self.auth_cache_put(enc, data.settings.api_key.clone());
         Ok(())
     }
 
@@ -1523,6 +1542,105 @@ impl Store {
                 },
             )
             .map_err(|_| StoreError::Decrypt)
+    }
+}
+
+struct AuthApiKeyDoc {
+    api_key: String,
+}
+
+impl<'de> Deserialize<'de> for AuthApiKeyDoc {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct DocVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for DocVisitor {
+            type Value = AuthApiKeyDoc;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("store JSON object")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut exact: Option<String> = None;
+                let mut folded: Option<String> = None;
+                while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                    if key.as_ref() == "settings" {
+                        let parsed = map.next_value::<AuthApiKeySettings>()?;
+                        exact = Some(parsed.api_key);
+                    } else if key.eq_ignore_ascii_case("settings") {
+                        let parsed = map.next_value::<AuthApiKeySettings>()?;
+                        folded = Some(parsed.api_key);
+                    } else {
+                        let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                Ok(AuthApiKeyDoc {
+                    api_key: exact.or(folded).unwrap_or_default(),
+                })
+            }
+        }
+
+        deserializer.deserialize_map(DocVisitor)
+    }
+}
+
+struct AuthApiKeySettings {
+    api_key: String,
+}
+
+impl<'de> Deserialize<'de> for AuthApiKeySettings {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct SettingsVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for SettingsVisitor {
+            type Value = AuthApiKeySettings;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("settings object or null")
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(AuthApiKeySettings {
+                    api_key: String::new(),
+                })
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut exact: Option<String> = None;
+                let mut folded: Option<String> = None;
+                while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                    if key.as_ref() == "apiKey" {
+                        let val = map.next_value::<Option<String>>()?;
+                        exact = Some(val.unwrap_or_default());
+                    } else if key.eq_ignore_ascii_case("apiKey") {
+                        let val = map.next_value::<Option<String>>()?;
+                        folded = Some(val.unwrap_or_default());
+                    } else {
+                        let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                Ok(AuthApiKeySettings {
+                    api_key: exact.or(folded).unwrap_or_default(),
+                })
+            }
+        }
+
+        deserializer.deserialize_any(SettingsVisitor)
     }
 }
 
@@ -1918,5 +2036,120 @@ mod canonicalize_tests {
             let out = serde_json::to_value(&d.windows[0]).unwrap();
             assert!(out.get("profileMode").is_none());
         }
+    }
+}
+
+#[cfg(test)]
+mod auth_cache_tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn persist_refreshes_auth_cache_for_unrelated_and_key_writes() {
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let key1 = store.ensure_api_key().unwrap();
+
+        // ensure_api_key persisted the store; auth_cache must already match on-disk ciphertext.
+        let disk1 = fs::read(dir.path().join(FILE_STORE)).unwrap();
+        {
+            let guard = store.auth_cache.read().unwrap();
+            let entry = guard.as_ref().expect("persist must populate auth_cache");
+            assert_eq!(entry.encrypted, disk1);
+            assert_eq!(entry.key, key1);
+        }
+        assert_eq!(store.auth_api_key().unwrap(), key1);
+
+        // Unrelated store write produces a fresh GCM nonce and must still keep auth_cache warm.
+        store
+            .add_window(default_window_fingerprint(whorl_model::os_type::WINDOWS))
+            .unwrap();
+        let disk2 = fs::read(dir.path().join(FILE_STORE)).unwrap();
+        assert_ne!(disk1, disk2, "fresh write must use a new random GCM nonce");
+        {
+            let guard = store.auth_cache.read().unwrap();
+            let entry = guard
+                .as_ref()
+                .expect("persist after unrelated write must refresh auth_cache");
+            assert_eq!(entry.encrypted, disk2);
+            assert_eq!(entry.key, key1);
+        }
+        assert_eq!(store.auth_api_key().unwrap(), key1);
+
+        // Key rotation via persist must also update auth_cache immediately.
+        let key2 = store.reset_api_key().unwrap();
+        assert_ne!(key1, key2);
+        let disk3 = fs::read(dir.path().join(FILE_STORE)).unwrap();
+        {
+            let guard = store.auth_cache.read().unwrap();
+            let entry = guard
+                .as_ref()
+                .expect("persist after reset_api_key must refresh auth_cache");
+            assert_eq!(entry.encrypted, disk3);
+            assert_eq!(entry.key, key2);
+        }
+        assert_eq!(store.auth_api_key().unwrap(), key2);
+    }
+
+    #[test]
+    fn decode_api_key_handles_legacy_case_precedence_nulls_and_errors() {
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+
+        let decode = |json: &str| {
+            let enc = store.encrypt(json.as_bytes()).unwrap();
+            store.decode_api_key(&enc)
+        };
+
+        // Standard and legacy uppercase keys.
+        assert_eq!(
+            decode(r#"{"windows":[{"id":"w1"}],"settings":{"apiKey":"whorl_std"}}"#).unwrap(),
+            "whorl_std"
+        );
+        assert_eq!(
+            decode(r#"{"Windows":[{"ID":"w1"}],"Settings":{"ApiKey":"whorl_legacy"}}"#).unwrap(),
+            "whorl_legacy"
+        );
+
+        // Exact-match precedence over case-insensitive variants regardless of order.
+        assert_eq!(
+            decode(r#"{"Settings":{"ApiKey":"ci"},"settings":{"apiKey":"exact"}}"#).unwrap(),
+            "exact"
+        );
+        assert_eq!(
+            decode(r#"{"settings":{"apiKey":"exact"},"Settings":{"ApiKey":"ci"}}"#).unwrap(),
+            "exact"
+        );
+        assert_eq!(
+            decode(r#"{"settings":{"ApiKey":"ci","apiKey":"exact"}}"#).unwrap(),
+            "exact"
+        );
+        assert_eq!(
+            decode(r#"{"settings":{"apiKey":"exact","ApiKey":"ci"}}"#).unwrap(),
+            "exact"
+        );
+
+        // Escaped JSON keys work via Cow<'de, str>.
+        assert_eq!(
+            decode(r#"{"\u0073ettings":{"\u0061piKey":"whorl_escaped"}}"#).unwrap(),
+            "whorl_escaped"
+        );
+
+        // Missing or null settings/apiKey yield empty string (matching decode_data).
+        assert_eq!(decode(r#"{}"#).unwrap(), "");
+        assert_eq!(decode(r#"{"settings":null}"#).unwrap(), "");
+        assert_eq!(decode(r#"{"settings":{}}"#).unwrap(), "");
+        assert_eq!(decode(r#"{"settings":{"apiKey":null}}"#).unwrap(), "");
+        assert_eq!(
+            decode(r#"{"settings":{"apiKey":null,"ApiKey":"ci"}}"#).unwrap(),
+            ""
+        );
+
+        // Malformed / wrong-type payloads fail closed.
+        assert!(decode(r#"[]"#).is_err());
+        assert!(decode(r#"null"#).is_err());
+        assert!(decode(r#"{"settings":123}"#).is_err());
+        assert!(decode(r#"{"settings":{"apiKey":123}}"#).is_err());
+        assert!(decode(r#"{"settings":{"apiKey":"ok"},"broken":}"#).is_err());
     }
 }

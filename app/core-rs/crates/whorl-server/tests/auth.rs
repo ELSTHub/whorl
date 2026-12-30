@@ -772,3 +772,38 @@ async fn write_requests_reject_query_api_key() {
     let get_q = send(&s.router, Method::GET, &q, None, &[], None).await;
     assert_eq!(get_q.code(), 401, "{}", get_q.raw);
 }
+
+#[tokio::test]
+async fn follow_store_api_key_survives_in_process_writes_and_fails_closed() {
+    let s = new_test_server();
+    let mut cfg = whorl_server::Config::new(s.app.store.clone(), s.key.clone());
+    cfg.follow_store_api_key = true;
+    let router = whorl_server::build_router(std::sync::Arc::new(whorl_server::App::new(cfg)));
+
+    // 进程内写盘（创建窗口）后鉴权仍立即放行。
+    let created = send(
+        &router,
+        Method::POST,
+        "/windows",
+        Some(&s.key),
+        &[],
+        Some(json!({"name": "after-write"})),
+    )
+    .await;
+    assert_eq!(created.code(), 201, "{}", created.raw);
+
+    let listed = send(&router, Method::GET, "/windows", Some(&s.key), &[], None).await;
+    assert_eq!(listed.code(), 200, "{}", listed.raw);
+
+    // 进程内重置 api-key 后旧 key 立刻 401、新 key 立刻 200。
+    let new_key = s.app.store.reset_api_key().expect("reset key");
+    let old_req = send(&router, Method::GET, "/windows", Some(&s.key), &[], None).await;
+    assert_eq!(old_req.code(), 401);
+    let new_req = send(&router, Method::GET, "/windows", Some(&new_key), &[], None).await;
+    assert_eq!(new_req.code(), 200);
+
+    // 主文件损坏时 fail-closed 返回 401。
+    std::fs::write(s.dir.path().join(whorl_store::FILE_STORE), b"corrupt").unwrap();
+    let corrupt_req = send(&router, Method::GET, "/windows", Some(&new_key), &[], None).await;
+    assert_eq!(corrupt_req.code(), 401);
+}

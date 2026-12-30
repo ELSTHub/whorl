@@ -424,11 +424,19 @@ async fn kernel_update_info_reports_available_without_switching_until_user_insta
     if whorl_kernel::default_version() != "159.0.8154.113" {
         return;
     }
+    let Some(old_entry) = whorl_kernel::lookup_for(whorl_kernel::platform(), "159.0.8154.34")
+    else {
+        return;
+    };
+    let Some(new_entry) = whorl_kernel::lookup_for(whorl_kernel::platform(), "159.0.8154.113")
+    else {
+        return;
+    };
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
-    let old_root = home.join("kernel/aliasmode-chromium-159.0.8154.34-windows-x64");
+    let old_root = home.join("kernel").join(&old_entry.dir_name);
     std::fs::create_dir_all(&old_root).unwrap();
-    let old_exe = old_root.join("chrome.exe");
+    let old_exe = old_root.join(&old_entry.exec_rel_path);
     std::fs::write(&old_exe, b"old").unwrap();
 
     let store = Store::open(home).expect("store open");
@@ -449,9 +457,9 @@ async fn kernel_update_info_reports_available_without_switching_until_user_insta
     assert_eq!(info["downloaded"], false);
 
     // 用户下载完新版后：downloaded=true，但在用户确认前仍用旧内核
-    let new_root = home.join("kernel/aliasmode-chromium-159.0.8154.113-windows-x64");
+    let new_root = home.join("kernel").join(&new_entry.dir_name);
     std::fs::create_dir_all(&new_root).unwrap();
-    let new_exe = new_root.join("chrome.exe");
+    let new_exe = new_root.join(&new_entry.exec_rel_path);
     std::fs::write(&new_exe, b"new").unwrap();
     assert_eq!(app.kernel_update_info()["downloaded"], true);
     assert_eq!(

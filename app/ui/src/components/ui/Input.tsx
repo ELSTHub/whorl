@@ -8,7 +8,7 @@ export interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
 
 export const inputBaseCls =
   'w-full rounded-md bg-surface-lowest border border-outline-variant px-3 py-2 text-body-sm text-on-surface ' +
-  'placeholder:text-on-surface-variant/70 transition-colors duration-state-change ease-state ' +
+  'placeholder:text-on-surface-variant transition-colors duration-state-change ease-state ' +
   'hover:border-outline focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/15 ' +
   'disabled:opacity-50 disabled:cursor-not-allowed';
 

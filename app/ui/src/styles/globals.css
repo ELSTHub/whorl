@@ -26,11 +26,11 @@
   --w-surface-hover: #F4F6F9;
   --w-surface-glass: rgba(255, 255, 255, 0.84);
   --w-border: rgba(15, 23, 42, 0.08);
-  --w-border-strong: rgba(15, 23, 42, 0.14);
+  --w-border-strong: rgba(15, 23, 42, 0.48);
   --w-text: #0F172A;
   --w-text-secondary: #475569;
-  --w-text-muted: #64748B;
-  --w-text-faint: #94A3B8;
+  --w-text-muted: #526075;
+  --w-text-faint: #5E6C80;
 
   --w-accent: #18181B;
   --w-accent-hover: #27272A;
@@ -40,13 +40,13 @@
   --w-brand: #1F6F8B;
   --w-brand-soft: rgba(31, 111, 139, 0.10);
 
-  --w-running: #16A34A;
-  --w-running-soft: rgba(22, 163, 74, 0.11);
+  --w-running: #0F7334;
+  --w-running-soft: rgba(15, 115, 52, 0.10);
   --w-stopped: #94A3B8;
-  --w-warning: #D97706;
-  --w-warning-soft: rgba(217, 119, 6, 0.12);
-  --w-danger: #DC2626;
-  --w-danger-soft: rgba(220, 38, 38, 0.10);
+  --w-warning: #9A4D00;
+  --w-warning-soft: rgba(154, 77, 0, 0.10);
+  --w-danger: #B91C1C;
+  --w-danger-soft: rgba(185, 28, 28, 0.10);
 
   /* 13 aviralj02: 3-layer stacked subtle shadows */
   --w-shadow-card:
@@ -77,11 +77,11 @@
   --w-surface-hover: #1E222B;
   --w-surface-glass: rgba(24, 27, 34, 0.84);
   --w-border: rgba(255, 255, 255, 0.08);
-  --w-border-strong: rgba(255, 255, 255, 0.15);
+  --w-border-strong: rgba(255, 255, 255, 0.42);
   --w-text: #F1F5F9;
   --w-text-secondary: #CBD5E1;
   --w-text-muted: #94A3B8;
-  --w-text-faint: #64748B;
+  --w-text-faint: #8594A9;
 
   --w-accent: #F1F5F9;
   --w-accent-hover: #FFFFFF;
@@ -119,17 +119,23 @@
   --w-surface-hover: #EBF1F6;
   --w-surface-glass: rgba(248, 251, 253, 0.84);
   --w-border: rgba(20, 42, 54, 0.09);
-  --w-border-strong: rgba(20, 42, 54, 0.16);
+  --w-border-strong: rgba(20, 42, 54, 0.54);
   --w-text: #142A36;
   --w-text-secondary: #375261;
-  --w-text-muted: #5A7483;
-  --w-text-faint: #849AA7;
+  --w-text-muted: #466070;
+  --w-text-faint: #4F6877;
   --w-accent: #1F6F8B;
   --w-accent-hover: #185A72;
   --w-accent-fg: #FFFFFF;
   --w-accent-soft: rgba(31, 111, 139, 0.11);
-  --w-brand: #1F6F8B;
-  --w-brand-soft: rgba(31, 111, 139, 0.11);
+  --w-brand: #1A617A;
+  --w-brand-soft: rgba(26, 97, 122, 0.10);
+  --w-running: #0F7334;
+  --w-running-soft: rgba(15, 115, 52, 0.10);
+  --w-warning: #944900;
+  --w-warning-soft: rgba(148, 73, 0, 0.10);
+  --w-danger: #B41A1A;
+  --w-danger-soft: rgba(180, 26, 26, 0.10);
 }
 
 /* Ch.5 #07 Birch Paper (Light, AAA 15.2:1) */
@@ -141,17 +147,23 @@
   --w-surface-hover: #F5F1E6;
   --w-surface-glass: rgba(252, 250, 245, 0.85);
   --w-border: rgba(35, 33, 27, 0.09);
-  --w-border-strong: rgba(35, 33, 27, 0.16);
+  --w-border-strong: rgba(35, 33, 27, 0.52);
   --w-text: #23211B;
   --w-text-secondary: #4D483C;
-  --w-text-muted: #706A5B;
-  --w-text-faint: #9A9381;
+  --w-text-muted: #5E594B;
+  --w-text-faint: #645F51;
   --w-accent: #7A5D0F;
   --w-accent-hover: #624A0B;
   --w-accent-fg: #FFFFFF;
   --w-accent-soft: rgba(122, 93, 15, 0.11);
   --w-brand: #7A5D0F;
   --w-brand-soft: rgba(122, 93, 15, 0.11);
+  --w-running: #0F7334;
+  --w-running-soft: rgba(15, 115, 52, 0.10);
+  --w-warning: #944900;
+  --w-warning-soft: rgba(148, 73, 0, 0.10);
+  --w-danger: #B41A1A;
+  --w-danger-soft: rgba(180, 26, 26, 0.10);
 }
 
 /* Ch.5 #06 Deep Reef (Dark, AAA 15.1:1) */
@@ -163,11 +175,11 @@
   --w-surface-hover: #182A39;
   --w-surface-glass: rgba(16, 30, 42, 0.84);
   --w-border: rgba(228, 241, 242, 0.09);
-  --w-border-strong: rgba(228, 241, 242, 0.16);
+  --w-border-strong: rgba(228, 241, 242, 0.44);
   --w-text: #E4F1F2;
   --w-text-secondary: #BDD6DB;
   --w-text-muted: #84A3B0;
-  --w-text-faint: #5B7B8A;
+  --w-text-faint: #7D9DA9;
   --w-accent: #3FD0C9;
   --w-accent-hover: #58DDD6;
   --w-accent-fg: #071A1E;
@@ -201,11 +213,11 @@
   --w-surface-hover: #1C2C27;
   --w-surface-glass: rgba(20, 32, 28, 0.85);
   --w-border: rgba(227, 238, 232, 0.09);
-  --w-border-strong: rgba(227, 238, 232, 0.16);
+  --w-border-strong: rgba(227, 238, 232, 0.44);
   --w-text: #E3EEE8;
   --w-text-secondary: #BED3C8;
   --w-text-muted: #88A296;
-  --w-text-faint: #5E796D;
+  --w-text-faint: #839E92;
   --w-accent: #5FC79A;
   --w-accent-hover: #75D4AA;
   --w-accent-fg: #081A12;
@@ -239,11 +251,11 @@
   --w-surface-hover: #252A30;
   --w-surface-glass: rgba(28, 31, 36, 0.85);
   --w-border: rgba(232, 234, 237, 0.09);
-  --w-border-strong: rgba(232, 234, 237, 0.16);
+  --w-border-strong: rgba(232, 234, 237, 0.45);
   --w-text: #E8EAED;
   --w-text-secondary: #C5C9CF;
   --w-text-muted: #9399A2;
-  --w-text-faint: #686F79;
+  --w-text-faint: #9197A0;
   --w-accent: #F0915A;
   --w-accent-hover: #F5A373;
   --w-accent-fg: #1F1208;
@@ -255,7 +267,7 @@
   --w-stopped: #686F79;
   --w-warning: #F5B056;
   --w-warning-soft: rgba(245, 176, 86, 0.16);
-  --w-danger: #F87171;
+  --w-danger: #FCA5A5;
   --w-danger-soft: rgba(248, 113, 113, 0.16);
   --w-shadow-card:
     0 1px 2px rgba(0, 0, 0, 0.30),
@@ -529,5 +541,27 @@ input:-webkit-autofill:focus {
 @media (prefers-reduced-motion: reduce) {
   .dot-running {
     animation: none;
+  }
+}
+
+@media (forced-colors: active) {
+  :focus-visible,
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: 2px;
+    border-color: Highlight !important;
+    box-shadow: none !important;
+  }
+
+  [role='switch'] {
+    border: 1px solid ButtonBorder !important;
+    forced-color-adjust: auto;
+  }
+
+  [role='switch'][aria-checked='true'] {
+    background: Highlight !important;
+    border-color: Highlight !important;
   }
 }

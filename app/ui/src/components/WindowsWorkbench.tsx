@@ -1,4 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import NumberFlow from '@number-flow/react';
@@ -34,7 +35,8 @@ import { formatScreenLabel, osLabelOf } from '../lib/v01';
 import type { ProxyModel, WindowModel, WindowTemplate } from '../lib/types';
 import { useProxies, useSettings, useTrash, useWindows } from '../queries/hooks';
 import { queryKeys } from '../queries/keys';
-import { EASE_OUT, SPRING_GLIDE, SPRING_POP, staggerDelay } from './motion';
+import { EASE_OUT, SPRING_GLIDE, SPRING_POP } from './motion';
+import { INITIAL_VIRTUAL_RECT, measureVirtualRowElement, observeVirtualContainerRect } from '../lib/virtual';
 import { WindowFormModal } from './WindowFormModal';
 import { WindowExtensionsModal, normalizeDemoPluginIds } from './WindowExtensionsModal';
 import { useExtensionLibrary } from '../lib/extension-store';
@@ -131,9 +133,17 @@ export function WindowsWorkbench({
   const { extensions: demoExtensions } = useExtensionLibrary();
 
   const searchRef = useRef<HTMLInputElement>(null);
+  const scrollAreaRef = useRef<HTMLDivElement | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
   const openMenuRef = useRef<HTMLDivElement>(null);
   const menuPortalRef = useRef<HTMLDivElement | null>(null);
   const [menuStyle, setMenuStyle] = useState<{ top: number; left: number } | null>(null);
+
+  const demoExtensionIdSet = useMemo(() => new Set(demoExtensions.map((e) => e.id)), [demoExtensions]);
+
+  useEffect(() => () => {
+    dragCleanupRef.current?.();
+  }, []);
 
   const windows = useMemo(() => windowsQuery.data ?? [], [windowsQuery.data]);
   const backendDown = windowsQuery.isError;
@@ -225,16 +235,31 @@ export function WindowsWorkbench({
   const displayRows = useMemo(() => {
     if (!dragPreviewIds) return visibleRows;
     const byId = new Map(visibleRows.map((w) => [w.id, w]));
+    const previewSet = new Set(dragPreviewIds);
     const out: WindowModel[] = [];
-    dragPreviewIds.forEach((id) => {
+    for (const id of dragPreviewIds) {
       const w = byId.get(id);
       if (w) out.push(w);
-    });
-    visibleRows.forEach((w) => {
-      if (!dragPreviewIds.includes(w.id)) out.push(w);
-    });
+    }
+    for (const w of visibleRows) {
+      if (!previewSet.has(w.id)) out.push(w);
+    }
     return out;
   }, [visibleRows, dragPreviewIds]);
+
+  const displayRowsRef = useRef<WindowModel[]>(displayRows);
+  displayRowsRef.current = displayRows;
+
+  const rowVirtualizer = useVirtualizer({
+    count: displayRows.length,
+    getScrollElement: () => scrollAreaRef.current,
+    estimateSize: () => 60,
+    overscan: 6,
+    getItemKey: (index) => displayRows[index]?.id ?? index,
+    initialRect: INITIAL_VIRTUAL_RECT,
+    observeElementRect: observeVirtualContainerRect,
+    measureElement: measureVirtualRowElement
+  });
 
   const handleTogglePin = async (win: WindowModel) => {
     const nextPinned = !win.pinned;
@@ -283,6 +308,8 @@ export function WindowsWorkbench({
     if (e.button != null && e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
+    dragCleanupRef.current?.();
+
     const orderedBase = [...windows].sort(
       (a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || (a.seq ?? 0) - (b.seq ?? 0)
     );
@@ -290,43 +317,100 @@ export function WindowsWorkbench({
     const session = { sourceId: w.id, startY: e.clientY, active: false, ids: baseIds };
     dragSessionRef.current = session;
 
-    const onMove = (ev: PointerEvent) => {
-      if (Math.abs(ev.clientY - session.startY) < 4 && !session.active) return;
-      session.active = true;
-      setDraggingId(session.sourceId);
+    let rafId: number | null = null;
+    let pendingClientY = e.clientY;
+    let hasPendingMove = false;
+    const EDGE_ZONE = 44;
+    const MAX_SCROLL_STEP = 14;
 
-      const hitEl =
-        document.elementFromPoint?.(ev.clientX, ev.clientY)?.closest?.('[data-window-row]') ?? null;
-      let targetId = hitEl?.getAttribute('data-window-row') || null;
-      if (!targetId) {
-        const rowEls = Array.from(document.querySelectorAll('[data-window-row]'));
-        let best: string | null = null;
-        let bestDist = Infinity;
-        for (const el of rowEls) {
-          const r = el.getBoundingClientRect();
-          const mid = r.top + r.height / 2;
-          const dist = Math.abs(ev.clientY - mid);
-          if (dist < bestDist) {
-            bestDist = dist;
-            best = el.getAttribute('data-window-row');
-          }
-        }
-        targetId = best;
+    const applyDragPosition = (clientY: number) => {
+      if (Math.abs(clientY - session.startY) < 4 && !session.active) return;
+      if (!session.active) {
+        session.active = true;
+        setDraggingId(session.sourceId);
       }
+
+      const scrollEl = scrollAreaRef.current;
+      const containerTop = scrollEl ? scrollEl.getBoundingClientRect().top : 0;
+      const scrollTop = scrollEl ? scrollEl.scrollTop : 0;
+      const totalSize = rowVirtualizer.getTotalSize();
+      if (totalSize <= 0) return;
+
+      const pointerOffsetY = Math.max(0, Math.min(totalSize - 1, clientY - containerTop + scrollTop));
+      const hitItem = rowVirtualizer.getVirtualItemForOffset(pointerOffsetY);
+      const targetId = hitItem ? displayRowsRef.current[hitItem.index]?.id ?? null : null;
       if (!targetId || targetId === session.sourceId) return;
+
+      const sourceIdx = session.ids.indexOf(session.sourceId);
       const currentTargetIdx = session.ids.indexOf(targetId);
-      const movingDown = session.ids.indexOf(session.sourceId) < currentTargetIdx;
+      if (sourceIdx === -1 || currentTargetIdx === -1) return;
+
+      const movingDown = sourceIdx < currentTargetIdx;
       const nextIds = session.ids.filter((id) => id !== session.sourceId);
       const insertAt = nextIds.indexOf(targetId) + (movingDown ? 1 : 0);
+      if (insertAt === sourceIdx) return;
+
       nextIds.splice(insertAt, 0, session.sourceId);
       session.ids = nextIds;
       setDragPreviewIds(nextIds);
     };
 
-    const onUp = () => {
+    const stepFrame = () => {
+      rafId = null;
+      hasPendingMove = false;
+      applyDragPosition(pendingClientY);
+
+      const scrollEl = scrollAreaRef.current;
+      if (session.active && scrollEl) {
+        const rect = scrollEl.getBoundingClientRect();
+        if (rect.height > 0) {
+          let scrollDelta = 0;
+          const distTop = pendingClientY - rect.top;
+          const distBottom = rect.bottom - pendingClientY;
+          if (distTop < EDGE_ZONE && scrollEl.scrollTop > 0) {
+            const ratio = Math.max(0, Math.min(1, (EDGE_ZONE - distTop) / EDGE_ZONE));
+            scrollDelta = -Math.ceil(Math.max(2, ratio * MAX_SCROLL_STEP));
+          } else if (distBottom < EDGE_ZONE && scrollEl.scrollTop + scrollEl.clientHeight < scrollEl.scrollHeight) {
+            const ratio = Math.max(0, Math.min(1, (EDGE_ZONE - distBottom) / EDGE_ZONE));
+            scrollDelta = Math.ceil(Math.max(2, ratio * MAX_SCROLL_STEP));
+          }
+          if (scrollDelta !== 0) {
+            scrollEl.scrollTop += scrollDelta;
+            applyDragPosition(pendingClientY);
+            rafId = window.requestAnimationFrame(stepFrame);
+          }
+        }
+      }
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      pendingClientY = ev.clientY;
+      hasPendingMove = true;
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(stepFrame);
+      }
+    };
+
+    const teardown = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      if (dragCleanupRef.current === teardown) {
+        dragCleanupRef.current = null;
+      }
+    };
+
+    const onUp = () => {
+      const shouldFlush = hasPendingMove;
+      hasPendingMove = false;
+      teardown();
+      if (shouldFlush) {
+        applyDragPosition(pendingClientY);
+      }
       dragSessionRef.current = null;
       setDraggingId(null);
       setDragPreviewIds(null);
@@ -340,6 +424,7 @@ export function WindowsWorkbench({
       void persistOrder(w.id, session.ids, nextPinned);
     };
 
+    dragCleanupRef.current = teardown;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
@@ -851,21 +936,25 @@ export function WindowsWorkbench({
             <div className="col-span-2 text-right">操作</div>
           </div>
 
-          <ScrollArea className="divide-y" style={{ borderColor: 'var(--w-border)' }}>
-            <AnimatePresence initial={false} mode="popLayout">
-              {displayRows.length === 0 ? (
-                <motion.div
-                  key="no-match"
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  className="py-14 text-center text-[13px]"
-                  style={{ color: 'var(--w-text-muted)' }}
-                >
-                  {windowsQuery.isLoading ? '正在加载窗口…' : '没有符合筛选条件的窗口'}
-                </motion.div>
-              ) : (
-                displayRows.map((w, idx) => {
+          <ScrollArea ref={scrollAreaRef} style={{ borderColor: 'var(--w-border)' }}>
+            {displayRows.length === 0 ? (
+              <div
+                className="py-14 text-center text-[13px]"
+                style={{ color: 'var(--w-text-muted)' }}
+              >
+                {windowsQuery.isLoading ? '正在加载窗口…' : '没有符合筛选条件的窗口'}
+              </div>
+            ) : (
+              <div
+                style={{
+                  height: `${rowVirtualizer.getTotalSize()}px`,
+                  width: '100%',
+                  position: 'relative'
+                }}
+              >
+                {rowVirtualizer.getVirtualItems().map((virtualRow) => {
+                  const w = displayRows[virtualRow.index];
+                  if (!w) return null;
                   const isRunning = isWindowRunning(w);
                   const isPending = pendingIds.has(w.id);
                   const isPulsing = pulseId === w.id;
@@ -892,30 +981,25 @@ export function WindowsWorkbench({
                     !w.hideMediaDevices &&
                     !(Array.isArray(w.allowedLocalFonts) && w.allowedLocalFonts.length > 0);
                   const city = proxy ? proxy.city || proxy.region || proxy.country || proxy.exitIp || '' : '';
-                  const boundExtCount = w.pluginAll ? demoExtensions.length : normalizeDemoPluginIds(w.pluginId).filter((id) => demoExtensions.some((e) => e.id === id)).length;
+                  const boundExtCount = w.pluginAll
+                    ? demoExtensions.length
+                    : normalizeDemoPluginIds(w.pluginId).filter((id) => demoExtensionIdSet.has(id)).length;
 
                   return (
-                    <motion.div
+                    <div
                       key={w.id}
-                      layout="position"
-                      initial={{ opacity: 0, y: 6 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{
-                        opacity: 0,
-                        height: 0,
-                        transition: { duration: 0.2, ease: EASE_OUT }
-                      }}
-                      transition={{
-                        duration: 0.2,
-                        delay: staggerDelay(idx),
-                        ease: EASE_OUT
-                      }}
+                      ref={rowVirtualizer.measureElement}
+                      data-index={virtualRow.index}
                       data-window-row={w.id}
                       className="grid min-h-[58px] grid-cols-1 items-center gap-3 overflow-hidden px-4 py-2.5 transition-colors hover:bg-[var(--w-surface-hover)] md:grid-cols-12"
                       style={{
-                        borderColor: 'var(--w-border)',
+                        position: 'absolute',
+                        top: 0,
+                        left: 0,
+                        width: '100%',
+                        transform: `translateY(${virtualRow.start}px)`,
+                        borderTop: virtualRow.index > 0 ? '1px solid var(--w-border)' : undefined,
                         opacity: draggingId === w.id ? 0.55 : 1,
-                        position: 'relative',
                         zIndex: draggingId === w.id ? 2 : undefined
                       }}
                     >
@@ -1145,11 +1229,11 @@ export function WindowsWorkbench({
                           </motion.button>
                         </div>
                       </div>
-                    </motion.div>
+                    </div>
                   );
-                })
-              )}
-            </AnimatePresence>
+                })}
+              </div>
+            )}
           </ScrollArea>
         </section>
       )}

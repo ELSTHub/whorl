@@ -815,31 +815,44 @@ impl<'a> ProfileCtx<'a> {
             .with_data(|data| whorl_launcher::check_profile(&data.windows, &w.id))?;
         self.close_if_running(&w.id).await?;
         if !permanent {
-            let pending = prepare_profile_trash(self.home(), &w.id)?;
-            let (Some(trashed), true) = self
-                .service
-                .store
-                .trash_window(&w.id, whorl_model::now_millis().max(1))
-                .map_err(|e| e.to_string())?
-            else {
-                return Err(format!("窗口 {} 不存在或已在回收站中", w.id));
-            };
-            let deleted_at = trashed.deleted_at;
-            let (compressed, profile_bytes) = pending.commit();
-            return Ok(json!({
-                "deleted": true,
-                "trashed": true,
-                "deletedAt": deleted_at,
-                "id": w.id,
-                "name": w.name,
-                "profileBytes": profile_bytes,
-                "profileRemoved": compressed,
-            }));
+            let home = self.home().to_path_buf();
+            let store = self.service.store.clone();
+            let id = w.id.clone();
+            let name = w.name.clone();
+            return tokio::task::spawn_blocking(move || -> Result<Value, String> {
+                let pending = prepare_profile_trash(&home, &id)?;
+                let (Some(trashed), true) = store
+                    .trash_window(&id, whorl_model::now_millis().max(1))
+                    .map_err(|e| e.to_string())?
+                else {
+                    return Err(format!("窗口 {id} 不存在或已在回收站中"));
+                };
+                let deleted_at = trashed.deleted_at;
+                let (compressed, profile_bytes) = pending.commit();
+                Ok(json!({
+                    "deleted": true,
+                    "trashed": true,
+                    "deletedAt": deleted_at,
+                    "id": id,
+                    "name": name,
+                    "profileBytes": profile_bytes,
+                    "profileRemoved": compressed,
+                }))
+            })
+            .await
+            .map_err(|e| format!("软删 profile 任务异常中止: {e}"))?;
         }
-        let home = self.home();
-        let (dir_existed, _) = profile_info(&profile_dir(home, &w.id));
-        let archive_existed = trash_archive_path(home, &w.id).is_file();
-        let freed_bytes = purge_window_artifacts(home, &w.id)?;
+        let home = self.home().to_path_buf();
+        let id = w.id.clone();
+        let (profile_removed, freed_bytes) =
+            tokio::task::spawn_blocking(move || -> Result<(bool, i64), String> {
+                let (dir_existed, _) = profile_info(&profile_dir(&home, &id));
+                let archive_existed = trash_archive_path(&home, &id).is_file();
+                let freed_bytes = purge_window_artifacts(&home, &id)?;
+                Ok((dir_existed || archive_existed, freed_bytes))
+            })
+            .await
+            .map_err(|e| format!("清理 profile 任务异常中止: {e}"))??;
         let deleted = self
             .service
             .store
@@ -850,7 +863,7 @@ impl<'a> ProfileCtx<'a> {
             "trashed": false,
             "id": w.id,
             "name": w.name,
-            "profileRemoved": dir_existed || archive_existed,
+            "profileRemoved": profile_removed,
             "freedBytes": freed_bytes,
         }))
     }

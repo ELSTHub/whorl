@@ -698,3 +698,104 @@ async fn webstore_reuses_existing_library_extension_and_binds_window() {
     assert!(win.plugin_id.contains(&"other_ext".to_string()));
     assert!(!win.plugin_all);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn extension_upload_and_import_offload_off_current_thread_worker() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let s = Arc::new(new_test_server());
+    let mut st = s.app.store.settings();
+    st.developer_mode = true;
+    s.app.store.put_settings(st).unwrap();
+
+    // 构造含多个文件的扩展包，测试 upload_extension 卸载到 blocking pool。
+    let mut cur = std::io::Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut cur);
+        let opts: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        zw.start_file("manifest.json", opts).unwrap();
+        zw.write_all(
+            br#"{"manifest_version":3,"name":"Heavy Ext","version":"1.0.0","description":"heavy"}"#,
+        )
+        .unwrap();
+        for i in 0..16 {
+            zw.start_file(format!("assets/chunk_{i}.bin"), opts)
+                .unwrap();
+            zw.write_all(&vec![b'a' + (i as u8); 16 * 1024]).unwrap();
+        }
+        zw.finish().unwrap();
+    }
+    let zip_bytes = cur.into_inner();
+
+    let heavy_done = Arc::new(AtomicBool::new(false));
+    let heavy_done_flag = Arc::clone(&heavy_done);
+    let s_heavy = Arc::clone(&s);
+    let heavy = tokio::spawn(async move {
+        let r = upload_raw(&s_heavy, zip_bytes).await;
+        heavy_done_flag.store(true, Ordering::SeqCst);
+        r
+    });
+    let s_probe = Arc::clone(&s);
+    let probe_done = Arc::clone(&heavy_done);
+    let probe = tokio::spawn(async move {
+        let ran_while_in_flight = !probe_done.load(Ordering::SeqCst);
+        let r = call(&s_probe, "GET", "/apiKey", None).await;
+        assert_eq!(r.code(), 200, "{}", r.raw);
+        ran_while_in_flight
+    });
+    let (heavy_res, probe_res) = tokio::join!(heavy, probe);
+    let up = heavy_res.expect("upload task");
+    assert_eq!(up.code(), 200, "{}", up.raw);
+    assert!(
+        probe_res.expect("probe task"),
+        "POST /extensions/upload 在单线程 Tokio 运行时上应让出 worker 线程"
+    );
+
+    // 构造本地扩展目录，测试 import_local_extension 卸载到 blocking pool。
+    let local_tmp = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        local_tmp.path().join("manifest.json"),
+        br#"{"manifest_version":3,"name":"Local Heavy Ext","version":"1.0.0"}"#,
+    )
+    .unwrap();
+    for i in 0..24 {
+        std::fs::write(
+            local_tmp.path().join(format!("asset_{i}.bin")),
+            vec![0x55u8; 8192],
+        )
+        .unwrap();
+    }
+    let local_path = local_tmp.path().to_string_lossy().into_owned();
+
+    let heavy_done2 = Arc::new(AtomicBool::new(false));
+    let heavy_done2_flag = Arc::clone(&heavy_done2);
+    let s_heavy2 = Arc::clone(&s);
+    let heavy2 = tokio::spawn(async move {
+        let r = call(
+            &s_heavy2,
+            "POST",
+            "/extensions/import-local",
+            Some(json!({ "path": local_path })),
+        )
+        .await;
+        heavy_done2_flag.store(true, Ordering::SeqCst);
+        r
+    });
+    let s_probe2 = Arc::clone(&s);
+    let probe_done2 = Arc::clone(&heavy_done2);
+    let probe2 = tokio::spawn(async move {
+        let ran_while_in_flight = !probe_done2.load(Ordering::SeqCst);
+        let r = call(&s_probe2, "GET", "/apiKey", None).await;
+        assert_eq!(r.code(), 200, "{}", r.raw);
+        ran_while_in_flight
+    });
+    let (heavy2_res, probe2_res) = tokio::join!(heavy2, probe2);
+    let imp = heavy2_res.expect("import task");
+    assert_eq!(imp.code(), 200, "{}", imp.raw);
+    assert!(
+        probe2_res.expect("probe2 task"),
+        "POST /extensions/import-local 在单线程 Tokio 运行时上应让出 worker 线程"
+    );
+}

@@ -359,3 +359,83 @@ async fn delete_window_permanent_and_remove_profile_bypass_trash() {
     assert_no_archives(&fx.home);
     assert!(fx.store.get_window_any(&r_id).is_none());
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn mcp_delete_restore_purge_offload_off_current_thread_worker() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    async fn assert_offloaded(svc: Arc<McpService>, op_name: &'static str, args: Value) -> Value {
+        let heavy_done = Arc::new(AtomicBool::new(false));
+        let heavy_done_flag = Arc::clone(&heavy_done);
+        let svc_heavy = Arc::clone(&svc);
+        let heavy = tokio::spawn(async move {
+            let res = call_tool(&svc_heavy, op_name, &args).await;
+            heavy_done_flag.store(true, Ordering::SeqCst);
+            res
+        });
+
+        let svc_probe = Arc::clone(&svc);
+        let probe_done = Arc::clone(&heavy_done);
+        let probe = tokio::spawn(async move {
+            let ran_while_in_flight = !probe_done.load(Ordering::SeqCst);
+            let light = call_tool(&svc_probe, "list_windows", &json!({})).await;
+            assert_eq!(
+                light["isError"],
+                json!(false),
+                "lightweight call failed: {light}"
+            );
+            ran_while_in_flight
+        });
+
+        let (heavy_res, probe_res) = tokio::join!(heavy, probe);
+        assert!(
+            probe_res.expect("probe task"),
+            "{op_name} 在单线程 Tokio 运行时上应让出 worker 线程，不能同步阻塞"
+        );
+        heavy_res.expect("heavy task")
+    }
+
+    let fx = fixture();
+    let svc = Arc::clone(&fx.service);
+    let id = create_window(&svc, "OffloadWindow", "").await;
+    // 写一批不可压缩的伪随机数据，确保 tar.gz 打包/解包/删除在阻塞池中可被观测到。
+    let payload: Vec<u8> = (0..256 * 1024u32)
+        .map(|i| ((i.wrapping_mul(1_664_525).wrapping_add(1_013_904_223)) >> 16) as u8)
+        .collect();
+    write_profile(&fx.home, &id, &payload);
+
+    let del_res =
+        assert_offloaded(Arc::clone(&svc), "delete_window", json!({ "windowId": id })).await;
+    assert_eq!(sc(&del_res)["trashed"], json!(true));
+
+    let restore_res = assert_offloaded(
+        Arc::clone(&svc),
+        "restore_windows",
+        json!({ "windowIds": [id] }),
+    )
+    .await;
+    assert_eq!(sc(&restore_res)["count"], json!(1));
+
+    let del_again =
+        assert_offloaded(Arc::clone(&svc), "delete_window", json!({ "windowId": id })).await;
+    assert_eq!(sc(&del_again)["trashed"], json!(true));
+
+    let purge_res = assert_offloaded(
+        Arc::clone(&svc),
+        "purge_trash",
+        json!({ "windowIds": [id] }),
+    )
+    .await;
+    assert_eq!(sc(&purge_res)["count"], json!(1));
+
+    let perm_id = create_window(&svc, "PermanentOffloadWindow", "").await;
+    write_profile(&fx.home, &perm_id, &payload);
+    let perm_res = assert_offloaded(
+        Arc::clone(&svc),
+        "delete_window",
+        json!({ "windowId": perm_id, "permanent": true }),
+    )
+    .await;
+    assert_eq!(sc(&perm_res)["trashed"], json!(false));
+    assert_eq!(sc(&perm_res)["deleted"], json!(true));
+}

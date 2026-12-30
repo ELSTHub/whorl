@@ -36,12 +36,15 @@ export function resolveWindowExtensions(
 }
 
 export function WindowExtensionsModal({ window: target, onClose, onSaved }: WindowExtensionsModalProps) {
-  const { extensions, refetch: refetchLibrary } = useExtensionLibrary(Boolean(target));
+  const [storeBusy, setStoreBusy] = useState(false);
+  const { extensions } = useExtensionLibrary({
+    enabled: Boolean(target),
+    poll: Boolean(target && (storeBusy || target.running === true || target.status === 'running'))
+  });
   const [pluginAllOverride, setPluginAll] = useState<boolean | null>(null);
   const [selectionOverrides, setSelectionOverrides] = useState<Map<string, boolean>>(new Map());
   const [q, setQ] = useState('');
   const [saving, setSaving] = useState(false);
-  const [storeBusy, setStoreBusy] = useState(false);
   const seenStoreExtRef = useRef<Set<string>>(new Set());
   const knownPluginIdsRef = useRef<Set<string>>(new Set());
   const lastPolledPluginAllRef = useRef<boolean>(target?.pluginAll === true);
@@ -77,12 +80,14 @@ export function WindowExtensionsModal({ window: target, onClose, onSaved }: Wind
     }
   }, [target, storeBusy, extensions]);
 
+  const targetId = target?.id;
+
   useEffect(() => {
-    if (!target) return;
+    if (!targetId) return;
     let stopped = false;
     const timer = window.setInterval(async () => {
       try {
-        const w = await api.getWindow(target.id);
+        const w = await api.getWindow(targetId);
         if (stopped || !w) return;
         const nextPluginAll = w.pluginAll === true;
         if (nextPluginAll !== lastPolledPluginAllRef.current) {
@@ -111,7 +116,7 @@ export function WindowExtensionsModal({ window: target, onClose, onSaved }: Wind
       stopped = true;
       window.clearInterval(timer);
     };
-  }, [target]);
+  }, [targetId]);
 
   useEffect(() => {
     if (!target) return;

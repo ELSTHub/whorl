@@ -25,6 +25,7 @@ import type { ExtensionModel } from '../lib/types';
 import { useWindows } from '../queries/hooks';
 import { EASE_OUT } from './motion';
 import { ConfirmModal } from './ConfirmModal';
+import { isWindowRunning } from './WindowsWorkbench';
 
 function ImportExtensionModal({
   open,
@@ -462,9 +463,12 @@ function ExtensionCard({
 }
 
 export function ExtensionsView() {
-  const { extensions, developerMode, setDeveloperMode, removeExtension, refetch: refetchLibrary } = useExtensionLibrary();
   const windowsQuery = useWindows();
   const windows = useMemo(() => windowsQuery.data || [], [windowsQuery.data]);
+  const hasRunningWindows = useMemo(() => windows.some(isWindowRunning), [windows]);
+  const { extensions, developerMode, setDeveloperMode, removeExtension, refetch: refetchLibrary } = useExtensionLibrary({
+    poll: hasRunningWindows
+  });
 
   const [q, setQ] = useState('');
   const [importOpen, setImportOpen] = useState(false);

@@ -128,7 +128,6 @@ export function WindowsWorkbench({
   const [similarityOpen, setSimilarityOpen] = useState(false);
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [presetTemplate, setPresetTemplate] = useState<WindowTemplate | null>(null);
-  const { extensions: demoExtensions } = useExtensionLibrary();
 
   const searchRef = useRef<HTMLInputElement>(null);
   const openMenuRef = useRef<HTMLDivElement>(null);
@@ -136,6 +135,8 @@ export function WindowsWorkbench({
   const [menuStyle, setMenuStyle] = useState<{ top: number; left: number } | null>(null);
 
   const windows = useMemo(() => windowsQuery.data ?? [], [windowsQuery.data]);
+  const hasRunningWindows = useMemo(() => windows.some(isWindowRunning), [windows]);
+  const { extensions: demoExtensions } = useExtensionLibrary({ poll: hasRunningWindows });
   const backendDown = windowsQuery.isError;
   const settings = settingsQuery.data;
 

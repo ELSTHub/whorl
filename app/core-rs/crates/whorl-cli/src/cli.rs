@@ -334,7 +334,7 @@ pub struct McpArgs {
     /// 预热空闲会话目标数（默认 0 避免 MCP 启动即冷起核）
     #[arg(long, default_value_t = 0)]
     pub warm_size: usize,
-    /// HTTP 模式可选 Bearer 鉴权 token
+    /// HTTP 模式自定义 Bearer 鉴权 token（未设置时默认使用当前存储 API Key）
     #[arg(long, env = "WHORL_MCP_TOKEN")]
     pub token: Option<String>,
     /// 启用运行期 ipLocationPauseSwitch 代理漂移自动暂停

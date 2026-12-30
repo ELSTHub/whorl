@@ -140,6 +140,9 @@ fn cache_control_for(path: &Path) -> &'static str {
     }
 }
 
+/// 静态 HTML 响应的 CSP：限制 `connect-src` 仅允许同源与本机回环，防止被恶意参数外泄凭据。
+const HTML_CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
+
 /// 输出一个静态文件（不存在 → 404）。绕开 `ServeFile` 的 `/index.html` 301 行为。
 async fn serve_file(path: &Path) -> Response {
     let Ok(bytes) = tokio::fs::read(path).await else {
@@ -149,16 +152,20 @@ async fn serve_file(path: &Path) -> Response {
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
+    let content_type = content_type_of(&name);
     let mut resp = Response::new(Body::from(bytes));
     let headers = resp.headers_mut();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static(content_type_of(&name)),
-    );
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     headers.insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static(cache_control_for(path)),
     );
+    if content_type.starts_with("text/html") {
+        headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(HTML_CONTENT_SECURITY_POLICY),
+        );
+    }
     resp
 }
 
@@ -356,5 +363,43 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let r = serve_static(dir.path().to_str().unwrap(), "/nope").await;
         assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn html_responses_include_restrictive_csp_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("index.html"), b"<html>root</html>").unwrap();
+        std::fs::create_dir_all(root.join("assets")).unwrap();
+        std::fs::write(root.join("assets/app.js"), b"console.log(1)").unwrap();
+        std::fs::write(root.join("assets/app.css"), b"body{}").unwrap();
+
+        for url in ["/", "/index.html", "/settings/security"] {
+            let r = serve_static(root.to_str().unwrap(), url).await;
+            assert_eq!(r.status(), StatusCode::OK);
+            let csp = r
+                .headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .expect("HTML 响应应携带 Content-Security-Policy")
+                .to_str()
+                .unwrap();
+            assert_eq!(csp, HTML_CONTENT_SECURITY_POLICY);
+            assert!(csp.contains("connect-src 'self' http://127.0.0.1:* http://localhost:*"));
+            assert!(csp.contains("default-src 'self'"));
+            assert!(csp.contains("frame-ancestors 'none'"));
+        }
+
+        for url in ["/assets/app.js", "/assets/app.css"] {
+            let r = serve_static(root.to_str().unwrap(), url).await;
+            assert_eq!(r.status(), StatusCode::OK);
+            assert!(
+                r.headers().get(header::CONTENT_SECURITY_POLICY).is_none(),
+                "{url} 非 HTML 静态资源不应附带 HTML CSP 头"
+            );
+        }
+
+        let r = serve_file(&root.join("missing.html")).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        assert!(r.headers().get(header::CONTENT_SECURITY_POLICY).is_none());
     }
 }

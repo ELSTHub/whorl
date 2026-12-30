@@ -449,9 +449,11 @@ async fn kernel_update_info_reports_available_without_switching_until_user_insta
     assert_eq!(info["downloaded"], false);
 
     // 用户下载完新版后：downloaded=true，但在用户确认前仍用旧内核
-    let new_root = home.join("kernel/aliasmode-chromium-159.0.8154.113-windows-x64");
-    std::fs::create_dir_all(&new_root).unwrap();
-    let new_exe = new_root.join("chrome.exe");
+    let target_entry = whorl_kernel::lookup_for(whorl_kernel::platform(), "159.0.8154.113")
+        .expect("default version entry for current platform");
+    let new_root = home.join("kernel").join(&target_entry.dir_name);
+    let new_exe = new_root.join(whorl_kernel::exec_name());
+    std::fs::create_dir_all(new_exe.parent().unwrap()).unwrap();
     std::fs::write(&new_exe, b"new").unwrap();
     assert_eq!(app.kernel_update_info()["downloaded"], true);
     assert_eq!(

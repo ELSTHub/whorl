@@ -7,6 +7,7 @@ import { initHostConnection, state as apiState } from './lib/api';
 import { onUpdateAvailable } from './lib/host';
 import { getKernelUpdateInfo, isKernelRowInstalled } from './lib/kernel-download';
 import { V01_THEMES, getV01Theme, persistV01Theme, type ThemeId } from './lib/v01';
+import { useDocumentTitle } from './lib/document-title';
 import type { WindowModel, WindowTemplate } from './lib/types';
 import { queryClient } from './queries/client';
 import { queryKeys } from './queries/keys';
@@ -52,6 +53,8 @@ function WorkbenchApp() {
   );
 
   const [route, setRouteState] = useState<RouteId>(initialHash.route);
+  const [trashOpen, setTrashOpen] = useState(false);
+  useDocumentTitle(route === 'windows' && trashOpen ? 'trash' : route);
   const [themeId, setThemeId] = useState<ThemeId>(() => getV01Theme());
   const [lastLightTheme, setLastLightTheme] = useState<ThemeId>(() => {
     const id = getV01Theme();
@@ -104,11 +107,13 @@ function WorkbenchApp() {
     const onHashChange = () => {
       const h = window.location.hash.replace(/^#/, '');
       if (h === '/windows/new') {
+        setTrashOpen(false);
         setEditingWin(null);
         setFormOpen(true);
         window.history.replaceState(null, '', '#/windows');
         return;
       }
+      setTrashOpen(false);
       setRouteState(routeFromHash(window.location.hash).route);
     };
     window.addEventListener('hashchange', onHashChange);
@@ -169,6 +174,7 @@ function WorkbenchApp() {
   }), []);
 
   const navigate = useCallback((next: RouteId) => {
+    setTrashOpen(false);
     setRouteState(next);
     const targetHash = next === 'settings' ? '#/settings' : next === 'extensions' ? '#/extensions' : '#/windows';
     if (window.location.hash !== targetHash) {
@@ -253,6 +259,8 @@ function WorkbenchApp() {
                 className="flex min-h-0 flex-1 flex-col"
               >
                 <WindowsWorkbench
+                  trashOpen={trashOpen}
+                  onTrashOpenChange={setTrashOpen}
                   onNewWindow={openNewWindowModal}
                   onApplyTemplate={(tpl) => {
                     setEditingWin(null);

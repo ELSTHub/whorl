@@ -15,6 +15,7 @@ import {
 } from '../lib/host';
 import { state as apiState, subscribeApiState } from '../lib/api';
 import { formatTagVersion, isDevMode } from '../lib/appVersion';
+import { VIEW_LABELS } from '../lib/document-title';
 import { useHealth } from '../queries/hooks';
 import { MODERN_NAV_ITEMS, type RouteId } from './ModernNavs';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/Popover';
@@ -145,7 +146,7 @@ export function V01Titlebar({
 
   const routeMeta =
     MODERN_NAV_ITEMS.find((i) => i.id === route) ||
-    (route === 'settings' ? { id: 'settings' as RouteId, label: '设置' } : undefined);
+    (route === 'settings' ? { id: 'settings' as RouteId, label: VIEW_LABELS.settings } : undefined);
   const currentTheme = V01_THEMES.find((t) => t.id === themeId) ?? V01_THEMES[0];
   const hasUpdate = Boolean(updateVersion && updateVersion.trim());
   const inSettings = route === 'settings';

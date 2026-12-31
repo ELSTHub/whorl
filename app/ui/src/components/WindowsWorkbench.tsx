@@ -64,6 +64,8 @@ import { TrashView } from './TrashView';
 type StatusFilter = 'all' | 'running';
 
 export interface WindowsWorkbenchProps {
+  trashOpen?: boolean;
+  onTrashOpenChange?: (open: boolean) => void;
   onNewWindow?: () => void;
   onEditWindow?: (win: WindowModel) => void;
   onRiskCheck?: (win: WindowModel) => void;
@@ -85,6 +87,8 @@ function formatProxyLine(p: ProxyModel | null | undefined): string {
 }
 
 export function WindowsWorkbench({
+  trashOpen: trashOpenProp,
+  onTrashOpenChange,
   onNewWindow,
   onEditWindow,
   onRiskCheck,
@@ -100,7 +104,14 @@ export function WindowsWorkbench({
   const proxiesQuery = useProxies();
   const trashQuery = useTrash();
 
-  const [trashOpen, setTrashOpen] = useState(false);
+  const [localTrashOpen, setLocalTrashOpen] = useState(false);
+  const trashOpen = trashOpenProp ?? localTrashOpen;
+  const setTrashOpen = (next: boolean) => {
+    onTrashOpenChange?.(next);
+    if (trashOpenProp === undefined) {
+      setLocalTrashOpen(next);
+    }
+  };
 
   const [filter, setFilter] = useState<StatusFilter>('all');
   const [query, setQuery] = useState('');

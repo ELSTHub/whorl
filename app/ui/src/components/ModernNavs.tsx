@@ -17,6 +17,7 @@ import {
   type MotionValue
 } from 'motion/react';
 import { EASE_OUT } from './motion';
+import { VIEW_LABELS } from '../lib/document-title';
 
 export type RouteId = 'windows' | 'extensions' | 'settings';
 export type DemoRouteId = RouteId;
@@ -28,8 +29,8 @@ export interface NavItemDef {
 }
 
 export const MODERN_NAV_ITEMS: NavItemDef[] = [
-  { id: 'windows', label: '窗口', Icon: Monitor },
-  { id: 'extensions', label: '扩展', Icon: Puzzle }
+  { id: 'windows', label: VIEW_LABELS.windows, Icon: Monitor },
+  { id: 'extensions', label: VIEW_LABELS.extensions, Icon: Puzzle }
 ];
 
 const ZONE_PADDING_PX = 6;

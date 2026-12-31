@@ -805,4 +805,30 @@ describe('WindowsWorkbench 真实数据接线', () => {
       expect(statuses.some((el) => el.getAttribute('aria-live') === 'polite' && el.textContent?.includes('没有符合筛选条件的窗口'))).toBe(true);
     });
   });
+
+  it('受控 trashOpen 与 onTrashOpenChange 由父组件托管回收站切换', async () => {
+    mockedApi.listTrash.mockResolvedValue({ items: [], total: 0, totalBytes: 0 });
+    const onTrashOpenChange = vi.fn();
+
+    const { rerender } = wrap(<WindowsWorkbench trashOpen={false} onTrashOpenChange={onTrashOpenChange} />);
+    await screen.findByText('东京主号');
+
+    fireEvent.click(screen.getByRole('button', { name: /回收站/ }));
+    expect(onTrashOpenChange).toHaveBeenCalledWith(true);
+    // 受控模式下未更新 prop 时仍留在窗口列表
+    expect(screen.getByText('东京主号')).toBeInTheDocument();
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    rerender(
+      <QueryClientProvider client={qc}>
+        <MotionConfig reducedMotion="always" transition={{ duration: 0 }}>
+          <WindowsWorkbench trashOpen={true} onTrashOpenChange={onTrashOpenChange} />
+        </MotionConfig>
+      </QueryClientProvider>
+    );
+
+    expect(await screen.findByText('回收站为空')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '← 返回窗口列表' }));
+    expect(onTrashOpenChange).toHaveBeenCalledWith(false);
+  });
 });

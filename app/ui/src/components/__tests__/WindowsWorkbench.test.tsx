@@ -59,6 +59,10 @@ function wrap(ui: ReactNode) {
   );
 }
 
+function openRowMenu(trigger: HTMLElement) {
+  fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+}
+
 function fixtureWindows(): WindowModel[] {
   return [
     {
@@ -294,8 +298,8 @@ describe('WindowsWorkbench 真实数据接线', () => {
     wrap(<WindowsWorkbench />);
     await screen.findByText('美西店铺');
 
-    fireEvent.click(screen.getByLabelText('更多操作 美西店铺'));
-    fireEvent.click(screen.getByRole('menuitem', { name: '删除窗口' }));
+    openRowMenu(screen.getByLabelText('更多操作 美西店铺'));
+    fireEvent.click(await screen.findByRole('menuitem', { name: '删除窗口' }));
 
     const dialog = await screen.findByRole('dialog', { name: '移入回收站「美西店铺」？' });
     expect(dialog).toHaveTextContent('移入回收站「美西店铺」？');
@@ -326,8 +330,8 @@ describe('WindowsWorkbench 真实数据接线', () => {
     mockedApi.deleteWindow.mockResolvedValueOnce({ deleted: 'w2', trashed: true, deletedAt: Date.now() });
     mockedApi.restoreTrash.mockResolvedValueOnce({ restored: [], restoredIds: [], count: 0, failed });
     wrap(<WindowsWorkbench />);
-    fireEvent.click(await screen.findByLabelText('更多操作 美西店铺'));
-    fireEvent.click(screen.getByRole('menuitem', { name: '删除窗口' }));
+    openRowMenu(await screen.findByLabelText('更多操作 美西店铺'));
+    fireEvent.click(await screen.findByRole('menuitem', { name: '删除窗口' }));
     fireEvent.click(await screen.findByRole('button', { name: '移入回收站' }));
     await waitFor(() => expect(message.success).toHaveBeenCalledWith(
       expect.stringContaining('已移入回收站'), expect.any(Object)
@@ -346,8 +350,8 @@ describe('WindowsWorkbench 真实数据接线', () => {
     wrap(<WindowsWorkbench />);
     await screen.findByText('东京主号');
 
-    fireEvent.click(screen.getByLabelText('更多操作 东京主号'));
-    fireEvent.click(screen.getByRole('menuitem', { name: '删除窗口' }));
+    openRowMenu(screen.getByLabelText('更多操作 东京主号'));
+    fireEvent.click(await screen.findByRole('menuitem', { name: '删除窗口' }));
 
     const dialog = await screen.findByRole('dialog', { name: '移入回收站「东京主号」？' });
     expect(dialog).toHaveTextContent('将先停止浏览器进程');
@@ -375,8 +379,8 @@ describe('WindowsWorkbench 真实数据接线', () => {
   ] as const)('彻底删除后不弹旧结果框，改用单行消息反馈 %o', async (result, level, expectedText) => {
     mockedApi.deleteWindow.mockResolvedValueOnce({ deleted: 'w2', ...result });
     wrap(<WindowsWorkbench />);
-    fireEvent.click(await screen.findByLabelText('更多操作 美西店铺'));
-    fireEvent.click(screen.getByRole('menuitem', { name: '删除窗口' }));
+    openRowMenu(await screen.findByLabelText('更多操作 美西店铺'));
+    fireEvent.click(await screen.findByRole('menuitem', { name: '删除窗口' }));
     fireEvent.click(screen.getByLabelText('跳过回收站，立即彻底删除（不可恢复）'));
     fireEvent.click(screen.getByRole('button', { name: '彻底删除' }));
     await waitFor(() => expect(message[level]).toHaveBeenCalledWith(expect.stringContaining(expectedText)));
@@ -570,5 +574,162 @@ describe('WindowsWorkbench 真实数据接线', () => {
     fireEvent.click(await screen.findByRole('button', { name: '用此模板新建' }));
     const formDialog = await screen.findByRole('dialog', { name: '新建窗口' });
     expect(formDialog).toBeInTheDocument();
+  });
+
+  it('行操作菜单支持键盘打开、方向键导航与 Escape 恢复焦点至触发按钮', async () => {
+    wrap(<WindowsWorkbench />);
+    await screen.findByText('东京主号');
+
+    const trigger = screen.getByRole('button', { name: '更多操作 东京主号' });
+    trigger.focus();
+    expect(trigger).toHaveFocus();
+
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    const menu = await screen.findByRole('menu');
+    expect(menu).toBeInTheDocument();
+
+    const firstItem = screen.getByRole('menuitem', { name: '编辑窗口' });
+    const secondItem = screen.getByRole('menuitem', { name: '编辑备注' });
+    await waitFor(() => expect(menu.contains(document.activeElement)).toBe(true));
+
+    fireEvent.keyDown(document.activeElement || menu, { key: 'ArrowDown' });
+    await waitFor(() => expect([firstItem, secondItem]).toContain(document.activeElement));
+
+    fireEvent.keyDown(document.activeElement || menu, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
+    await waitFor(() => expect(trigger).toHaveFocus());
+  });
+
+  it('行菜单「上移 / 下移」在首尾正确禁用，并支持单点排序与置顶边界切换', async () => {
+    currentWindows = [
+      { ...fixtureWindows()[1], id: 'w1', name: '窗口A', seq: 1, pinned: true },
+      { ...fixtureWindows()[1], id: 'w2', name: '窗口B', seq: 2, pinned: false },
+      { ...fixtureWindows()[1], id: 'w3', name: '窗口C', seq: 3, pinned: false }
+    ];
+    mockedApi.updateWindow.mockImplementation((id: string, patch: Record<string, unknown>) => {
+      if (Array.isArray(patch.orderedIds)) {
+        const ids = patch.orderedIds as string[];
+        currentWindows = ids.map((itemId, i) => {
+          const found = currentWindows.find((w) => w.id === itemId)!;
+          return { ...found, seq: i + 1 };
+        });
+      } else {
+        currentWindows = currentWindows.map((w) => (w.id === id ? { ...w, ...patch } : w));
+      }
+      return Promise.resolve(currentWindows.find((w) => w.id === id));
+    });
+
+    wrap(<WindowsWorkbench />);
+    await screen.findByText('窗口A');
+
+    // 首行禁用「上移」，启用「下移」
+    openRowMenu(screen.getByRole('button', { name: '更多操作 窗口A' }));
+    const moveUpFirst = await screen.findByRole('menuitem', { name: '上移' });
+    const moveDownFirst = screen.getByRole('menuitem', { name: '下移' });
+    expect(moveUpFirst).toHaveAttribute('aria-disabled', 'true');
+    expect(moveDownFirst).not.toHaveAttribute('aria-disabled', 'true');
+
+    // 置顶的窗口A下移跨过未置顶的窗口B时同步取消置顶并更新顺序
+    fireEvent.click(moveDownFirst);
+    await waitFor(() => expect(mockedApi.updateWindow).toHaveBeenCalledWith('w1', { pinned: false }));
+    await waitFor(() => expect(mockedApi.updateWindow).toHaveBeenCalledWith('w1', { orderedIds: ['w2', 'w1', 'w3'] }));
+    expect(screen.getByRole('status')).toHaveTextContent('已将「窗口A」移至第 2 位（共 3 项）');
+
+    // 末行禁用「下移」，启用「上移」
+    openRowMenu(screen.getByRole('button', { name: '更多操作 窗口C' }));
+    const moveUpLast = await screen.findByRole('menuitem', { name: '上移' });
+    const moveDownLast = screen.getByRole('menuitem', { name: '下移' });
+    expect(moveDownLast).toHaveAttribute('aria-disabled', 'true');
+    expect(moveUpLast).not.toHaveAttribute('aria-disabled', 'true');
+
+    fireEvent.click(moveUpLast);
+    await waitFor(() => expect(mockedApi.updateWindow).toHaveBeenCalledWith('w3', { orderedIds: ['w2', 'w3', 'w1'] }));
+    expect(screen.getByRole('status')).toHaveTextContent('已将「窗口C」移至第 2 位（共 3 项）');
+  });
+
+  it('拖拽手柄支持键盘抓取模式与 Alt+方向键排序，并保持焦点与状态播报', async () => {
+    currentWindows = [
+      { ...fixtureWindows()[1], id: 'w1', name: '窗口A', seq: 1 },
+      { ...fixtureWindows()[1], id: 'w2', name: '窗口B', seq: 2 },
+      { ...fixtureWindows()[1], id: 'w3', name: '窗口C', seq: 3 }
+    ];
+    mockedApi.updateWindow.mockImplementation((_id: string, patch: Record<string, unknown>) => {
+      if (Array.isArray(patch.orderedIds)) {
+        const ids = patch.orderedIds as string[];
+        currentWindows = ids.map((itemId, i) => {
+          const found = currentWindows.find((w) => w.id === itemId)!;
+          return { ...found, seq: i + 1 };
+        });
+      }
+      return Promise.resolve(currentWindows[0]);
+    });
+
+    wrap(<WindowsWorkbench />);
+    await screen.findByText('窗口A');
+
+    const handleA = screen.getByRole('button', { name: '拖拽排序 窗口A' });
+    handleA.focus();
+    expect(handleA).toHaveAttribute('aria-pressed', 'false');
+
+    // Space 进入抓取模式
+    fireEvent.keyDown(handleA, { key: ' ' });
+    expect(handleA).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('status')).toHaveTextContent('已抓取「窗口A」');
+
+    // ArrowDown 下移一位并保持焦点在窗口A的手柄上
+    fireEvent.keyDown(handleA, { key: 'ArrowDown' });
+    await waitFor(() =>
+      expect(mockedApi.updateWindow).toHaveBeenCalledWith('w1', { orderedIds: ['w2', 'w1', 'w3'] })
+    );
+    await waitFor(() => {
+      const ids = Array.from(document.querySelectorAll('[data-window-row]')).map((el) =>
+        el.getAttribute('data-window-row')
+      );
+      expect(ids).toEqual(['w2', 'w1', 'w3']);
+    });
+    expect(screen.getByRole('status')).toHaveTextContent('已将「窗口A」移至第 2 位（共 3 项）');
+    await waitFor(() => expect(screen.getByRole('button', { name: '拖拽排序 窗口A' })).toHaveFocus());
+
+    // Escape 退出抓取模式
+    fireEvent.keyDown(screen.getByRole('button', { name: '拖拽排序 窗口A' }), { key: 'Escape' });
+    expect(screen.getByRole('button', { name: '拖拽排序 窗口A' })).toHaveAttribute('aria-pressed', 'false');
+
+    // Alt+ArrowUp 直接上移回第 1 位
+    fireEvent.keyDown(screen.getByRole('button', { name: '拖拽排序 窗口A' }), { key: 'ArrowUp', altKey: true });
+    await waitFor(() =>
+      expect(mockedApi.updateWindow).toHaveBeenCalledWith('w1', { orderedIds: ['w1', 'w2', 'w3'] })
+    );
+    expect(screen.getByRole('status')).toHaveTextContent('已将「窗口A」移至第 1 位（共 3 项）');
+    await waitFor(() => expect(screen.getByRole('button', { name: '拖拽排序 窗口A' })).toHaveFocus());
+  });
+
+  it('行菜单「编辑备注」聚焦输入框，Enter 提交与 Escape 取消后恢复焦点到菜单触发按钮', async () => {
+    mockedApi.updateWindow.mockResolvedValue({ id: 'w1' });
+    wrap(<WindowsWorkbench />);
+    await screen.findByText('东京主号');
+
+    const trigger = screen.getByRole('button', { name: '更多操作 东京主号' });
+    openRowMenu(trigger);
+    fireEvent.click(await screen.findByRole('menuitem', { name: '编辑备注' }));
+
+    const input = await screen.findByLabelText('编辑备注 东京主号');
+    await waitFor(() => expect(input).toHaveFocus());
+
+    // Escape 取消编辑不提交并恢复焦点到触发按钮
+    fireEvent.keyDown(input, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByLabelText('编辑备注 东京主号')).not.toBeInTheDocument());
+    expect(mockedApi.updateWindow).not.toHaveBeenCalled();
+    await waitFor(() => expect(trigger).toHaveFocus());
+
+    // 再次通过菜单进入编辑并按 Enter 提交
+    openRowMenu(trigger);
+    fireEvent.click(await screen.findByRole('menuitem', { name: '编辑备注' }));
+    const input2 = await screen.findByLabelText('编辑备注 东京主号');
+    await waitFor(() => expect(input2).toHaveFocus());
+
+    fireEvent.change(input2, { target: { value: '键盘更新备注' } });
+    fireEvent.keyDown(input2, { key: 'Enter' });
+    await waitFor(() => expect(mockedApi.updateWindow).toHaveBeenCalledWith('w1', { remark: '键盘更新备注' }));
+    await waitFor(() => expect(trigger).toHaveFocus());
   });
 });

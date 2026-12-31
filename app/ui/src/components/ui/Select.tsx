@@ -43,8 +43,8 @@ export function SelectItem({ value, children, disabled, keywords, className }: {
       disabled={disabled}
       data-keywords={keywords}
       className={cn(
-        'relative flex cursor-pointer select-none items-center rounded-md py-1.5 pl-8 pr-2.5 text-body-sm text-on-surface outline-none',
-        'transition-colors duration-state-change data-[highlighted]:bg-surface-low data-[highlighted]:text-on-surface',
+        'focus-ring-inset relative flex cursor-pointer select-none items-center rounded-md py-1.5 pl-8 pr-2.5 text-body-sm text-on-surface',
+        'transition-colors duration-state-change data-[highlighted]:bg-surface-highest data-[highlighted]:text-on-surface',
         'data-[disabled]:pointer-events-none data-[disabled]:opacity-45',
         className
       )}
@@ -132,7 +132,7 @@ export function Select({
             )}
           >
             <Command label="搜索选项" shouldFilter={false} className="flex flex-col">
-              <div className="flex items-center gap-2 border-b border-outline-variant px-3 py-2">
+              <div className="focus-ring-within-inset flex items-center gap-2 border-b border-outline-variant px-3 py-2">
                 <Search className="size-3.5 shrink-0 text-on-surface-variant" aria-hidden="true" />
                 <Command.Input
                   value={query}
@@ -155,7 +155,7 @@ export function Select({
                         onSelect={() => handleSelect(o.value)}
                         className={cn(
                           'relative flex cursor-pointer select-none items-center rounded-md py-1.5 pl-8 pr-2.5 text-body-sm text-on-surface outline-none',
-                          'transition-colors duration-state-change data-[selected=true]:bg-surface-low data-[selected=true]:text-on-surface',
+                          'transition-colors duration-state-change data-[selected=true]:bg-surface-highest data-[selected=true]:text-on-surface',
                           'data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-45'
                         )}
                       >

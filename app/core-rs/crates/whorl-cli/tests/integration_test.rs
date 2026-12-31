@@ -41,18 +41,26 @@ fn run_in_without_kernel(home: &Path, args: &[&str]) -> Output {
     if !iso.exists() {
         std::fs::copy(bin(), &iso).expect("copy whorl binary");
     }
-    Command::new(&iso)
-        .args(args)
-        .current_dir(home)
-        .env("WHORL_HOME", home)
-        .env("WHORL_KERNEL", home.join("definitely-missing-kernel.exe"))
-        .env("WHORL_KERNEL_DIR", home.join("missing-kernel-dir"))
-        .env("PLAYWRIGHT_BROWSERS_PATH", home.join("missing-playwright"))
-        .env("HOME", home)
-        .env("USERPROFILE", home)
-        .env("LOCALAPPDATA", home)
-        .output()
-        .expect("启动 whorl 二进制失败")
+    let mut attempts = 0;
+    loop {
+        let mut cmd = Command::new(&iso);
+        cmd.args(args)
+            .current_dir(home)
+            .env("WHORL_HOME", home)
+            .env("WHORL_KERNEL", home.join("definitely-missing-kernel.exe"))
+            .env("WHORL_KERNEL_DIR", home.join("missing-kernel-dir"))
+            .env_remove("PLAYWRIGHT_BROWSERS_PATH");
+        #[cfg(unix)]
+        cmd.env("HOME", home);
+        match cmd.output() {
+            Ok(out) => return out,
+            Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 20 => {
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(err) => panic!("启动 whorl 二进制失败: {err:?}"),
+        }
+    }
 }
 
 fn ok_json(o: &Output) -> Value {

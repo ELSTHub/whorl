@@ -178,3 +178,90 @@ describe('V01Titlebar 平台窗口控制按钮', () => {
     expect(container.querySelectorAll('[aria-hidden="true"][tabindex]').length).toBe(0);
   });
 });
+
+describe('V01Titlebar 最大化状态事件刷新（无空闲轮询）', () => {
+  const originalVisibilityState = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+
+  function setVisibilityState(value: DocumentVisibilityState) {
+    Object.defineProperty(document, 'visibilityState', { value, configurable: true });
+  }
+
+  beforeEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    setPlatform('Win32');
+    hostMocks.isDesktopShell.mockReturnValue(true);
+    hostMocks.shellKind.mockReturnValue('tauri');
+    hostMocks.getHostVersions.mockResolvedValue({ shell: 'tauri', app: '0.1.0', platform: 'windows' });
+    hostMocks.windowIsMaximized.mockResolvedValue(false);
+    setVisibilityState('visible');
+  });
+
+  afterEach(() => {
+    if (originalVisibilityState) {
+      Object.defineProperty(document, 'visibilityState', originalVisibilityState);
+    } else {
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+    setPlatform(originalPlatform);
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  it('空闲 10 秒内不再定时轮询 windowIsMaximized', async () => {
+    renderTitlebar();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(hostMocks.windowIsMaximized).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(hostMocks.windowIsMaximized).toHaveBeenCalledTimes(1);
+  });
+
+  it('在 resize、focus 与 visibilitychange(visible) 时刷新最大化状态', async () => {
+    renderTitlebar();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(hostMocks.windowIsMaximized).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText('最大化窗口')).toBeInTheDocument();
+
+    hostMocks.windowIsMaximized.mockResolvedValueOnce(true);
+    await act(async () => {
+      window.dispatchEvent(new Event('resize'));
+      await Promise.resolve();
+    });
+    expect(hostMocks.windowIsMaximized).toHaveBeenCalledTimes(2);
+    expect(screen.getByLabelText('还原窗口')).toBeInTheDocument();
+
+    hostMocks.windowIsMaximized.mockResolvedValueOnce(false);
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      await Promise.resolve();
+    });
+    expect(hostMocks.windowIsMaximized).toHaveBeenCalledTimes(3);
+    expect(screen.getByLabelText('最大化窗口')).toBeInTheDocument();
+
+    // hidden 时不触发刷新
+    setVisibilityState('hidden');
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
+    });
+    expect(hostMocks.windowIsMaximized).toHaveBeenCalledTimes(3);
+
+    // 切回 visible 时触发刷新
+    hostMocks.windowIsMaximized.mockResolvedValueOnce(true);
+    setVisibilityState('visible');
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
+    });
+    expect(hostMocks.windowIsMaximized).toHaveBeenCalledTimes(4);
+    expect(screen.getByLabelText('还原窗口')).toBeInTheDocument();
+  });
+});

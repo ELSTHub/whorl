@@ -13,7 +13,8 @@ import {
   Upload,
   X
 } from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
+import { motion } from 'motion/react';
+import { Dialog, DialogContent, DialogTitle } from './ui/Dialog';
 import { message } from './ui/message';
 import { ScrollArea } from './ui';
 import { api } from '../lib/api';
@@ -66,15 +67,6 @@ function ImportExtensionModal({
     setPicked(null);
     onClose();
   };
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') resetAndClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, busy]);
 
   const handlePickLocalFolder = async () => {
     if (busy) return;
@@ -183,26 +175,16 @@ function ImportExtensionModal({
   const canSubmit = !busy && !picked?.error && (tab === 'package' ? Boolean(pkgFile) : Boolean(path.trim() || picked));
 
   return (
-    <AnimatePresence>
-      {open && (
-        <div className="fixed inset-0 z-[85] flex items-center justify-center p-4">
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={resetAndClose}
-            className="fixed inset-0 bg-black/35 backdrop-blur-[2px]"
-          />
-          <motion.div
-            role="dialog"
-            aria-modal="true"
-            aria-label="导入扩展"
-            initial={{ opacity: 0, scale: 0.96, y: 8 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.97, y: 5 }}
-            transition={{ duration: 0.18, ease: EASE_OUT }}
-            className="v01-modal relative z-10 w-full max-w-[480px] p-5"
-          >
+    <Dialog open={open} onOpenChange={(next) => { if (!next) resetAndClose(); }}>
+      <DialogContent
+        animated
+        variant="v01"
+        size="480"
+        hideClose
+        preventClose={busy}
+        aria-describedby={undefined}
+        className="p-5"
+      >
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-2.5">
                 <span
@@ -211,7 +193,7 @@ function ImportExtensionModal({
                 >
                   <PackagePlus className="size-4" />
                 </span>
-                <h2 className="text-[15px] font-semibold">导入扩展</h2>
+                <DialogTitle className="text-[15px] font-semibold text-inherit">导入扩展</DialogTitle>
               </div>
               <button
                 type="button"
@@ -359,10 +341,8 @@ function ImportExtensionModal({
                 <span>确定</span>
               </button>
             </div>
-          </motion.div>
-        </div>
-      )}
-    </AnimatePresence>
+      </DialogContent>
+    </Dialog>
   );
 }
 

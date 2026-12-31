@@ -1,14 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Loader2, Puzzle, Search, Store, X } from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
 import { ScrollArea, Switch } from './ui';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/Dialog';
 import { message } from './ui/message';
 import { api } from '../lib/api';
 import { formatApiError } from '../lib/format';
 import { useExtensionLibrary } from '../lib/extension-store';
 import { queryKeys } from '../queries/keys';
 import type { WindowModel } from '../lib/types';
-import { EASE_OUT } from './motion';
 
 export interface WindowExtensionsModalProps {
   window: WindowModel | null;
@@ -118,15 +117,6 @@ export function WindowExtensionsModal({ window: target, onClose, onSaved }: Wind
     };
   }, [targetId]);
 
-  useEffect(() => {
-    if (!target) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !saving) onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [target, saving, onClose]);
-
   const enabledExts = useMemo(() => extensions, [extensions]);
   const visible = useMemo(() => {
     const kw = q.trim().toLowerCase();
@@ -178,26 +168,16 @@ export function WindowExtensionsModal({ window: target, onClose, onSaved }: Wind
   const effectiveCount = pluginAll ? enabledExts.length : selected.length;
 
   return (
-    <AnimatePresence>
+    <Dialog open={Boolean(target)} onOpenChange={(next) => { if (!next && !saving) onClose(); }}>
       {target && (
-        <div className="fixed inset-0 z-[80] flex items-center justify-center p-4">
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.16 }}
-            className="fixed inset-0 bg-black/35 backdrop-blur-[2px]"
-          />
-          <motion.div
-            role="dialog"
-            aria-modal="true"
-            aria-label={`窗口扩展 ${target.name}`}
-            initial={{ opacity: 0, scale: 0.96, y: 8 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.97, y: 5 }}
-            transition={{ duration: 0.18, ease: EASE_OUT }}
-            className="v01-modal relative z-10 flex max-h-[84vh] w-full max-w-[560px] flex-col overflow-hidden"
-          >
+        <DialogContent
+          animated
+          variant="v01"
+          size="560"
+          hideClose
+          preventClose={saving}
+          className="flex max-h-[84vh] flex-col overflow-hidden"
+        >
             <div
               className="flex items-start justify-between gap-3 border-b px-5 py-4"
               style={{ borderColor: 'var(--w-border)' }}
@@ -213,17 +193,18 @@ export function WindowExtensionsModal({ window: target, onClose, onSaved }: Wind
                   <Puzzle className="size-4" />
                 </span>
                 <div>
-                  <h2 className="text-[15px] font-semibold leading-snug">扩展管理</h2>
-                  <p className="text-[12px]" style={{ color: 'var(--w-text-muted)' }}>
+                  <DialogTitle className="text-[15px] font-semibold leading-snug text-inherit">扩展管理</DialogTitle>
+                  <DialogDescription className="text-[12px]" style={{ color: 'var(--w-text-muted)' }}>
                     {target.name}
-                  </p>
+                  </DialogDescription>
                 </div>
               </div>
               <button
                 type="button"
                 aria-label="关闭"
+                disabled={saving}
                 onClick={onClose}
-                className="rounded-[8px] p-1.5 transition-colors hover:bg-[var(--w-surface-subtle)]"
+                className="rounded-[8px] p-1.5 transition-colors hover:bg-[var(--w-surface-subtle)] disabled:opacity-50"
                 style={{ color: 'var(--w-text-muted)' }}
               >
                 <X className="size-4" />
@@ -400,9 +381,8 @@ export function WindowExtensionsModal({ window: target, onClose, onSaved }: Wind
                 </button>
               </div>
             </div>
-          </motion.div>
-        </div>
+        </DialogContent>
       )}
-    </AnimatePresence>
+    </Dialog>
   );
 }

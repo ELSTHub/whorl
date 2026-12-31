@@ -10,6 +10,8 @@ export interface LiveStatusProps extends HTMLAttributes<HTMLDivElement> {
   role?: 'status' | 'alert';
   /** Explicitly indicate whether content is currently active (useful when wrapping AnimatePresence). */
   active?: boolean;
+  /** Suspend live-region attributes (e.g. while a nested modal dialog is stacked above this region). */
+  paused?: boolean;
   /** Visually hide the live region while keeping it accessible to screen readers. */
   visuallyHidden?: boolean;
   /** Defaults to true so the full status message is announced as a unit. */
@@ -34,6 +36,7 @@ export function LiveStatus({
   politeness = 'polite',
   role,
   active,
+  paused = false,
   visuallyHidden = false,
   atomic = true,
   className,
@@ -41,14 +44,15 @@ export function LiveStatus({
   ...rest
 }: LiveStatusProps) {
   const isActive = active ?? hasLiveContent(children);
-  const resolvedRole =
-    role ?? (politeness === 'assertive' ? (isActive ? 'alert' : undefined) : 'status');
+  const resolvedRole = paused
+    ? undefined
+    : (role ?? (politeness === 'assertive' ? (isActive ? 'alert' : undefined) : 'status'));
 
   return (
     <div
       role={resolvedRole}
-      aria-live={politeness}
-      aria-atomic={atomic}
+      aria-live={paused ? undefined : politeness}
+      aria-atomic={paused ? undefined : atomic}
       className={cn(visuallyHidden && 'sr-only', className)}
       {...rest}
     >

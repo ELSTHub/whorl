@@ -13,7 +13,8 @@ import {
   Upload,
   X
 } from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
+import { motion } from 'motion/react';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/Dialog';
 import { message } from './ui/message';
 import { FormFieldGroup, LiveStatus, ProgressBar } from './ui';
 import { api } from '../lib/api';
@@ -22,7 +23,7 @@ import { DEFAULT_KERNEL_LABEL, downloadDefaultKernel } from '../lib/kernel-downl
 import type { RiskCheckResult, WindowModel } from '../lib/types';
 import { queryKeys } from '../queries/keys';
 import { AnimatedCheckDraw } from './AnimatedIcons';
-import { EASE_OUT, ERROR_SHAKE_X, SPRING_GLIDE } from './motion';
+import { ERROR_SHAKE_X, SPRING_GLIDE } from './motion';
 import { isWindowRunning } from './WindowsWorkbench';
 import { ConfirmModal } from './ConfirmModal';
 
@@ -88,25 +89,22 @@ export function KernelOnboardingModal({ open, onComplete, onClose }: KernelOnboa
   const busy = stage === 'downloading' || stage === 'verifying' || stage === 'done';
 
   return (
-    <AnimatePresence>
-      {open && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 bg-black/40 backdrop-blur-[2px]" />
-          <motion.div
-            role="dialog"
-            aria-modal="true"
-            aria-label="安装浏览器内核"
-            initial={{ opacity: 0, scale: 0.96, y: 10 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.97, y: 6 }}
-            transition={{ duration: 0.22, ease: EASE_OUT }}
-            className="v01-modal relative z-10 w-full max-w-[420px] p-6 text-center"
-          >
+    <Dialog open={open} onOpenChange={(next) => { if (!next && !busy) onClose(); }}>
+      <DialogContent
+        animated
+        variant="v01"
+        size="420"
+        hideClose
+        preventClose={busy}
+        overlayClassName="bg-black/40"
+        className="p-6 text-center"
+      >
             <button
               type="button"
               aria-label="关闭内核引导"
+              disabled={busy}
               onClick={onClose}
-              className="absolute right-3.5 top-3.5 inline-flex size-7 items-center justify-center rounded-[8px] hover:bg-[var(--w-surface-subtle)]"
+              className="absolute right-3.5 top-3.5 inline-flex size-7 items-center justify-center rounded-[8px] hover:bg-[var(--w-surface-subtle)] disabled:opacity-50"
               style={{ color: 'var(--w-text-muted)' }}
             >
               <X className="size-4" />
@@ -116,10 +114,10 @@ export function KernelOnboardingModal({ open, onComplete, onClose }: KernelOnboa
               {stage === 'done' ? <AnimatedCheckDraw className="size-6" /> : <Download className="size-5" />}
             </div>
 
-            <h2 className="mt-4 text-[16px] font-semibold">安装浏览器内核</h2>
-            <p className="mt-1.5 text-[12.5px]" style={{ color: 'var(--w-text-muted)' }}>
+            <DialogTitle className="mt-4 text-[16px] font-semibold text-inherit">安装浏览器内核</DialogTitle>
+            <DialogDescription className="mt-1.5 text-[12.5px]" style={{ color: 'var(--w-text-muted)' }}>
               首次启动需下载浏览器内核
-            </p>
+            </DialogDescription>
             <p className="t-mono mt-1.5 text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>
               {DEFAULT_KERNEL_LABEL}
             </p>
@@ -181,10 +179,8 @@ export function KernelOnboardingModal({ open, onComplete, onClose }: KernelOnboa
                 </span>
               </motion.button>
             </div>
-          </motion.div>
-        </div>
-      )}
-    </AnimatePresence>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -258,30 +254,27 @@ export function RiskCheckModal({ target, onClose, onAlign }: RiskCheckModalProps
       : '';
 
   return (
-    <AnimatePresence>
+    <Dialog open={Boolean(target)} onOpenChange={(next) => { if (!next && !aligning) onClose(); }}>
       {target && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 bg-black/35 backdrop-blur-[2px]" />
-          <motion.div
-            role="dialog"
-            aria-modal="true"
-            aria-label={`出口 IP 与时区核验：${target.name}`}
-            initial={{ opacity: 0, scale: 0.96, y: 10 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.97, y: 6 }}
-            transition={{ duration: 0.2, ease: EASE_OUT }}
-            className="v01-modal relative z-10 w-full max-w-[460px] p-5"
-          >
+        <DialogContent
+          animated
+          variant="v01"
+          size="460"
+          hideClose
+          preventClose={aligning}
+          className="p-5"
+        >
             <div className="flex items-start justify-between gap-3">
               <div>
-                <h2 className="text-[15.5px] font-semibold">出口 IP 与时区核验</h2>
-                <p className="mt-0.5 text-[12px]" style={{ color: 'var(--w-text-muted)' }}>{target.name}</p>
+                <DialogTitle className="text-[15.5px] font-semibold text-inherit">出口 IP 与时区核验</DialogTitle>
+                <DialogDescription className="mt-0.5 text-[12px]" style={{ color: 'var(--w-text-muted)' }}>{target.name}</DialogDescription>
               </div>
               <button
                 type="button"
                 aria-label="关闭核验弹窗"
+                disabled={aligning}
                 onClick={onClose}
-                className="inline-flex size-7 items-center justify-center rounded-[8px] hover:bg-[var(--w-surface-subtle)]"
+                className="inline-flex size-7 items-center justify-center rounded-[8px] hover:bg-[var(--w-surface-subtle)] disabled:opacity-50"
                 style={{ color: 'var(--w-text-muted)' }}
               >
                 <X className="size-4" />
@@ -401,10 +394,9 @@ export function RiskCheckModal({ target, onClose, onAlign }: RiskCheckModalProps
                 </span>
               ) : null}
             </div>
-          </motion.div>
-        </div>
+        </DialogContent>
       )}
-    </AnimatePresence>
+    </Dialog>
   );
 }
 
@@ -528,37 +520,34 @@ export function BundleModal({ mode, targetWindow = null, targetName, onClose, on
   };
 
   return (
-    <AnimatePresence>
+    <Dialog open={Boolean(mode)} onOpenChange={(next) => { if (!next && !busy) onClose(); }}>
       {mode && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 bg-black/35 backdrop-blur-[2px]" />
-          <motion.div
-            role="dialog"
-            aria-modal="true"
-            aria-label={mode === 'import' ? '导入 .whorl 加密备份' : '导出 .whorl 加密备份'}
-            initial={{ opacity: 0, scale: 0.96, y: 10 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.97, y: 6 }}
-            transition={{ duration: 0.2, ease: EASE_OUT }}
-            className="v01-modal relative z-10 w-full max-w-[420px] p-5"
-          >
+        <DialogContent
+          animated
+          variant="v01"
+          size="420"
+          hideClose
+          preventClose={busy}
+          className="p-5"
+        >
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-2.5">
                 <div className="flex size-8 items-center justify-center rounded-[9px]" style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text)' }}>
                   {mode === 'import' ? <Upload className="size-4" /> : <FileArchive className="size-4" />}
                 </div>
                 <div>
-                  <h2 className="text-[15px] font-semibold">{mode === 'import' ? '导入加密备份 (.whorl)' : '导出加密备份 (.whorl)'}</h2>
-                  <p className="text-[12px]" style={{ color: 'var(--w-text-muted)' }}>
+                  <DialogTitle className="text-[15px] font-semibold text-inherit">{mode === 'import' ? '导入加密备份 (.whorl)' : '导出加密备份 (.whorl)'}</DialogTitle>
+                  <DialogDescription className="text-[12px]" style={{ color: 'var(--w-text-muted)' }}>
                     {mode === 'import' ? '从本地 .whorl 归档恢复独立窗口环境' : targetName || targetWindow?.name || '当前选中窗口'}
-                  </p>
+                  </DialogDescription>
                 </div>
               </div>
               <button
                 type="button"
                 aria-label="关闭导入导出弹窗"
+                disabled={busy}
                 onClick={onClose}
-                className="inline-flex size-7 items-center justify-center rounded-[8px] hover:bg-[var(--w-surface-subtle)]"
+                className="inline-flex size-7 items-center justify-center rounded-[8px] hover:bg-[var(--w-surface-subtle)] disabled:opacity-50"
                 style={{ color: 'var(--w-text-muted)' }}
               >
                 <X className="size-4" />
@@ -668,8 +657,9 @@ export function BundleModal({ mode, targetWindow = null, targetName, onClose, on
             <div className="mt-5 flex items-center justify-end gap-2">
               <button
                 type="button"
+                disabled={busy}
                 onClick={onClose}
-                className="rounded-[9px] px-4 py-2 text-[13px] font-medium hover:bg-[var(--w-surface-subtle)]"
+                className="rounded-[9px] px-4 py-2 text-[13px] font-medium hover:bg-[var(--w-surface-subtle)] disabled:opacity-50"
                 style={{ color: 'var(--w-text-secondary)' }}
               >
                 取消
@@ -686,10 +676,9 @@ export function BundleModal({ mode, targetWindow = null, targetName, onClose, on
                 <span>{mode === 'import' ? '选择文件并导入' : '加密导出 .whorl'}</span>
               </motion.button>
             </div>
-          </motion.div>
-        </div>
+        </DialogContent>
       )}
-    </AnimatePresence>
+    </Dialog>
   );
 }
 

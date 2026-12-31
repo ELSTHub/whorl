@@ -1724,6 +1724,7 @@ mod tests {
         let ok_probe = |_: &str| true;
         let mut st = whorl_model::Settings {
             headless: true,
+            display: ":101".to_string(),
             ..whorl_model::Settings::default()
         };
 
@@ -1739,12 +1740,10 @@ mod tests {
             "请求体显式 display 优先级最高"
         );
 
-        let env_headful = |k: &str| {
-            if k == "WHORL_WINDOWS_HEADFUL" {
-                "1".into()
-            } else {
-                String::new()
-            }
+        let env_headful = |k: &str| match k {
+            "WHORL_WINDOWS_HEADFUL" => "1".into(),
+            "DISPLAY" => ":101".into(),
+            _ => String::new(),
         };
         assert!(
             !resolve_mode_with(&st, Some(true), "", &env_headful, &ok_probe).headless,

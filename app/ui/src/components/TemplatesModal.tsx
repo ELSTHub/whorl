@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Loader2, Plus, Trash2, X } from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/Dialog';
 import { message } from './ui/message';
 import { api } from '../lib/api';
 import { formatApiError } from '../lib/format';
@@ -10,7 +10,6 @@ import type { WindowModel, WindowTemplate } from '../lib/types';
 import { queryKeys } from '../queries/keys';
 import { useTemplates, useWindows } from '../queries/hooks';
 import { ConfirmModal } from './ConfirmModal';
-import { EASE_OUT } from './motion';
 
 export function templateSummaryText(t: WindowTemplate): string {
   const screen = t.hideMediaDevices
@@ -101,39 +100,28 @@ export function TemplatesModal({ open, onClose, onUseTemplate }: TemplatesModalP
 
   return (
     <>
-      <AnimatePresence>
-        {open && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.16 }}
-              className="fixed inset-0 bg-black/35 backdrop-blur-[2px]"
-              onClick={onClose}
-            />
-            <motion.div
-              role="dialog"
-              aria-modal="true"
-              aria-label="窗口模板"
-              initial={{ opacity: 0, scale: 0.96, y: 10 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.97, y: 6 }}
-              transition={{ duration: 0.2, ease: EASE_OUT }}
-              className="v01-modal relative z-10 flex max-h-[88vh] w-full max-w-[620px] flex-col overflow-hidden"
-            >
+      <Dialog open={open} onOpenChange={(next) => { if (!next && !creating) onClose(); }}>
+        <DialogContent
+          animated
+          variant="v01"
+          size="620"
+          hideClose
+          preventClose={creating}
+          className="flex max-h-[88vh] flex-col overflow-hidden"
+        >
               <div className="flex items-start justify-between px-5 py-4" style={{ borderBottom: '1px solid var(--w-border)' }}>
                 <div>
-                  <h2 className="text-[15.5px] font-semibold">窗口模板</h2>
-                  <p className="mt-0.5 text-[12px]" style={{ color: 'var(--w-text-muted)' }}>
+                  <DialogTitle className="text-[15.5px] font-semibold text-inherit">窗口模板</DialogTitle>
+                  <DialogDescription className="mt-0.5 text-[12px]" style={{ color: 'var(--w-text-muted)' }}>
                     保存调好的环境参数，新建窗口时自动套用并生成全新独立指纹
-                  </p>
+                  </DialogDescription>
                 </div>
                 <button
                   type="button"
                   aria-label="关闭模板弹窗"
+                  disabled={creating}
                   onClick={onClose}
-                  className="inline-flex size-7 items-center justify-center rounded-[8px] hover:bg-[var(--w-surface-subtle)]"
+                  className="inline-flex size-7 items-center justify-center rounded-[8px] hover:bg-[var(--w-surface-subtle)] disabled:opacity-50"
                   style={{ color: 'var(--w-text-muted)' }}
                 >
                   <X className="size-4" />
@@ -259,10 +247,8 @@ export function TemplatesModal({ open, onClose, onUseTemplate }: TemplatesModalP
                   )}
                 </section>
               </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+        </DialogContent>
+      </Dialog>
       <ConfirmModal
         open={Boolean(deleteTarget)}
         title="删除模板"

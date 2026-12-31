@@ -55,7 +55,8 @@ describe('KernelUpgradeModal 取消与延迟替换', () => {
     expect(status.textContent).toBeTruthy();
     fireEvent.click(cancelBtn);
 
-    expect(screen.getAllByRole('dialog')).toHaveLength(2);
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    expect(screen.getAllByRole('dialog', { hidden: true })).toHaveLength(2);
     expect(screen.getByRole('dialog', { name: '确定取消本次内核升级？' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '确认取消' }));
 

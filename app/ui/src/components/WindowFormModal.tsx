@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { CheckCircle2, ChevronDown, Eye, EyeOff, Loader2, X, XCircle } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/Dialog';
 import { message } from './ui/message';
 import { FormFieldGroup, LiveStatus, ScrollArea } from './ui';
 import { api } from '../lib/api';
@@ -394,15 +395,6 @@ export function WindowFormModal({
     onClose();
   };
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !saving && !pendingKernelOption) handleClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  });
-
   const confirmKernelOption = () => {
     if (pendingKernelOption === 'hostGpu') setHostGpu(true);
     if (pendingKernelOption === 'hideMediaDevices') {
@@ -725,39 +717,28 @@ export function WindowFormModal({
 
   return (
     <>
-    <AnimatePresence>
-      {open && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.16 }}
-            className="fixed inset-0 bg-black/35 backdrop-blur-[2px]"
-          />
-
-          <motion.div
-            role="dialog"
-            aria-modal="true"
-            aria-label={editing ? '编辑窗口' : '新建窗口'}
-            initial={{ opacity: 0, scale: 0.96, y: 10 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.97, y: 6 }}
-            transition={{ duration: 0.2, ease: EASE_OUT }}
-            className="v01-modal relative z-10 flex max-h-[88vh] w-full max-w-[520px] flex-col overflow-hidden"
-          >
+    <Dialog open={open} onOpenChange={(next) => { if (!next && !saving) handleClose(); }}>
+      <DialogContent
+        animated
+        variant="v01"
+        size="520"
+        hideClose
+        preventClose={saving}
+        className="flex max-h-[88vh] flex-col overflow-hidden"
+      >
             <div className="flex items-center justify-between px-5 py-4" style={{ borderBottom: '1px solid var(--w-border)' }}>
               <div>
-                <h2 className="text-[15.5px] font-semibold leading-tight">{editing ? '编辑窗口' : '新建窗口'}</h2>
-                <p className="mt-0.5 text-[12px]" style={{ color: 'var(--w-text-muted)' }}>
+                <DialogTitle className="text-[15.5px] font-semibold leading-tight text-inherit">{editing ? '编辑窗口' : '新建窗口'}</DialogTitle>
+                <DialogDescription className="mt-0.5 text-[12px]" style={{ color: 'var(--w-text-muted)' }}>
                   {lockProxyFingerprint ? (proxyUnlocked ? '本窗口代理已临时解锁（保存后恢复锁定，全局锁定与指纹仍受保护）' : '代理与指纹已锁定（可单独解锁本窗口代理），支持按出口对齐时区与语言') : editing ? '指纹标识已锁定保护，仅调整名称、网络与窗口尺寸' : '后台自动生成独立防关联指纹，无需手动调参'}
-                </p>
+                </DialogDescription>
               </div>
               <button
                 type="button"
                 aria-label="关闭弹窗"
+                disabled={saving}
                 onClick={handleClose}
-                className="inline-flex size-7 items-center justify-center rounded-[8px] transition-colors hover:bg-[var(--w-surface-subtle)]"
+                className="inline-flex size-7 items-center justify-center rounded-[8px] transition-colors hover:bg-[var(--w-surface-subtle)] disabled:opacity-50"
                 style={{ color: 'var(--w-text-muted)' }}
               >
                 <X className="size-4" />
@@ -1390,8 +1371,9 @@ export function WindowFormModal({
             <div className="flex items-center justify-end gap-2 px-5 py-3.5" style={{ borderTop: '1px solid var(--w-border)' }}>
               <button
                 type="button"
+                disabled={saving}
                 onClick={handleClose}
-                className="rounded-[9px] px-4 py-2 text-[13px] font-medium transition-colors hover:bg-[var(--w-surface-subtle)]"
+                className="rounded-[9px] px-4 py-2 text-[13px] font-medium transition-colors hover:bg-[var(--w-surface-subtle)] disabled:opacity-50"
                 style={{ color: 'var(--w-text-secondary)' }}
               >
                 取消
@@ -1408,10 +1390,8 @@ export function WindowFormModal({
                 <span>{saving ? '保存中…' : editing ? '保存修改' : '创建窗口'}</span>
               </motion.button>
             </div>
-          </motion.div>
-        </div>
-      )}
-    </AnimatePresence>
+      </DialogContent>
+    </Dialog>
     <LockProxyFingerprintConfirmModal
       open={unlockConfirmOpen}
       scope="windowProxy"

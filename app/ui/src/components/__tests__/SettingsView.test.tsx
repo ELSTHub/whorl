@@ -114,7 +114,7 @@ describe('SettingsView 真实接线', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '下载并更新' }));
     expect(mockedHost.installUpdate).not.toHaveBeenCalled();
-    expect(await screen.findByRole('dialog', { name: '安装更新前确认' })).toHaveTextContent('有 1 个浏览器窗口正在运行');
+    expect(await screen.findByRole('dialog', { name: '有 1 个浏览器窗口正在运行' })).toHaveTextContent('安装更新会先关闭所有运行中的指纹窗口');
 
     fireEvent.click(screen.getByRole('button', { name: '确定' }));
     await waitFor(() => expect(mockedHost.installUpdate).toHaveBeenCalledTimes(1));
@@ -266,7 +266,7 @@ describe('SettingsView 真实接线', () => {
     const removeBtn = await screen.findByRole('button', { name: '移除内核' });
     fireEvent.click(removeBtn);
 
-    const dialog = await screen.findByRole('dialog', { name: '移除浏览器内核' });
+    const dialog = await screen.findByRole('dialog', { name: '移除浏览器内核？' });
     expect(dialog).toHaveTextContent('移除浏览器内核？');
     expect(dialog).toHaveTextContent('将删除本地已下载的浏览器内核文件，之后需重新下载才能打开窗口。');
     expect(mockedApi.removeKernel).not.toHaveBeenCalled();
@@ -303,7 +303,7 @@ describe('SettingsView 真实接线', () => {
     wrap(<SettingsView />);
     fireEvent.click(await screen.findByRole('button', { name: '移除内核' }));
 
-    const dialog = await screen.findByRole('dialog', { name: '移除浏览器内核' });
+    const dialog = await screen.findByRole('dialog', { name: '移除浏览器内核？' });
     expect(dialog).toHaveTextContent('当前有 1 个窗口正在运行，移除内核将先关闭这些窗口并删除本地内核文件，之后需重新下载才能打开窗口。');
     fireEvent.click(screen.getByRole('button', { name: '确定' }));
 
@@ -322,7 +322,7 @@ describe('SettingsView 真实接线', () => {
 
     wrap(<SettingsView />);
     fireEvent.click(await screen.findByRole('button', { name: '移除内核' }));
-    await screen.findByRole('dialog', { name: '移除浏览器内核' });
+    await screen.findByRole('dialog', { name: '移除浏览器内核？' });
     fireEvent.click(screen.getByRole('button', { name: '确定' }));
 
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('移除内核失败：存在正在运行的内核进程'));
@@ -394,10 +394,10 @@ describe('SettingsView 禁止切换代理与指纹', () => {
     fireEvent.click(sw);
     expect(mockedApi.saveSettings).not.toHaveBeenCalled();
 
-    const dialog = await screen.findByRole('dialog', { name: '关闭禁止切换确认' });
+    const dialog = await screen.findByRole('dialog', { name: '确认关闭「禁止切换代理与指纹」？' });
     expect(dialog).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: '关闭禁止切换确认' })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '确认关闭「禁止切换代理与指纹」？' })).toBeNull());
     expect(mockedApi.saveSettings).not.toHaveBeenCalled();
 
     fireEvent.click(sw);
@@ -411,7 +411,7 @@ describe('SettingsView 禁止切换代理与指纹', () => {
     const sw = await screen.findByRole('switch', { name: '禁止切换代理与指纹' });
     await waitFor(() => expect(sw.getAttribute('aria-checked')).toBe('false'));
     fireEvent.click(sw);
-    expect(screen.queryByRole('dialog', { name: '关闭禁止切换确认' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: '确认关闭「禁止切换代理与指纹」？' })).toBeNull();
     await waitFor(() => expect(mockedApi.saveSettings).toHaveBeenCalledWith({ lockProxyFingerprint: true }));
   });
 });

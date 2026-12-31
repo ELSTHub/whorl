@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, Loader2 } from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
+import { motion } from 'motion/react';
 import { formatApiError } from '../lib/format';
 import { isKernelUpgradeCanceled, upgradeKernelWithRestart } from '../lib/kernel-download';
 import { queryKeys } from '../queries/keys';
-import { EASE_OUT } from './motion';
 import { ConfirmModal } from './ConfirmModal';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/Dialog';
 import { message } from './ui/message';
 import { LiveStatus } from './ui';
 
@@ -107,81 +107,61 @@ export function KernelUpgradeModal({ open, targetVersion, onClose, actionLabel }
   };
 
   const canClose = phase === 'idle' || phase === 'error';
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && canClose && !confirmCancel) onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, canClose, confirmCancel, onClose]);
-
   const downloading = phase === 'downloading';
   const switching = phase === 'switching';
+  const cancelConfirmOpen = confirmCancel && downloading;
 
   return (
     <>
-      <AnimatePresence>
-      {open && (
-        <div className="fixed inset-0 z-[80] flex items-center justify-center p-4">
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.16 }}
-            className="fixed inset-0 bg-black/35 backdrop-blur-[2px]"
-          />
-          <motion.div
-            role="dialog"
-            aria-modal="true"
-            aria-label="升级浏览器内核"
-            initial={{ opacity: 0, scale: 0.96, y: 8 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.97, y: 5 }}
-            transition={{ duration: 0.18, ease: EASE_OUT }}
-            className="v01-modal relative z-10 w-full max-w-[420px] p-5"
-          >
-            <div className="flex items-start gap-3">
-              <div
-                className="flex size-9 shrink-0 items-center justify-center rounded-[10px]"
-                style={phase === 'error'
-                  ? { background: 'var(--w-danger-soft)', color: 'var(--w-danger)' }
-                  : { background: 'var(--w-surface-subtle)', color: 'var(--w-accent)' }}
-              >
-                <AlertTriangle className="size-4" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <h2 className="text-[15px] font-semibold leading-snug">升级浏览器内核</h2>
-                <p className="mt-1.5 text-[12.5px] leading-relaxed" style={{ color: 'var(--w-text-muted)' }}>
-                  {downloading
-                    ? `正在下载 ${targetVersion}，完成后自动切换`
-                    : switching
-                      ? '正在关闭窗口并切换内核…'
-                      : phase === 'error'
-                        ? '升级未完成，旧内核未受影响。'
-                        : `新版本 ${targetVersion}，下载完成后自动切换并重开窗口。`}
-                </p>
-                <LiveStatus politeness="polite">
-                  {note && (downloading || switching) && (
-                    <p className="mt-2 text-[12px]" style={{ color: 'var(--w-text-secondary)' }}>{note}</p>
-                  )}
-                </LiveStatus>
-                <LiveStatus politeness="assertive" active={phase === 'error' && Boolean(errorText)}>
-                  {phase === 'error' && errorText && (
-                    <div
-                      className="mt-3 rounded-[10px] px-3 py-2.5 text-[12px] leading-relaxed"
-                      style={{ background: 'var(--w-danger-soft)', color: 'var(--w-danger)' }}
-                    >
-                      <p className="font-medium">失败原因：{errorText}</p>
-                      <p className="mt-1" style={{ color: 'var(--w-text-secondary)' }}>
-                        可检查网络或配置「更新代理」后重试。
-                      </p>
-                    </div>
-                  )}
-                </LiveStatus>
-              </div>
+      <Dialog open={open} onOpenChange={(next) => { if (!next && canClose) onClose(); }}>
+        <DialogContent
+          animated
+          variant="v01"
+          size="420"
+          hideClose
+          preventClose={!canClose}
+          className="p-5"
+        >
+          <div className="flex items-start gap-3">
+            <div
+              className="flex size-9 shrink-0 items-center justify-center rounded-[10px]"
+              style={phase === 'error'
+                ? { background: 'var(--w-danger-soft)', color: 'var(--w-danger)' }
+                : { background: 'var(--w-surface-subtle)', color: 'var(--w-accent)' }}
+            >
+              <AlertTriangle className="size-4" />
             </div>
+            <div className="min-w-0 flex-1">
+              <DialogTitle className="text-[15px] font-semibold leading-snug text-inherit">升级浏览器内核</DialogTitle>
+              <DialogDescription className="mt-1.5 text-[12.5px] leading-relaxed" style={{ color: 'var(--w-text-muted)' }}>
+                {downloading
+                  ? `正在下载 ${targetVersion}，完成后自动切换`
+                  : switching
+                    ? '正在关闭窗口并切换内核…'
+                    : phase === 'error'
+                      ? '升级未完成，旧内核未受影响。'
+                      : `新版本 ${targetVersion}，下载完成后自动切换并重开窗口。`}
+              </DialogDescription>
+              <LiveStatus politeness="polite" paused={cancelConfirmOpen}>
+                {note && (downloading || switching) && (
+                  <p className="mt-2 text-[12px]" style={{ color: 'var(--w-text-secondary)' }}>{note}</p>
+                )}
+              </LiveStatus>
+              <LiveStatus politeness="assertive" active={phase === 'error' && Boolean(errorText)} paused={cancelConfirmOpen}>
+                {phase === 'error' && errorText && (
+                  <div
+                    className="mt-3 rounded-[10px] px-3 py-2.5 text-[12px] leading-relaxed"
+                    style={{ background: 'var(--w-danger-soft)', color: 'var(--w-danger)' }}
+                  >
+                    <p className="font-medium">失败原因：{errorText}</p>
+                    <p className="mt-1" style={{ color: 'var(--w-text-secondary)' }}>
+                      可检查网络或配置「更新代理」后重试。
+                    </p>
+                  </div>
+                )}
+              </LiveStatus>
+            </div>
+          </div>
 
             <div className="mt-5 flex items-center justify-end gap-2">
               {(phase === 'idle' || downloading || switching) && (
@@ -235,24 +215,18 @@ export function KernelUpgradeModal({ open, targetVersion, onClose, actionLabel }
                 </motion.button>
               )}
             </div>
-          </motion.div>
-        </div>
-      )}
-      </AnimatePresence>
-      {confirmCancel && downloading && (
-        <div className="relative z-[90]">
-          <ConfirmModal
-            open
-            tone="danger"
-            title="确定取消本次内核升级？"
-            description="取消后删除已下载内容，不影响当前内核。"
-            confirmText="确认取消"
-            cancelText="继续下载"
-            onClose={() => setConfirmCancel(false)}
-            onConfirm={() => confirmCancelUpgrade()}
-          />
-        </div>
-      )}
+        </DialogContent>
+      </Dialog>
+      <ConfirmModal
+        open={confirmCancel && downloading}
+        tone="danger"
+        title="确定取消本次内核升级？"
+        description="取消后删除已下载内容，不影响当前内核。"
+        confirmText="确认取消"
+        cancelText="继续下载"
+        onClose={() => setConfirmCancel(false)}
+        onConfirm={() => confirmCancelUpgrade()}
+      />
     </>
   );
 }

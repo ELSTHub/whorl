@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
-use whorl_cdp::{CdpInputBackend, FallbackInputBackend, InputBackend};
+#[cfg(windows)]
+use whorl_cdp::FallbackInputBackend;
+use whorl_cdp::{CdpInputBackend, InputBackend};
 use whorl_extctl::{ControlCommand, CookieItem, SnapshotNode, SnapshotResult, WaitCondition};
 use whorl_launcher::handover::handover_to_headful_in_background;
 use whorl_launcher::{Session, handover_to_headful, handover_to_headless};

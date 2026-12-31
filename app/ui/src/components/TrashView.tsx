@@ -1,17 +1,19 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import NumberFlow from '@number-flow/react';
 import { AlertTriangle, ArrowLeft, HardDrive, Loader2, RotateCcw, Search, Trash2, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useQueryClient } from '@tanstack/react-query';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import { api } from '../lib/api';
 import { fmtBytes, formatApiError } from '../lib/format';
+import { INITIAL_VIRTUAL_RECT, measureVirtualRowElement, observeVirtualContainerRect } from '../lib/virtual';
 import type { ProxyModel, WindowModel } from '../lib/types';
 import { useProxies, useTrash } from '../queries/hooks';
 import { queryKeys } from '../queries/keys';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/Dialog';
 import { Checkbox } from './ui';
 import { message } from './ui/message';
-import { EASE_OUT, SPRING_POP, staggerDelay } from './motion';
+import { EASE_OUT, SPRING_POP } from './motion';
 
 export type PermanentDeleteMode = 'single' | 'batch' | 'empty';
 export interface PermanentDeleteTarget { mode: PermanentDeleteMode; items: WindowModel[] }
@@ -135,6 +137,7 @@ export function TrashView({ onBack }: TrashViewProps) {
   const [permanentTarget, setPermanentTarget] = useState<PermanentDeleteTarget | null>(null);
   const [failures, setFailures] = useState<Map<string, string>>(() => new Map());
   const [busy, setBusy] = useState(false);
+  const trashScrollRef = useRef<HTMLDivElement | null>(null);
 
   const items = useMemo(() => trashQuery.data?.items ?? [], [trashQuery.data]);
   const totalCount = trashQuery.data?.total ?? items.length;
@@ -167,6 +170,17 @@ export function TrashView({ onBack }: TrashViewProps) {
 
   const selectedVisibleCount = visibleItems.filter((w) => selectedIds.has(w.id)).length;
   const allSelected = visibleItems.length > 0 && selectedVisibleCount === visibleItems.length;
+
+  const trashVirtualizer = useVirtualizer({
+    count: visibleItems.length,
+    getScrollElement: () => trashScrollRef.current,
+    estimateSize: () => 60,
+    overscan: 6,
+    getItemKey: (index) => visibleItems[index]?.id ?? index,
+    initialRect: INITIAL_VIRTUAL_RECT,
+    observeElementRect: observeVirtualContainerRect,
+    measureElement: measureVirtualRowElement
+  });
 
   const toggleOne = (id: string) => {
     setSelectedIds((prev) => {
@@ -363,7 +377,7 @@ export function TrashView({ onBack }: TrashViewProps) {
             <div className="col-span-2 text-right">操作</div>
           </div>
 
-          <div className="whorl-scroll min-h-0 flex-1 divide-y overflow-y-auto" style={{ borderColor: 'var(--w-border)' }}>
+          <div ref={trashScrollRef} className="whorl-scroll min-h-0 flex-1 overflow-y-auto" style={{ borderColor: 'var(--w-border)' }}>
             {trashQuery.isLoading ? (
               <div className="py-14 text-center text-[13px]" style={{ color: 'var(--w-text-muted)' }}>正在加载回收站…</div>
             ) : visibleItems.length === 0 ? (
@@ -374,17 +388,34 @@ export function TrashView({ onBack }: TrashViewProps) {
                 </button>
               </div>
             ) : (
-              <AnimatePresence initial={false}>
-                {visibleItems.map((w, idx) => {
+              <div
+                style={{
+                  height: `${trashVirtualizer.getTotalSize()}px`,
+                  width: '100%',
+                  position: 'relative'
+                }}
+              >
+                {trashVirtualizer.getVirtualItems().map((virtualRow) => {
+                  const w = visibleItems[virtualRow.index];
+                  if (!w) return null;
                   const checked = selectedIds.has(w.id);
                   const p = w.proxy || (w.proxyId ? proxiesById.get(w.proxyId) || null : null);
                   return (
-                    <motion.div
-                      key={w.id} layout="position" data-trash-row={w.id}
-                      initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, height: 0 }}
-                      transition={{ duration: 0.2, delay: staggerDelay(idx), ease: EASE_OUT }}
+                    <div
+                      key={w.id}
+                      ref={trashVirtualizer.measureElement}
+                      data-index={virtualRow.index}
+                      data-trash-row={w.id}
                       className="grid min-h-[60px] grid-cols-12 items-center gap-3 overflow-hidden px-4 py-2.5 transition-colors hover:bg-[var(--w-surface-hover)]"
-                      style={{ borderColor: 'var(--w-border)', background: checked ? 'var(--w-surface-subtle)' : undefined }}
+                      style={{
+                        position: 'absolute',
+                        top: 0,
+                        left: 0,
+                        width: '100%',
+                        transform: `translateY(${virtualRow.start}px)`,
+                        borderTop: virtualRow.index > 0 ? '1px solid var(--w-border)' : undefined,
+                        background: checked ? 'var(--w-surface-subtle)' : undefined
+                      }}
                     >
                       <div className="col-span-4 flex min-w-0 items-center gap-2.5">
                         <Checkbox
@@ -427,10 +458,10 @@ export function TrashView({ onBack }: TrashViewProps) {
                           <span>彻底删除</span>
                         </button>
                       </div>
-                    </motion.div>
+                    </div>
                   );
                 })}
-              </AnimatePresence>
+              </div>
             )}
           </div>
         </section>

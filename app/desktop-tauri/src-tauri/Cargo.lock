@@ -5689,6 +5689,7 @@ dependencies = [
  "serde",
  "thiserror 2.0.22",
  "whorl-fpgen",
+ "whorl-kernel",
  "whorl-model",
 ]
 

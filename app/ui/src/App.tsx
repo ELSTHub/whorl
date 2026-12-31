@@ -202,14 +202,14 @@ function WorkbenchApp() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="flex h-dvh flex-col overflow-hidden" style={{ background: 'var(--w-bg)', color: 'var(--w-text)' }}>
+      <div className="whorl-app-shell flex flex-col" style={{ background: 'var(--w-bg)', color: 'var(--w-text)' }}>
         <a
           href="#main-content"
           onClick={(e) => {
             e.preventDefault();
             document.getElementById('main-content')?.focus();
           }}
-          className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[120] focus:rounded-[8px] focus:px-3 focus:py-1.5 focus:text-[13px] focus:font-medium focus:shadow-md focus:outline-none focus:ring-2 focus:ring-[var(--w-brand)]"
+          className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[120] focus:rounded-[8px] focus:px-3 focus:py-1.5 focus:text-body-sm focus:font-medium focus:shadow-md focus:outline-none focus:ring-2 focus:ring-[var(--w-brand)]"
           style={{
             background: 'var(--w-surface)',
             color: 'var(--w-text)',
@@ -238,8 +238,8 @@ function WorkbenchApp() {
           tabIndex={-1}
           className={
             route === 'settings'
-              ? 'whorl-scroll min-h-0 flex-1 overflow-y-auto overflow-x-hidden pb-24 focus:outline-none'
-              : 'flex min-h-0 flex-1 flex-col overflow-hidden pb-20 focus:outline-none'
+              ? 'whorl-scroll whorl-main-scroll pb-24 focus:outline-none'
+              : 'whorl-main-split pb-20 focus:outline-none'
           }
         >
           <AnimatePresence mode="wait">

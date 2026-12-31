@@ -22,18 +22,18 @@ const palette = [
 const colors = Object.fromEntries(palette.map((name) => [name, token(name)]));
 
 const fontSize: Config['theme'] extends infer T ? T extends { extend?: { fontSize?: infer F } } ? F : never : never = {
-  'display-lg': ['36px', { lineHeight: '44px', letterSpacing: '-0.75px', fontWeight: '600' }],
-  'headline-lg': ['24px', { lineHeight: '32px', letterSpacing: '-0.4px', fontWeight: '600' }],
-  'headline-md': ['20px', { lineHeight: '28px', letterSpacing: '-0.25px', fontWeight: '600' }],
-  'title-md': ['16px', { lineHeight: '24px', letterSpacing: '-0.1px', fontWeight: '600' }],
-  'title-sm': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
-  'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
-  'body-sm': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
-  'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '500' }],
-  'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.1px', fontWeight: '500' }],
-  'label-sm': ['12px', { lineHeight: '14px', letterSpacing: '0.2px', fontWeight: '500' }],
-  'mono-md': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
-  'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '400' }]
+  'display-lg': ['2.25rem', { lineHeight: '1.22', letterSpacing: '-0.02em', fontWeight: '600' }],
+  'headline-lg': ['1.5rem', { lineHeight: '1.33', letterSpacing: '-0.017em', fontWeight: '600' }],
+  'headline-md': ['1.25rem', { lineHeight: '1.4', letterSpacing: '-0.0125em', fontWeight: '600' }],
+  'title-md': ['1rem', { lineHeight: '1.5', letterSpacing: '-0.006em', fontWeight: '600' }],
+  'title-sm': ['0.875rem', { lineHeight: '1.43', letterSpacing: '0', fontWeight: '600' }],
+  'body-md': ['0.875rem', { lineHeight: '1.43', letterSpacing: '0', fontWeight: '400' }],
+  'body-sm': ['0.8125rem', { lineHeight: '1.385', letterSpacing: '0', fontWeight: '400' }],
+  'label-lg': ['0.875rem', { lineHeight: '1.43', letterSpacing: '0', fontWeight: '500' }],
+  'label-md': ['0.75rem', { lineHeight: '1.33', letterSpacing: '0.008em', fontWeight: '500' }],
+  'label-sm': ['0.75rem', { lineHeight: '1.17', letterSpacing: '0.016em', fontWeight: '500' }],
+  'mono-md': ['0.8125rem', { lineHeight: '1.385', letterSpacing: '0', fontWeight: '400' }],
+  'mono-sm': ['0.75rem', { lineHeight: '1.33', letterSpacing: '0', fontWeight: '400' }]
 };
 
 export default {

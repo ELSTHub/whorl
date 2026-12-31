@@ -193,8 +193,8 @@ export function WindowExtensionsModal({ window: target, onClose, onSaved }: Wind
                   <Puzzle className="size-4" />
                 </span>
                 <div>
-                  <DialogTitle className="text-[15px] font-semibold leading-snug text-inherit">扩展管理</DialogTitle>
-                  <DialogDescription className="text-[12px]" style={{ color: 'var(--w-text-muted)' }}>
+                  <DialogTitle className="text-title-md font-semibold leading-snug text-inherit">扩展管理</DialogTitle>
+                  <DialogDescription className="text-label-md" style={{ color: 'var(--w-text-muted)' }}>
                     {target.name}
                   </DialogDescription>
                 </div>
@@ -220,7 +220,7 @@ export function WindowExtensionsModal({ window: target, onClose, onSaved }: Wind
                 }}
               >
                 <span
-                  className="text-[13px] font-medium"
+                  className="text-body-sm font-medium"
                   style={{
                     color: pluginAll ? 'var(--w-brand)' : 'var(--w-text)'
                   }}
@@ -246,14 +246,14 @@ export function WindowExtensionsModal({ window: target, onClose, onSaved }: Wind
                     onChange={(e) => setQ(e.target.value)}
                     placeholder="搜索扩展"
                     aria-label="搜索扩展"
-                    className="w-full bg-transparent text-[12.5px] outline-none"
+                    className="w-full bg-transparent text-body-sm outline-none"
                     style={{ color: 'var(--w-text)' }}
                   />
                 </div>
                 <button
                   type="button"
                   onClick={toggleSelectAll}
-                  className="shrink-0 rounded-[8px] border px-2.5 py-1.5 text-[12px] font-medium transition-colors hover:bg-[var(--w-surface-subtle)]"
+                  className="shrink-0 rounded-[8px] border px-2.5 py-1.5 text-label-md font-medium transition-colors hover:bg-[var(--w-surface-subtle)]"
                   style={{
                     borderColor: 'var(--w-border)',
                     color: 'var(--w-text-secondary)'
@@ -264,7 +264,7 @@ export function WindowExtensionsModal({ window: target, onClose, onSaved }: Wind
               </div>
             )}
 
-            <div className={`flex items-center justify-between gap-2 px-5 pt-3 text-[12px] ${pluginAll ? "pb-4" : ""}`}>
+            <div className={`flex items-center justify-between gap-2 px-5 pt-3 text-label-md ${pluginAll ? "pb-4" : ""}`}>
               <button
                 type="button"
                 onClick={() => void handleOpenStore()}
@@ -280,7 +280,7 @@ export function WindowExtensionsModal({ window: target, onClose, onSaved }: Wind
             {!pluginAll && (
               <div className="v01-card mx-5 mt-3 mb-4 flex min-h-0 flex-1 flex-col overflow-hidden">
                 <div
-                  className="flex shrink-0 items-center justify-between px-3 py-2 text-[11.5px] font-medium"
+                  className="flex shrink-0 items-center justify-between px-3 py-2 text-label-sm font-medium"
                   style={{ borderBottom: '1px solid var(--w-border)', color: 'var(--w-text-faint)' }}
                 >
                   <span>扩展列表</span>
@@ -288,7 +288,7 @@ export function WindowExtensionsModal({ window: target, onClose, onSaved }: Wind
                 </div>
                 <ScrollArea className="divide-y" style={{ borderColor: 'var(--w-border)' }}>
                   {visible.length === 0 && (
-                    <p className="py-10 text-center text-[12.5px]" style={{ color: 'var(--w-text-muted)' }}>
+                    <p className="py-10 text-center text-body-sm" style={{ color: 'var(--w-text-muted)' }}>
                       {enabledExts.length === 0 ? '扩展库为空' : '没有匹配的扩展'}
                     </p>
                   )}
@@ -322,7 +322,7 @@ export function WindowExtensionsModal({ window: target, onClose, onSaved }: Wind
                           <img src={ext.iconUrl} alt="" className="size-8 shrink-0 rounded-[8px]" />
                         ) : (
                           <span
-                            className="flex size-8 shrink-0 items-center justify-center rounded-[8px] text-[12px] font-semibold"
+                            className="flex size-8 shrink-0 items-center justify-center rounded-[8px] text-label-md font-semibold"
                             style={{
                               background: 'var(--w-surface-subtle)',
                               color: 'var(--w-text-secondary)'
@@ -333,14 +333,14 @@ export function WindowExtensionsModal({ window: target, onClose, onSaved }: Wind
                         )}
                         <span className="min-w-0 flex-1">
                           <span className="flex items-center gap-2">
-                            <span className="truncate text-[13px] font-medium" style={{ color: 'var(--w-text)' }}>
+                            <span className="truncate text-body-sm font-medium" style={{ color: 'var(--w-text)' }}>
                               {ext.name}
                             </span>
-                            <span className="t-mono text-[11px]" style={{ color: 'var(--w-text-faint)' }}>
+                            <span className="t-mono text-mono-sm" style={{ color: 'var(--w-text-faint)' }}>
                               v{ext.version}
                             </span>
                           </span>
-                          <span className="mt-0.5 block truncate text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>
+                          <span className="mt-0.5 block truncate text-label-sm" style={{ color: 'var(--w-text-muted)' }}>
                             {ext.description}
                           </span>
                         </span>
@@ -356,7 +356,7 @@ export function WindowExtensionsModal({ window: target, onClose, onSaved }: Wind
               style={{ borderColor: 'var(--w-border)' }}
             >
               <div className="flex items-center gap-3">
-                <span className="text-[12px]" style={{ color: 'var(--w-text-muted)' }}>
+                <span className="text-label-md" style={{ color: 'var(--w-text-muted)' }}>
                   已选 {effectiveCount} 个
                 </span>
               </div>
@@ -365,7 +365,7 @@ export function WindowExtensionsModal({ window: target, onClose, onSaved }: Wind
                   type="button"
                   disabled={saving}
                   onClick={onClose}
-                  className="rounded-[9px] px-4 py-1.5 text-[13px] font-medium transition-colors hover:bg-[var(--w-surface-subtle)]"
+                  className="rounded-[9px] px-4 py-1.5 text-body-sm font-medium transition-colors hover:bg-[var(--w-surface-subtle)]"
                   style={{ color: 'var(--w-text-secondary)' }}
                 >
                   取消
@@ -374,7 +374,7 @@ export function WindowExtensionsModal({ window: target, onClose, onSaved }: Wind
                   type="button"
                   disabled={saving}
                   onClick={() => void handleSave()}
-                  className="inline-flex items-center gap-1.5 rounded-[9px] px-4 py-1.5 text-[13px] font-medium disabled:opacity-60"
+                  className="inline-flex items-center gap-1.5 rounded-[9px] px-4 py-1.5 text-body-sm font-medium disabled:opacity-60"
                   style={{
                     background: 'var(--w-accent)',
                     color: 'var(--w-accent-fg)'

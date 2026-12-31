@@ -73,9 +73,9 @@ export function ConfirmModal({
                 <Icon className="size-4" />
               </div>
               <div className="min-w-0">
-                <DialogTitle className="text-[15px] font-semibold leading-snug text-inherit">{title}</DialogTitle>
+                <DialogTitle className="text-title-md font-semibold leading-snug text-inherit">{title}</DialogTitle>
                 {description && (
-                  <DialogDescription className="mt-1.5 text-[12.5px] leading-relaxed" style={{ color: 'var(--w-text-muted)' }}>
+                  <DialogDescription className="mt-1.5 text-body-sm leading-relaxed" style={{ color: 'var(--w-text-muted)' }}>
                     {description}
                   </DialogDescription>
                 )}
@@ -88,7 +88,7 @@ export function ConfirmModal({
                 type="button"
                 disabled={busy}
                 onClick={onClose}
-                className="rounded-[9px] px-4 py-1.5 text-[13px] font-medium transition-colors hover:bg-[var(--w-surface-subtle)] disabled:opacity-60"
+                className="rounded-[9px] px-4 py-1.5 text-body-sm font-medium transition-colors hover:bg-[var(--w-surface-subtle)] disabled:opacity-60"
                 style={{ color: 'var(--w-text-secondary)' }}
               >
                 {cancelText}
@@ -98,7 +98,7 @@ export function ConfirmModal({
                 whileTap={{ scale: 0.97 }}
                 disabled={busy}
                 onClick={() => void handleConfirm()}
-                className="inline-flex items-center gap-1.5 rounded-[9px] px-4 py-1.5 text-[13px] font-medium disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 rounded-[9px] px-4 py-1.5 text-body-sm font-medium disabled:opacity-60"
                 style={confirmStyle}
               >
                 {busy && <Loader2 className="size-3.5 animate-spin" />}

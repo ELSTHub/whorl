@@ -49,7 +49,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       aria-busy={loading || undefined}
       onClick={handleClick}
       className={cn(
-        'shrink-0 w-max inline-flex items-center justify-center rounded-full font-label font-medium select-none',
+        'shrink-0 w-max inline-flex items-center justify-center whitespace-nowrap rounded-full font-label font-medium select-none',
         'transition-colors duration-state-change ease-state focus-ring',
         'disabled:opacity-50 disabled:pointer-events-none active:translate-y-px motion-safe:active:translate-y-0',
         variantCls[variant],

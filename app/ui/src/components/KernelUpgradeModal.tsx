@@ -132,8 +132,8 @@ export function KernelUpgradeModal({ open, targetVersion, onClose, actionLabel }
                   <AlertTriangle className="size-4" />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <DialogTitle className="text-[15px] font-semibold leading-snug text-inherit">升级浏览器内核</DialogTitle>
-                  <DialogDescription className="mt-1.5 text-[12.5px] leading-relaxed" style={{ color: 'var(--w-text-muted)' }}>
+                  <DialogTitle className="text-title-md font-semibold leading-snug text-inherit">升级浏览器内核</DialogTitle>
+                  <DialogDescription className="mt-1.5 text-body-sm leading-relaxed" style={{ color: 'var(--w-text-muted)' }}>
                     {downloading
                       ? `正在下载 ${targetVersion}，完成后自动切换`
                       : switching
@@ -144,13 +144,13 @@ export function KernelUpgradeModal({ open, targetVersion, onClose, actionLabel }
                   </DialogDescription>
                 <LiveStatus politeness="polite">
                   {note && (downloading || switching) && (
-                    <p className="mt-2 text-[12px]" style={{ color: 'var(--w-text-secondary)' }}>{note}</p>
+                    <p className="mt-2 text-label-md" style={{ color: 'var(--w-text-secondary)' }}>{note}</p>
                   )}
                 </LiveStatus>
                 <LiveStatus politeness="assertive" active={phase === 'error' && Boolean(errorText)}>
                   {phase === 'error' && errorText && (
                     <div
-                      className="mt-3 rounded-[10px] px-3 py-2.5 text-[12px] leading-relaxed"
+                      className="mt-3 rounded-[10px] px-3 py-2.5 text-label-md leading-relaxed"
                       style={{ background: 'var(--w-danger-soft)', color: 'var(--w-danger)' }}
                     >
                       <p className="font-medium">失败原因：{errorText}</p>
@@ -170,7 +170,7 @@ export function KernelUpgradeModal({ open, targetVersion, onClose, actionLabel }
                   disabled={switching}
                   title={switching ? '新内核已下载完成，正在替换，无法取消' : undefined}
                   onClick={switching || phase === 'idle' ? (switching ? undefined : onClose) : handleCancelUpgrade}
-                  className="rounded-[9px] px-3.5 py-1.5 text-[13px] font-medium transition-colors disabled:opacity-45"
+                  className="rounded-[9px] px-3.5 py-1.5 text-body-sm font-medium transition-colors disabled:opacity-45"
                   style={downloading
                     ? { background: 'var(--w-danger-soft)', color: 'var(--w-danger)' }
                     : { color: 'var(--w-text-secondary)' }}
@@ -184,7 +184,7 @@ export function KernelUpgradeModal({ open, targetVersion, onClose, actionLabel }
                   <button
                     type="button"
                     onClick={onClose}
-                    className="rounded-[9px] px-4 py-1.5 text-[13px] font-medium"
+                    className="rounded-[9px] px-4 py-1.5 text-body-sm font-medium"
                     style={{ color: 'var(--w-text-secondary)' }}
                   >
                     关闭
@@ -193,7 +193,7 @@ export function KernelUpgradeModal({ open, targetVersion, onClose, actionLabel }
                     type="button"
                     whileTap={{ scale: 0.97 }}
                     onClick={() => void runUpgrade()}
-                    className="rounded-[9px] px-4 py-1.5 text-[13px] font-medium"
+                    className="rounded-[9px] px-4 py-1.5 text-body-sm font-medium"
                     style={{ background: 'var(--w-accent)', color: 'var(--w-accent-fg)' }}
                   >
                     重试升级
@@ -207,7 +207,7 @@ export function KernelUpgradeModal({ open, targetVersion, onClose, actionLabel }
                   whileTap={{ scale: 0.97 }}
                   disabled={downloading || switching}
                   onClick={() => void runUpgrade()}
-                  className="inline-flex items-center gap-1.5 rounded-[9px] px-4 py-1.5 text-[13px] font-medium disabled:opacity-60"
+                  className="inline-flex items-center gap-1.5 rounded-[9px] px-4 py-1.5 text-body-sm font-medium disabled:opacity-60"
                   style={{ background: 'var(--w-accent)', color: 'var(--w-accent-fg)' }}
                 >
                   {(downloading || switching) && <Loader2 className="size-3.5 animate-spin" />}

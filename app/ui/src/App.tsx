@@ -359,6 +359,9 @@ function WorkbenchApp() {
           position="top-center"
           offset={60}
           duration={2400}
+          closeButton
+          containerAriaLabel="通知"
+          toastOptions={{ closeButtonAriaLabel: '关闭提示' }}
           theme={resolvedDark ? 'dark' : 'light'}
         />
       </div>

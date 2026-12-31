@@ -584,8 +584,9 @@ export function WindowsWorkbench({
       if (isKernelMissingError(err)) {
         message.error(`打开「${win.name}」失败：尚未安装浏览器内核`, {
           id: toastId,
-          duration: 6000,
-          ...(onOpenKernelSetup ? { action: { label: '去下载', onClick: () => onOpenKernelSetup() } } : {})
+          ...(onOpenKernelSetup
+            ? { action: { label: '去下载', onClick: () => onOpenKernelSetup() } }
+            : { duration: 6000 })
         });
       } else {
         message.error(`${wasRunning ? '关闭' : '打开'}「${win.name}」失败：${formatApiError(err)}`, { id: toastId, duration: 5000 });

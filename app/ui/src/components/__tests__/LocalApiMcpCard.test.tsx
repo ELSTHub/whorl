@@ -401,4 +401,12 @@ describe('LocalApiMcpCard Web 模式回退', () => {
     expect(mockedHost.getBackendInfo).not.toHaveBeenCalled();
     expect(mockedHost.getUiConfig).not.toHaveBeenCalled();
   });
+
+  it('卡片 section 通过 aria-labelledby 关联其 h2 标题形成命名地标', () => {
+    wrap(<LocalApiMcpCard />);
+    const region = screen.getByRole('region', { name: 'Local API 与 MCP' });
+    const heading = screen.getByRole('heading', { level: 2, name: 'Local API 与 MCP' });
+    expect(region.getAttribute('aria-labelledby')).toBe(heading.getAttribute('id'));
+    expect(heading.getAttribute('id')).toBeTruthy();
+  });
 });

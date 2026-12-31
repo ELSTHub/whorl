@@ -21,6 +21,14 @@ export {
 } from './DropdownMenu';
 export { TooltipProvider, Tooltip, TooltipTrigger, TooltipContent, SimpleTooltip } from './Tooltip';
 export {
+  Popover, PopoverTrigger, PopoverAnchor, PopoverClose, PopoverPortal, PopoverContent
+} from './Popover';
+export {
+  AriaTable, AriaTableRowGroup, AriaTableRow, AriaTableColumnHeader, AriaTableCell,
+  type AriaTableProps, type AriaTableRowGroupProps, type AriaTableRowProps,
+  type AriaTableColumnHeaderProps, type AriaTableCellProps
+} from './AriaTable';
+export {
   Toaster, toast, pushToast, dismissToast, clearAllToasts, upsertToast, dismissToastItem, useToastStore,
   type ToastItem, type ToastOptions
 } from './Toast';

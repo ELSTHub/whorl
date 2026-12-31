@@ -34,6 +34,11 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
+  AriaTable,
+  AriaTableCell,
+  AriaTableColumnHeader,
+  AriaTableRow,
+  AriaTableRowGroup,
   ScrollArea
 } from './ui';
 import { message } from './ui/message';
@@ -150,7 +155,6 @@ export function WindowsWorkbench({
   const scrollAreaRef = useRef<HTMLDivElement | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
 
-  const demoExtensionIdSet = useMemo(() => new Set(demoExtensions.map((e) => e.id)), [demoExtensions]);
 
   useEffect(() => () => {
     dragCleanupRef.current?.();
@@ -159,6 +163,7 @@ export function WindowsWorkbench({
   const windows = useMemo(() => windowsQuery.data ?? [], [windowsQuery.data]);
   const hasRunningWindows = useMemo(() => windows.some(isWindowRunning), [windows]);
   const { extensions: demoExtensions } = useExtensionLibrary({ poll: hasRunningWindows });
+  const demoExtensionIdSet = useMemo(() => new Set(demoExtensions.map((e) => e.id)), [demoExtensions]);
   const backendDown = windowsQuery.isError;
   const settings = settingsQuery.data;
 
@@ -715,6 +720,7 @@ export function WindowsWorkbench({
 
   return (
     <div className="mx-auto flex min-h-0 w-full max-w-[1120px] flex-1 flex-col gap-4 px-5 pt-5 pb-5">
+      <h1 className="sr-only">浏览器窗口</h1>
       <AnimatePresence>
         {backendDown && (
           <motion.div
@@ -981,28 +987,40 @@ export function WindowsWorkbench({
           </motion.button>
         </motion.div>
       ) : (
-        <section className="v01-card flex min-h-0 flex-1 flex-col overflow-hidden">
-          <div
-            className="hidden shrink-0 grid-cols-12 items-center gap-3 px-4 py-2.5 text-[11.5px] font-medium md:grid"
-            style={{
-              color: 'var(--w-text-faint)',
-              borderBottom: '1px solid var(--w-border)'
-            }}
+        <section aria-label="浏览器窗口列表" className="v01-card flex min-h-0 flex-1 flex-col overflow-hidden">
+          <AriaTable
+            aria-label="浏览器窗口列表"
+            rowCount={1 + Math.max(displayRows.length, 1)}
+            colCount={4}
+            className="flex min-h-0 flex-1 flex-col overflow-hidden"
           >
-            <div className="col-span-4">状态与名称</div>
-            <div className="col-span-3">网络与出口</div>
-            <div className="col-span-3">环境摘要</div>
-            <div className="col-span-2 text-right">操作</div>
-          </div>
-
-          <ScrollArea ref={scrollAreaRef} style={{ borderColor: 'var(--w-border)' }}>
-            {displayRows.length === 0 ? (
-              <div
-                className="py-14 text-center text-[13px]"
-                style={{ color: 'var(--w-text-muted)' }}
+            <AriaTableRowGroup className="hidden shrink-0 md:block">
+              <AriaTableRow
+                rowIndex={1}
+                className="grid grid-cols-12 items-center gap-3 px-4 py-2.5 text-[11.5px] font-medium"
+                style={{
+                  color: 'var(--w-text-faint)',
+                  borderBottom: '1px solid var(--w-border)'
+                }}
               >
-                {windowsQuery.isLoading ? '正在加载窗口…' : '没有符合筛选条件的窗口'}
-              </div>
+                <AriaTableColumnHeader className="col-span-4">状态与名称</AriaTableColumnHeader>
+                <AriaTableColumnHeader className="col-span-3">网络与出口</AriaTableColumnHeader>
+                <AriaTableColumnHeader className="col-span-3">环境摘要</AriaTableColumnHeader>
+                <AriaTableColumnHeader className="col-span-2 text-right">操作</AriaTableColumnHeader>
+              </AriaTableRow>
+            </AriaTableRowGroup>
+
+          <ScrollArea role="rowgroup" ref={scrollAreaRef} style={{ borderColor: 'var(--w-border)' }}>
+            {displayRows.length === 0 ? (
+              <AriaTableRow rowIndex={2}>
+                    <AriaTableCell
+                      colSpan={4}
+                      className="py-14 text-center text-[13px]"
+                      style={{ color: 'var(--w-text-muted)' }}
+                    >
+                      {windowsQuery.isLoading ? '正在加载窗口…' : '没有符合筛选条件的窗口'}
+                    </AriaTableCell>
+              </AriaTableRow>
             ) : (
               <div
                 style={{
@@ -1014,6 +1032,7 @@ export function WindowsWorkbench({
                 {rowVirtualizer.getVirtualItems().map((virtualRow) => {
                   const w = displayRows[virtualRow.index];
                   if (!w) return null;
+                  const idx = virtualRow.index;
                   const isRunning = isWindowRunning(w);
                   const isPending = pendingIds.has(w.id);
                   const isPulsing = pulseId === w.id;
@@ -1051,6 +1070,8 @@ export function WindowsWorkbench({
                       key={w.id}
                       ref={rowVirtualizer.measureElement}
                       data-index={virtualRow.index}
+                      role="row"
+                      aria-rowindex={idx + 2}
                       data-window-row={w.id}
                       className="grid min-h-[58px] grid-cols-1 items-center gap-3 overflow-hidden px-4 py-2.5 transition-colors hover:bg-[var(--w-surface-hover)] md:grid-cols-12"
                       style={{
@@ -1064,7 +1085,7 @@ export function WindowsWorkbench({
                         zIndex: draggingId === w.id ? 2 : undefined
                       }}
                     >
-                      <div className="col-span-4 flex min-w-0 items-center gap-2.5">
+                      <AriaTableCell className="col-span-4 flex min-w-0 items-center gap-2.5">
                         <button
                           ref={(el) => {
                             if (el) dragHandleRefs.current.set(w.id, el);
@@ -1152,9 +1173,9 @@ export function WindowsWorkbench({
                             </p>
                           )}
                         </div>
-                      </div>
+                      </AriaTableCell>
 
-                      <div className="col-span-3 flex min-w-0 flex-col gap-1.5">
+                      <AriaTableCell className="col-span-3 flex min-w-0 flex-col gap-1.5">
                         <div className="flex items-center gap-1.5 min-w-0">
                           <span
                             className="t-mono truncate text-[12px] font-medium"
@@ -1201,9 +1222,9 @@ export function WindowsWorkbench({
                             <RefreshCw className={`size-3 ${aligningId === w.id ? 'animate-spin' : ''}`} />
                           </button>
                         </div>
-                      </div>
+                      </AriaTableCell>
 
-                      <div className="col-span-3 flex flex-col items-start gap-1.5">
+                      <AriaTableCell className="col-span-3 flex flex-col items-start gap-1.5">
                         <span className="t-mono text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>
                           {[osLabelOf(w.osType), screenLabel].filter(Boolean).join(' · ')}
                         </span>
@@ -1255,9 +1276,9 @@ export function WindowsWorkbench({
                             {w.pluginAll ? '扩展 全部' : `扩展 ${boundExtCount}`}
                           </span>
                         </button>
-                      </div>
+                      </AriaTableCell>
 
-                      <div className="col-span-2 flex items-center justify-end gap-1.5">
+                      <AriaTableCell className="col-span-2 flex items-center justify-end gap-1.5">
                         <motion.button
                           type="button"
                           whileTap={{ scale: 0.92 }}
@@ -1376,13 +1397,14 @@ export function WindowsWorkbench({
                             </DropdownMenuItem>
                           </DropdownMenuContent>
                         </DropdownMenu>
-                      </div>
+                      </AriaTableCell>
                     </div>
                   );
                 })}
               </div>
             )}
           </ScrollArea>
+          </AriaTable>
         </section>
       )}
 

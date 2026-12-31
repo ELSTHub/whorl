@@ -525,4 +525,21 @@ describe('SettingsView 默认代理（独立于窗口代理，供商店临时浏
     fireEvent.click(screen.getByRole('button', { name: '保存默认代理' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('请填写有效的代理地址');
   });
+
+  it('无障碍结构：暴露唯一 h1，5 张设置卡片全部通过 aria-labelledby 绑定 h2 形成命名 region 地标', async () => {
+    mockedHost.getHostVersions.mockResolvedValue({ app: 'v0.1.0-20261225.abc1234', dev: false, shell: 'tauri' });
+    const { container } = wrap(<SettingsView onBack={() => {}} />);
+    await screen.findByText('v0.1.0');
+
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
+    const expectedRegions = ['浏览器内核', '常规偏好', 'Local API 与 MCP', '软件更新', '关于 Whorl'];
+    for (const name of expectedRegions) {
+      const region = screen.getByRole('region', { name });
+      const labelledBy = region.getAttribute('aria-labelledby');
+      expect(labelledBy).toBeTruthy();
+      const heading = container.querySelector(`#${CSS.escape(labelledBy!)}`);
+      expect(heading?.tagName).toBe('H2');
+      expect(heading?.textContent).toBe(name);
+    }
+  });
 });

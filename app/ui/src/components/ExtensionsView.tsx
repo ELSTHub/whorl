@@ -382,9 +382,9 @@ function ExtensionCard({
         )}
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
-            <h3 className="truncate text-[14px] font-semibold" style={{ color: 'var(--w-text)' }} title={ext.name}>
+            <h2 className="truncate text-[14px] font-semibold" style={{ color: 'var(--w-text)' }} title={ext.name}>
               {ext.name}
-            </h3>
+            </h2>
           </div>
           <p className="t-mono mt-0.5 text-[11.5px]" style={{ color: 'var(--w-text-faint)' }}>
             v{ext.version} · MV{ext.manifestVersion || 3} · {fmtBytes(ext.sizeBytes || 0)}

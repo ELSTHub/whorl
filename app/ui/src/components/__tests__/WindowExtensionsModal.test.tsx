@@ -135,6 +135,7 @@ describe('WindowExtensionsModal pluginAll 开关', () => {
   });
 
   it('搜索输入框具备显式 aria-label，扩展行暴露 checkbox 角色与 aria-checked 状态', async () => {
+    vi.useRealTimers();
     mockedGetWindow.mockResolvedValue({ id: 'w1', pluginAll: false, pluginId: ['ext-1'] });
     (api.extensions.list as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       items: [

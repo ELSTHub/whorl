@@ -114,6 +114,7 @@ export function KernelUpgradeModal({ open, targetVersion, onClose, actionLabel }
     <>
       <Dialog open={open} onOpenChange={(next) => { if (!next && canClose) onClose(); }}>
         <DialogContent
+          aria-hidden={confirmCancel || undefined}
           animated
           variant="v01"
           size="420"

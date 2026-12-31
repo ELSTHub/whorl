@@ -78,6 +78,8 @@ struct Inner {
     accept_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     #[cfg(test)]
     joinset_len: AtomicUsize,
+    #[cfg(test)]
+    accepted_count: AtomicUsize,
 }
 
 impl std::fmt::Debug for Bridge {
@@ -229,6 +231,8 @@ impl Bridge {
             accept_task: Mutex::new(None),
             #[cfg(test)]
             joinset_len: AtomicUsize::new(0),
+            #[cfg(test)]
+            accepted_count: AtomicUsize::new(0),
         });
         let weak = Arc::downgrade(&inner);
         let task = tokio::spawn(accept_loop(weak, listener, rx));
@@ -303,7 +307,10 @@ async fn accept_loop(weak: std::sync::Weak<Inner>, ln: TcpListener, mut rx: watc
         let inner_ref = Arc::clone(&inner);
         tasks.spawn(serve(inner, accepted, conn_rx));
         #[cfg(test)]
-        inner_ref.joinset_len.store(tasks.len(), Ordering::SeqCst);
+        {
+            inner_ref.accepted_count.fetch_add(1, Ordering::SeqCst);
+            inner_ref.joinset_len.store(tasks.len(), Ordering::SeqCst);
+        }
     }
     drop(ln);
     while tasks.join_next().await.is_some() {}
@@ -2285,14 +2292,18 @@ mod proxybridge_upstream_tests {
 
     #[tokio::test]
     async fn accept_loop_reaps_completed_tasks_before_shutdown() {
+        const BATCHES: usize = 10;
+        const PER_BATCH: usize = 20;
+        const TOTAL_CONNS: usize = BATCHES * PER_BATCH;
+
         let b = Bridge::start("127.0.0.1", 1, "alice", "secret")
             .await
             .unwrap();
         let addr = ("127.0.0.1", b.port());
 
-        for _ in 0..10 {
-            let mut batch = Vec::with_capacity(20);
-            for _ in 0..20 {
+        for _ in 0..BATCHES {
+            let mut batch = Vec::with_capacity(PER_BATCH);
+            for _ in 0..PER_BATCH {
                 batch.push(tokio::spawn(async move {
                     let s = TcpStream::connect(addr).await.unwrap();
                     drop(s);
@@ -2303,15 +2314,18 @@ mod proxybridge_upstream_tests {
             }
         }
 
-        let reaped = timeout(Duration::from_secs(2), async {
-            while b.inner.joinset_len.load(Ordering::SeqCst) != 0 {
+        let reaped = timeout(Duration::from_secs(10), async {
+            while b.inner.accepted_count.load(Ordering::SeqCst) < TOTAL_CONNS
+                || b.inner.joinset_len.load(Ordering::SeqCst) != 0
+            {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
         .await;
         assert!(
             reaped.is_ok(),
-            "completed connection tasks were not reaped before shutdown (remaining={})",
+            "completed connection tasks were not reaped before shutdown (accepted={}, remaining={})",
+            b.inner.accepted_count.load(Ordering::SeqCst),
             b.inner.joinset_len.load(Ordering::SeqCst)
         );
         b.close().await;

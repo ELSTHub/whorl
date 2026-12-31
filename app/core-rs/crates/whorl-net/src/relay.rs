@@ -1068,6 +1068,10 @@ mod half_close_tests {
 
     #[tokio::test]
     async fn accept_loop_reaps_completed_tasks_before_shutdown() {
+        const BATCHES: usize = 10;
+        const PER_BATCH: usize = 20;
+        const TOTAL_CONNS: u64 = (BATCHES * PER_BATCH) as u64;
+
         let srv = start(Options {
             relay: up("socks5", "127.0.0.1", 1),
             target: None,
@@ -1077,9 +1081,9 @@ mod half_close_tests {
         .expect("start");
         let addr = srv.addr().to_string();
 
-        for _ in 0..10 {
-            let mut batch = Vec::with_capacity(20);
-            for _ in 0..20 {
+        for _ in 0..BATCHES {
+            let mut batch = Vec::with_capacity(PER_BATCH);
+            for _ in 0..PER_BATCH {
                 let addr = addr.clone();
                 batch.push(tokio::spawn(async move {
                     let s = TcpStream::connect(addr).await.expect("connect");
@@ -1091,16 +1095,24 @@ mod half_close_tests {
             }
         }
 
-        let reaped = timeout(Duration::from_secs(2), async {
-            while srv.inner.joinset_len.load(Ordering::SeqCst) != 0 {
+        let reaped = timeout(Duration::from_secs(10), async {
+            while srv.inner.next_conn_id.load(Ordering::SeqCst) <= TOTAL_CONNS
+                || srv.inner.joinset_len.load(Ordering::SeqCst) != 0
+                || !lock(&srv.inner.conns).is_empty()
+            {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
         .await;
         assert!(
             reaped.is_ok(),
-            "completed relay connection tasks were not reaped before shutdown (remaining={})",
-            srv.inner.joinset_len.load(Ordering::SeqCst)
+            "completed relay connection tasks were not reaped before shutdown (accepted={}, remaining={}, active_conns={})",
+            srv.inner
+                .next_conn_id
+                .load(Ordering::SeqCst)
+                .saturating_sub(1),
+            srv.inner.joinset_len.load(Ordering::SeqCst),
+            lock(&srv.inner.conns).len()
         );
         assert!(lock(&srv.inner.conns).is_empty());
         srv.close().await.expect("close");

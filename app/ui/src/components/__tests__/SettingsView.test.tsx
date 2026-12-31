@@ -549,4 +549,29 @@ describe('SettingsView 默认代理（独立于窗口代理，供商店临时浏
     expect(headfulRadio).toHaveAttribute('aria-checked', 'true');
     expect(headlessRadio).toHaveAttribute('aria-checked', 'false');
   });
+
+  it('软件更新下载时暴露 role="progressbar"，检查更新失败时通过 role="alert" 播报', async () => {
+    mockedHost.getHostVersions.mockResolvedValue({ app: 'v0.1.0-20261201.aaaa111', dev: false, shell: 'tauri' });
+    mockedHost.checkUpdate.mockResolvedValueOnce({ available: false, error: '连接 GitHub Releases 超时' });
+
+    wrap(<SettingsView />);
+    fireEvent.click(await screen.findByRole('button', { name: '检查更新' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveAttribute('aria-live', 'assertive');
+    expect(alert).toHaveTextContent('检查更新失败：连接超时');
+
+    let resolveInstall!: (v: unknown) => void;
+    mockedHost.checkUpdate.mockResolvedValueOnce({ available: true, version: 'v0.2.0-20261226.bbbb222', body: '' });
+    mockedHost.installUpdate.mockImplementationOnce(() => new Promise((r) => { resolveInstall = r; }));
+
+    fireEvent.click(screen.getByRole('button', { name: '检查更新' }));
+    fireEvent.click(await screen.findByRole('button', { name: '下载并更新' }));
+
+    const bar = await screen.findByRole('progressbar', { name: '软件更新下载进度' });
+    expect(bar).toHaveAttribute('aria-valuemin', '0');
+    expect(bar).toHaveAttribute('aria-valuemax', '100');
+    expect(bar).toHaveAttribute('aria-valuenow');
+    resolveInstall({ restarting: true });
+  });
 });

@@ -25,7 +25,7 @@ import {
   X
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ScrollArea } from './ui';
+import { LiveStatus, ScrollArea } from './ui';
 import { message } from './ui/message';
 import { api, initHostConnection } from '../lib/api';
 import { formatApiError, isKernelMissingError } from '../lib/format';
@@ -853,19 +853,17 @@ export function WindowsWorkbench({
           </div>
 
           <ScrollArea className="divide-y" style={{ borderColor: 'var(--w-border)' }}>
+            <LiveStatus
+              politeness="polite"
+              className={displayRows.length === 0 ? 'py-14 text-center text-[13px]' : undefined}
+              style={displayRows.length === 0 ? { color: 'var(--w-text-muted)' } : undefined}
+            >
+              {displayRows.length === 0
+                ? (windowsQuery.isLoading ? '正在加载窗口…' : '没有符合筛选条件的窗口')
+                : null}
+            </LiveStatus>
             <AnimatePresence initial={false} mode="popLayout">
-              {displayRows.length === 0 ? (
-                <motion.div
-                  key="no-match"
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  className="py-14 text-center text-[13px]"
-                  style={{ color: 'var(--w-text-muted)' }}
-                >
-                  {windowsQuery.isLoading ? '正在加载窗口…' : '没有符合筛选条件的窗口'}
-                </motion.div>
-              ) : (
+              {displayRows.length === 0 ? null : (
                 displayRows.map((w, idx) => {
                   const isRunning = isWindowRunning(w);
                   const isPending = pendingIds.has(w.id);

@@ -50,6 +50,9 @@ describe('KernelUpgradeModal 取消与延迟替换', () => {
 
     const cancelBtn = await screen.findByRole('button', { name: '取消升级' });
     expect((cancelBtn as HTMLButtonElement).disabled).toBe(false);
+    const status = screen.getByRole('status');
+    expect(status).toHaveAttribute('aria-live', 'polite');
+    expect(status.textContent).toBeTruthy();
     fireEvent.click(cancelBtn);
 
     expect(screen.getAllByRole('dialog')).toHaveLength(1);

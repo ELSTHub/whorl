@@ -8,6 +8,7 @@ import { queryKeys } from '../queries/keys';
 import { ConfirmModal } from './ConfirmModal';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/Dialog';
 import { message } from './ui/message';
+import { LiveStatus } from './ui';
 
 export interface KernelUpgradeModalProps {
   open: boolean;
@@ -140,21 +141,24 @@ export function KernelUpgradeModal({ open, targetVersion, onClose, actionLabel }
                           ? '升级未完成，旧内核未受影响。'
                           : `新版本 ${targetVersion}，下载完成后自动切换并重开窗口。`}
                   </DialogDescription>
-                {note && (downloading || switching) && (
-                  <p className="mt-2 text-[12px]" style={{ color: 'var(--w-text-secondary)' }}>{note}</p>
-                )}
-                {phase === 'error' && errorText && (
-                  <div
-                    role="alert"
-                    className="mt-3 rounded-[10px] px-3 py-2.5 text-[12px] leading-relaxed"
-                    style={{ background: 'var(--w-danger-soft)', color: 'var(--w-danger)' }}
-                  >
-                    <p className="font-medium">失败原因：{errorText}</p>
-                    <p className="mt-1" style={{ color: 'var(--w-text-secondary)' }}>
-                      可检查网络或配置「更新代理」后重试。
-                    </p>
-                  </div>
-                )}
+                <LiveStatus politeness="polite">
+                  {note && (downloading || switching) && (
+                    <p className="mt-2 text-[12px]" style={{ color: 'var(--w-text-secondary)' }}>{note}</p>
+                  )}
+                </LiveStatus>
+                <LiveStatus politeness="assertive" active={phase === 'error' && Boolean(errorText)}>
+                  {phase === 'error' && errorText && (
+                    <div
+                      className="mt-3 rounded-[10px] px-3 py-2.5 text-[12px] leading-relaxed"
+                      style={{ background: 'var(--w-danger-soft)', color: 'var(--w-danger)' }}
+                    >
+                      <p className="font-medium">失败原因：{errorText}</p>
+                      <p className="mt-1" style={{ color: 'var(--w-text-secondary)' }}>
+                        可检查网络或配置「更新代理」后重试。
+                      </p>
+                    </div>
+                  )}
+                </LiveStatus>
               </div>
             </div>
 

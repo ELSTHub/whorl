@@ -74,5 +74,8 @@ describe('导入扩展 - 本地目录', () => {
     expect(searchInput).toBeInTheDocument();
     const icon = searchInput.parentElement?.querySelector('svg');
     expect(icon).toHaveAttribute('aria-hidden', 'true');
+    const statuses = screen.getAllByRole('status');
+    expect(statuses.some((el) => el.getAttribute('aria-live') === 'polite' && el.textContent?.includes('已安装 0 个扩展'))).toBe(true);
+    expect(statuses.some((el) => el.getAttribute('aria-live') === 'polite' && el.textContent?.includes('没有匹配的扩展'))).toBe(true);
   });
 });

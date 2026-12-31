@@ -63,3 +63,12 @@ describe('Select', () => {
     expect(screen.queryByLabelText('搜索选项')).toBeNull();
   });
 });
+
+it('validates required searchable values and skips disabled fields on submit', () => {
+  const { container, rerender } = render(<form><Select searchable name="zone" options={OPTIONS} required /></form>);
+  const form = container.querySelector('form')!;
+  expect(form.checkValidity()).toBe(false);
+  rerender(<form><Select searchable name="zone" options={OPTIONS} required disabled value="Asia/Tokyo" /></form>);
+  expect(form.checkValidity()).toBe(true);
+  expect(new FormData(form).has('zone')).toBe(false);
+});

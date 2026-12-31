@@ -19,6 +19,8 @@ use std::collections::HashMap;
 use std::io::{self, Cursor};
 use std::net::{IpAddr, Ipv6Addr};
 use std::pin::Pin;
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::task::{Context, Poll};
@@ -224,6 +226,8 @@ struct ServerInner {
     conns: Mutex<HashMap<u64, ()>>,
     shutdown_tx: watch::Sender<bool>,
     accept_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    #[cfg(test)]
+    joinset_len: AtomicUsize,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -272,6 +276,8 @@ pub async fn start(o: Options) -> Result<Server, RelayError> {
         conns: Mutex::new(HashMap::with_capacity(8)),
         shutdown_tx,
         accept_task: Mutex::new(None),
+        #[cfg(test)]
+        joinset_len: AtomicUsize::new(0),
     });
     let task = tokio::spawn(accept_loop(Arc::clone(&inner), ln, shutdown_rx));
     *lock(&inner.accept_task) = Some(task);
@@ -331,22 +337,35 @@ async fn accept_loop(
                 Ok((c, _)) => c,
                 Err(_) => break,
             },
+            Some(_) = tasks.join_next(), if !tasks.is_empty() => {
+                while tasks.try_join_next().is_some() {}
+                #[cfg(test)]
+                inner.joinset_len.store(tasks.len(), Ordering::SeqCst);
+                continue;
+            }
             _ = shutdown_rx.wait_for(|v| *v) => break,
         };
+        while tasks.try_join_next().is_some() {}
         let id = inner.next_conn_id.fetch_add(1, Ordering::SeqCst);
         {
             let mut conns = lock(&inner.conns);
             if inner.closed.load(Ordering::SeqCst) {
+                #[cfg(test)]
+                inner.joinset_len.store(tasks.len(), Ordering::SeqCst);
                 continue;
             }
             conns.insert(id, ());
         }
         let rx = inner.shutdown_tx.subscribe();
         tasks.spawn(serve(Arc::clone(&inner), id, accepted, rx));
+        #[cfg(test)]
+        inner.joinset_len.store(tasks.len(), Ordering::SeqCst);
     }
     drop(ln);
     // 关在途连接：每个 serve 在 select 里盯着 shutdown watch，收到信号即返回并丢弃流（socket 随之关闭）。
     while tasks.join_next().await.is_some() {}
+    #[cfg(test)]
+    inner.joinset_len.store(tasks.len(), Ordering::SeqCst);
 }
 
 /// serve 处理一条来自 Chromium 的连接。`shutdown_rx` 一旦变为 true，select 取消 `serve_inner`，
@@ -1044,6 +1063,46 @@ mod half_close_tests {
             saw_eof.load(Ordering::SeqCst),
             "目的地应收到 EOF（FIN 没穿过两跳）"
         );
+        srv.close().await.expect("close");
+    }
+
+    #[tokio::test]
+    async fn accept_loop_reaps_completed_tasks_before_shutdown() {
+        let srv = start(Options {
+            relay: up("socks5", "127.0.0.1", 1),
+            target: None,
+            listen: String::new(),
+        })
+        .await
+        .expect("start");
+        let addr = srv.addr().to_string();
+
+        for _ in 0..10 {
+            let mut batch = Vec::with_capacity(20);
+            for _ in 0..20 {
+                let addr = addr.clone();
+                batch.push(tokio::spawn(async move {
+                    let s = TcpStream::connect(addr).await.expect("connect");
+                    drop(s);
+                }));
+            }
+            for h in batch {
+                h.await.expect("join");
+            }
+        }
+
+        let reaped = timeout(Duration::from_secs(2), async {
+            while srv.inner.joinset_len.load(Ordering::SeqCst) != 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        assert!(
+            reaped.is_ok(),
+            "completed relay connection tasks were not reaped before shutdown (remaining={})",
+            srv.inner.joinset_len.load(Ordering::SeqCst)
+        );
+        assert!(lock(&srv.inner.conns).is_empty());
         srv.close().await.expect("close");
     }
 }

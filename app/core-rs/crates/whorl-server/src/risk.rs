@@ -14,9 +14,9 @@ use whorl_model::{Proxy, Window};
 
 pub use whorl_launcher::risk::{
     DEFAULT_IP_CHECK_URL, ExitProbe, MAX_RISK_EVENTS, RiskCheckResult, RiskEnv, RiskEvent,
-    RiskStore, RiskWait, align_fail_closed_enabled, check_exit, detect_exit_ip_change,
-    detect_exit_risk, exit_change_warning_value, ip_check_endpoint, ip_check_endpoint_with,
-    normalize_country, open_risk_store, probe_direct_exit, probe_exit,
+    RiskStore, RiskWait, align_fail_closed_enabled, check_exit, check_strict_consistency_gate,
+    detect_exit_ip_change, detect_exit_risk, exit_change_warning_value, ip_check_endpoint,
+    ip_check_endpoint_with, normalize_country, open_risk_store, probe_direct_exit, probe_exit,
 };
 
 use crate::app::{App, SharedApp};
@@ -30,6 +30,7 @@ pub fn env_of(app: &App) -> RiskEnv {
         preopen_locale_align: app.preopen_locale_align,
         preopen_align_endpoint: app.preopen_align_endpoint.clone(),
         risk_check_endpoint: app.risk_check_endpoint.clone(),
+        strict_consistency_gate: app.strict_consistency_gate,
     }
 }
 

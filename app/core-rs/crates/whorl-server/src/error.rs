@@ -76,6 +76,8 @@ pub mod codes {
     pub const INVALID_BUNDLE: &str = "invalid_bundle";
     /// 500 零 CDP WS 控制通道不可用。
     pub const CONTROL_UNAVAILABLE: &str = "control_unavailable";
+    /// 409 严格启动前一致性门禁阻断启动（存在 Error 级自洽问题）。
+    pub const CONSISTENCY_GATE_BLOCKED: &str = "consistency_gate_blocked";
 }
 
 /// 统一错误类型：`status + code + message`，可带顶层附加字段。

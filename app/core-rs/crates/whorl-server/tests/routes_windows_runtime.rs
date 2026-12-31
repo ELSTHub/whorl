@@ -2253,5 +2253,157 @@ async fn open_window_preopen_aligns_timezone_and_locale_from_exit_ip() {
     srv.abort();
 }
 
+#[test]
+fn config_new_defaults_preopen_locale_align_true_and_strict_gate_false() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = Store::open(dir.path()).expect("store");
+    let cfg = Config::new(store, "k");
+    assert!(
+        cfg.preopen_locale_align,
+        "Config::new 应默认开启 preopen_locale_align 与 CLI 保持一致"
+    );
+    assert!(
+        !cfg.strict_consistency_gate,
+        "Config::new 应默认关闭 strict_consistency_gate 以保持向后兼容"
+    );
+}
+
+#[tokio::test]
+async fn create_window_high_risk_windows_preset_applies_zero_tamper_fields() {
+    let (app, router, key, _dir) = server_with(Arc::new(NoopRuntime));
+    let r = send(
+        &router,
+        Method::POST,
+        "/windows",
+        Some(&key),
+        &[],
+        Some(json!({
+            "name": "google-outlook-high-risk",
+            "preset": "high-risk-windows",
+            "count": 1
+        })),
+    )
+    .await;
+    assert_eq!(r.code(), 201, "{}", r.raw);
+    let id = r.json["id"].as_str().expect("id");
+    let saved = app.store.get_window(id).expect("saved window");
+    assert_eq!(saved.os_type, whorl_model::os_type::WINDOWS);
+    assert!(saved.host_gpu);
+    assert!(!saved.fingerprint_noise);
+    assert!(!saved.canvas_random_switch);
+    assert!(!saved.web_gl_random_switch);
+    assert!(saved.auto_timezone_on());
+    assert_eq!(saved.location, whorl_model::location::AUTO_IP);
+    assert_eq!(saved.web_rtc, whorl_model::webrtc::PROXY);
+
+    // 未知 preset 应返回 400 invalid。
+    let bad = send(
+        &router,
+        Method::POST,
+        "/windows",
+        Some(&key),
+        &[],
+        Some(json!({
+            "name": "bad-preset",
+            "preset": "nonexistent-preset",
+            "count": 1
+        })),
+    )
+    .await;
+    assert_eq!(bad.code(), 400, "{}", bad.raw);
+}
+
+#[tokio::test]
+async fn open_strict_consistency_gate_blocks_errors_and_allows_clean_window() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = Store::open(dir.path()).expect("store");
+    let key = store.ensure_api_key().expect("api key");
+    store
+        .patch_settings(|st| st.headless = true)
+        .expect("headless");
+    let rt = Arc::new(FakeRuntime::default().with_open(Ok(view(
+        "strict-gate-win",
+        4242,
+        9301,
+        "extension",
+    ))));
+    let mut cfg = Config::new(store.clone(), key.clone());
+    cfg.preopen_locale_align = false;
+    cfg.runtime = Some(rt.clone());
+    let app = Arc::new(App::new(cfg));
+    let router = build_router(app.clone());
+
+    let px = store
+        .add_proxy(whorl_model::Proxy {
+            name: "us-proxy".into(),
+            protocol: "http".into(),
+            host: "127.0.0.1".into(),
+            port: 18080,
+            exit_ip: "198.51.100.10".into(),
+            country: "United States".into(),
+            timezone: "America/New_York".into(),
+            ..whorl_model::Proxy::default()
+        })
+        .expect("add proxy");
+
+    // 构造一个手工锁定错误时区+错误语言+冲突坐标的窗口。
+    let r = send(
+        &router,
+        Method::POST,
+        "/windows",
+        Some(&key),
+        &[],
+        Some(json!({
+            "name": "mismatched-win",
+            "preset": "high-risk-windows",
+            "proxyId": px.id,
+            "timezone": "Asia/Tokyo",
+            "timezoneManual": true,
+            "languageView": "fr-FR",
+            "languageManual": true,
+            "geolocationOverride": [40.7128, -74.0060],
+            "ipLocationPauseSwitch": false
+        })),
+    )
+    .await;
+    assert_eq!(r.code(), 201, "{}", r.raw);
+    let bad_id = r.json["id"].as_str().expect("id").to_string();
+
+    // 开启 strictConsistencyGate=true：必须 409 consistency_gate_blocked 阻断，且不触发 runtime.open。
+    let blocked = send(
+        &router,
+        Method::POST,
+        &format!("/windows/{bad_id}/open"),
+        Some(&key),
+        &[],
+        Some(json!({"strictConsistencyGate": true})),
+    )
+    .await;
+    assert_eq!(blocked.code(), 409, "{}", blocked.raw);
+    assert_eq!(blocked.err_code(), "consistency_gate_blocked");
+    assert!(blocked.json["audit"]["errorCount"].as_u64().unwrap_or(0) >= 2);
+    assert_eq!(rt.opens(), 0);
+
+    // 修正为自洽窗口后再次开启 strictConsistencyGate=true：放行并成功打开。
+    store
+        .patch_window(&bad_id, |w| {
+            w.timezone = "America/New_York".into();
+            w.language_view = "en-US".into();
+            w.geolocation_override = Some([40.7128, -74.0060]);
+        })
+        .expect("patch window");
+    let allowed = send(
+        &router,
+        Method::POST,
+        &format!("/windows/{bad_id}/open"),
+        Some(&key),
+        &[],
+        Some(json!({"strictConsistencyGate": true})),
+    )
+    .await;
+    assert_eq!(allowed.code(), 200, "{}", allowed.raw);
+    assert_eq!(rt.opens(), 1);
+}
+
 #[allow(dead_code)]
 fn _unused(_: Value) {}

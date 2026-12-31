@@ -169,6 +169,8 @@ pub struct OpenOptions {
     pub miniblink_host_bin: Option<PathBuf>,
     /// 跳过启动时的 profile 清理（导出/恢复 Cookie 的临时会话用；默认 false）。
     pub suppress_cleanup: bool,
+    /// 可选 fail-closed 启动前一致性门禁：开启时若存在 `Error` 级自洽问题则拒绝启动（默认 false）。
+    pub strict_consistency_gate: bool,
 }
 
 impl Default for OpenOptions {
@@ -195,6 +197,7 @@ impl Default for OpenOptions {
             ephemeral_profile_dir: None,
             miniblink_host_bin: None,
             suppress_cleanup: false,
+            strict_consistency_gate: false,
         }
     }
 }
@@ -291,6 +294,12 @@ impl OpenOptions {
     #[must_use]
     pub fn with_suppress_cleanup(mut self, v: bool) -> Self {
         self.suppress_cleanup = v;
+        self
+    }
+    /// 开启或关闭 fail-closed 启动前一致性门禁（默认 false）。
+    #[must_use]
+    pub fn with_strict_consistency_gate(mut self, v: bool) -> Self {
+        self.strict_consistency_gate = v;
         self
     }
 }
@@ -961,6 +970,13 @@ impl Manager {
         opts: OpenOptions,
     ) -> Result<Session, LauncherError> {
         let cfg = opts;
+        if cfg.strict_consistency_gate {
+            crate::risk::check_strict_consistency_gate(
+                w,
+                p,
+                &whorl_consistency::AuditContext::default(),
+            )?;
+        }
         let mut display = cfg.display.clone();
         if cfg.headless && display.is_empty() {
             display = std::env::var("DISPLAY").unwrap_or_default();

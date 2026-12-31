@@ -34,11 +34,19 @@ struct OpenInput {
     #[serde(rename = "confirmExitChange")]
     confirm_exit_change: bool,
     swiftshader: Option<bool>,
+    /// 可选 fail-closed 启动前一致性门禁（覆盖 `App::strict_consistency_gate`）。
+    #[serde(rename = "strictConsistencyGate")]
+    strict_consistency_gate: Option<bool>,
 }
 
 impl OpenInput {
-    const JSON_KEYS: &'static [&'static str] =
-        &["display", "ignoreRisk", "confirmExitChange", "swiftshader"];
+    const JSON_KEYS: &'static [&'static str] = &[
+        "display",
+        "ignoreRisk",
+        "confirmExitChange",
+        "swiftshader",
+        "strictConsistencyGate",
+    ];
 }
 
 fn parse_query_bool(raw: &str) -> Option<bool> {
@@ -397,6 +405,31 @@ pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response
     }
     win = aligned_win;
 
+    let strict_gate = input
+        .strict_consistency_gate
+        .unwrap_or(app.strict_consistency_gate);
+    if strict_gate {
+        let headful_display = if !headless {
+            Some(display_geometry(&display).await)
+        } else {
+            None
+        };
+        let audit_ctx = whorl_consistency::AuditContext {
+            headful_display,
+            ..whorl_consistency::AuditContext::default()
+        };
+        let report = whorl_consistency::audit_window(&win, px.as_ref(), &audit_ctx);
+        if report.has_errors() {
+            let mut err = AppError::new(
+                StatusCode::CONFLICT,
+                codes::CONSISTENCY_GATE_BLOCKED,
+                report.format_blocking_error(),
+            );
+            err.extra.insert("audit".into(), json!(report));
+            return err.into_response();
+        }
+    }
+
     let start = Instant::now();
     let oreq = OpenRequest {
         window: win.clone(),
@@ -410,6 +443,7 @@ pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response
         suppress_cleanup: false,
         no_activate: false,
         swiftshader: whorl_launcher::resolve_swiftshader(input.swiftshader),
+        strict_consistency_gate: strict_gate,
     };
     let open_fut = app.runtime().open(oreq);
     let sess: SessionView = match open_with_budget(&app, &id, Duration::from_secs(32), open_fut)
@@ -553,7 +587,17 @@ where
 /// 内核缺失/不可用 → 500 `kernel_not_found` + status=error；
 /// 其余（含 45s 超时）→ 500 `open_failed` + status=error。
 async fn open_failure(app: &SharedApp, id: &str, e: &RuntimeError) -> Response {
-    if e.is_injection_unavailable() {
+    if e.is_consistency_gate() {
+        let _ = app
+            .store
+            .patch_window(id, |w| w.status = whorl_model::status::IDLE.to_string());
+        AppError::new(
+            StatusCode::CONFLICT,
+            codes::CONSISTENCY_GATE_BLOCKED,
+            e.message(),
+        )
+        .into_response()
+    } else if e.is_injection_unavailable() {
         let _ = app
             .store
             .patch_window(id, |w| w.status = whorl_model::status::IDLE.to_string());
@@ -1325,6 +1369,7 @@ async fn verify_inner(
             suppress_cleanup: false,
             no_activate: false,
             swiftshader: whorl_launcher::resolve_swiftshader(None),
+            strict_consistency_gate: false,
         };
         match app.runtime().open(oreq).await {
             Ok(s) => {
@@ -1742,6 +1787,7 @@ mod tests {
             suppress_cleanup: false,
             no_activate: false,
             swiftshader: false,
+            strict_consistency_gate: false,
         });
         let out = open_with_budget(&app, &id, Duration::from_millis(200), fut).await;
         assert!(out.is_err());

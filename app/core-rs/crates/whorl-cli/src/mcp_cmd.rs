@@ -67,11 +67,24 @@ pub(crate) async fn cmd_mcp(args: &McpArgs) -> Result<(), String> {
     pool.start_background();
 
     let config = build_mcp_config(&ctx.home, http_addr, args);
-    let service = McpService::new(config, ctx.st, manager, Arc::clone(&pool));
+    let using_custom_token = config.token.is_some();
+    let service = if http_addr.is_some() && !using_custom_token {
+        McpService::new_with_store_auth(config, ctx.st, manager, Arc::clone(&pool))
+    } else {
+        McpService::new(config, ctx.st, manager, Arc::clone(&pool))
+    };
 
     let serve_res = match http_addr {
         Some(addr) => {
-            eprintln!("whorl mcp: Streamable HTTP 监听 http://{addr}/mcp");
+            if using_custom_token {
+                eprintln!(
+                    "whorl mcp: Streamable HTTP 监听 http://{addr}/mcp（Bearer 鉴权已启用，使用自定义 --token / WHORL_MCP_TOKEN）"
+                );
+            } else {
+                eprintln!(
+                    "whorl mcp: Streamable HTTP 监听 http://{addr}/mcp（Bearer 鉴权默认使用当前存储 API Key，可通过 `whorl apikey` 查看）"
+                );
+            }
             tokio::select! {
                 res = whorl_mcp::serve_streamable_http(service, addr) => res.map_err(|e| e.to_string()),
                 _ = tokio::signal::ctrl_c() => {
@@ -147,5 +160,17 @@ mod tests {
         assert_eq!(mcp_cfg.http_addr, "127.0.0.1:52801");
         assert_eq!(mcp_cfg.token.as_deref(), Some("secret-token"));
         assert_eq!(mcp_cfg.server_version, VERSION);
+    }
+
+    #[test]
+    fn missing_or_blank_token_does_not_pin_a_key_snapshot() {
+        for token in [None, Some("   ".to_string())] {
+            let args = McpArgs {
+                token,
+                ..default_args()
+            };
+            let config = build_mcp_config("/tmp/whorl-home", Some("127.0.0.1:52801"), &args);
+            assert!(config.token.is_none());
+        }
     }
 }

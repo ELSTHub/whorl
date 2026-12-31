@@ -821,3 +821,283 @@ async fn interaction_tools_schema_validation_and_no_session_errors() {
         );
     }
 }
+
+async fn http_request_raw(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    host_override: Option<&str>,
+    content_type: Option<&str>,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> RawHttpResponse {
+    let mut stream = TcpStream::connect(addr).await.expect("connect");
+    let body_bytes = body.unwrap_or("").as_bytes();
+    let host = host_override
+        .map(str::to_string)
+        .unwrap_or_else(|| addr.to_string());
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n");
+    if let Some(ct) = content_type {
+        req.push_str(&format!("Content-Type: {ct}\r\n"));
+    }
+    if body.is_some() {
+        req.push_str(&format!("Content-Length: {}\r\n", body_bytes.len()));
+    }
+    for (k, v) in headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes()).await.expect("write head");
+    if !body_bytes.is_empty() {
+        stream.write_all(body_bytes).await.expect("write body");
+    }
+    stream.flush().await.expect("flush");
+
+    let mut buf = Vec::new();
+    stream.read_to_end(&mut buf).await.expect("read response");
+    let text = String::from_utf8_lossy(&buf).into_owned();
+    let (head, raw_body) = text
+        .split_once("\r\n\r\n")
+        .expect("http header/body separator");
+    let mut lines = head.lines();
+    let status_line = lines.next().expect("status line");
+    let status: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .expect("status code")
+        .parse()
+        .expect("parse status");
+    let mut map = HashMap::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            map.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        }
+    }
+    let decoded_body = if map
+        .get("transfer-encoding")
+        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
+    {
+        decode_chunked(raw_body)
+    } else {
+        raw_body.to_string()
+    };
+    RawHttpResponse {
+        status,
+        headers: map,
+        body: decoded_body,
+    }
+}
+
+#[tokio::test]
+async fn streamable_http_rejects_loopback_without_token_and_enforces_host_origin_content_type() {
+    // 1. 回环地址无 token 或仅空白 token 均必须拒绝绑定
+    let no_auth_fx = new_fixture(None);
+    let err = serve_streamable_http(Arc::clone(&no_auth_fx.service), "127.0.0.1:0")
+        .await
+        .expect_err("must reject loopback without token");
+    assert!(err.to_string().contains("auth token"), "err={err}");
+
+    let blank_auth_fx = new_fixture(Some("   "));
+    let err_blank = serve_streamable_http(Arc::clone(&blank_auth_fx.service), "127.0.0.1:0")
+        .await
+        .expect_err("must reject loopback with blank token");
+    assert!(
+        err_blank.to_string().contains("auth token"),
+        "err={err_blank}"
+    );
+
+    // 2. 使用存储 API Key + 显式 allowed_origins 启动独立回环服务
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let store = Store::open(tmp.path()).expect("open store");
+    let store_api_key = store.ensure_api_key().expect("ensure api key");
+    let mgr = Arc::new(Manager::new(tmp.path(), "no-such-kernel"));
+    let pool =
+        CrawlerPool::new(Arc::clone(&mgr), store.clone(), PoolConfig::default()).expect("pool");
+    let cfg = McpConfig {
+        home: tmp.path().to_path_buf(),
+        http_addr: "127.0.0.1:0".to_string(),
+        token: Some(store_api_key.clone()),
+        allowed_origins: vec!["https://allowed.example".to_string()],
+        server_version: "0.1.0-test".to_string(),
+    };
+    let svc = McpService::new(cfg, store, mgr, pool);
+
+    let probe = StdTcpListener::bind("127.0.0.1:0").expect("bind probe");
+    let addr = probe.local_addr().expect("local addr");
+    drop(probe);
+
+    let server_task = tokio::spawn({
+        let svc = Arc::clone(&svc);
+        async move {
+            let _ = serve_streamable_http(svc, &addr.to_string()).await;
+        }
+    });
+    wait_tcp_ready(addr).await;
+
+    let auth_header = format!("Bearer {store_api_key}");
+    let list_body =
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }).to_string();
+
+    // 3. 未鉴权 POST /mcp 与 DELETE /mcp 返回 401
+    let unauth_post = http_request_raw(
+        addr,
+        "POST",
+        "/mcp",
+        None,
+        Some("application/json"),
+        &[],
+        Some(&list_body),
+    )
+    .await;
+    assert_eq!(unauth_post.status, 401);
+
+    let unauth_del = http_request_raw(addr, "DELETE", "/mcp", None, None, &[], None).await;
+    assert_eq!(unauth_del.status, 401);
+
+    // 4. 非回环 Host 头在 /mcp 与 /health 上均返回 403
+    let bad_host_post = http_request_raw(
+        addr,
+        "POST",
+        "/mcp",
+        Some("untrusted.example"),
+        Some("application/json"),
+        &[("Authorization", &auth_header)],
+        Some(&list_body),
+    )
+    .await;
+    assert_eq!(bad_host_post.status, 403);
+
+    let bad_host_health = http_request_raw(
+        addr,
+        "GET",
+        "/health",
+        Some("untrusted.example"),
+        None,
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(bad_host_health.status, 403);
+
+    // 合法回环 Host 访问 /health 无需鉴权仍返回 200
+    let ok_health = http_request_raw(addr, "GET", "/health", None, None, &[], None).await;
+    assert_eq!(ok_health.status, 200);
+
+    // 5. 跨端口回环 Origin（如 http://localhost:3000）返回 403
+    let cross_port_origin = http_request_raw(
+        addr,
+        "POST",
+        "/mcp",
+        None,
+        Some("application/json"),
+        &[
+            ("Authorization", &auth_header),
+            ("Origin", "http://localhost:3000"),
+        ],
+        Some(&list_body),
+    )
+    .await;
+    assert_eq!(cross_port_origin.status, 403);
+
+    let cross_port_del = http_request_raw(
+        addr,
+        "DELETE",
+        "/mcp",
+        None,
+        None,
+        &[
+            ("Authorization", &auth_header),
+            ("Origin", "http://localhost:3000"),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(cross_port_del.status, 403);
+
+    // 精确同源 Origin（匹配当前 Host）放行
+    let same_origin = format!("http://{addr}");
+    let same_origin_resp = http_request_raw(
+        addr,
+        "POST",
+        "/mcp",
+        None,
+        Some("application/json"),
+        &[("Authorization", &auth_header), ("Origin", &same_origin)],
+        Some(&list_body),
+    )
+    .await;
+    assert_eq!(same_origin_resp.status, 200);
+
+    // 显式 allowed_origins 白名单放行
+    let allowlisted_origin_resp = http_request_raw(
+        addr,
+        "POST",
+        "/mcp",
+        None,
+        Some("application/json"),
+        &[
+            ("Authorization", &auth_header),
+            ("Origin", "https://allowed.example"),
+        ],
+        Some(&list_body),
+    )
+    .await;
+    assert_eq!(allowlisted_origin_resp.status, 200);
+
+    // 6. 非 JSON Content-Type（text/plain 或缺失）返回 415
+    let text_plain_resp = http_request_raw(
+        addr,
+        "POST",
+        "/mcp",
+        None,
+        Some("text/plain"),
+        &[("Authorization", &auth_header)],
+        Some(&list_body),
+    )
+    .await;
+    assert_eq!(text_plain_resp.status, 415);
+
+    let missing_ct_resp = http_request_raw(
+        addr,
+        "POST",
+        "/mcp",
+        None,
+        None,
+        &[("Authorization", &auth_header)],
+        Some(&list_body),
+    )
+    .await;
+    assert_eq!(missing_ct_resp.status, 415);
+
+    // application/json; charset=utf-8 放行
+    let charset_resp = http_request_raw(
+        addr,
+        "POST",
+        "/mcp",
+        None,
+        Some("application/json; charset=utf-8"),
+        &[("Authorization", &auth_header)],
+        Some(&list_body),
+    )
+    .await;
+    assert_eq!(charset_resp.status, 200);
+
+    // 7. 组合攻击请求（无鉴权 + 非回环 Host + 跨端口 Origin + text/plain）必须被拒绝
+    let combined_attack = http_request_raw(
+        addr,
+        "POST",
+        "/mcp",
+        Some("untrusted.example"),
+        Some("text/plain"),
+        &[("Origin", "http://localhost:3000")],
+        Some(&list_body),
+    )
+    .await;
+    assert!(
+        matches!(combined_attack.status, 401 | 403 | 415),
+        "combined attack must be rejected, got {}",
+        combined_attack.status
+    );
+
+    server_task.abort();
+}

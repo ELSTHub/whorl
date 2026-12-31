@@ -119,7 +119,7 @@ pub(crate) async fn call_trash_tool(
     let a = if args.is_null() { &empty } else { args };
     let res = match name {
         "list_trash" => list_trash(service, a),
-        "restore_windows" => restore_windows(service, a),
+        "restore_windows" => restore_windows(service, a).await,
         "purge_trash" => purge_trash(service, a).await,
         other => Err(format!("未知回收站工具: {other}")),
     };
@@ -191,13 +191,21 @@ fn list_trash(service: &McpService, a: &Value) -> Result<Value, String> {
     Ok(json!({ "count": items.len(), "totalBytes": total_bytes, "items": items }))
 }
 
-fn rollback_extracted_profile(home: &std::path::Path, id: &str) {
-    if let Err(e) = remove_profile_dir(&profile_dir(home, id)) {
-        tracing::warn!("[whorl-mcp] 回滚还原目录失败 {id}: {e}");
+async fn rollback_extracted_profile(home: &std::path::Path, id: &str) {
+    let dir = profile_dir(home, id);
+    let task_id = id.to_string();
+    match tokio::task::spawn_blocking(move || remove_profile_dir(&dir)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => {
+            tracing::warn!("[whorl-mcp] 回滚还原目录失败 {task_id}: {e}");
+        }
+        Err(e) => {
+            tracing::warn!("[whorl-mcp] 回滚还原目录任务异常中止 {task_id}: {e}");
+        }
     }
 }
 
-fn restore_windows(service: &McpService, a: &Value) -> Result<Value, String> {
+async fn restore_windows(service: &McpService, a: &Value) -> Result<Value, String> {
     let ids = parse_ids(a, "windowIds", true)?;
     let home = &service.config.home;
     let mut restored_ids = Vec::new();
@@ -212,10 +220,20 @@ fn restore_windows(service: &McpService, a: &Value) -> Result<Value, String> {
             failed.push(json!({ "id": id, "error": "窗口不在回收站" }));
             continue;
         }
-        let extracted = match restore_profile_from_trash(home, id) {
-            Ok(extracted) => extracted,
-            Err(e) => {
+        let restore_home = home.to_path_buf();
+        let restore_id = id.clone();
+        let extracted = match tokio::task::spawn_blocking(move || {
+            restore_profile_from_trash(&restore_home, &restore_id)
+        })
+        .await
+        {
+            Ok(Ok(extracted)) => extracted,
+            Ok(Err(e)) => {
                 failed.push(json!({ "id": id, "error": e }));
+                continue;
+            }
+            Err(e) => {
+                failed.push(json!({ "id": id, "error": format!("解压任务异常中止: {e}") }));
                 continue;
             }
         };
@@ -223,7 +241,7 @@ fn restore_windows(service: &McpService, a: &Value) -> Result<Value, String> {
             Ok(restored) => restored,
             Err(e) => {
                 if extracted {
-                    rollback_extracted_profile(home, id);
+                    rollback_extracted_profile(home, id).await;
                 }
                 failed.push(json!({
                     "id": id,
@@ -234,13 +252,27 @@ fn restore_windows(service: &McpService, a: &Value) -> Result<Value, String> {
         };
         let Some(w) = restored.into_iter().next() else {
             if extracted {
-                rollback_extracted_profile(home, id);
+                rollback_extracted_profile(home, id).await;
             }
             failed.push(json!({ "id": id, "error": "窗口不在回收站或已被恢复" }));
             continue;
         };
-        if extracted && let Err(e) = remove_trash_archive(home, id) {
-            tracing::warn!("[whorl-mcp] 清理已恢复的回收站压缩包失败 {id}: {e}");
+        if extracted {
+            let remove_home = home.to_path_buf();
+            let remove_id = id.clone();
+            match tokio::task::spawn_blocking(move || {
+                remove_trash_archive(&remove_home, &remove_id)
+            })
+            .await
+            {
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => {
+                    tracing::warn!("[whorl-mcp] 清理已恢复的回收站压缩包失败 {id}: {e}");
+                }
+                Err(e) => {
+                    tracing::warn!("[whorl-mcp] 清理已恢复的回收站压缩包任务异常中止 {id}: {e}");
+                }
+            }
         }
         restored_ids.push(w.id.clone());
         items.push(serde_json::to_value(w).unwrap_or(Value::Null));
@@ -295,12 +327,25 @@ async fn purge_trash(service: &McpService, a: &Value) -> Result<Value, String> {
             failed.push(json!({ "id": id, "error": msg }));
             continue;
         }
-        let bytes = match purge_window_artifacts(home, id) {
-            Ok(bytes) => bytes,
-            Err(err) => {
+        let purge_home = home.to_path_buf();
+        let purge_id = id.clone();
+        let bytes = match tokio::task::spawn_blocking(move || {
+            purge_window_artifacts(&purge_home, &purge_id)
+        })
+        .await
+        {
+            Ok(Ok(bytes)) => bytes,
+            Ok(Err(err)) => {
                 failed.push(json!({
                     "id": id,
                     "error": format!("{err}（已保留回收站记录，可重试）"),
+                }));
+                continue;
+            }
+            Err(e) => {
+                failed.push(json!({
+                    "id": id,
+                    "error": format!("清理 profile 任务异常中止: {e}（已保留回收站记录，可重试）"),
                 }));
                 continue;
             }

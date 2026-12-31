@@ -55,23 +55,24 @@ fn parse_query_bool(raw: &str) -> Option<bool> {
 ///
 /// Windows 宿主用原生窗口，不读 DISPLAY —— 与 Go 一样直接 `true`（不做预判）。
 #[cfg(windows)]
-fn display_available(_display: &str) -> bool {
+async fn display_available(_display: &str) -> bool {
     true
 }
 
 /// 非 Windows：`xdpyinfo -display <d>` 3s 超时，退出码 0 即可用。
 #[cfg(not(windows))]
-fn display_available(display: &str) -> bool {
+async fn display_available(display: &str) -> bool {
     if display.is_empty() {
         return false;
     }
     run_with_timeout("xdpyinfo", &["-display", display], Duration::from_secs(3))
+        .await
         .is_some_and(|(success, _)| success)
 }
 
 /// Go `displayGeometry`：主显示器 / X display 的物理像素几何；读不到 `known=false`。
 #[cfg(windows)]
-fn display_geometry(_display: &str) -> (i64, i64, bool) {
+async fn display_geometry(_display: &str) -> (i64, i64, bool) {
     match whorl_proc::primary_display_geometry() {
         Some((w, h)) if w > 0 && h > 0 => (w, h, true),
         _ => (0, 0, false),
@@ -80,12 +81,12 @@ fn display_geometry(_display: &str) -> (i64, i64, bool) {
 
 /// 非 Windows：`xdpyinfo -display <d>` 4s 超时，解析 `dimensions: WxH pixels`。
 #[cfg(not(windows))]
-fn display_geometry(display: &str) -> (i64, i64, bool) {
+async fn display_geometry(display: &str) -> (i64, i64, bool) {
     if display.is_empty() {
         return (0, 0, false);
     }
     let Some((true, stdout)) =
-        run_with_timeout("xdpyinfo", &["-display", display], Duration::from_secs(4))
+        run_with_timeout("xdpyinfo", &["-display", display], Duration::from_secs(4)).await
     else {
         return (0, 0, false);
     };
@@ -95,38 +96,28 @@ fn display_geometry(display: &str) -> (i64, i64, bool) {
     }
 }
 
-/// 带超时跑一个子进程：`Some((success, stdout))`；起不来或超时 `None`（超时即杀）。
+/// 带超时异步跑一个子进程：`Some((success, stdout))`；起不来或超时 `None`（超时/取消时由 `kill_on_drop(true)` 清理）。
 #[cfg(not(windows))]
-fn run_with_timeout(program: &str, args: &[&str], timeout: Duration) -> Option<(bool, String)> {
-    use std::io::Read;
-    use std::process::{Command, Stdio};
-    let mut child = Command::new(program)
+async fn run_with_timeout(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Option<(bool, String)> {
+    use std::process::Stdio;
+    let child = tokio::process::Command::new(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
+        .kill_on_drop(true)
         .spawn()
         .ok()?;
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break st,
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return None;
-                }
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            Err(_) => return None,
-        }
-    };
-    let mut out = String::new();
-    if let Some(mut so) = child.stdout.take() {
-        let _ = so.read_to_string(&mut out);
-    }
-    Some((status.success(), out))
+    let output = tokio::time::timeout(timeout, child.wait_with_output())
+        .await
+        .ok()?
+        .ok()?;
+    let out = String::from_utf8_lossy(&output.stdout).into_owned();
+    Some((output.status.success(), out))
 }
 
 /// 毫秒耗时（Go `.Milliseconds()`）。
@@ -149,13 +140,23 @@ fn resolve_mode_with(
     whorl_launcher::resolve_open_mode(&effective, req_display, getenv, Some(probe))
 }
 
-fn resolve_mode(
+async fn resolve_mode(
     settings: &whorl_model::Settings,
     win_headless: Option<bool>,
     req_display: &str,
 ) -> whorl_launcher::OpenMode {
     let getenv = |k: &str| std::env::var(k).unwrap_or_default();
-    let probe = |d: &str| display_available(d);
+    let mut effective = settings.clone();
+    if let Some(h) = win_headless {
+        effective.headless = h;
+    }
+    // 先做纯内存档位解析（不触发同步探针）；仅在 Linux 有头且指定 display 时异步探测可用性。
+    let preliminary = whorl_launcher::resolve_open_mode(&effective, req_display, &getenv, None);
+    if preliminary.headless || !cfg!(target_os = "linux") || preliminary.display.is_empty() {
+        return preliminary;
+    }
+    let available = display_available(&preliminary.display).await;
+    let probe = |_: &str| available;
     resolve_mode_with(settings, win_headless, req_display, &getenv, &probe)
 }
 
@@ -219,7 +220,7 @@ pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response
     let req_display = input.display.unwrap_or_default();
 
     // 档位解析：窗口自身 headless（非 null 时）覆盖全局 settings.headless，再交给 resolve_open_mode。
-    let mode = resolve_mode(&app.store.settings(), win.headless, &req_display);
+    let mode = resolve_mode(&app.store.settings(), win.headless, &req_display).await;
     let headless = mode.headless;
     let display = if headless {
         String::new()
@@ -484,7 +485,7 @@ pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response
     }
     // 有头模式：把"CSS 会不会漏真实分辨率"当成可判定事实返回。
     if !headless {
-        let (aw, ah, known) = display_geometry(&display);
+        let (aw, ah, known) = display_geometry(&display).await;
         let leak = whorl_kernel::evaluate_headful_screen(
             &win,
             &whorl_fpgen::from_window(&win),
@@ -1749,5 +1750,69 @@ mod tests {
             !resolve_mode_with(&st, Some(true), "", &env_headful, &ok_probe).headless,
             "会话级 WHORL_WINDOWS_HEADFUL=1 优先于窗口与全局设置"
         );
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "current_thread")]
+    async fn run_with_timeout_returns_stdout_on_success() {
+        let res = run_with_timeout(
+            "sh",
+            &["-c", "printf 'dimensions: 1920x1080 pixels\\n'"],
+            Duration::from_secs(2),
+        )
+        .await;
+        assert_eq!(res, Some((true, "dimensions: 1920x1080 pixels\n".into())));
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "current_thread")]
+    async fn run_with_timeout_does_not_block_current_thread_and_kills_on_timeout() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let pid_file = tmp.path().join("child.pid");
+        let script = format!("echo $$ > '{}'; exec sleep 30", pid_file.display());
+
+        let done = Arc::new(AtomicBool::new(false));
+        let done_clone = Arc::clone(&done);
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let ticks_clone = Arc::clone(&ticks);
+
+        let ticker = tokio::spawn(async move {
+            while !done_clone.load(Ordering::SeqCst) {
+                ticks_clone.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+
+        let res = run_with_timeout("sh", &["-c", &script], Duration::from_millis(120)).await;
+        done.store(true, Ordering::SeqCst);
+        let _ = ticker.await;
+
+        assert_eq!(res, None, "超时子进程必须返回 None");
+        assert!(
+            ticks.load(Ordering::SeqCst) >= 4,
+            "run_with_timeout 在单线程 Tokio 运行时上不应阻塞并发任务，实际 ticks={}",
+            ticks.load(Ordering::SeqCst)
+        );
+
+        if let Ok(pid_str) = std::fs::read_to_string(&pid_file)
+            && let Ok(pid) = pid_str.trim().parse::<i64>()
+        {
+            // 等待 tokio 后台回收被 kill_on_drop 终止的子进程。
+            let mut alive = true;
+            for _ in 0..20 {
+                if !whorl_launcher::runtime::pid_alive(pid) {
+                    alive = false;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+            assert!(
+                !alive,
+                "超时的子进程 pid={pid} 必须被 kill_on_drop 终止并回收"
+            );
+        }
     }
 }

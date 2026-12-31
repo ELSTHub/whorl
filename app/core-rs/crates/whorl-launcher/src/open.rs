@@ -1124,7 +1124,13 @@ impl Manager {
         let clean_res = if cfg.suppress_cleanup {
             crate::cleanup::CleanResult::default()
         } else {
-            crate::cleanup::startup_clean(&profile_dir_s, w)?
+            let clean_profile = profile_dir_s.clone();
+            let clean_window = w.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::cleanup::startup_clean(&clean_profile, &clean_window)
+            })
+            .await
+            .map_err(|e| LauncherError::Other(format!("启动清理任务异常中止: {e}")))??
         };
         crate::cleanup::log_clean_result(&w.id, w, &clean_res);
 
@@ -4243,6 +4249,60 @@ mod tests {
             start.elapsed() < Duration::from_secs(2),
             "清理死记录不该等超时: {:?}",
             start.elapsed()
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn open_startup_clean_offloads_off_current_thread_worker() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let d = tempfile::tempdir().unwrap();
+        let h = d.path().to_str().unwrap();
+        // 占位假内核文件（非可执行），确保 open() 走到 startup_clean 之后才在 spawn 阶段返回错误。
+        let fake_kernel = d.path().join("fake-kernel-bin");
+        std::fs::write(&fake_kernel, b"not-an-executable").unwrap();
+        let m = Arc::new(Manager::new(h, fake_kernel.to_str().unwrap()));
+
+        let w = Window {
+            id: "win_startup_clean".into(),
+            startup_cache_clean_switch: true,
+            ..Window::default()
+        };
+        let cache_dir = crate::paths::join(&[h, crate::DIR_PROFILES, &w.id, "Default", "Cache"]);
+        for sub in 0..8 {
+            let sub_dir = std::path::Path::new(&cache_dir).join(format!("bucket_{sub}"));
+            std::fs::create_dir_all(&sub_dir).unwrap();
+            for i in 0..16 {
+                std::fs::write(sub_dir.join(format!("entry_{i}.bin")), vec![0xCCu8; 4096]).unwrap();
+            }
+        }
+
+        let heavy_done = Arc::new(AtomicBool::new(false));
+        let heavy_done_flag = Arc::clone(&heavy_done);
+        let m_heavy = Arc::clone(&m);
+        let w_heavy = w.clone();
+        let heavy = tokio::spawn(async move {
+            let opts = OpenOptions {
+                no_extension: true,
+                headless: true,
+                ..OpenOptions::default()
+            };
+            let _ = m_heavy.open(&w_heavy, None, opts).await;
+            heavy_done_flag.store(true, Ordering::SeqCst);
+        });
+
+        let probe_done = Arc::clone(&heavy_done);
+        let probe = tokio::spawn(async move { !probe_done.load(Ordering::SeqCst) });
+
+        let (heavy_res, probe_res) = tokio::join!(heavy, probe);
+        heavy_res.expect("open task");
+        assert!(
+            probe_res.expect("probe task"),
+            "Manager::open 中的 startup_clean 在单线程 Tokio 运行时上应让出 worker 线程"
+        );
+        assert!(
+            !std::path::Path::new(&cache_dir).exists(),
+            "startup_clean 应已清理 Default/Cache 目录"
         );
     }
 }

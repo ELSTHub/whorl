@@ -168,7 +168,9 @@ impl InputBackend for FallbackInputBackend {
             if let Err(e) = self.primary.type_text(text).await {
                 if matches!(
                     e,
-                    InputBackendError::OsUnavailable(_) | InputBackendError::UnsupportedPlatform
+                    InputBackendError::OsUnavailable(_)
+                        | InputBackendError::TargetMismatch(_)
+                        | InputBackendError::UnsupportedPlatform
                 ) {
                     return self.fallback.type_text(text).await;
                 }
@@ -183,7 +185,9 @@ impl InputBackend for FallbackInputBackend {
             if let Err(e) = self.primary.press_key(key).await {
                 if matches!(
                     e,
-                    InputBackendError::OsUnavailable(_) | InputBackendError::UnsupportedPlatform
+                    InputBackendError::OsUnavailable(_)
+                        | InputBackendError::TargetMismatch(_)
+                        | InputBackendError::UnsupportedPlatform
                 ) {
                     return self.fallback.press_key(key).await;
                 }
@@ -206,6 +210,116 @@ impl InputBackend for FallbackInputBackend {
             }
         })
     }
+}
+
+/// 浏览器渲染视口在屏幕物理像素坐标系下的有效客户区矩形 `[left, right) x [top, bottom)`。
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ScreenRect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[cfg(any(windows, test))]
+impl ScreenRect {
+    fn is_valid(self) -> bool {
+        self.right > self.left && self.bottom > self.top
+    }
+
+    fn contains_point(self, p: Point) -> bool {
+        if !self.is_valid() || !p.x.is_finite() || !p.y.is_finite() {
+            return false;
+        }
+        p.x >= f64::from(self.left)
+            && p.x < f64::from(self.right)
+            && p.y >= f64::from(self.top)
+            && p.y < f64::from(self.bottom)
+    }
+
+    fn clamp_point(self, p: Point) -> Point {
+        if !self.is_valid() {
+            return p;
+        }
+        let min_x = f64::from(self.left);
+        let min_y = f64::from(self.top);
+        let max_x = f64::from(self.right - 1);
+        let max_y = f64::from(self.bottom - 1);
+        Point {
+            x: if p.x.is_finite() {
+                p.x.clamp(min_x, max_x)
+            } else {
+                min_x
+            },
+            y: if p.y.is_finite() {
+                p.y.clamp(min_y, max_y)
+            } else {
+                min_y
+            },
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+fn validate_css_target_in_rect(
+    target_css: Point,
+    origin: ViewportOrigin,
+    viewport: ScreenRect,
+) -> Result<(Point, i32, i32), String> {
+    if !target_css.x.is_finite() || !target_css.y.is_finite() {
+        return Err(format!(
+            "CSS target ({}, {}) is not finite",
+            target_css.x, target_css.y
+        ));
+    }
+    if target_css.x < 0.0 || target_css.y < 0.0 {
+        return Err(format!(
+            "CSS target ({:.1}, {:.1}) is negative (outside viewport)",
+            target_css.x, target_css.y
+        ));
+    }
+    if !origin.x.is_finite()
+        || !origin.y.is_finite()
+        || !origin.scale.is_finite()
+        || origin.scale <= 0.0
+    {
+        return Err(format!(
+            "invalid viewport origin ({}, {}, scale={})",
+            origin.x, origin.y, origin.scale
+        ));
+    }
+    if !viewport.is_valid() {
+        return Err(format!(
+            "browser viewport client rect is empty: ({}, {})..({}, {})",
+            viewport.left, viewport.top, viewport.right, viewport.bottom
+        ));
+    }
+    let screen = origin.to_screen(target_css);
+    if !viewport.contains_point(screen) {
+        return Err(format!(
+            "screen target ({:.1}, {:.1}) from CSS ({:.1}, {:.1}) is outside browser viewport rect ({}, {})..({}, {})",
+            screen.x,
+            screen.y,
+            target_css.x,
+            target_css.y,
+            viewport.left,
+            viewport.top,
+            viewport.right,
+            viewport.bottom
+        ));
+    }
+    Ok((screen, screen.x.floor() as i32, screen.y.floor() as i32))
+}
+
+#[cfg(any(windows, test))]
+fn verify_pid_match(expected_pid: u32, actual_pid: u32, context: &str) -> Result<(), String> {
+    if expected_pid == 0 || actual_pid != expected_pid {
+        return Err(format!(
+            "{context} belongs to pid {actual_pid}, expected browser pid {expected_pid}"
+        ));
+    }
+    Ok(())
 }
 
 /// Windows 系统原生输入后端（`SendInput`）：事件从系统输入流进入，与物理键盘鼠标同源。
@@ -250,16 +364,41 @@ impl OsInputBackend {
             .map_err(InputBackendError::OsUnavailable)
     }
 
-    async fn move_css(&self, target_css: Point) -> InputResult<Point> {
+    async fn resolve_validated_screen_target(
+        &self,
+        target_css: Point,
+    ) -> InputResult<(ScreenRect, Point, i32, i32)> {
         let origin = self.origin().await?;
-        let target_screen = origin.to_screen(target_css);
+        let pid = self.pid;
+        let viewport = tokio::task::spawn_blocking(move || win32::render_viewport_screen_rect(pid))
+            .await
+            .map_err(|e| InputBackendError::OsUnavailable(e.to_string()))?
+            .map_err(InputBackendError::TargetMismatch)?;
+        let (target_screen, sx, sy) = validate_css_target_in_rect(target_css, origin, viewport)
+            .map_err(InputBackendError::TargetMismatch)?;
+        Ok((viewport, target_screen, sx, sy))
+    }
+
+    async fn move_css(&self, target_css: Point) -> InputResult<Point> {
+        let (viewport, target_screen, sx, sy) =
+            self.resolve_validated_screen_target(target_css).await?;
+        let pid = self.pid;
+        tokio::task::spawn_blocking(move || {
+            win32::verify_foreground_pid(pid)?;
+            win32::verify_point_belongs_to_pid(pid, sx, sy)?;
+            Ok::<(), String>(())
+        })
+        .await
+        .map_err(|e| InputBackendError::OsUnavailable(e.to_string()))?
+        .map_err(InputBackendError::TargetMismatch)?;
+
         let from_screen = {
             let mut cur = self.lock_cursor();
             if !cur.x.is_finite() || (cur.x - target_screen.x).abs() > 4000.0 {
                 let cur_now = win32::cursor_pos().unwrap_or(target_screen);
                 *cur = cur_now;
             }
-            *cur
+            viewport.clamp_point(*cur)
         };
         let traj = {
             let mut rng = self.next_plan();
@@ -267,24 +406,21 @@ impl OsInputBackend {
         };
         for (p, delay_ms) in traj {
             tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
-            win32::move_abs(p.x.round() as i32, p.y.round() as i32)
-                .map_err(InputBackendError::OsUnavailable)?;
-            self.lock_cursor().x = p.x;
-            self.lock_cursor().y = p.y;
+            let clamped = viewport.clamp_point(p);
+            let step_x = clamped.x.round() as i32;
+            let step_y = clamped.y.round() as i32;
+            win32::move_abs(self.pid, step_x, step_y)?;
+            let mut cur = self.lock_cursor();
+            cur.x = clamped.x;
+            cur.y = clamped.y;
         }
         Ok(target_css)
     }
 
-    async fn ensure_foreground(&self, point_screen: Point) -> InputResult<()> {
+    async fn ensure_foreground(&self, sx: i32, sy: i32) -> InputResult<()> {
         tokio::task::spawn_blocking({
             let pid = self.pid;
-            move || {
-                win32::focus_window_if_belongs_to_pid(
-                    pid,
-                    point_screen.x.round() as i32,
-                    point_screen.y.round() as i32,
-                )
-            }
+            move || win32::focus_window_if_belongs_to_pid(pid, sx, sy)
         })
         .await
         .map_err(|e| InputBackendError::OsUnavailable(e.to_string()))?
@@ -296,14 +432,14 @@ impl OsInputBackend {
             let mut rng = self.next_plan();
             sample_point_in_rect(rect, &mut rng)
         };
+        let (_, _, sx, sy) = self.resolve_validated_screen_target(target_css).await?;
+        self.ensure_foreground(sx, sy).await?;
         self.move_css(target_css).await?;
-        let origin = self.origin().await?;
-        let sp = origin.to_screen(target_css);
-        self.ensure_foreground(sp).await?;
-        tokio::task::spawn_blocking(|| {
-            win32::mouse_down_left().map_err(InputBackendError::OsUnavailable)?;
+        let pid = self.pid;
+        tokio::task::spawn_blocking(move || {
+            win32::mouse_down_left(pid, sx, sy)?;
             std::thread::sleep(std::time::Duration::from_millis(45));
-            win32::mouse_up_left().map_err(InputBackendError::OsUnavailable)
+            win32::mouse_up_left(pid)
         })
         .await
         .map_err(|e| InputBackendError::OsUnavailable(e.to_string()))??;
@@ -315,13 +451,7 @@ impl OsInputBackend {
     }
 
     async fn key_text(&self, text: &str) -> InputResult<()> {
-        let origin = self.origin().await?;
-        let sp = origin.to_screen(Point { x: 400.0, y: 300.0 });
         let pid = self.pid;
-        let _ = tokio::task::spawn_blocking(move || {
-            win32::focus_window_if_belongs_to_pid(pid, sp.x.round() as i32, sp.y.round() as i32)
-        })
-        .await;
         let plan = {
             let mut rng = self.next_plan();
             plan_typing_plan(text, &self.config, &mut rng)
@@ -329,11 +459,14 @@ impl OsInputBackend {
         tokio::task::spawn_blocking({
             let text = text.to_string();
             move || {
+                let fg =
+                    win32::verify_foreground_pid(pid).map_err(InputBackendError::TargetMismatch)?;
+                win32::ensure_us_keyboard_layout(fg);
                 for (ch, (pre, dwell)) in text.chars().zip(plan) {
                     if pre > 0 {
                         std::thread::sleep(std::time::Duration::from_millis(pre));
                     }
-                    win32::type_char(ch).map_err(InputBackendError::OsUnavailable)?;
+                    win32::type_char(pid, ch)?;
                     if dwell > 0 {
                         std::thread::sleep(std::time::Duration::from_millis(dwell.min(80)));
                     }
@@ -381,9 +514,10 @@ impl InputBackend for OsInputBackend {
 
     fn press_key<'a>(&'a self, key: &'a str) -> BoxInputFuture<'a, ()> {
         Box::pin(async move {
+            let pid = self.pid;
             tokio::task::spawn_blocking({
                 let k = key.to_string();
-                move || win32::press_named_key(&k).map_err(InputBackendError::OsUnavailable)
+                move || win32::press_named_key(pid, &k)
             })
             .await
             .map_err(|e| InputBackendError::OsUnavailable(e.to_string()))?
@@ -405,11 +539,10 @@ impl InputBackend for OsInputBackend {
             if clicks == 0 && h_clicks == 0 {
                 return Ok(());
             }
-            tokio::task::spawn_blocking(move || {
-                win32::mouse_wheel(clicks, h_clicks).map_err(InputBackendError::OsUnavailable)
-            })
-            .await
-            .map_err(|e| InputBackendError::OsUnavailable(e.to_string()))?
+            let pid = self.pid;
+            tokio::task::spawn_blocking(move || win32::mouse_wheel(pid, clicks, h_clicks))
+                .await
+                .map_err(|e| InputBackendError::OsUnavailable(e.to_string()))?
         })
     }
 }
@@ -441,8 +574,29 @@ mod win32 {
         SW_RESTORE, SetForegroundWindow, ShowWindow, WindowFromPoint,
     };
 
+    struct PerMonitorDpiGuard(DPI_AWARENESS_CONTEXT);
+
+    impl PerMonitorDpiGuard {
+        fn enter() -> Self {
+            // SAFETY: Win32 thread DPI awareness context toggle; restored in Drop.
+            let prev =
+                unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+            Self(prev)
+        }
+    }
+
+    impl Drop for PerMonitorDpiGuard {
+        fn drop(&mut self) {
+            // SAFETY: Restores the previous DPI awareness context returned by Win32.
+            unsafe {
+                SetThreadDpiAwarenessContext(self.0);
+            }
+        }
+    }
+
     pub fn cursor_pos() -> Option<super::Point> {
         let mut pt = POINT::default();
+        // SAFETY: `pt` is a valid mutable stack POINT.
         unsafe {
             if windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt).is_ok() {
                 Some(super::Point {
@@ -455,16 +609,53 @@ mod win32 {
         }
     }
 
-    fn send(inputs: &[INPUT]) -> Result<(), String> {
+    /// 校验当前前台窗口属于目标浏览器 PID，返回前台窗口句柄。
+    pub fn verify_foreground_pid(pid: u32) -> Result<HWND, String> {
+        // SAFETY: Read-only Win32 foreground window & PID queries.
+        unsafe {
+            let fg = GetForegroundWindow();
+            if fg.0.is_null() {
+                return Err(format!(
+                    "no foreground window active, expected browser pid {pid}"
+                ));
+            }
+            let mut fg_pid = 0u32;
+            GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+            super::verify_pid_match(pid, fg_pid, "foreground window")?;
+            Ok(fg)
+        }
+    }
+
+    /// 校验屏幕物理像素点 `(sx, sy)` 处的顶层可见窗口属于目标浏览器 PID。
+    pub fn verify_point_belongs_to_pid(pid: u32, sx: i32, sy: i32) -> Result<HWND, String> {
+        // SAFETY: Read-only Win32 window hit-test & PID queries.
+        unsafe {
+            let hwnd_pt = WindowFromPoint(POINT { x: sx, y: sy });
+            if hwnd_pt.0.is_null() {
+                return Err(format!(
+                    "WindowFromPoint({sx}, {sy}) returned null (point off-screen?)"
+                ));
+            }
+            let mut owner_pid = 0u32;
+            GetWindowThreadProcessId(hwnd_pt, Some(&mut owner_pid));
+            super::verify_pid_match(pid, owner_pid, &format!("screen point ({sx}, {sy})"))?;
+            Ok(hwnd_pt)
+        }
+    }
+
+    /// 所有 `SendInput` 的唯一出口：紧邻投递前强制校验当前前台窗口属于目标浏览器 PID。
+    fn send_for_pid(pid: u32, inputs: &[INPUT]) -> super::InputResult<()> {
         if inputs.is_empty() {
             return Ok(());
         }
+        verify_foreground_pid(pid).map_err(super::InputBackendError::TargetMismatch)?;
+        // SAFETY: `inputs` is a valid slice of `INPUT` structs with matching stride.
         let sent = unsafe { SendInput(inputs, std::mem::size_of::<INPUT>() as i32) };
         if sent as usize != inputs.len() {
-            return Err(format!(
+            return Err(super::InputBackendError::OsUnavailable(format!(
                 "SendInput inserted {sent}/{} events (Session 0 or UAC desktop blocked?)",
                 inputs.len()
-            ));
+            )));
         }
         Ok(())
     }
@@ -500,10 +691,12 @@ mod win32 {
         }
     }
 
-    pub fn move_abs(x: i32, y: i32) -> Result<(), String> {
+    pub fn move_abs(pid: u32, x: i32, y: i32) -> super::InputResult<()> {
         use windows::Win32::UI::Input::KeyboardAndMouse::{
             MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_VIRTUALDESK,
         };
+        verify_point_belongs_to_pid(pid, x, y).map_err(super::InputBackendError::TargetMismatch)?;
+        // SAFETY: Read-only virtual screen metrics queries.
         let vx = unsafe {
             windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
                 windows::Win32::UI::WindowsAndMessaging::SM_XVIRTUALSCREEN,
@@ -528,30 +721,35 @@ mod win32 {
         .max(1) as f64;
         let nx = (((x - vx) as f64 + 0.5) * 65535.0 / vw).round() as i32;
         let ny = (((y - vy) as f64 + 0.5) * 65535.0 / vh).round() as i32;
-        send(&[INPUT {
-            r#type: INPUT_MOUSE,
-            Anonymous: INPUT_0 {
-                mi: MOUSEINPUT {
-                    dx: nx,
-                    dy: ny,
-                    mouseData: 0,
-                    dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
-                    time: 0,
-                    dwExtraInfo: 0,
+        send_for_pid(
+            pid,
+            &[INPUT {
+                r#type: INPUT_MOUSE,
+                Anonymous: INPUT_0 {
+                    mi: MOUSEINPUT {
+                        dx: nx,
+                        dy: ny,
+                        mouseData: 0,
+                        dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
                 },
-            },
-        }])
+            }],
+        )
     }
 
-    pub fn mouse_down_left() -> Result<(), String> {
-        send(&[mouse_event(MOUSEEVENTF_LEFTDOWN, 0)])
+    pub fn mouse_down_left(pid: u32, sx: i32, sy: i32) -> super::InputResult<()> {
+        verify_point_belongs_to_pid(pid, sx, sy)
+            .map_err(super::InputBackendError::TargetMismatch)?;
+        send_for_pid(pid, &[mouse_event(MOUSEEVENTF_LEFTDOWN, 0)])
     }
 
-    pub fn mouse_up_left() -> Result<(), String> {
-        send(&[mouse_event(MOUSEEVENTF_LEFTUP, 0)])
+    pub fn mouse_up_left(pid: u32) -> super::InputResult<()> {
+        send_for_pid(pid, &[mouse_event(MOUSEEVENTF_LEFTUP, 0)])
     }
 
-    pub fn mouse_wheel(v: i32, h: i32) -> Result<(), String> {
+    pub fn mouse_wheel(pid: u32, v: i32, h: i32) -> super::InputResult<()> {
         let mut list = Vec::new();
         if v != 0 {
             list.push(mouse_event(MOUSEEVENTF_WHEEL, (v * 120) as u32));
@@ -559,13 +757,29 @@ mod win32 {
         if h != 0 {
             list.push(mouse_event(MOUSEEVENTF_HWHEEL, (h * 120) as u32));
         }
-        send(&list)
+        if list.is_empty() {
+            return Ok(());
+        }
+        let viewport =
+            render_viewport_screen_rect(pid).map_err(super::InputBackendError::TargetMismatch)?;
+        let cur = cursor_pos().ok_or_else(|| {
+            super::InputBackendError::TargetMismatch("cannot read cursor position".into())
+        })?;
+        if !viewport.contains_point(cur) {
+            return Err(super::InputBackendError::TargetMismatch(format!(
+                "cursor ({:.1}, {:.1}) is outside browser viewport rect ({}, {})..({}, {})",
+                cur.x, cur.y, viewport.left, viewport.top, viewport.right, viewport.bottom
+            )));
+        }
+        verify_point_belongs_to_pid(pid, cur.x.floor() as i32, cur.y.floor() as i32)
+            .map_err(super::InputBackendError::TargetMismatch)?;
+        send_for_pid(pid, &list)
     }
 
-    pub fn type_char(ch: char) -> Result<(), String> {
+    fn char_key_events(ch: char) -> Vec<INPUT> {
         // Map every printable ASCII char to real US-layout VK (+ Shift) so `keyCode`/`code` match hardware.
         if let Some((vk, need_shift)) = us_ascii_vk(ch) {
-            let mut seq = Vec::new();
+            let mut seq = Vec::with_capacity(4);
             if need_shift {
                 seq.push(key_event(VK_SHIFT.0, 0, 0));
             }
@@ -574,13 +788,18 @@ mod win32 {
             if need_shift {
                 seq.push(key_event(VK_SHIFT.0, 0, KEYEVENTF_KEYUP.0));
             }
-            return send(&seq);
+            return seq;
         }
         let code = ch as u32 as u16;
-        send(&[
+        vec![
             key_event(0, code, KEYEVENTF_UNICODE.0),
             key_event(0, code, KEYEVENTF_UNICODE.0 | KEYEVENTF_KEYUP.0),
-        ])
+        ]
+    }
+
+    pub fn type_char(pid: u32, ch: char) -> super::InputResult<()> {
+        let seq = char_key_events(ch);
+        send_for_pid(pid, &seq)
     }
 
     fn us_ascii_vk(ch: char) -> Option<(u16, bool)> {
@@ -628,19 +847,23 @@ mod win32 {
         })
     }
 
-    pub fn press_named_key(key: &str) -> Result<(), String> {
+    pub fn press_named_key(pid: u32, key: &str) -> super::InputResult<()> {
+        verify_foreground_pid(pid).map_err(super::InputBackendError::TargetMismatch)?;
         if let Some(rest) = key
             .strip_prefix("Control+")
             .or_else(|| key.strip_prefix("Ctrl+"))
         {
             const VK_CONTROL: u16 = 0x11;
-            send(&[key_event(VK_CONTROL, 0, 0)])?;
-            let r = type_char(rest.chars().next().unwrap_or('a').to_ascii_lowercase());
-            let _ = send(&[key_event(VK_CONTROL, 0, KEYEVENTF_KEYUP.0)]);
-            return r;
+            let mut seq = Vec::with_capacity(6);
+            seq.push(key_event(VK_CONTROL, 0, 0));
+            seq.extend(char_key_events(
+                rest.chars().next().unwrap_or('a').to_ascii_lowercase(),
+            ));
+            seq.push(key_event(VK_CONTROL, 0, KEYEVENTF_KEYUP.0));
+            return send_for_pid(pid, &seq);
         }
         if key.chars().count() == 1 && key != "Enter" {
-            return type_char(key.chars().next().unwrap_or(' '));
+            return type_char(pid, key.chars().next().unwrap_or(' '));
         }
         let (vk, ext): (u16, bool) = match key {
             "Enter" | "\n" | "\r" => (VK_RETURN.0, false),
@@ -669,123 +892,133 @@ mod win32 {
             "F10" => (VK_F10.0, false),
             "F11" => (VK_F11.0, false),
             "F12" => (VK_F12.0, false),
-            _ => return Err(format!("unsupported named key: {key}")),
+            _ => {
+                return Err(super::InputBackendError::OsUnavailable(format!(
+                    "unsupported named key: {key}"
+                )));
+            }
         };
-        let mut flags = if ext { KEYEVENTF_EXTENDEDKEY.0 } else { 0 };
-        send(&[key_event(vk, 0, flags)])?;
-        flags |= KEYEVENTF_KEYUP.0;
-        send(&[key_event(vk, 0, flags)])
+        let flags = if ext { KEYEVENTF_EXTENDEDKEY.0 } else { 0 };
+        send_for_pid(
+            pid,
+            &[
+                key_event(vk, 0, flags),
+                key_event(vk, 0, flags | KEYEVENTF_KEYUP.0),
+            ],
+        )
     }
 
-    /// 校验屏幕落点属于目标浏览器 PID；若最小化则恢复并置前台。绝不激活非本进程的窗口。
-    pub fn focus_window_if_belongs_to_pid(pid: u32, sx: i32, sy: i32) -> Result<(), String> {
+    pub fn ensure_us_keyboard_layout(hwnd: HWND) {
+        // Force US English keyboard layout on this verified browser window so Chinese IME cannot swallow keys.
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            ACTIVATE_KEYBOARD_LAYOUT_FLAGS, LoadKeyboardLayoutW,
+        };
+        use windows::core::w;
+        // SAFETY: `hwnd` was verified to belong to the target browser PID.
         unsafe {
-            let hwnd_pt = WindowFromPoint(POINT { x: sx, y: sy });
-            if hwnd_pt.0.is_null() {
-                return Err("WindowFromPoint returned null (point off-screen?)".into());
-            }
-            let mut owner_pid = 0u32;
-            GetWindowThreadProcessId(hwnd_pt, Some(&mut owner_pid));
-            if owner_pid != pid {
-                return Err(format!(
-                    "screen point ({sx},{sy}) is covered by pid {owner_pid}, expected browser pid {pid}"
-                ));
-            }
-            // Bring owning top-level browser window to front so keystrokes reach it.
             let root = windows::Win32::UI::WindowsAndMessaging::GetAncestor(
-                hwnd_pt,
+                hwnd,
                 windows::Win32::UI::WindowsAndMessaging::GA_ROOT,
             );
-            if IsIconic(root).as_bool() {
-                let _ = ShowWindow(root, SW_RESTORE);
-            }
-            if GetForegroundWindow() != root {
-                let _ = SetForegroundWindow(root);
-                let _ = BringWindowToTop(root);
-            }
-            // Force US English keyboard layout on this window so Chinese IME (Sogou etc.) cannot swallow keys.
-            use windows::Win32::UI::Input::KeyboardAndMouse::{
-                ACTIVATE_KEYBOARD_LAYOUT_FLAGS, LoadKeyboardLayoutW,
-            };
-            use windows::core::w;
+            let target = if root.0.is_null() { hwnd } else { root };
             if let Ok(hkl) =
                 LoadKeyboardLayoutW(w!("00000409"), ACTIVATE_KEYBOARD_LAYOUT_FLAGS(1 | 0x100))
             {
-                let thread_id = GetWindowThreadProcessId(root, None);
+                let thread_id = GetWindowThreadProcessId(target, None);
                 let cur = windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout(thread_id);
                 if cur != hkl {
                     let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
-                        Some(root),
+                        Some(target),
                         windows::Win32::UI::WindowsAndMessaging::WM_INPUTLANGCHANGEREQUEST,
                         windows::Win32::Foundation::WPARAM(0),
                         windows::Win32::Foundation::LPARAM(hkl.0 as isize),
                     );
                 }
             }
+        }
+    }
+
+    /// 校验屏幕落点属于目标浏览器 PID；若最小化则恢复并置前台，并强制复核前台窗口 PID。绝不激活非本进程的窗口。
+    pub fn focus_window_if_belongs_to_pid(pid: u32, sx: i32, sy: i32) -> Result<(), String> {
+        let hwnd_pt = verify_point_belongs_to_pid(pid, sx, sy)?;
+        // SAFETY: `hwnd_pt` was verified non-null and owned by `pid`.
+        unsafe {
+            let root = windows::Win32::UI::WindowsAndMessaging::GetAncestor(
+                hwnd_pt,
+                windows::Win32::UI::WindowsAndMessaging::GA_ROOT,
+            );
+            if root.0.is_null() {
+                return Err(format!(
+                    "GetAncestor(GA_ROOT) returned null for browser pid {pid}"
+                ));
+            }
+            let mut root_pid = 0u32;
+            GetWindowThreadProcessId(root, Some(&mut root_pid));
+            super::verify_pid_match(pid, root_pid, "root browser window")?;
+
+            if IsIconic(root).as_bool() {
+                let _ = ShowWindow(root, SW_RESTORE);
+            }
+            if GetForegroundWindow() != root {
+                if !SetForegroundWindow(root).as_bool() {
+                    return Err(format!("SetForegroundWindow failed for browser pid {pid}"));
+                }
+                let _ = BringWindowToTop(root);
+            }
+            // Re-verify that the active foreground window genuinely belongs to `pid`.
+            verify_foreground_pid(pid)?;
+            ensure_us_keyboard_layout(root);
             Ok(())
         }
     }
 
-    /// 精确读取指定 PID 可见渲染窗口的视口屏幕原点与 CSS→物理缩放（DPI 感知）。
-    pub fn render_viewport_origin(pid: u32, inner_width_css: f64) -> Option<super::ViewportOrigin> {
-        unsafe {
-            let prev_dpi: DPI_AWARENESS_CONTEXT =
-                SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-            struct Guard(DPI_AWARENESS_CONTEXT);
-            impl Drop for Guard {
-                fn drop(&mut self) {
-                    unsafe {
-                        SetThreadDpiAwarenessContext(self.0);
-                    }
-                }
-            }
-            let _guard = Guard(prev_dpi);
-
-            struct EnumCtx {
-                pid: u32,
-                best: Option<HWND>,
-            }
-            unsafe extern "system" fn enum_proc(
-                hwnd: HWND,
-                lparam: windows::Win32::Foundation::LPARAM,
-            ) -> windows::core::BOOL {
-                unsafe {
-                    let ctx = &mut *(lparam.0 as *mut EnumCtx);
-                    let mut cls = [0u16; 64];
-                    let len =
-                        windows::Win32::UI::WindowsAndMessaging::GetClassNameW(hwnd, &mut cls);
-                    let name = String::from_utf16_lossy(&cls[..len as usize]);
-                    if name == "Chrome_RenderWidgetHostHWND" {
-                        let mut wpid = 0u32;
-                        GetWindowThreadProcessId(hwnd, Some(&mut wpid));
-                        if wpid == ctx.pid {
-                            ctx.best = Some(hwnd);
-                        }
-                    }
-                    windows::core::BOOL(1)
-                }
-            }
-
-            struct TopCtx {
-                pid: u32,
-                tops: Vec<HWND>,
-            }
-            unsafe extern "system" fn top_proc(
-                hwnd: HWND,
-                lparam: windows::Win32::Foundation::LPARAM,
-            ) -> windows::core::BOOL {
-                unsafe {
-                    let ctx = &mut *(lparam.0 as *mut TopCtx);
+    unsafe fn find_render_viewport_hwnd(pid: u32) -> Option<HWND> {
+        struct EnumCtx {
+            pid: u32,
+            best: Option<HWND>,
+        }
+        unsafe extern "system" fn enum_proc(
+            hwnd: HWND,
+            lparam: windows::Win32::Foundation::LPARAM,
+        ) -> windows::core::BOOL {
+            unsafe {
+                let ctx = &mut *(lparam.0 as *mut EnumCtx);
+                let mut cls = [0u16; 64];
+                let len = windows::Win32::UI::WindowsAndMessaging::GetClassNameW(hwnd, &mut cls);
+                let name = String::from_utf16_lossy(&cls[..len as usize]);
+                if name == "Chrome_RenderWidgetHostHWND" {
                     let mut wpid = 0u32;
                     GetWindowThreadProcessId(hwnd, Some(&mut wpid));
-                    if wpid == ctx.pid
-                        && windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd).as_bool()
-                    {
-                        ctx.tops.push(hwnd);
+                    if wpid == ctx.pid {
+                        ctx.best = Some(hwnd);
                     }
-                    windows::core::BOOL(1)
                 }
+                windows::core::BOOL(1)
             }
+        }
+
+        struct TopCtx {
+            pid: u32,
+            tops: Vec<HWND>,
+        }
+        unsafe extern "system" fn top_proc(
+            hwnd: HWND,
+            lparam: windows::Win32::Foundation::LPARAM,
+        ) -> windows::core::BOOL {
+            unsafe {
+                let ctx = &mut *(lparam.0 as *mut TopCtx);
+                let mut wpid = 0u32;
+                GetWindowThreadProcessId(hwnd, Some(&mut wpid));
+                if wpid == ctx.pid
+                    && windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd).as_bool()
+                {
+                    ctx.tops.push(hwnd);
+                }
+                windows::core::BOOL(1)
+            }
+        }
+
+        unsafe {
             let mut tc = TopCtx {
                 pid,
                 tops: Vec::new(),
@@ -814,7 +1047,46 @@ mod win32 {
                     }
                 }
             }
-            let hwnd = best?;
+            best
+        }
+    }
+
+    /// 精确读取指定 PID 可见渲染窗口在屏幕物理像素坐标系下的客户区矩形（DPI 感知）。
+    pub fn render_viewport_screen_rect(pid: u32) -> Result<super::ScreenRect, String> {
+        let _guard = PerMonitorDpiGuard::enter();
+        // SAFETY: Enumerates windows and reads client rect / screen origin for `pid`.
+        unsafe {
+            let hwnd = find_render_viewport_hwnd(pid).ok_or_else(|| {
+                format!("cannot find visible render viewport window for browser pid {pid}")
+            })?;
+            let mut origin = POINT { x: 0, y: 0 };
+            if !ClientToScreen(hwnd, &mut origin).as_bool() {
+                return Err(format!("ClientToScreen failed for browser pid {pid}"));
+            }
+            let mut rc = RECT::default();
+            GetClientRect(hwnd, &mut rc)
+                .map_err(|e| format!("GetClientRect failed for browser pid {pid}: {e}"))?;
+            let rect = super::ScreenRect {
+                left: origin.x,
+                top: origin.y,
+                right: origin.x.saturating_add(rc.right - rc.left),
+                bottom: origin.y.saturating_add(rc.bottom - rc.top),
+            };
+            if !rect.is_valid() {
+                return Err(format!(
+                    "browser viewport client rect is empty for pid {pid}"
+                ));
+            }
+            Ok(rect)
+        }
+    }
+
+    /// 精确读取指定 PID 可见渲染窗口的视口屏幕原点与 CSS→物理缩放（DPI 感知）。
+    pub fn render_viewport_origin(pid: u32, inner_width_css: f64) -> Option<super::ViewportOrigin> {
+        let _guard = PerMonitorDpiGuard::enter();
+        // SAFETY: Enumerates windows and reads client rect / screen origin / DPI for `pid`.
+        unsafe {
+            let hwnd = find_render_viewport_hwnd(pid)?;
             let mut origin = POINT { x: 0, y: 0 };
             if !ClientToScreen(hwnd, &mut origin).as_bool() {
                 return None;
@@ -836,5 +1108,366 @@ mod win32 {
                 scale,
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct StubBackend {
+        name: &'static str,
+        error_kind: Option<StubError>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    #[derive(Clone, Copy)]
+    enum StubError {
+        TargetMismatch,
+        OsUnavailable,
+        CdpClosed,
+    }
+
+    impl StubBackend {
+        fn ok(name: &'static str, calls: Arc<AtomicUsize>) -> Self {
+            Self {
+                name,
+                error_kind: None,
+                calls,
+            }
+        }
+
+        fn err(name: &'static str, error_kind: StubError, calls: Arc<AtomicUsize>) -> Self {
+            Self {
+                name,
+                error_kind: Some(error_kind),
+                calls,
+            }
+        }
+
+        fn make_err(&self) -> InputBackendError {
+            match self.error_kind.unwrap() {
+                StubError::TargetMismatch => {
+                    InputBackendError::TargetMismatch("foreground pid mismatch".into())
+                }
+                StubError::OsUnavailable => InputBackendError::OsUnavailable("unavailable".into()),
+                StubError::CdpClosed => InputBackendError::Cdp(CdpError::Closed),
+            }
+        }
+    }
+
+    impl InputBackend for StubBackend {
+        fn backend_name(&self) -> &'static str {
+            self.name
+        }
+
+        fn move_to<'a>(&'a self, target: Point) -> BoxInputFuture<'a, Point> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                if self.error_kind.is_some() {
+                    Err(self.make_err())
+                } else {
+                    Ok(target)
+                }
+            })
+        }
+
+        fn hover_rect<'a>(&'a self, rect: Rect) -> BoxInputFuture<'a, Point> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                if self.error_kind.is_some() {
+                    Err(self.make_err())
+                } else {
+                    Ok(Point {
+                        x: rect.left,
+                        y: rect.top,
+                    })
+                }
+            })
+        }
+
+        fn click_rect<'a>(&'a self, rect: Rect) -> BoxInputFuture<'a, Point> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                if self.error_kind.is_some() {
+                    Err(self.make_err())
+                } else {
+                    Ok(Point {
+                        x: rect.left,
+                        y: rect.top,
+                    })
+                }
+            })
+        }
+
+        fn type_text<'a>(&'a self, _text: &'a str) -> BoxInputFuture<'a, ()> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                if self.error_kind.is_some() {
+                    Err(self.make_err())
+                } else {
+                    Ok(())
+                }
+            })
+        }
+
+        fn press_key<'a>(&'a self, _key: &'a str) -> BoxInputFuture<'a, ()> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                if self.error_kind.is_some() {
+                    Err(self.make_err())
+                } else {
+                    Ok(())
+                }
+            })
+        }
+
+        fn scroll<'a>(
+            &'a self,
+            _delta_x: f64,
+            _delta_y: f64,
+            _at: Option<Point>,
+        ) -> BoxInputFuture<'a, ()> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                if self.error_kind.is_some() {
+                    Err(self.make_err())
+                } else {
+                    Ok(())
+                }
+            })
+        }
+    }
+
+    #[test]
+    fn screen_rect_validates_and_clamps_points() {
+        let rect = ScreenRect {
+            left: 100,
+            top: 200,
+            right: 1380,
+            bottom: 920,
+        };
+        assert!(rect.is_valid());
+        assert!(rect.contains_point(Point { x: 100.0, y: 200.0 }));
+        assert!(rect.contains_point(Point {
+            x: 1379.9,
+            y: 919.9
+        }));
+        assert!(!rect.contains_point(Point { x: 99.9, y: 200.0 }));
+        assert!(!rect.contains_point(Point {
+            x: 1380.0,
+            y: 200.0
+        }));
+        assert!(!rect.contains_point(Point { x: 100.0, y: 920.0 }));
+        assert!(!rect.contains_point(Point {
+            x: f64::NAN,
+            y: 300.0
+        }));
+
+        assert_eq!(
+            rect.clamp_point(Point {
+                x: -50.0,
+                y: 9999.0
+            }),
+            Point { x: 100.0, y: 919.0 }
+        );
+        assert_eq!(
+            rect.clamp_point(Point { x: 5000.0, y: 50.0 }),
+            Point {
+                x: 1379.0,
+                y: 200.0
+            }
+        );
+        assert_eq!(
+            rect.clamp_point(Point {
+                x: f64::NAN,
+                y: f64::INFINITY
+            }),
+            Point { x: 100.0, y: 200.0 }
+        );
+    }
+
+    #[test]
+    fn validate_css_target_rejects_out_of_bounds_and_accepts_in_bounds() {
+        let origin = ViewportOrigin {
+            x: 100.0,
+            y: 200.0,
+            scale: 1.5,
+        };
+        let viewport = ScreenRect {
+            left: 100,
+            top: 200,
+            right: 100 + 1920,
+            bottom: 200 + 1080,
+        };
+
+        // Interior point at 1.5x DPI
+        let (sp, sx, sy) =
+            validate_css_target_in_rect(Point { x: 100.0, y: 200.0 }, origin, viewport).unwrap();
+        assert_eq!(sp, Point { x: 250.0, y: 500.0 });
+        assert_eq!((sx, sy), (250, 500));
+
+        // Top-left corner
+        let (_, sx0, sy0) =
+            validate_css_target_in_rect(Point { x: 0.0, y: 0.0 }, origin, viewport).unwrap();
+        assert_eq!((sx0, sy0), (100, 200));
+
+        // Right/bottom edge inside [0, 1280) x [0, 720)
+        assert!(
+            validate_css_target_in_rect(
+                Point {
+                    x: 1279.0,
+                    y: 719.0
+                },
+                origin,
+                viewport
+            )
+            .is_ok()
+        );
+
+        // Out of bounds: negative, >= viewport width/height, NaN, Inf
+        assert!(validate_css_target_in_rect(Point { x: -1.0, y: 10.0 }, origin, viewport).is_err());
+        assert!(validate_css_target_in_rect(Point { x: 10.0, y: -0.1 }, origin, viewport).is_err());
+        assert!(
+            validate_css_target_in_rect(
+                Point {
+                    x: 1280.0,
+                    y: 100.0
+                },
+                origin,
+                viewport
+            )
+            .is_err()
+        );
+        assert!(
+            validate_css_target_in_rect(Point { x: 100.0, y: 720.0 }, origin, viewport).is_err()
+        );
+        assert!(
+            validate_css_target_in_rect(
+                Point {
+                    x: f64::NAN,
+                    y: 10.0
+                },
+                origin,
+                viewport
+            )
+            .is_err()
+        );
+        assert!(
+            validate_css_target_in_rect(
+                Point {
+                    x: 10.0,
+                    y: f64::INFINITY
+                },
+                origin,
+                viewport
+            )
+            .is_err()
+        );
+
+        // Empty viewport rect rejected
+        let empty = ScreenRect {
+            left: 100,
+            top: 200,
+            right: 100,
+            bottom: 200,
+        };
+        assert!(validate_css_target_in_rect(Point { x: 0.0, y: 0.0 }, origin, empty).is_err());
+
+        // Invalid scale rejected
+        let bad_origin = ViewportOrigin {
+            x: 100.0,
+            y: 200.0,
+            scale: 0.0,
+        };
+        assert!(
+            validate_css_target_in_rect(Point { x: 10.0, y: 10.0 }, bad_origin, viewport).is_err()
+        );
+    }
+
+    #[test]
+    fn verify_pid_match_rejects_mismatch_and_zero() {
+        assert!(verify_pid_match(1234, 1234, "foreground window").is_ok());
+        assert!(verify_pid_match(1234, 5678, "foreground window").is_err());
+        assert!(verify_pid_match(0, 0, "foreground window").is_err());
+    }
+
+    #[tokio::test]
+    async fn fallback_backend_falls_back_on_target_mismatch_for_all_six_methods() {
+        let primary_calls = Arc::new(AtomicUsize::new(0));
+        let fallback_calls = Arc::new(AtomicUsize::new(0));
+        let backend = FallbackInputBackend {
+            primary: Arc::new(StubBackend::err(
+                "os",
+                StubError::TargetMismatch,
+                Arc::clone(&primary_calls),
+            )),
+            fallback: Arc::new(StubBackend::ok("cdp", Arc::clone(&fallback_calls))),
+        };
+        let rect = Rect {
+            left: 10.0,
+            top: 20.0,
+            width: 30.0,
+            height: 40.0,
+        };
+        let pt = Point { x: 10.0, y: 20.0 };
+
+        assert_eq!(backend.move_to(pt).await.unwrap(), pt);
+        assert_eq!(backend.hover_rect(rect).await.unwrap(), pt);
+        assert_eq!(backend.click_rect(rect).await.unwrap(), pt);
+        backend.type_text("hello").await.unwrap();
+        backend.press_key("Enter").await.unwrap();
+        backend.scroll(0.0, 120.0, Some(pt)).await.unwrap();
+
+        assert_eq!(primary_calls.load(Ordering::SeqCst), 6);
+        assert_eq!(fallback_calls.load(Ordering::SeqCst), 6);
+    }
+
+    #[tokio::test]
+    async fn fallback_backend_propagates_non_fallback_cdp_errors_for_keyboard() {
+        let primary_calls = Arc::new(AtomicUsize::new(0));
+        let fallback_calls = Arc::new(AtomicUsize::new(0));
+        let backend = FallbackInputBackend {
+            primary: Arc::new(StubBackend::err(
+                "os",
+                StubError::CdpClosed,
+                Arc::clone(&primary_calls),
+            )),
+            fallback: Arc::new(StubBackend::ok("cdp", Arc::clone(&fallback_calls))),
+        };
+
+        assert!(matches!(
+            backend.type_text("hello").await,
+            Err(InputBackendError::Cdp(CdpError::Closed))
+        ));
+        assert!(matches!(
+            backend.press_key("Enter").await,
+            Err(InputBackendError::Cdp(CdpError::Closed))
+        ));
+        assert_eq!(primary_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(fallback_calls.load(Ordering::SeqCst), 0);
+
+        // OsUnavailable still falls back
+        let unavail_fallback = Arc::new(AtomicUsize::new(0));
+        let backend_unavail = FallbackInputBackend {
+            primary: Arc::new(StubBackend::err(
+                "os",
+                StubError::OsUnavailable,
+                Arc::new(AtomicUsize::new(0)),
+            )),
+            fallback: Arc::new(StubBackend::ok("cdp", Arc::clone(&unavail_fallback))),
+        };
+        backend_unavail.type_text("a").await.unwrap();
+        backend_unavail.press_key("Tab").await.unwrap();
+        assert_eq!(unavail_fallback.load(Ordering::SeqCst), 2);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn win32_rejects_non_matching_foreground_and_focus_pid() {
+        let bogus_pid = u32::MAX;
+        assert!(win32::verify_foreground_pid(bogus_pid).is_err());
+        assert!(win32::focus_window_if_belongs_to_pid(bogus_pid, 10, 10).is_err());
     }
 }

@@ -30,7 +30,9 @@ pub(crate) fn hide_console(cmd: &mut Command) {
         cmd.creation_flags(0x0800_0000);
     }
     #[cfg(not(windows))]
-    let _ = cmd;
+    {
+        let _ = cmd;
+    }
 }
 
 pub(crate) fn run_capture(

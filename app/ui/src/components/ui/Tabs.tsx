@@ -56,7 +56,7 @@ export const TabsTrigger = forwardRef<HTMLButtonElement, TabsTriggerProps>(funct
       ref={ref}
       className={cn(
         'shrink-0 w-max inline-flex items-center gap-1.5 font-label text-label-md transition-colors duration-state-change ease-state',
-        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50 disabled:pointer-events-none',
+        'focus-ring disabled:opacity-50 disabled:pointer-events-none',
         v === 'pill' && 'rounded-full px-gutter-md py-1 text-on-surface-variant hover:text-on-surface data-[state=active]:bg-surface-lowest data-[state=active]:border data-[state=active]:border-outline-variant data-[state=active]:text-on-surface',
         v === 'segmented' && 'rounded-full px-3.5 py-1 text-on-surface-variant hover:text-on-surface data-[state=active]:bg-surface-lowest data-[state=active]:text-primary data-[state=active]:shadow-sm',
         v === 'underline' && 'px-1 pb-2.5 -mb-px border-b-2 border-transparent text-on-surface-variant hover:text-on-surface data-[state=active]:border-primary data-[state=active]:text-primary',
@@ -71,7 +71,7 @@ export const TabsContent = forwardRef<
   HTMLDivElement,
   ComponentPropsWithoutRef<typeof RadixTabs.Content>
 >(function TabsContent({ className, ...props }, ref) {
-  return <RadixTabs.Content ref={ref} className={cn('outline-none mt-4', className)} {...props} />;
+  return <RadixTabs.Content ref={ref} className={cn('focus-ring mt-4 rounded-md', className)} {...props} />;
 });
 
 export { RadixTabs };

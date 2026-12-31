@@ -8,6 +8,8 @@ import { fmtBytes, formatApiError } from '../lib/format';
 import type { ProxyModel, WindowModel } from '../lib/types';
 import { useProxies, useTrash } from '../queries/hooks';
 import { queryKeys } from '../queries/keys';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/Dialog';
+import { Checkbox } from './ui';
 import { message } from './ui/message';
 import { EASE_OUT, SPRING_POP, staggerDelay } from './motion';
 
@@ -47,15 +49,6 @@ function PermanentDeleteModal({
   onClose: () => void;
   onConfirm: (target: PermanentDeleteTarget) => void;
 }) {
-  useEffect(() => {
-    if (!target) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { e.stopPropagation(); onClose(); }
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [target, onClose]);
-
   const victims = target?.items ?? [];
 
   const totalBytes = victims.reduce((sum, w) => sum + profileBytesOf(w), 0);
@@ -69,28 +62,26 @@ function PermanentDeleteModal({
   const confirmLabel = mode === 'empty' ? '确认清空' : mode === 'batch' ? `彻底删除 ${count} 项` : '彻底删除';
 
   return (
-    <AnimatePresence>
+    <Dialog open={Boolean(target)} onOpenChange={(next) => { if (!next && !busy) onClose(); }}>
       {target && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4" data-modal-layer="true">
-          <motion.div
-            initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-            onClick={() => { if (!busy) onClose(); }}
-            className="fixed inset-0 bg-black/40 backdrop-blur-[2px]"
-          />
-          <motion.div
-            role="dialog" aria-modal="true" aria-label={title}
-            initial={{ opacity: 0, scale: 0.96, y: 8 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.97, y: 5 }}
-            transition={{ duration: 0.18, ease: EASE_OUT }} className="v01-modal relative z-10 w-full max-w-[420px] p-5"
-          >
+        <DialogContent
+          animated
+          variant="v01"
+          size="420"
+          hideClose
+          preventClose={busy}
+          overlayClassName="bg-black/40"
+          className="p-5"
+        >
             <div className="flex items-start gap-3">
               <div className="flex size-9 shrink-0 items-center justify-center rounded-[10px]" style={{ background: 'var(--w-danger-soft)', color: 'var(--w-danger)' }}>
                 <Trash2 className="size-4" />
               </div>
               <div className="min-w-0 flex-1">
-                <h2 className="text-[15px] font-semibold" style={{ color: 'var(--w-text)' }}>{title}</h2>
-                <p className="mt-1 text-[12.5px] leading-relaxed" style={{ color: 'var(--w-text-muted)' }}>
+                <DialogTitle className="text-[15px] font-semibold" style={{ color: 'var(--w-text)' }}>{title}</DialogTitle>
+                <DialogDescription className="mt-1 text-[12.5px] leading-relaxed" style={{ color: 'var(--w-text-muted)' }}>
                   {mode === 'empty' ? `仅永久清除下列 ${count} 个窗口，之后移入的窗口会保留。` : mode === 'batch' ? `选中的 ${count} 个窗口将被永久清除。` : '该窗口将从回收站永久移除。'}
-                </p>
+                </DialogDescription>
               </div>
             </div>
 
@@ -129,10 +120,9 @@ function PermanentDeleteModal({
                 <span>{confirmLabel}</span>
               </motion.button>
             </div>
-          </motion.div>
-        </div>
+        </DialogContent>
       )}
-    </AnimatePresence>
+    </Dialog>
   );
 }
 
@@ -287,7 +277,7 @@ export function TrashView({ onBack }: TrashViewProps) {
             style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
           />
           {query && (
-            <button type="button" aria-label="清空回收站搜索" onClick={() => setQuery('')} className="absolute right-2 rounded p-0.5 hover:bg-[var(--w-surface-subtle)]" style={{ color: 'var(--w-text-muted)' }}>
+            <button type="button" aria-label="清空回收站搜索" onClick={() => setQuery('')} className="hit-target-24 absolute right-2 inline-flex items-center justify-center rounded p-0.5 hover:bg-[var(--w-surface-subtle)]" style={{ color: 'var(--w-text-muted)' }}>
               <X className="size-3" />
             </button>
           )}
@@ -360,10 +350,10 @@ export function TrashView({ onBack }: TrashViewProps) {
         <section className="v01-card flex min-h-0 flex-1 flex-col overflow-hidden" aria-label="回收站窗口列表">
           <div className="grid shrink-0 grid-cols-12 items-center gap-3 px-4 py-2.5 text-[11.5px] font-medium" style={{ color: 'var(--w-text-faint)', borderBottom: '1px solid var(--w-border)' }}>
             <div className="col-span-4 flex items-center gap-2.5">
-              <input
-                type="checkbox" aria-label="全选回收站窗口" checked={allSelected}
-                ref={(el) => { if (el) el.indeterminate = selectedVisibleCount > 0 && !allSelected; }}
-                onChange={toggleAllVisible} className="size-3.5 shrink-0 cursor-pointer accent-[var(--w-accent)]"
+              <Checkbox
+                aria-label="全选回收站窗口"
+                checked={allSelected ? true : selectedVisibleCount > 0 ? 'indeterminate' : false}
+                onCheckedChange={() => toggleAllVisible()}
               />
               <span>窗口与原备注</span>
             </div>
@@ -397,9 +387,10 @@ export function TrashView({ onBack }: TrashViewProps) {
                       style={{ borderColor: 'var(--w-border)', background: checked ? 'var(--w-surface-subtle)' : undefined }}
                     >
                       <div className="col-span-4 flex min-w-0 items-center gap-2.5">
-                        <input
-                          type="checkbox" aria-label={`选择 ${w.name}`} checked={checked} onChange={() => toggleOne(w.id)}
-                          className="size-3.5 shrink-0 cursor-pointer accent-[var(--w-accent)]"
+                        <Checkbox
+                          aria-label={`选择 ${w.name}`}
+                          checked={checked}
+                          onCheckedChange={() => toggleOne(w.id)}
                         />
                         <div className="min-w-0 flex-1">
                           <p className="truncate text-[13.5px] font-medium leading-snug" style={{ color: 'var(--w-text)' }}>{w.name}</p>

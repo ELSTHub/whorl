@@ -135,7 +135,7 @@ impl HumanInputConfig {
     }
 }
 
-fn scaled_ms(raw_ms: u64, time_scale: f64) -> u64 {
+pub(crate) fn scaled_ms(raw_ms: u64, time_scale: f64) -> u64 {
     let scale = if time_scale.is_finite() && time_scale > 0.0 {
         time_scale
     } else {
@@ -370,11 +370,36 @@ pub fn plan_scroll_steps(
 struct KeySpec {
     code: &'static str,
     vk: i64,
+    shift: bool,
+    unmodified_text: char,
+    location: i64,
+}
+
+const MODIFIER_SHIFT: u8 = 8;
+
+fn key_spec(code: &'static str, vk: i64, shift: bool, unmodified_text: char) -> KeySpec {
+    KeySpec {
+        code,
+        vk,
+        shift,
+        unmodified_text,
+        location: 0,
+    }
+}
+
+fn modifier_key_spec(code: &'static str, vk: i64, location: i64) -> KeySpec {
+    KeySpec {
+        code,
+        vk,
+        shift: false,
+        unmodified_text: '\0',
+        location,
+    }
 }
 
 fn ascii_key_spec(ch: char) -> KeySpec {
-    let lower = ch.to_ascii_lowercase();
-    if lower.is_ascii_lowercase() {
+    if ch.is_ascii_alphabetic() {
+        let lower = ch.to_ascii_lowercase();
         let code = match lower {
             'a' => "KeyA",
             'b' => "KeyB",
@@ -403,10 +428,12 @@ fn ascii_key_spec(ch: char) -> KeySpec {
             'y' => "KeyY",
             _ => "KeyZ",
         };
-        return KeySpec {
+        return key_spec(
             code,
-            vk: i64::from(lower.to_ascii_uppercase() as u8),
-        };
+            i64::from(lower.to_ascii_uppercase() as u8),
+            ch.is_uppercase(),
+            lower,
+        );
     }
     if ch.is_ascii_digit() {
         let vk = i64::from(ch as u8);
@@ -422,132 +449,77 @@ fn ascii_key_spec(ch: char) -> KeySpec {
             '8' => "Digit8",
             _ => "Digit9",
         };
-        return KeySpec { code, vk };
-    }
-    if ch == ' ' {
-        return KeySpec {
-            code: "Space",
-            vk: 32,
-        };
+        return key_spec(code, vk, false, ch);
     }
     match ch {
-        '-' => KeySpec {
-            code: "Minus",
-            vk: 189,
-        },
-        '=' => KeySpec {
-            code: "Equal",
-            vk: 187,
-        },
-        '[' => KeySpec {
-            code: "BracketLeft",
-            vk: 219,
-        },
-        ']' => KeySpec {
-            code: "BracketRight",
-            vk: 221,
-        },
-        '\\' => KeySpec {
-            code: "Backslash",
-            vk: 220,
-        },
-        ';' => KeySpec {
-            code: "Semicolon",
-            vk: 186,
-        },
-        '\'' => KeySpec {
-            code: "Quote",
-            vk: 222,
-        },
-        ',' => KeySpec {
-            code: "Comma",
-            vk: 188,
-        },
-        '.' => KeySpec {
-            code: "Period",
-            vk: 190,
-        },
-        '/' => KeySpec {
-            code: "Slash",
-            vk: 191,
-        },
-        '`' => KeySpec {
-            code: "Backquote",
-            vk: 192,
-        },
-        _ => KeySpec { code: "", vk: 0 },
+        ' ' => key_spec("Space", 32, false, ' '),
+        '!' => key_spec("Digit1", 49, true, '1'),
+        '@' => key_spec("Digit2", 50, true, '2'),
+        '#' => key_spec("Digit3", 51, true, '3'),
+        '$' => key_spec("Digit4", 52, true, '4'),
+        '%' => key_spec("Digit5", 53, true, '5'),
+        '^' => key_spec("Digit6", 54, true, '6'),
+        '&' => key_spec("Digit7", 55, true, '7'),
+        '*' => key_spec("Digit8", 56, true, '8'),
+        '(' => key_spec("Digit9", 57, true, '9'),
+        ')' => key_spec("Digit0", 48, true, '0'),
+        '_' => key_spec("Minus", 189, true, '-'),
+        '-' => key_spec("Minus", 189, false, '-'),
+        '+' => key_spec("Equal", 187, true, '='),
+        '=' => key_spec("Equal", 187, false, '='),
+        '{' => key_spec("BracketLeft", 219, true, '['),
+        '[' => key_spec("BracketLeft", 219, false, '['),
+        '}' => key_spec("BracketRight", 221, true, ']'),
+        ']' => key_spec("BracketRight", 221, false, ']'),
+        '|' => key_spec("Backslash", 220, true, '\\'),
+        '\\' => key_spec("Backslash", 220, false, '\\'),
+        ':' => key_spec("Semicolon", 186, true, ';'),
+        ';' => key_spec("Semicolon", 186, false, ';'),
+        '"' => key_spec("Quote", 222, true, '\''),
+        '\'' => key_spec("Quote", 222, false, '\''),
+        '<' => key_spec("Comma", 188, true, ','),
+        ',' => key_spec("Comma", 188, false, ','),
+        '>' => key_spec("Period", 190, true, '.'),
+        '.' => key_spec("Period", 190, false, '.'),
+        '?' => key_spec("Slash", 191, true, '/'),
+        '/' => key_spec("Slash", 191, false, '/'),
+        '~' => key_spec("Backquote", 192, true, '`'),
+        '`' => key_spec("Backquote", 192, false, '`'),
+        _ => key_spec("", 0, false, ch),
     }
 }
 
 fn named_key_spec(key: &str) -> Option<KeySpec> {
     Some(match key {
-        "Enter" => KeySpec {
-            code: "Enter",
-            vk: 13,
-        },
-        "Tab" => KeySpec { code: "Tab", vk: 9 },
-        "Escape" => KeySpec {
-            code: "Escape",
-            vk: 27,
-        },
-        "Backspace" => KeySpec {
-            code: "Backspace",
-            vk: 8,
-        },
-        "Delete" => KeySpec {
-            code: "Delete",
-            vk: 46,
-        },
-        "ArrowUp" => KeySpec {
-            code: "ArrowUp",
-            vk: 38,
-        },
-        "ArrowDown" => KeySpec {
-            code: "ArrowDown",
-            vk: 40,
-        },
-        "ArrowLeft" => KeySpec {
-            code: "ArrowLeft",
-            vk: 37,
-        },
-        "ArrowRight" => KeySpec {
-            code: "ArrowRight",
-            vk: 39,
-        },
-        "Space" | " " => KeySpec {
-            code: "Space",
-            vk: 32,
-        },
-        "Home" => KeySpec {
-            code: "Home",
-            vk: 36,
-        },
-        "End" => KeySpec {
-            code: "End",
-            vk: 35,
-        },
-        "PageUp" => KeySpec {
-            code: "PageUp",
-            vk: 33,
-        },
-        "PageDown" => KeySpec {
-            code: "PageDown",
-            vk: 34,
-        },
-        "Shift" | "ShiftLeft" => KeySpec {
-            code: "ShiftLeft",
-            vk: 16,
-        },
-        "Control" | "ControlLeft" => KeySpec {
-            code: "ControlLeft",
-            vk: 17,
-        },
-        "Alt" | "AltLeft" => KeySpec {
-            code: "AltLeft",
-            vk: 18,
-        },
+        "Enter" => key_spec("Enter", 13, false, '\r'),
+        "Tab" => key_spec("Tab", 9, false, '\0'),
+        "Escape" => key_spec("Escape", 27, false, '\0'),
+        "Backspace" => key_spec("Backspace", 8, false, '\0'),
+        "Delete" => key_spec("Delete", 46, false, '\0'),
+        "ArrowUp" => key_spec("ArrowUp", 38, false, '\0'),
+        "ArrowDown" => key_spec("ArrowDown", 40, false, '\0'),
+        "ArrowLeft" => key_spec("ArrowLeft", 37, false, '\0'),
+        "ArrowRight" => key_spec("ArrowRight", 39, false, '\0'),
+        "Space" | " " => key_spec("Space", 32, false, ' '),
+        "Home" => key_spec("Home", 36, false, '\0'),
+        "End" => key_spec("End", 35, false, '\0'),
+        "PageUp" => key_spec("PageUp", 33, false, '\0'),
+        "PageDown" => key_spec("PageDown", 34, false, '\0'),
+        "Shift" | "ShiftLeft" => modifier_key_spec("ShiftLeft", 16, 1),
+        "ShiftRight" => modifier_key_spec("ShiftRight", 16, 2),
+        "Control" | "ControlLeft" => modifier_key_spec("ControlLeft", 17, 1),
+        "ControlRight" => modifier_key_spec("ControlRight", 17, 2),
+        "Alt" | "AltLeft" => modifier_key_spec("AltLeft", 18, 1),
+        "AltRight" => modifier_key_spec("AltRight", 18, 2),
         _ => return None,
     })
+}
+
+fn now_unix_seconds() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
 }
 
 /// 基于 `PipeCdp` 的拟人输入客户端（内部维护会话缓存与鼠标光标位置）。
@@ -557,6 +529,7 @@ pub struct HumanInput {
     rng: StdMutex<SplitMix64>,
     cursor: StdMutex<Point>,
     session_id: AsyncMutex<Option<String>>,
+    last_event_ts: StdMutex<f64>,
 }
 
 impl HumanInput {
@@ -575,11 +548,40 @@ impl HumanInput {
             rng: StdMutex::new(rng),
             cursor: StdMutex::new(start),
             session_id: AsyncMutex::new(None),
+            last_event_ts: StdMutex::new(0.0),
         }
+    }
+
+    /// 同步外部光标位置（例如从窗口坐标换算得到的当前鼠标位置），避免跨窗口/重启后轨迹跳变。
+    pub fn sync_cursor(&self, point: Point) {
+        self.set_cursor_pos(point);
+    }
+
+    /// 生成严格单调递增的 Unix 秒时间戳（对齐输入计划时刻，避免同一毫秒内多事件时间戳相同）。
+    fn next_timestamp(&self, planned_delay_ms: u64) -> f64 {
+        let candidate = now_unix_seconds() - (planned_delay_ms as f64 / 1000.0);
+        let mut guard = self
+            .last_event_ts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let now = now_unix_seconds();
+        let ts = if candidate > *guard && candidate <= now + 0.5 {
+            candidate
+        } else {
+            let base = (*guard).max(now - 0.05);
+            base + 0.002 + self.rng_guard().range_f64(0.0, 0.008)
+        };
+        *guard = ts;
+        ts
     }
 
     fn rng_guard(&self) -> MutexGuard<'_, SplitMix64> {
         self.rng.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// 显式绑定到指定的页面会话 `sessionId`（多标签页场景确保鼠标/键盘发往目标标签）。
+    pub async fn bind_session(&self, session_id: &str) {
+        *self.session_id.lock().await = Some(session_id.to_string());
     }
 
     fn cursor_pos(&self) -> Point {
@@ -686,26 +688,83 @@ impl HumanInput {
             .map(|_| ())
     }
 
+    async fn send_shift(&self, down: bool) -> Result<(), CdpError> {
+        let ty = if down { "rawKeyDown" } else { "keyUp" };
+        let mods: u8 = if down { MODIFIER_SHIFT } else { 0 };
+        self.dispatch_key(json!({
+            "type": ty,
+            "key": "Shift",
+            "code": "ShiftLeft",
+            "windowsVirtualKeyCode": 16,
+            "nativeVirtualKeyCode": 16,
+            "modifiers": mods,
+            "location": 1,
+            "isKeypad": false,
+            "isAutoRepeat": false,
+            "timestamp": self.next_timestamp(0),
+        }))
+        .await
+    }
+
     async fn press_enter_with_dwell(&self, dwell_ms: u64) -> Result<(), CdpError> {
         self.dispatch_key(json!({
-            "type": "keyDown",
+            "type": "rawKeyDown",
             "key": "Enter",
             "code": "Enter",
             "windowsVirtualKeyCode": 13,
             "nativeVirtualKeyCode": 13,
-            "text": "\r",
-            "unmodifiedText": "\r",
+            "modifiers": 0,
+            "location": 0,
+            "isKeypad": false,
+            "isAutoRepeat": false,
+            "timestamp": self.next_timestamp(0),
         }))
         .await?;
-        Self::sleep_ms(dwell_ms).await;
+        Self::sleep_ms(self.rand_scaled_ms(8, 24)).await;
+        self.dispatch_key(json!({
+            "type": "char",
+            "key": "Enter",
+            "code": "Enter",
+            "windowsVirtualKeyCode": 13,
+            "nativeVirtualKeyCode": 13,
+            "modifiers": 0,
+            "location": 0,
+            "isKeypad": false,
+            "isAutoRepeat": false,
+            "text": "\r",
+            "unmodifiedText": "\r",
+            "timestamp": self.next_timestamp(0),
+        }))
+        .await?;
+        Self::sleep_ms(dwell_ms.saturating_sub(16)).await;
         self.dispatch_key(json!({
             "type": "keyUp",
             "key": "Enter",
             "code": "Enter",
             "windowsVirtualKeyCode": 13,
             "nativeVirtualKeyCode": 13,
+            "modifiers": 0,
+            "location": 0,
+            "isKeypad": false,
+            "isAutoRepeat": false,
+            "timestamp": self.next_timestamp(0),
         }))
         .await
+    }
+
+    async fn send_mouse_move_raw(&self, p: Point) -> Result<(), CdpError> {
+        self.dispatch_mouse(json!({
+            "type": "mouseMoved",
+            "x": p.x,
+            "y": p.y,
+            "button": "none",
+            "buttons": 0,
+            "pointerType": "mouse",
+            "timestamp": self.next_timestamp(0),
+        }))
+        .await?;
+        self.set_cursor_pos(p);
+        Ok(())
     }
 
     /// 沿拟人轨迹平滑移动鼠标到 `target`，返回最终落点。
@@ -717,15 +776,7 @@ impl HumanInput {
         };
         for (p, delay_ms) in trajectory {
             Self::sleep_ms(delay_ms).await;
-            self.dispatch_mouse(json!({
-                "type": "mouseMoved",
-                "x": p.x,
-                "y": p.y,
-                "button": "none",
-                "buttons": 0,
-            }))
-            .await?;
-            self.set_cursor_pos(p);
+            self.send_mouse_move_raw(p).await?;
         }
         self.set_cursor_pos(target);
         Ok(target)
@@ -755,6 +806,8 @@ impl HumanInput {
             "button": "left",
             "buttons": 1,
             "clickCount": 1,
+            "pointerType": "mouse",
+            "timestamp": self.next_timestamp(hover_ms),
         }))
         .await?;
         let hold_ms = self.rand_scaled_ms(35, 110);
@@ -766,12 +819,14 @@ impl HumanInput {
             "button": "left",
             "buttons": 0,
             "clickCount": 1,
+            "pointerType": "mouse",
+            "timestamp": self.next_timestamp(hold_ms),
         }))
         .await?;
         Ok(p)
     }
 
-    /// 拟人逐字符输入：ASCII 可打印字符走 `keyDown`/`keyUp`，`\n` 发 Enter，非 ASCII 走 `Input.insertText`。
+    /// 拟人逐字符输入：ASCII 可打印字符走 Shift + `rawKeyDown` → `char` → `keyUp`（对齐 Windows `WM_KEYDOWN`/`WM_CHAR`/`WM_KEYUP`），`\n` 发 Enter，非 ASCII 走 `Input.insertText`。
     pub async fn type_text(&self, text: &str) -> Result<(), CdpError> {
         let plan = {
             let mut rng = self.rng_guard();
@@ -786,25 +841,58 @@ impl HumanInput {
             if ch.is_ascii() && (ch == ' ' || ch.is_ascii_graphic()) {
                 let spec = ascii_key_spec(ch);
                 let ch_s = ch.to_string();
+                let mods: u8 = if spec.shift { MODIFIER_SHIFT } else { 0 };
+                if spec.shift {
+                    self.send_shift(true).await?;
+                    Self::sleep_ms(self.rand_scaled_ms(15, 40)).await;
+                }
                 self.dispatch_key(json!({
-                    "type": "keyDown",
+                    "type": "rawKeyDown",
                     "key": ch_s,
                     "code": spec.code,
                     "windowsVirtualKeyCode": spec.vk,
                     "nativeVirtualKeyCode": spec.vk,
-                    "text": ch_s,
-                    "unmodifiedText": ch_s,
+                    "modifiers": mods,
+                    "location": 0,
+                    "isKeypad": false,
+                    "isAutoRepeat": false,
+                    "timestamp": self.next_timestamp(0),
                 }))
                 .await?;
-                Self::sleep_ms(dwell_ms).await;
+                Self::sleep_ms(self.rand_scaled_ms(8, 26)).await;
+                self.dispatch_key(json!({
+                    "type": "char",
+                    "key": ch_s,
+                    "code": spec.code,
+                    "windowsVirtualKeyCode": spec.vk,
+                    "nativeVirtualKeyCode": spec.vk,
+                    "modifiers": mods,
+                    "location": 0,
+                    "isKeypad": false,
+                    "isAutoRepeat": false,
+                    "text": ch_s,
+                    "unmodifiedText": spec.unmodified_text.to_string(),
+                    "timestamp": self.next_timestamp(0),
+                }))
+                .await?;
+                Self::sleep_ms(dwell_ms.saturating_sub(18)).await;
                 self.dispatch_key(json!({
                     "type": "keyUp",
                     "key": ch_s,
                     "code": spec.code,
                     "windowsVirtualKeyCode": spec.vk,
                     "nativeVirtualKeyCode": spec.vk,
+                    "modifiers": mods,
+                    "location": 0,
+                    "isKeypad": false,
+                    "isAutoRepeat": false,
+                    "timestamp": self.next_timestamp(0),
                 }))
                 .await?;
+                if spec.shift {
+                    Self::sleep_ms(self.rand_scaled_ms(10, 25)).await;
+                    self.send_shift(false).await?;
+                }
             } else {
                 let ch_s = ch.to_string();
                 self.send_page("Input.insertText", json!({ "text": ch_s }))
@@ -815,8 +903,13 @@ impl HumanInput {
         Ok(())
     }
 
-    /// 模拟功能键或单字符按键：`keyDown` → 停留 30–75ms → `keyUp`。
+    /// 模拟功能键或单字符按键：可打印字符发 `rawKeyDown` → `char` → `keyUp`，功能键发 `rawKeyDown` → `keyUp`。
     pub async fn press_key(&self, key: &str) -> Result<(), CdpError> {
+        if matches!(key, "Shift" | "ShiftLeft" | "ShiftRight") {
+            self.send_shift(true).await?;
+            Self::sleep_ms(self.rand_scaled_ms(30, 75)).await;
+            return self.send_shift(false).await;
+        }
         let spec = named_key_spec(key).or_else(|| {
             let mut chars = key.chars();
             match (chars.next(), chars.next()) {
@@ -826,43 +919,100 @@ impl HumanInput {
         });
         let dwell_ms = self.rand_scaled_ms(30, 75);
         if let Some(spec) = spec {
-            let mut down = json!({
-                "type": "keyDown",
-                "key": key,
+            let char_key = key.chars().count() == 1;
+            let mods: u8 = if spec.shift { MODIFIER_SHIFT } else { 0 };
+            if spec.shift {
+                self.send_shift(true).await?;
+            }
+            let key_name = if char_key {
+                key.chars()
+                    .next()
+                    .map(|c| c.to_string())
+                    .unwrap_or_default()
+            } else {
+                key.to_string()
+            };
+            self.dispatch_key(json!({
+                "type": "rawKeyDown",
+                "key": key_name,
                 "code": spec.code,
                 "windowsVirtualKeyCode": spec.vk,
                 "nativeVirtualKeyCode": spec.vk,
-            });
-            if key == "Enter" {
-                down["text"] = json!("\r");
-                down["unmodifiedText"] = json!("\r");
-            } else if spec.vk == 32 {
-                down["text"] = json!(" ");
-                down["unmodifiedText"] = json!(" ");
-            } else if key.chars().count() == 1 && key != "Space" {
-                down["text"] = json!(key);
-                down["unmodifiedText"] = json!(key);
+                "modifiers": mods,
+                "location": spec.location,
+                "isKeypad": false,
+                "isAutoRepeat": false,
+                "timestamp": self.next_timestamp(0),
+            }))
+            .await?;
+
+            let ascii_char_text = key
+                .chars()
+                .next()
+                .filter(|ch| char_key && ch.is_ascii() && (*ch == ' ' || ch.is_ascii_graphic()))
+                .map(|ch| ch.to_string());
+            let char_pair = if let Some(t) = &ascii_char_text {
+                Some((t.as_str(), spec.unmodified_text))
+            } else if key == "Enter" || key == "\n" || key == "\r" {
+                Some(("\r", '\r'))
+            } else if key == "Space" || spec.vk == 32 {
+                Some((" ", ' '))
+            } else {
+                None
+            };
+
+            if let Some((text_val, unmod)) = char_pair {
+                Self::sleep_ms(self.rand_scaled_ms(8, 22)).await;
+                self.dispatch_key(json!({
+                    "type": "char",
+                    "key": key_name,
+                    "code": spec.code,
+                    "windowsVirtualKeyCode": spec.vk,
+                    "nativeVirtualKeyCode": spec.vk,
+                    "modifiers": mods,
+                    "location": spec.location,
+                    "isKeypad": false,
+                    "isAutoRepeat": false,
+                    "text": text_val,
+                    "unmodifiedText": unmod.to_string(),
+                    "timestamp": self.next_timestamp(0),
+                }))
+                .await?;
+                Self::sleep_ms(dwell_ms.saturating_sub(18)).await;
+            } else {
+                Self::sleep_ms(dwell_ms).await;
             }
-            self.dispatch_key(down).await?;
-            Self::sleep_ms(dwell_ms).await;
+
             self.dispatch_key(json!({
                 "type": "keyUp",
-                "key": key,
+                "key": key_name,
                 "code": spec.code,
                 "windowsVirtualKeyCode": spec.vk,
                 "nativeVirtualKeyCode": spec.vk,
+                "modifiers": mods,
+                "location": spec.location,
+                "isKeypad": false,
+                "isAutoRepeat": false,
+                "timestamp": self.next_timestamp(0),
             }))
-            .await
+            .await?;
+            if spec.shift {
+                self.send_shift(false).await?;
+            }
+            Ok(())
         } else {
             self.dispatch_key(json!({
-                "type": "keyDown",
+                "type": "rawKeyDown",
                 "key": key,
+                "isAutoRepeat": false,
+                "timestamp": self.next_timestamp(0),
             }))
             .await?;
             Self::sleep_ms(dwell_ms).await;
             self.dispatch_key(json!({
                 "type": "keyUp",
                 "key": key,
+                "timestamp": self.next_timestamp(0),
             }))
             .await
         }
@@ -890,6 +1040,8 @@ impl HumanInput {
                 "y": origin.y,
                 "deltaX": dx,
                 "deltaY": dy,
+                "pointerType": "mouse",
+                "timestamp": self.next_timestamp(delay_ms),
             }))
             .await?;
             Self::sleep_ms(delay_ms).await;
@@ -906,6 +1058,71 @@ mod tests {
 
     fn approx(a: f64, b: f64, eps: f64) -> bool {
         (a - b).abs() <= eps
+    }
+
+    #[tokio::test]
+    async fn human_input_emits_hardware_like_raw_char_keyup_sequence() {
+        let (pipe, mut mock) = spawn_mock_human_input(false).await;
+        let hi = HumanInput::new(
+            pipe.clone(),
+            HumanInputConfig::instant_for_test().with_seed(99),
+        );
+        hi.type_text("@a").await.unwrap();
+        hi.press_key("Enter").await.unwrap();
+        hi.press_key("Tab").await.unwrap();
+        pipe.close();
+        mock.stop().await;
+
+        let frames = mock.snapshot();
+        let keys: Vec<&Value> = frames
+            .iter()
+            .filter(|f| f["method"] == "Input.dispatchKeyEvent")
+            .map(|f| &f["params"])
+            .collect();
+        for k in &keys {
+            assert_ne!(
+                k["type"], "keyDown",
+                "所有非 char 键盘事件应走 rawKeyDown，禁止带 text 的 keyDown"
+            );
+            assert!(k.get("timestamp").and_then(Value::as_f64).is_some());
+        }
+        let types: Vec<&str> = keys.iter().filter_map(|k| k["type"].as_str()).collect();
+        assert_eq!(
+            &types[0..3],
+            &["rawKeyDown", "rawKeyDown", "char"],
+            "Shift(@) 应先 rawKeyDown Shift 再 rawKeyDown key + char"
+        );
+        assert_eq!(
+            &types[3..6],
+            &["keyUp", "keyUp", "rawKeyDown"],
+            "shift keyUp 后跟普通字符序列"
+        );
+
+        let timestamps: Vec<f64> = keys
+            .iter()
+            .filter_map(|k| k["timestamp"].as_f64())
+            .collect();
+        for pair in timestamps.windows(2) {
+            assert!(pair[1] > pair[0], "时间戳必须严格递增: {pair:?}");
+        }
+    }
+
+    #[test]
+    fn ascii_key_spec_covers_all_printable_ascii_with_shift() {
+        for ch in ' '..='~' {
+            let spec = ascii_key_spec(ch);
+            assert!(!spec.code.is_empty(), "ch {ch} missing code");
+            assert!(spec.vk > 0, "ch {ch} missing vk");
+            if ch.is_uppercase() || ch == '@' || ch == '#' || ch == '!' {
+                assert!(spec.shift, "ch {ch} should require shift");
+            }
+            if ch.is_lowercase() || ch.is_ascii_digit() {
+                assert!(!spec.shift, "ch {ch} should not require shift");
+            }
+        }
+        let at = ascii_key_spec('@');
+        assert_eq!((at.code, at.vk, at.shift), ("Digit2", 50, true));
+        assert_eq!(at.unmodified_text, '2');
     }
 
     #[test]
@@ -1329,6 +1546,37 @@ mod tests {
             .map(|w| w["params"]["deltaY"].as_f64().unwrap_or(0.0))
             .sum();
         assert!((total_dy - 480.0).abs() < 1e-6);
+    }
+
+    #[tokio::test]
+    async fn bind_session_routes_input_to_explicit_tab_session() {
+        let (pipe, mut mock) = spawn_mock_human_input(false).await;
+        let hi = HumanInput::new(
+            pipe.clone(),
+            HumanInputConfig::instant_for_test().with_seed(7),
+        );
+        hi.bind_session("S-EXPLICIT").await;
+        hi.press_key("Enter").await.unwrap();
+        pipe.close();
+        mock.stop().await;
+
+        let frames = mock.snapshot();
+        assert!(
+            frames.iter().all(|f| {
+                if f["method"] == "Input.dispatchKeyEvent" {
+                    f.get("sessionId").and_then(Value::as_str) == Some("S-EXPLICIT")
+                } else {
+                    true
+                }
+            }),
+            "bind_session 后按键必须发往绑定的 sessionId"
+        );
+        assert!(
+            !frames
+                .iter()
+                .any(|f| f["method"] == "Target.attachToTarget"),
+            "已显式绑定 session 时无需再自动选第一个标签 attach"
+        );
     }
 
     #[tokio::test]

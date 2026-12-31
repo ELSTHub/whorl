@@ -626,3 +626,310 @@ async fn start_binds_explicit_loopback_port() {
     assert!(matches!(e, Some(RelayError::Listen { .. })), "{e:?}");
     srv.close().await.expect("close");
 }
+
+#[test]
+fn validate_dest_host_accepts_valid_and_rejects_malicious() {
+    let valid_hosts = [
+        "127.0.0.1",
+        "192.168.1.10",
+        "::1",
+        "2001:db8::1",
+        "[::1]",
+        "[2001:db8::1]",
+        "localhost",
+        "example.com",
+        "Example.COM",
+        "sub.domain.example.com",
+        "example.com.",
+        "xn--nxasmq6b.com",
+        "xn--fsq.xn--0zwm56d.",
+        "_service.internal",
+        "dev_box.local",
+        "a-b.c-d.example",
+    ];
+    for h in valid_hosts {
+        assert!(validate_dest_host(h), "should accept valid host: {h:?}");
+    }
+    // 边界长度：63 字节单标签与 253 字节总长
+    let label63 = "a".repeat(63);
+    assert!(validate_dest_host(&label63));
+    let host253 = format!("{label63}.{label63}.{label63}.{}", "b".repeat(61));
+    assert_eq!(host253.len(), 253);
+    assert!(validate_dest_host(&host253));
+
+    let label64 = "a".repeat(64);
+    let host254 = format!("{host253}c");
+    let invalid_hosts = [
+        "",
+        ".",
+        "..",
+        "example.com..",
+        ".example.com",
+        "a..b",
+        "-a.com",
+        "a-.com",
+        "999.1.1.1",
+        "127.0.0.1.",
+        "[1.2.3.4]",
+        "[::1",
+        "::1]",
+        "[[::1]]",
+        "example.com\r\nX-Injected: 1",
+        "example.com\r",
+        "example.com\n",
+        "example.com HTTP/1.1",
+        "example.com\tfoo",
+        "example.com\0bar",
+        "example.com\x01",
+        "example.com\x1f",
+        "example.com\x7f",
+        "example.com/path",
+        "user@example.com",
+        "example.com:443",
+        "example.com?q=1",
+        "example.com#frag",
+        "ex\u{FFFD}mple.com",
+        "例子.测试",
+        &label64,
+        &host254,
+    ];
+    for h in invalid_hosts {
+        assert!(!validate_dest_host(h), "should reject invalid host: {h:?}");
+    }
+}
+
+#[test]
+fn invalid_target_host_error_message_escapes_control_chars() {
+    let e = RelayError::InvalidTargetHost("evil.com\r\nX-Test: 1".into());
+    assert_eq!(e.to_string(), "目标地址不合法: \"evil.com\\r\\nX-Test: 1\"");
+}
+
+#[tokio::test]
+async fn handshake_rejects_malicious_hosts_and_zero_port_with_rep_04() {
+    let bad_domains: [&[u8]; 9] = [
+        b"",
+        b"example.com\r\nX-Injected: 1",
+        b"example.com\r",
+        b"example.com\n",
+        b"example.com HTTP/1.1",
+        b"example.com\tbad",
+        b"example.com\0bad",
+        b"example.com\x1f",
+        &[0xff, 0xfe, b'.', b'c', b'o', b'm'],
+    ];
+    for raw in bad_domains {
+        let mut wire = vec![0x05, 0x01, 0x00, 0x05, 0x01, 0x00, 0x03, raw.len() as u8];
+        wire.extend_from_slice(raw);
+        wire.extend_from_slice(&443u16.to_be_bytes());
+        let mut w = Wire::new(wire);
+        let e = handshake(&mut w).await.err();
+        assert!(
+            matches!(e, Some(RelayError::InvalidTargetHost(_))),
+            "expected InvalidTargetHost for {raw:?}, got {e:?}"
+        );
+        assert_eq!(
+            w.written(),
+            &[0x05, 0x00, 0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0],
+            "malicious host {raw:?} should get greeting OK + rep=0x04"
+        );
+    }
+
+    // 端口为 0 也应被拒绝
+    let mut wire = vec![0x05, 0x01, 0x00, 0x05, 0x01, 0x00];
+    append_addr(&mut wire, "example.com", 0);
+    let mut w = Wire::new(wire);
+    let e = handshake(&mut w).await.err();
+    assert!(
+        matches!(e, Some(RelayError::InvalidTargetHost(_))),
+        "port 0 should fail: {e:?}"
+    );
+    assert_eq!(
+        w.written(),
+        &[0x05, 0x00, 0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0]
+    );
+}
+
+#[tokio::test]
+async fn handshake_accepts_fqdn_punycode_and_ipv6() {
+    for (host, port) in [
+        ("example.com.", 443),
+        ("xn--nxasmq6b.com", 443),
+        ("_service.internal", 8080),
+        ("127.0.0.1", 80),
+        ("::1", 443),
+    ] {
+        let mut wire = vec![0x05, 0x01, 0x00, 0x05, 0x01, 0x00];
+        append_addr(&mut wire, host, port);
+        let mut w = Wire::new(wire);
+        let d = handshake(&mut w)
+            .await
+            .unwrap_or_else(|e| panic!("handshake should accept {host}:{port}: {e}"));
+        assert_eq!(d.host, host);
+        assert_eq!(d.port, port);
+        assert_eq!(w.written(), &[0x05, 0x00]);
+    }
+}
+
+#[tokio::test]
+async fn http_connect_rejects_invalid_dest_before_writing_bytes() {
+    let ln = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = ln.local_addr().expect("addr");
+
+    let bad_dests = [
+        mk_up("", "example.com\r\nX-Injected: 1", 443),
+        mk_up("", "example.com HTTP/1.1", 443),
+        mk_up("", "example.com\0", 443),
+        mk_up("", "", 443),
+        mk_up("", "example.com", 0),
+        mk_up("", "example.com", 65536),
+        mk_up("", "example.com", -1),
+    ];
+
+    for use_tls in [false, true] {
+        let up = mk_up(
+            if use_tls { "https" } else { "http" },
+            "127.0.0.1",
+            i64::from(addr.port()),
+        );
+        for dest in &bad_dests {
+            let (client, server) = tokio::join!(TcpStream::connect(addr), ln.accept());
+            let client = client.expect("connect");
+            let (mut server, _) = server.expect("accept");
+
+            let res = http_connect(Io::Plain(client), &up, dest, use_tls).await;
+            assert!(
+                matches!(res, Err(RelayError::InvalidTargetHost(_))),
+                "http_connect(tls={use_tls}) should reject {dest:?}, got {}",
+                if res.is_ok() { "Ok" } else { "other Err" }
+            );
+            // client 已被丢弃关闭：上游不应读到任何字节
+            let mut buf = [0u8; 64];
+            let n = server.read(&mut buf).await.expect("read eof");
+            assert_eq!(
+                n, 0,
+                "upstream must receive 0 bytes on rejected dest {dest:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn serve_rejects_injected_hostnames_without_contacting_http_upstream() {
+    use std::sync::atomic::AtomicUsize;
+
+    let ln = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let up_port = ln.local_addr().expect("addr").port();
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let seen_targets = Arc::new(Mutex::new(Vec::<String>::new()));
+
+    let accepted_bg = Arc::clone(&accepted);
+    let seen_bg = Arc::clone(&seen_targets);
+    let up_task = tokio::spawn(async move {
+        while let Ok((c, _)) = ln.accept().await {
+            accepted_bg.fetch_add(1, Ordering::SeqCst);
+            let seen_bg = Arc::clone(&seen_bg);
+            tokio::spawn(async move {
+                let mut br = BufReader::new(c);
+                let mut line = String::new();
+                if br.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    return;
+                }
+                if let Some(target) = line.split_whitespace().nth(1) {
+                    lock(&seen_bg).push(target.to_string());
+                }
+                loop {
+                    let mut h = String::new();
+                    match br.read_line(&mut h).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(_) if h == "\r\n" || h == "\n" => break,
+                        Ok(_) => {}
+                    }
+                }
+                let _ = br
+                    .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                    .await;
+            });
+        }
+    });
+
+    let srv = start(Options {
+        relay: mk_up("http", "127.0.0.1", i64::from(up_port)),
+        target: None,
+        listen: String::new(),
+    })
+    .await
+    .expect("start");
+
+    // 1) 恶意域名必须全部被本地入口拒回 0x04，且上游 HTTP 代理一次也不该被连接。
+    let malicious_domains: [&[u8]; 6] = [
+        b"example.com:443 HTTP/1.1\r\nX-Injected: 1",
+        b"example.com\r",
+        b"example.com\n",
+        b"example.com evil",
+        b"example.com\0evil",
+        b"example.com\x07",
+    ];
+    for raw in malicious_domains {
+        let mut c = TcpStream::connect(srv.addr()).await.expect("connect");
+        c.write_all(&[0x05, 0x01, 0x00]).await.expect("greet");
+        let mut sel = [0u8; 2];
+        c.read_exact(&mut sel).await.expect("sel");
+        assert_eq!(sel, [0x05, 0x00]);
+
+        let mut req = vec![0x05, 0x01, 0x00, 0x03, raw.len() as u8];
+        req.extend_from_slice(raw);
+        req.extend_from_slice(&443u16.to_be_bytes());
+        c.write_all(&req).await.expect("req");
+
+        let mut rep = [0u8; 10];
+        c.read_exact(&mut rep).await.expect("reply");
+        assert_eq!(
+            rep,
+            [0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0],
+            "malicious host {raw:?} should get rep=0x04"
+        );
+    }
+    assert_eq!(
+        accepted.load(Ordering::SeqCst),
+        0,
+        "upstream HTTP proxy must never be contacted for malicious hostnames"
+    );
+
+    // 2) 合法域名（含尾随点号、punycode）、IPv4、IPv6 仍应正常转发并正确拼装 CONNECT 目标。
+    let valid_cases = [
+        ("example.com", 443, "example.com:443"),
+        ("example.com.", 443, "example.com.:443"),
+        ("xn--nxasmq6b.com", 443, "xn--nxasmq6b.com:443"),
+        ("127.0.0.1", 8080, "127.0.0.1:8080"),
+        ("::1", 443, "[::1]:443"),
+    ];
+    for (host, port, _) in valid_cases {
+        let mut c = TcpStream::connect(srv.addr()).await.expect("connect");
+        c.write_all(&[0x05, 0x01, 0x00]).await.expect("greet");
+        let mut sel = [0u8; 2];
+        c.read_exact(&mut sel).await.expect("sel");
+        assert_eq!(sel, [0x05, 0x00]);
+
+        let mut req = vec![0x05, 0x01, 0x00];
+        append_addr(&mut req, host, port);
+        c.write_all(&req).await.expect("req");
+
+        let mut rep = [0u8; 10];
+        c.read_exact(&mut rep).await.expect("reply");
+        assert_eq!(
+            rep[1], 0x00,
+            "valid host {host}:{port} should succeed, got rep={:#04x}",
+            rep[1]
+        );
+    }
+
+    let got = lock(&seen_targets).clone();
+    let expected: Vec<String> = valid_cases
+        .iter()
+        .map(|(_, _, t)| (*t).to_string())
+        .collect();
+    assert_eq!(got, expected);
+
+    srv.close().await.expect("close");
+    up_task.abort();
+}

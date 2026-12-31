@@ -756,6 +756,8 @@ mod tests {
         assert!(plan.bin.to_string_lossy().contains("aliasmode-chromium"));
         let want_platform = if cfg!(target_os = "macos") {
             "--fingerprint-platform=macos"
+        } else if cfg!(target_os = "linux") {
+            "--fingerprint-platform=linux"
         } else {
             "--fingerprint-platform=windows"
         };

@@ -1,4 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FocusEvent,
+  type KeyboardEvent,
+  type MouseEvent as ReactMouseEvent
+} from 'react';
 import { Monitor, Plus, Puzzle } from 'lucide-react';
 import {
   AnimatePresence,
@@ -26,6 +34,14 @@ export const MODERN_NAV_ITEMS: NavItemDef[] = [
 
 const ZONE_PADDING_PX = 6;
 
+function isFocusVisible(el: HTMLElement): boolean {
+  try {
+    return el.matches(':focus-visible');
+  } catch {
+    return true;
+  }
+}
+
 function MagnifyDockItem({
   mouseX,
   label,
@@ -43,6 +59,7 @@ function MagnifyDockItem({
 }) {
   const ref = useRef<HTMLButtonElement>(null);
   const [hovered, setHovered] = useState(false);
+  const [focusVisible, setFocusVisible] = useState(false);
 
   const distance = useTransform(mouseX, (val) => {
     const bounds = ref.current?.getBoundingClientRect() ?? { x: 0, width: 0 };
@@ -55,8 +72,9 @@ function MagnifyDockItem({
   return (
     <div className="relative flex flex-col items-center">
       <AnimatePresence>
-        {hovered && (
+        {(hovered || focusVisible) && (
           <motion.span
+            aria-hidden="true"
             initial={{ opacity: 0, y: 4, scale: 0.92 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 2, scale: 0.95 }}
@@ -94,8 +112,11 @@ function MagnifyDockItem({
         whileTap={{ scale: 0.9 }}
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
+        onFocus={(e) => setFocusVisible(isFocusVisible(e.currentTarget))}
+        onBlur={() => setFocusVisible(false)}
         onClick={onClick}
         aria-label={label}
+        aria-current={active ? 'page' : undefined}
         className="flex items-center justify-center rounded-full shadow-sm"
       >
         <Icon className="size-[17px]" />
@@ -124,9 +145,21 @@ export function AutoHideMagnifyDock({
   onNewWindow
 }: AutoHideMagnifyDockProps) {
   const [awake, setAwake] = useState(false);
+  const [focusWithin, setFocusWithin] = useState(false);
+  const focusWithinRef = useRef(false);
+  const pendingFocusTargetRef = useRef<'first-nav' | 'resting-bar' | null>(null);
   const zoneRef = useRef<HTMLDivElement>(null);
   const lastPointer = useRef<{ x: number; y: number } | null>(null);
   const mouseX = useMotionValue(Infinity);
+
+  const updateFocusWithin = useCallback((next: boolean) => {
+    focusWithinRef.current = next;
+    setFocusWithin(next);
+  }, []);
+
+  useEffect(() => {
+    focusWithinRef.current = focusWithin;
+  }, [focusWithin]);
 
   const isModalOpen = () => Boolean(document.querySelector('[role="dialog"]'));
 
@@ -141,15 +174,25 @@ export function AutoHideMagnifyDock({
     );
   };
 
-  const syncFromPointer = () => {
-    if (isModalOpen() || !lastPointer.current) {
+  const syncFromPointer = useCallback(() => {
+    if (isModalOpen()) {
+      pendingFocusTargetRef.current = null;
+      updateFocusWithin(false);
+      mouseX.set(Infinity);
+      setAwake(false);
+      return;
+    }
+    if (focusWithinRef.current) {
+      return;
+    }
+    if (!lastPointer.current) {
       mouseX.set(Infinity);
       setAwake(false);
       return;
     }
     const { x, y } = lastPointer.current;
     setAwake(isInsideZone(x, y));
-  };
+  }, [mouseX, updateFocusWithin]);
 
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
@@ -159,7 +202,9 @@ export function AutoHideMagnifyDock({
     const onLeaveWindow = () => {
       lastPointer.current = null;
       mouseX.set(Infinity);
-      setAwake(false);
+      if (isModalOpen() || !focusWithinRef.current) {
+        setAwake(false);
+      }
     };
 
     const observer = new MutationObserver(syncFromPointer);
@@ -178,11 +223,56 @@ export function AutoHideMagnifyDock({
       document.documentElement.removeEventListener('mouseleave', onLeaveWindow);
       window.removeEventListener('blur', onLeaveWindow);
     };
+  }, [mouseX, syncFromPointer]);
+
+  const handleEnter = (e: ReactMouseEvent<HTMLButtonElement>) => {
+    if (isModalOpen()) return;
+    if (e.detail === 0) {
+      pendingFocusTargetRef.current = 'first-nav';
+      updateFocusWithin(true);
+    }
+    setAwake(true);
+  };
+
+  const handleZoneFocus = () => {
+    if (!isModalOpen()) {
+      updateFocusWithin(true);
+    }
+  };
+
+  const handleZoneBlur = (e: FocusEvent<HTMLDivElement>) => {
+    const nextTarget = e.relatedTarget;
+    if (nextTarget instanceof Node && zoneRef.current?.contains(nextTarget)) {
+      return;
+    }
+    if (pendingFocusTargetRef.current !== null) {
+      return;
+    }
+    updateFocusWithin(false);
+    syncFromPointer();
+  };
+
+  const handleZoneKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Escape' && awake) {
+      e.preventDefault();
+      e.stopPropagation();
+      pendingFocusTargetRef.current = 'resting-bar';
+      mouseX.set(Infinity);
+      setAwake(false);
+    }
+  };
+
+  const handleNavMount = useCallback((node: HTMLElement | null) => {
+    if (!node || pendingFocusTargetRef.current !== 'first-nav') return;
+    pendingFocusTargetRef.current = null;
+    node.querySelector<HTMLButtonElement>('button')?.focus();
   }, []);
 
-  const handleEnter = () => {
-    if (!isModalOpen()) setAwake(true);
-  };
+  const handleRestingBarMount = useCallback((node: HTMLButtonElement | null) => {
+    if (!node || pendingFocusTargetRef.current !== 'resting-bar') return;
+    pendingFocusTargetRef.current = null;
+    node.focus();
+  }, []);
 
   return (
     <div className="pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center pb-7">
@@ -191,11 +281,15 @@ export function AutoHideMagnifyDock({
         onMouseEnter={() => {
           if (!isModalOpen()) setAwake(true);
         }}
+        onFocus={handleZoneFocus}
+        onBlur={handleZoneBlur}
+        onKeyDown={handleZoneKeyDown}
         className="pointer-events-auto flex min-h-[60px] min-w-[220px] items-end justify-center"
       >
         <AnimatePresence mode="wait" initial={false}>
           {awake ? (
             <motion.nav
+              ref={handleNavMount}
               key="dock-awake"
               aria-label="底部磁吸放大导航栏"
               initial={{ opacity: 0, y: 10, scale: 0.94 }}
@@ -236,21 +330,22 @@ export function AutoHideMagnifyDock({
             </motion.nav>
           ) : (
             <motion.button
+              ref={handleRestingBarMount}
               key="dock-resting-bar"
               type="button"
               aria-label="移入展开导航栏"
               initial={{ opacity: 0, scaleX: 0.85 }}
-              animate={{ opacity: 0.72, scaleX: 1 }}
+              animate={{ opacity: 1, scaleX: 1 }}
               exit={{ opacity: 0, scaleX: 1.15 }}
               whileHover={{ opacity: 1, scaleX: 1.08 }}
               transition={{ duration: 0.12, ease: EASE_OUT }}
               onClick={handleEnter}
-              className="mb-1.5 flex items-center justify-center rounded-full px-4 py-2"
+              className="mb-1.5 flex min-h-[24px] items-center justify-center rounded-full px-4 py-2.5"
             >
               <span
                 className="block h-[5px] w-[58px] rounded-full"
                 style={{
-                  background: 'var(--w-text-faint)',
+                  background: 'var(--w-text-muted)',
                   boxShadow: '0 1px 4px rgba(0, 0, 0, 0.12)'
                 }}
               />

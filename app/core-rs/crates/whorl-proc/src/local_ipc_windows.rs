@@ -156,7 +156,7 @@ fn verify_owner(stream: &Stream) -> io::Result<()> {
 
 pub async fn connect(path: &Path) -> io::Result<Stream> {
     validate(path)?;
-    for _ in 0..20 {
+    for _ in 0..200 {
         match ClientOptions::new()
             .security_qos_flags(SECURITY_IDENTIFICATION)
             .open(path)
@@ -166,7 +166,7 @@ pub async fn connect(path: &Path) -> io::Result<Stream> {
                 return Ok(stream);
             }
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => {
-                tokio::time::sleep(Duration::from_millis(25)).await;
+                tokio::time::sleep(Duration::from_millis(5)).await;
             }
             Err(e) => return Err(e),
         }

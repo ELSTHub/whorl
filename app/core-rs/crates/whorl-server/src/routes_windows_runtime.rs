@@ -1724,7 +1724,7 @@ mod tests {
         let ok_probe = |_: &str| true;
         let mut st = whorl_model::Settings {
             headless: true,
-            display: ":99".into(),
+            display: ":101".to_string(),
             ..whorl_model::Settings::default()
         };
 
@@ -1742,7 +1742,7 @@ mod tests {
 
         let env_headful = |k: &str| match k {
             "WHORL_WINDOWS_HEADFUL" => "1".into(),
-            "DISPLAY" => ":99".into(),
+            "DISPLAY" => ":101".into(),
             _ => String::new(),
         };
         assert!(

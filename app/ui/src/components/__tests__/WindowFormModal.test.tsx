@@ -545,7 +545,7 @@ describe('WindowFormModal 单窗口代理临时解锁', () => {
     await waitFor(() => expect(screen.getByRole('radio', { name: '跟随全局网络设置' })).toBeDisabled());
 
     fireEvent.click(screen.getByRole('button', { name: '解锁本窗口代理' }));
-    const dialog = await screen.findByRole('dialog', { name: '解锁当前窗口代理确认' });
+    const dialog = await screen.findByRole('dialog', { name: '临时解除当前窗口的代理锁定？' });
     expect(dialog).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '确定' }));
 

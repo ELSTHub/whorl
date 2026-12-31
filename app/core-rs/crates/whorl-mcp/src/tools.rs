@@ -9,6 +9,9 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
+#[cfg(windows)]
+use whorl_cdp::FallbackInputBackend;
+use whorl_cdp::{CdpInputBackend, InputBackend};
 use whorl_extctl::{ControlCommand, CookieItem, SnapshotNode, SnapshotResult, WaitCondition};
 use whorl_launcher::handover::handover_to_headful_in_background;
 use whorl_launcher::{Session, handover_to_headful, handover_to_headless};
@@ -36,12 +39,12 @@ browser_navigate\t1\turl*:s,newTab:b\tNavigate active tab (or new tab) to a URL.
 browser_tabs\t1\taction*:e:list|new|activate|close,url:s,tabId:i\tManage tabs: list, new, activate, or close.
 browser_wait\t1\tkind:e:load|selector|text|urlContains|ref,value:s,selector:s,text:s,urlContains:s,ref:s,timeoutMs:i\tWait for load, selector, text, urlContains, or ref.
 browser_snapshot\t1\tmaxNodes:i\tCapture Markdown + JSON A11y/DOM snapshot with node count, truncation, and eN refs.
-browser_click\t1\tref*:s\tClick a snapshot ref element (e.g. e1) via trusted HumanInput CDP pipe input when available.
-browser_type\t1\tref*:s,text*:s,submit:b\tType text into a snapshot ref element (optional Enter submit) via trusted HumanInput when available.
-browser_press_key\t1\tkey*:s\tSend a keyboard key press (e.g. Enter, Tab, Escape) via trusted HumanInput when available.
-browser_hover\t1\tref*:s\tHover a snapshot ref element (e.g. e1) with human-like mouse trajectory via trusted HumanInput when available.
-browser_scroll\t1\tdeltaX:n,deltaY:n,x:n,y:n,ref:s\tScroll by deltaX/deltaY CSS pixels via trusted HumanInput wheel events (optional x,y or ref target).
-browser_mouse_move\t1\tx*:n,y*:n\tMove cursor smoothly to viewport coordinates (x, y) via trusted HumanInput pipe input.
+browser_click\t1\tref*:s,inputBackend:e:cdp|os|auto\tClick a snapshot ref element (e.g. e1) via trusted input (inputBackend: cdp pipe, os SendInput, or auto fallback).
+browser_type\t1\tref*:s,text*:s,submit:b,inputBackend:e:cdp|os|auto\tType text into a snapshot ref element (optional Enter submit) via trusted input (inputBackend: cdp, os, or auto).
+browser_press_key\t1\tkey*:s,inputBackend:e:cdp|os|auto\tSend a keyboard key press (e.g. Enter, Tab, Escape) via trusted input (inputBackend: cdp, os, or auto).
+browser_hover\t1\tref*:s,inputBackend:e:cdp|os|auto\tHover a snapshot ref element (e.g. e1) with human-like mouse trajectory (inputBackend: cdp, os, or auto).
+browser_scroll\t1\tdeltaX:n,deltaY:n,x:n,y:n,ref:s,inputBackend:e:cdp|os|auto\tScroll by deltaX/deltaY CSS pixels via trusted wheel events (optional x,y, ref, inputBackend).
+browser_mouse_move\t1\tx*:n,y*:n,inputBackend:e:cdp|os|auto\tMove cursor smoothly to viewport coordinates (x, y) via trusted input.
 browser_screenshot\t1\tfullPage:b\tCapture a PNG screenshot of the active tab as a base64 image block.
 browser_cookies\t1\taction*:e:get|set|delete,url:s,name:s,cookie:o\tRead, set, or delete browser cookies (get | set | delete).
 browser_downloads\t1\t\tList recent browser downloads for the session.
@@ -268,6 +271,58 @@ fn resolve_human_input(service: &McpService, args: &Value) -> Option<Arc<whorl_c
             .and_then(|s| build_human_input(&s));
     }
     None
+}
+
+/// 解析 `inputBackend` 参数并构造对应输入后端（默认 `cdp`；`os` 走系统 SendInput；`auto` 优先 OS 失败回退 CDP）。
+fn resolve_input_backend(
+    service: &McpService,
+    args: &Value,
+) -> Result<Option<Arc<dyn InputBackend>>, String> {
+    let mode = arg_str(args, "inputBackend").unwrap_or("cdp");
+    if !matches!(mode, "cdp" | "os" | "auto") {
+        return Err(format!(
+            "invalid inputBackend: {mode} (expected cdp|os|auto)"
+        ));
+    }
+    let Some(hi) = resolve_human_input(service, args) else {
+        return Ok(None);
+    };
+    let cdp_backend: Arc<dyn InputBackend> = Arc::new(CdpInputBackend::new(hi));
+    if mode == "cdp" {
+        return Ok(Some(cdp_backend));
+    }
+
+    #[cfg(windows)]
+    {
+        let (_, session) = resolve_session(service, args)?;
+        if session.headless {
+            return Err("inputBackend=os requires a headful session".into());
+        }
+        let pid = session.pid;
+        let origin_provider: whorl_cdp::ViewportOriginProvider = Arc::new(move || {
+            Box::pin(async move {
+                whorl_cdp::windows_render_viewport_origin(pid, 0.0).ok_or_else(|| {
+                    format!("cannot resolve render viewport origin for browser pid {pid}")
+                })
+            })
+        });
+        let os_backend: Arc<dyn InputBackend> =
+            Arc::new(whorl_cdp::OsInputBackend::new(pid, origin_provider));
+        if mode == "os" {
+            return Ok(Some(os_backend));
+        }
+        Ok(Some(Arc::new(FallbackInputBackend {
+            primary: os_backend,
+            fallback: cdp_backend,
+        })))
+    }
+    #[cfg(not(windows))]
+    {
+        if mode == "os" {
+            return Err("inputBackend=os is currently supported on Windows only".into());
+        }
+        Ok(Some(cdp_backend))
+    }
 }
 
 fn exec_list_windows(service: &McpService, secrets: &[String]) -> ToolCallResult {
@@ -650,8 +705,7 @@ async fn exec_click(service: &McpService, args: &Value) -> Result<ToolCallResult
     let ref_id = arg_str(args, "ref")
         .or_else(|| arg_str(args, "refId"))
         .ok_or("missing required parameter: ref")?;
-    let hi = resolve_human_input(service, args);
-    if let Some(hi) = hi {
+    if let Some(backend) = resolve_input_backend(service, args)? {
         let ctl = resolve_ctl_optional(service, args)
             .await?
             .ok_or("control plane extension is not enabled for this session")?;
@@ -659,12 +713,12 @@ async fn exec_click(service: &McpService, args: &Value) -> Result<ToolCallResult
             .locate_ref(ref_id)
             .await
             .map_err(|e| format!("locate_ref failed: {e}"))?;
-        let pt = hi
+        let pt = backend
             .click_rect(human_rect(loc.rect))
             .await
             .map_err(|e| format!("click failed: {e}"))?;
         return Ok(ok_json(
-            json!({ "ok": true, "ref": ref_id, "trusted": true, "x": pt.x, "y": pt.y }),
+            json!({ "ok": true, "ref": ref_id, "trusted": true, "backend": backend.backend_name(), "x": pt.x, "y": pt.y }),
         ));
     }
     resolve_ctl(service, args)
@@ -686,8 +740,7 @@ async fn exec_type(service: &McpService, args: &Value) -> Result<ToolCallResult,
         .and_then(Value::as_str)
         .ok_or("missing required parameter: text")?;
     let submit = arg_bool(args, "submit").unwrap_or(false);
-    let hi = resolve_human_input(service, args);
-    if let Some(hi) = hi {
+    if let Some(backend) = resolve_input_backend(service, args)? {
         let ctl = resolve_ctl_optional(service, args)
             .await?
             .ok_or("control plane extension is not enabled for this session")?;
@@ -695,19 +748,22 @@ async fn exec_type(service: &McpService, args: &Value) -> Result<ToolCallResult,
             .locate_ref(ref_id)
             .await
             .map_err(|e| format!("locate_ref failed: {e}"))?;
-        hi.click_rect(human_rect(loc.rect))
+        backend
+            .click_rect(human_rect(loc.rect))
             .await
             .map_err(|e| format!("focus click failed: {e}"))?;
-        hi.type_text(text)
+        backend
+            .type_text(text)
             .await
             .map_err(|e| format!("type failed: {e}"))?;
         if submit {
-            hi.press_key("Enter")
+            backend
+                .press_key("Enter")
                 .await
                 .map_err(|e| format!("submit Enter failed: {e}"))?;
         }
         return Ok(ok_json(
-            json!({ "ok": true, "ref": ref_id, "submitted": submit, "trusted": true }),
+            json!({ "ok": true, "ref": ref_id, "submitted": submit, "trusted": true, "backend": backend.backend_name() }),
         ));
     }
     let ctl = resolve_ctl(service, args).await?;
@@ -726,14 +782,15 @@ async fn exec_type(service: &McpService, args: &Value) -> Result<ToolCallResult,
 
 async fn exec_press_key(service: &McpService, args: &Value) -> Result<ToolCallResult, String> {
     let key = arg_str(args, "key").ok_or("missing required parameter: key")?;
-    let hi = resolve_human_input(service, args);
-    if let Some(hi) = hi {
-        // 确保目标会话仍然有效（租约或运行中窗口）。
+    if let Some(backend) = resolve_input_backend(service, args)? {
         resolve_session(service, args)?;
-        hi.press_key(key)
+        backend
+            .press_key(key)
             .await
             .map_err(|e| format!("press_key failed: {e}"))?;
-        return Ok(ok_json(json!({ "ok": true, "key": key, "trusted": true })));
+        return Ok(ok_json(
+            json!({ "ok": true, "key": key, "trusted": true, "backend": backend.backend_name() }),
+        ));
     }
     resolve_ctl(service, args)
         .await?
@@ -747,8 +804,7 @@ async fn exec_hover(service: &McpService, args: &Value) -> Result<ToolCallResult
     let ref_id = arg_str(args, "ref")
         .or_else(|| arg_str(args, "refId"))
         .ok_or("missing required parameter: ref")?;
-    let hi = resolve_human_input(service, args);
-    if let Some(hi) = hi {
+    if let Some(backend) = resolve_input_backend(service, args)? {
         let ctl = resolve_ctl_optional(service, args)
             .await?
             .ok_or("control plane extension is not enabled for this session")?;
@@ -756,12 +812,12 @@ async fn exec_hover(service: &McpService, args: &Value) -> Result<ToolCallResult
             .locate_ref(ref_id)
             .await
             .map_err(|e| format!("locate_ref failed: {e}"))?;
-        let pt = hi
+        let pt = backend
             .hover_rect(human_rect(loc.rect))
             .await
             .map_err(|e| format!("hover failed: {e}"))?;
         return Ok(ok_json(
-            json!({ "ok": true, "ref": ref_id, "trusted": true, "x": pt.x, "y": pt.y }),
+            json!({ "ok": true, "ref": ref_id, "trusted": true, "backend": backend.backend_name(), "x": pt.x, "y": pt.y }),
         ));
     }
     resolve_ctl(service, args)
@@ -777,8 +833,7 @@ async fn exec_hover(service: &McpService, args: &Value) -> Result<ToolCallResult
 async fn exec_scroll(service: &McpService, args: &Value) -> Result<ToolCallResult, String> {
     let delta_x = args.get("deltaX").and_then(Value::as_f64).unwrap_or(0.0);
     let delta_y = args.get("deltaY").and_then(Value::as_f64).unwrap_or(0.0);
-    let hi = resolve_human_input(service, args);
-    if let Some(hi) = hi {
+    if let Some(backend) = resolve_input_backend(service, args)? {
         let at = if let (Some(x), Some(y)) = (
             args.get("x").and_then(Value::as_f64),
             args.get("y").and_then(Value::as_f64),
@@ -799,11 +854,12 @@ async fn exec_scroll(service: &McpService, args: &Value) -> Result<ToolCallResul
         } else {
             None
         };
-        hi.scroll(delta_x, delta_y, at)
+        backend
+            .scroll(delta_x, delta_y, at)
             .await
             .map_err(|e| format!("scroll failed: {e}"))?;
         return Ok(ok_json(
-            json!({ "ok": true, "deltaX": delta_x, "deltaY": delta_y, "trusted": true }),
+            json!({ "ok": true, "deltaX": delta_x, "deltaY": delta_y, "trusted": true, "backend": backend.backend_name() }),
         ));
     }
     resolve_ctl(service, args)
@@ -828,15 +884,15 @@ async fn exec_mouse_move(service: &McpService, args: &Value) -> Result<ToolCallR
         .get("y")
         .and_then(Value::as_f64)
         .ok_or("missing required parameter: y")?;
-    let hi = resolve_human_input(service, args)
-        .ok_or("browser_mouse_move requires an active session with control pipe CDP (pipe_cdp)")?;
+    let backend = resolve_input_backend(service, args)?
+        .ok_or("browser_mouse_move requires an active session with control pipe CDP (pipe_cdp) or an OS input session")?;
     resolve_session(service, args)?;
-    let pt = hi
+    let pt = backend
         .move_to(whorl_cdp::Point { x, y })
         .await
         .map_err(|e| format!("mouse_move failed: {e}"))?;
     Ok(ok_json(
-        json!({ "ok": true, "x": pt.x, "y": pt.y, "trusted": true }),
+        json!({ "ok": true, "x": pt.x, "y": pt.y, "trusted": true, "backend": backend.backend_name() }),
     ))
 }
 

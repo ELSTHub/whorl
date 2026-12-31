@@ -5,6 +5,8 @@
     "prepare": "node scripts/setup-git-hooks.mjs",
     "check:changelog": "node scripts/check-changelog.mjs",
     "gen:changelog": "node scripts/changelog.mjs",
+    "clean": "pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/cleanup-workspace.ps1",
+    "clean:dry": "pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/cleanup-workspace.ps1 -DryRun",
     "release": "node scripts/release.mjs"
   }
 }

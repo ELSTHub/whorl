@@ -512,74 +512,6 @@ fn canonicalize_data(v: &mut Value) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn late_probe_preserves_renames_and_rejects_changed_or_deleted_proxies() {
-        let dir = tempfile::tempdir().unwrap();
-        let app = App::new(crate::Config::new(
-            whorl_store::Store::open(dir.path()).unwrap(),
-            "k",
-        ));
-        let snapshot = app
-            .store
-            .add_proxy(Proxy {
-                host: "localhost".into(),
-                port: 8080,
-                password: "old".into(),
-                ..Proxy::default()
-            })
-            .unwrap();
-        let mut edited = snapshot.clone();
-        edited.name = "renamed".into();
-        app.store.put_proxy(edited).unwrap();
-        let (mut saved, _) = save_probe(&app, &snapshot, |p| p.latency_ms = 12, true).unwrap();
-        assert_eq!(saved.name, "renamed");
-        assert_eq!(saved.latency_ms, 12);
-        saved.password = "new".into();
-        app.store.put_proxy(saved).unwrap();
-        let stale = save_probe(&app, &snapshot, |_| panic!("stale credentials"), true).unwrap_err();
-        assert_eq!(stale.status, StatusCode::CONFLICT);
-        assert_eq!(app.store.get_proxy(&snapshot.id).unwrap().password, "new");
-        assert!(app.store.delete_proxy(&snapshot.id).unwrap());
-        assert!(save_probe(&app, &snapshot, |_| panic!("deleted"), false).is_err());
-        assert!(app.store.get_proxy(&snapshot.id).is_none());
-    }
-
-    /// `POST /import` 的 Go 口径：每一层键名都不区分大小写。
-    /// 修之前：`Windows` 被 serde 当未知键丢掉（`has("windows")` 精确匹配失败 → 400），
-    /// 元素里的 `Name` / `OsType` 被丢掉 → 静默落盘一条空名窗口。
-    #[test]
-    fn canonicalize_data_makes_import_case_insensitive_like_go() {
-        let mut v = json!({
-            "Windows": [{"Name": "x", "OsType": "windows", "Seed": 7}],
-            "Proxies": [{"Host": "1.2.3.4", "Port": 8080}],
-            "Groups": []
-        });
-        canonicalize_data(&mut v);
-        assert!(v.get("windows").is_some(), "顶层集合键归一");
-        assert!(v.get("proxies").is_some(), "顶层集合键归一");
-        let d: whorl_store::Data = serde_json::from_value(v).expect("Data 反序列化");
-        assert_eq!(d.windows.len(), 1);
-        assert_eq!(d.windows[0].name, "x", "元素键归一后不再被当未知键丢弃");
-        assert_eq!(d.windows[0].os_type, "windows");
-        assert_eq!(d.windows[0].seed, 7);
-        assert_eq!(d.proxies[0].host, "1.2.3.4");
-        assert_eq!(d.proxies[0].port, 8080);
-    }
-
-    /// 已是规范拼写时不动（快速路径），且不误伤未知键。
-    #[test]
-    fn canonicalize_data_keeps_canonical_and_unknown_keys() {
-        let mut v = json!({"windows": [{"name": "y", "zzz": 1}], "seq": 3});
-        let before = v.clone();
-        canonicalize_data(&mut v);
-        assert_eq!(v, before);
-    }
-}
-
 // ---- updates ----
 
 const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -2173,4 +2105,72 @@ pub async fn regenerate_window(State(app): State<SharedApp>, req: Request) -> Re
     let decorated = crate::wire::decorate_one(&app.store, &updated);
     let with_rt = with_runtime(&app, decorated, &updated);
     ok(&Value::Object(with_rt))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn late_probe_preserves_renames_and_rejects_changed_or_deleted_proxies() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::new(crate::Config::new(
+            whorl_store::Store::open(dir.path()).unwrap(),
+            "k",
+        ));
+        let snapshot = app
+            .store
+            .add_proxy(Proxy {
+                host: "localhost".into(),
+                port: 8080,
+                password: "old".into(),
+                ..Proxy::default()
+            })
+            .unwrap();
+        let mut edited = snapshot.clone();
+        edited.name = "renamed".into();
+        app.store.put_proxy(edited).unwrap();
+        let (mut saved, _) = save_probe(&app, &snapshot, |p| p.latency_ms = 12, true).unwrap();
+        assert_eq!(saved.name, "renamed");
+        assert_eq!(saved.latency_ms, 12);
+        saved.password = "new".into();
+        app.store.put_proxy(saved).unwrap();
+        let stale = save_probe(&app, &snapshot, |_| panic!("stale credentials"), true).unwrap_err();
+        assert_eq!(stale.status, StatusCode::CONFLICT);
+        assert_eq!(app.store.get_proxy(&snapshot.id).unwrap().password, "new");
+        assert!(app.store.delete_proxy(&snapshot.id).unwrap());
+        assert!(save_probe(&app, &snapshot, |_| panic!("deleted"), false).is_err());
+        assert!(app.store.get_proxy(&snapshot.id).is_none());
+    }
+
+    /// `POST /import` 的 Go 口径：每一层键名都不区分大小写。
+    /// 修之前：`Windows` 被 serde 当未知键丢掉（`has("windows")` 精确匹配失败 → 400），
+    /// 元素里的 `Name` / `OsType` 被丢掉 → 静默落盘一条空名窗口。
+    #[test]
+    fn canonicalize_data_makes_import_case_insensitive_like_go() {
+        let mut v = json!({
+            "Windows": [{"Name": "x", "OsType": "windows", "Seed": 7}],
+            "Proxies": [{"Host": "1.2.3.4", "Port": 8080}],
+            "Groups": []
+        });
+        canonicalize_data(&mut v);
+        assert!(v.get("windows").is_some(), "顶层集合键归一");
+        assert!(v.get("proxies").is_some(), "顶层集合键归一");
+        let d: whorl_store::Data = serde_json::from_value(v).expect("Data 反序列化");
+        assert_eq!(d.windows.len(), 1);
+        assert_eq!(d.windows[0].name, "x", "元素键归一后不再被当未知键丢弃");
+        assert_eq!(d.windows[0].os_type, "windows");
+        assert_eq!(d.windows[0].seed, 7);
+        assert_eq!(d.proxies[0].host, "1.2.3.4");
+        assert_eq!(d.proxies[0].port, 8080);
+    }
+
+    /// 已是规范拼写时不动（快速路径），且不误伤未知键。
+    #[test]
+    fn canonicalize_data_keeps_canonical_and_unknown_keys() {
+        let mut v = json!({"windows": [{"name": "y", "zzz": 1}], "seq": 3});
+        let before = v.clone();
+        canonicalize_data(&mut v);
+        assert_eq!(v, before);
+    }
 }

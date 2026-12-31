@@ -571,4 +571,22 @@ describe('WindowsWorkbench 真实数据接线', () => {
     const formDialog = await screen.findByRole('dialog', { name: '新建窗口' });
     expect(formDialog).toBeInTheDocument();
   });
+
+  it('状态指示器暴露 img 角色与非颜色形状差异，扩展按钮 aria-label 以可见文本开头', async () => {
+    currentWindows = [
+      { ...fixtureWindows()[0], id: 'w1', name: '东京主号', status: 'running', running: true, pluginAll: true },
+      { ...fixtureWindows()[1], id: 'w2', name: '美西店铺', status: 'stopped', running: false, pluginAll: false, pluginId: [] }
+    ];
+    wrap(<WindowsWorkbench />);
+    await screen.findByText('东京主号');
+
+    const runningDot = screen.getByRole('img', { name: '运行中' });
+    const stoppedDot = screen.getByRole('img', { name: '已停止' });
+    expect(runningDot.style.background).toContain('var(--w-running)');
+    expect(stoppedDot.style.background).toBe('transparent');
+    expect(stoppedDot.style.border).toContain('var(--w-stopped)');
+
+    expect(screen.getByRole('button', { name: '扩展 全部，管理 东京主号' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '扩展 0，管理 美西店铺' })).toBeInTheDocument();
+  });
 });

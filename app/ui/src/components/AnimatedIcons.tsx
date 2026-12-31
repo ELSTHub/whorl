@@ -10,7 +10,6 @@ export function AnimatedWhorlMark({ size = 34 }: { size?: number }) {
   return (
     <motion.div
       whileHover={{ rotate: -4, scale: 1.06 }}
-      whileTap={{ scale: 0.94 }}
       transition={SPRING_POP}
       className="flex shrink-0 items-center justify-center"
       style={{

@@ -133,4 +133,27 @@ describe('WindowExtensionsModal pluginAll 开关', () => {
     expect(clearIntervalSpy).not.toHaveBeenCalledWith(modalTimerId);
     expect(mockedGetWindow).toHaveBeenCalledTimes(1);
   });
+
+  it('搜索输入框具备显式 aria-label，扩展行暴露 checkbox 角色与 aria-checked 状态', async () => {
+    mockedGetWindow.mockResolvedValue({ id: 'w1', pluginAll: false, pluginId: ['ext-1'] });
+    (api.extensions.list as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      items: [
+        { id: 'ext-1', name: 'MetaMask', version: '12.0.0', description: 'Wallet', enabled: true },
+        { id: 'ext-2', name: 'uBlock', version: '1.58.0', description: 'Blocker', enabled: true }
+      ]
+    });
+
+    wrap({ id: 'w1', name: '测试窗口', status: 'stopped', pluginAll: false, pluginId: ['ext-1'] } as WindowModel);
+
+    const searchInput = await screen.findByRole('textbox', { name: '搜索扩展' });
+    expect(searchInput.parentElement?.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+
+    const mmRow = await screen.findByRole('checkbox', { name: /MetaMask/ });
+    const ubRow = screen.getByRole('checkbox', { name: /uBlock/ });
+    expect(mmRow).toHaveAttribute('aria-checked', 'true');
+    expect(ubRow).toHaveAttribute('aria-checked', 'false');
+
+    fireEvent.click(ubRow);
+    expect(ubRow).toHaveAttribute('aria-checked', 'true');
+  });
 });

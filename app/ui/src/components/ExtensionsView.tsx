@@ -617,11 +617,12 @@ export function ExtensionsView() {
             className="focus-ring-within flex w-[240px] items-center gap-2 rounded-[9px] border px-3 py-1.5"
             style={{ borderColor: 'var(--w-border)', background: 'var(--w-surface)' }}
           >
-            <Search className="size-3.5 shrink-0" style={{ color: 'var(--w-text-faint)' }} />
+            <Search className="size-3.5 shrink-0" style={{ color: 'var(--w-text-faint)' }} aria-hidden="true" />
             <input
               value={q}
               onChange={(e) => setQ(e.target.value)}
               placeholder="搜索名称或描述"
+              aria-label="搜索名称或描述"
               className="w-full bg-transparent text-[12.5px] outline-none"
               style={{ color: 'var(--w-text)' }}
             />

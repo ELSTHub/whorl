@@ -1,3 +1,83 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+
+const stylesDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const globalsCss = fs.readFileSync(path.join(stylesDir, 'globals.css'), 'utf8');
+const demoCss = fs.readFileSync(path.resolve(stylesDir, '../demo/demo.css'), 'utf8');
+const tokensCss = fs.readFileSync(path.join(stylesDir, 'tokens.css'), 'utf8');
+
+interface Rgba {
+  r: number;
+  g: number;
+  b: number;
+  a: number;
+}
+
+function parseColor(raw: string): Rgba {
+  const value = raw.trim();
+  const hexMatch = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(value);
+  if (hexMatch) {
+    const hex = hexMatch[1];
+    if (hex.length === 3) {
+      return {
+        r: parseInt(hex[0] + hex[0], 16),
+        g: parseInt(hex[1] + hex[1], 16),
+        b: parseInt(hex[2] + hex[2], 16),
+        a: 1
+      };
+    }
+    return {
+      r: parseInt(hex.slice(0, 2), 16),
+      g: parseInt(hex.slice(2, 4), 16),
+      b: parseInt(hex.slice(4, 6), 16),
+      a: 1
+    };
+  }
+
+  const rgbaMatch = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(value);
+  if (rgbaMatch) {
+    return {
+      r: Number(rgbaMatch[1]),
+      g: Number(rgbaMatch[2]),
+      b: Number(rgbaMatch[3]),
+      a: rgbaMatch[4] === undefined ? 1 : Number(rgbaMatch[4])
+    };
+  }
+
+  throw new Error(`Unsupported color format: ${raw}`);
+}
+
+function compositeOver(fg: Rgba, bg: Rgba): Rgba {
+  if (fg.a >= 1) return fg;
+  const a = fg.a;
+  return {
+    r: fg.r * a + bg.r * (1 - a),
+    g: fg.g * a + bg.g * (1 - a),
+    b: fg.b * a + bg.b * (1 - a),
+    a: 1
+  };
+}
+
+function relativeLuminance(color: Rgba): number {
+  const toLinear = (channel: number) => {
+    const c = channel / 255;
+    return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * toLinear(color.r) + 0.7152 * toLinear(color.g) + 0.0722 * toLinear(color.b);
+}
+
+function contrastRatio(fgRaw: string, bgRaw: string): number {
+  const bg = parseColor(bgRaw);
+  const fg = compositeOver(parseColor(fgRaw), bg);
+  const l1 = relativeLuminance(fg);
+  const l2 = relativeLuminance(bg);
+  const lighter = Math.max(l1, l2);
+  const darker = Math.min(l1, l2);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
 function compositeCssColor(overlayRaw: string, baseRaw: string): string {
   const c = compositeOver(parseColor(overlayRaw), parseColor(baseRaw));
   return `rgb(${c.r}, ${c.g}, ${c.b})`;

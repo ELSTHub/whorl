@@ -7,6 +7,11 @@ export { Input, FieldLabel, FieldHint, inputBaseCls, type InputProps } from './I
 export { Textarea, type TextareaProps } from './Textarea';
 export { Select, SelectItem, type SelectProps, type SelectOption } from './Select';
 export { Switch, type SwitchProps } from './Switch';
+export {
+  SegmentedControl,
+  type SegmentedControlProps,
+  type SegmentedControlOption
+} from './SegmentedControl';
 export { Checkbox, type CheckboxProps } from './Checkbox';
 export { Tabs, TabsList, TabsTrigger, TabsContent, RadixTabs, type TabsProps, type TabsListProps, type TabsTriggerProps } from './Tabs';
 export {

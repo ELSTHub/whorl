@@ -153,6 +153,41 @@ describe('V01Titlebar 平台窗口控制按钮', () => {
     expect(screen.queryByLabelText('最小化窗口')).toBeNull();
     expect(screen.getByTestId('titlebar-inner').className).toContain('px-4');
   });
+
+  it('版本状态胶囊为可聚焦按钮，支持键盘/点击展开浮层、悬停内容不关闭及 Escape 关闭回焦', async () => {
+    setPlatform('Win32');
+    hostMocks.getHostVersions.mockResolvedValue({ shell: 'tauri', app: 'v0.1.10-20261228.abc1234', platform: 'windows' });
+
+    renderTitlebar();
+    const trigger = await screen.findByRole('button', { name: /版本与服务状态/ });
+    expect(trigger).toHaveAttribute('type', 'button');
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
+
+    // Activate via click (keyboard Enter/Space also triggers native button click)
+    fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+
+    const serviceBadge = await screen.findByText('服务正常');
+    const popoverContent = serviceBadge.closest('[data-radix-popper-content-wrapper]')?.firstElementChild as HTMLElement;
+    expect(popoverContent).toBeTruthy();
+    expect(popoverContent.className).not.toContain('pointer-events-none');
+    expect(screen.getByText('Whorl 桌面端')).toBeInTheDocument();
+    expect(screen.getByText('127.0.0.1:52800')).toBeInTheDocument();
+
+    // Hovering over popover content keeps it open
+    fireEvent.mouseEnter(popoverContent);
+    fireEvent.mouseMove(popoverContent);
+    expect(screen.getByText('服务正常')).toBeInTheDocument();
+
+    // Escape closes popover and returns focus to trigger
+    fireEvent.keyDown(popoverContent, { key: 'Escape', code: 'Escape' });
+    await waitFor(() => expect(screen.queryByText('Whorl 桌面端')).toBeNull());
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
 });
 
 describe('V01Titlebar 最大化状态事件刷新（无空闲轮询）', () => {

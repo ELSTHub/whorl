@@ -1,17 +1,26 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import NumberFlow from '@number-flow/react';
 import { AlertTriangle, ArrowLeft, HardDrive, Loader2, RotateCcw, Search, Trash2, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useQueryClient } from '@tanstack/react-query';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import { api } from '../lib/api';
 import { fmtBytes, formatApiError } from '../lib/format';
+import { INITIAL_VIRTUAL_RECT, measureVirtualRowElement, observeVirtualContainerRect } from '../lib/virtual';
 import type { ProxyModel, WindowModel } from '../lib/types';
 import { useProxies, useTrash } from '../queries/hooks';
 import { queryKeys } from '../queries/keys';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/Dialog';
 import { Checkbox } from './ui';
+import {
+  AriaTable,
+  AriaTableCell,
+  AriaTableColumnHeader,
+  AriaTableRow,
+  AriaTableRowGroup
+} from './ui/AriaTable';
 import { message } from './ui/message';
-import { EASE_OUT, SPRING_POP, staggerDelay } from './motion';
+import { EASE_OUT, SPRING_POP } from './motion';
 
 export type PermanentDeleteMode = 'single' | 'batch' | 'empty';
 export interface PermanentDeleteTarget { mode: PermanentDeleteMode; items: WindowModel[] }
@@ -135,6 +144,7 @@ export function TrashView({ onBack }: TrashViewProps) {
   const [permanentTarget, setPermanentTarget] = useState<PermanentDeleteTarget | null>(null);
   const [failures, setFailures] = useState<Map<string, string>>(() => new Map());
   const [busy, setBusy] = useState(false);
+  const trashScrollRef = useRef<HTMLDivElement | null>(null);
 
   const items = useMemo(() => trashQuery.data?.items ?? [], [trashQuery.data]);
   const totalCount = trashQuery.data?.total ?? items.length;
@@ -167,6 +177,17 @@ export function TrashView({ onBack }: TrashViewProps) {
 
   const selectedVisibleCount = visibleItems.filter((w) => selectedIds.has(w.id)).length;
   const allSelected = visibleItems.length > 0 && selectedVisibleCount === visibleItems.length;
+
+  const trashVirtualizer = useVirtualizer({
+    count: visibleItems.length,
+    getScrollElement: () => trashScrollRef.current,
+    estimateSize: () => 60,
+    overscan: 6,
+    getItemKey: (index) => visibleItems[index]?.id ?? index,
+    initialRect: INITIAL_VIRTUAL_RECT,
+    observeElementRect: observeVirtualContainerRect,
+    measureElement: measureVirtualRowElement
+  });
 
   const toggleOne = (id: string) => {
     setSelectedIds((prev) => {
@@ -348,91 +369,129 @@ export function TrashView({ onBack }: TrashViewProps) {
         </motion.div>
       ) : (
         <section className="v01-card flex min-h-0 flex-1 flex-col overflow-hidden" aria-label="回收站窗口列表">
-          <div className="grid shrink-0 grid-cols-12 items-center gap-3 px-4 py-2.5 text-[11.5px] font-medium" style={{ color: 'var(--w-text-faint)', borderBottom: '1px solid var(--w-border)' }}>
-            <div className="col-span-4 flex items-center gap-2.5">
-              <Checkbox
-                aria-label="全选回收站窗口"
-                checked={allSelected ? true : selectedVisibleCount > 0 ? 'indeterminate' : false}
-                onCheckedChange={() => toggleAllVisible()}
-              />
-              <span>窗口与原备注</span>
-            </div>
-            <div className="col-span-3">原代理</div>
-            <div className="col-span-2">删除时间</div>
-            <div className="col-span-1">占用空间</div>
-            <div className="col-span-2 text-right">操作</div>
-          </div>
+          <AriaTable
+            aria-label="回收站窗口列表"
+            rowCount={1 + Math.max(visibleItems.length, 1)}
+            colCount={5}
+            className="flex min-h-0 flex-1 flex-col overflow-hidden"
+          >
+            <AriaTableRowGroup className="shrink-0">
+              <AriaTableRow
+                rowIndex={1}
+                className="grid grid-cols-12 items-center gap-3 px-4 py-2.5 text-[11.5px] font-medium"
+                style={{ color: 'var(--w-text-faint)', borderBottom: '1px solid var(--w-border)' }}
+              >
+                <AriaTableColumnHeader className="col-span-4 flex items-center gap-2.5">
+                  <Checkbox
+                    aria-label="全选回收站窗口"
+                    checked={allSelected ? true : selectedVisibleCount > 0 ? 'indeterminate' : false}
+                    onCheckedChange={() => toggleAllVisible()}
+                  />
+                  <span>窗口与原备注</span>
+                </AriaTableColumnHeader>
+                <AriaTableColumnHeader className="col-span-3">原代理</AriaTableColumnHeader>
+                <AriaTableColumnHeader className="col-span-2">删除时间</AriaTableColumnHeader>
+                <AriaTableColumnHeader className="col-span-1">占用空间</AriaTableColumnHeader>
+                <AriaTableColumnHeader className="col-span-2 text-right">操作</AriaTableColumnHeader>
+              </AriaTableRow>
+            </AriaTableRowGroup>
 
-          <div className="whorl-scroll min-h-0 flex-1 divide-y overflow-y-auto" style={{ borderColor: 'var(--w-border)' }}>
-            {trashQuery.isLoading ? (
-              <div className="py-14 text-center text-[13px]" style={{ color: 'var(--w-text-muted)' }}>正在加载回收站…</div>
-            ) : visibleItems.length === 0 ? (
-              <div className="flex flex-col items-center gap-2 py-12 text-center text-[13px]" style={{ color: 'var(--w-text-muted)' }}>
-                <span>没有符合搜索条件的已删窗口</span>
-                <button type="button" onClick={() => setQuery('')} className="text-[12px] font-medium hover:underline" style={{ color: 'var(--w-brand)' }}>
-                  清除搜索条件
-                </button>
-              </div>
-            ) : (
-              <AnimatePresence initial={false}>
-                {visibleItems.map((w, idx) => {
-                  const checked = selectedIds.has(w.id);
-                  const p = w.proxy || (w.proxyId ? proxiesById.get(w.proxyId) || null : null);
-                  return (
-                    <motion.div
-                      key={w.id} layout="position" data-trash-row={w.id}
-                      initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, height: 0 }}
-                      transition={{ duration: 0.2, delay: staggerDelay(idx), ease: EASE_OUT }}
-                      className="grid min-h-[60px] grid-cols-12 items-center gap-3 overflow-hidden px-4 py-2.5 transition-colors hover:bg-[var(--w-surface-hover)]"
-                      style={{ borderColor: 'var(--w-border)', background: checked ? 'var(--w-surface-subtle)' : undefined }}
-                    >
-                      <div className="col-span-4 flex min-w-0 items-center gap-2.5">
-                        <Checkbox
-                          aria-label={`选择 ${w.name}`}
-                          checked={checked}
-                          onCheckedChange={() => toggleOne(w.id)}
-                        />
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate text-[13.5px] font-medium leading-snug" style={{ color: 'var(--w-text)' }}>{w.name}</p>
-                          <p className="truncate text-[11.5px] leading-snug" style={{ color: 'var(--w-text-faint)' }}>{w.remark || '无备注'}</p>
-                          {failures.has(w.id) && (
-                            <p className="break-all text-[11.5px] leading-snug" style={{ color: 'var(--w-danger)' }}>{failures.get(w.id)}</p>
-                          )}
+            <AriaTableRowGroup ref={trashScrollRef} className="whorl-scroll min-h-0 flex-1 overflow-y-auto" style={{ borderColor: 'var(--w-border)' }}>
+              {trashQuery.isLoading ? (
+                <AriaTableRow rowIndex={2}>
+                  <AriaTableCell colSpan={5} className="py-14 text-center text-[13px]" style={{ color: 'var(--w-text-muted)' }}>
+                    正在加载回收站…
+                  </AriaTableCell>
+                </AriaTableRow>
+              ) : visibleItems.length === 0 ? (
+                <AriaTableRow rowIndex={2}>
+                  <AriaTableCell colSpan={5} className="flex flex-col items-center gap-2 py-12 text-center text-[13px]" style={{ color: 'var(--w-text-muted)' }}>
+                    <span>没有符合搜索条件的已删窗口</span>
+                    <button type="button" onClick={() => setQuery('')} className="text-[12px] font-medium hover:underline" style={{ color: 'var(--w-brand)' }}>
+                      清除搜索条件
+                    </button>
+                  </AriaTableCell>
+                </AriaTableRow>
+              ) : (
+                <div
+                  style={{
+                    height: `${trashVirtualizer.getTotalSize()}px`,
+                    width: '100%',
+                    position: 'relative'
+                  }}
+                >
+                  {trashVirtualizer.getVirtualItems().map((virtualRow) => {
+                    const w = visibleItems[virtualRow.index];
+                    if (!w) return null;
+                    const checked = selectedIds.has(w.id);
+                    const p = w.proxy || (w.proxyId ? proxiesById.get(w.proxyId) || null : null);
+                    return (
+                      <div
+                        key={w.id}
+                        ref={trashVirtualizer.measureElement}
+                        data-index={virtualRow.index}
+                        role="row"
+                        aria-rowindex={virtualRow.index + 2}
+                        data-trash-row={w.id}
+                        className="grid min-h-[60px] grid-cols-12 items-center gap-3 overflow-hidden px-4 py-2.5 transition-colors hover:bg-[var(--w-surface-hover)]"
+                        style={{
+                          position: 'absolute',
+                          top: 0,
+                          left: 0,
+                          width: '100%',
+                          transform: `translateY(${virtualRow.start}px)`,
+                          borderTop: virtualRow.index > 0 ? '1px solid var(--w-border)' : undefined,
+                          background: checked ? 'var(--w-surface-subtle)' : undefined
+                        }}
+                      >
+                        <div role="cell" className="col-span-4 flex min-w-0 items-center gap-2.5">
+                          <Checkbox
+                            aria-label={`选择 ${w.name}`}
+                            checked={checked}
+                            onCheckedChange={() => toggleOne(w.id)}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-[13.5px] font-medium leading-snug" style={{ color: 'var(--w-text)' }}>{w.name}</p>
+                            <p className="truncate text-[11.5px] leading-snug" style={{ color: 'var(--w-text-faint)' }}>{w.remark || '无备注'}</p>
+                            {failures.has(w.id) && (
+                              <p className="break-all text-[11.5px] leading-snug" style={{ color: 'var(--w-danger)' }}>{failures.get(w.id)}</p>
+                            )}
+                          </div>
+                        </div>
+                        <div role="cell" className="col-span-3 min-w-0">
+                          <span className="t-mono break-all text-[12px] leading-snug" style={{ color: 'var(--w-text-secondary)' }}>{formatTrashProxy(p)}</span>
+                        </div>
+                        <div role="cell" className="col-span-2">
+                          <span className="whitespace-nowrap text-[12px]" style={{ color: 'var(--w-text-secondary)' }}>{formatDeletedRelativeTime(w.deletedAt)}</span>
+                        </div>
+                        <div role="cell" className="col-span-1">
+                          <span className="t-mono whitespace-nowrap text-[12px]" style={{ color: 'var(--w-text-secondary)' }}>{fmtBytes(profileBytesOf(w))}</span>
+                        </div>
+                        <div role="cell" className="col-span-2 flex items-center justify-end gap-1.5">
+                          <button
+                            type="button" disabled={busy} aria-label={`恢复 ${w.name}`} onClick={() => void handleRestore([w.id])}
+                            className="inline-flex items-center gap-1 whitespace-nowrap rounded-[8px] px-2 py-1 text-[12px] font-medium disabled:opacity-50"
+                            style={{ background: 'var(--w-accent-soft)', color: 'var(--w-text)' }}
+                          >
+                            <RotateCcw className="size-3" />
+                            <span>恢复</span>
+                          </button>
+                          <button
+                            type="button" disabled={busy} aria-label={`彻底删除 ${w.name}`} onClick={() => setPermanentTarget({ mode: 'single', items: [w] })}
+                            className="inline-flex items-center gap-1 whitespace-nowrap rounded-[8px] px-2 py-1 text-[12px] font-medium transition-colors hover:bg-[var(--w-danger-soft)] disabled:opacity-50"
+                            style={{ color: 'var(--w-danger)' }}
+                          >
+                            <Trash2 className="size-3" />
+                            <span>彻底删除</span>
+                          </button>
                         </div>
                       </div>
-                      <div className="col-span-3 min-w-0">
-                        <span className="t-mono break-all text-[12px] leading-snug" style={{ color: 'var(--w-text-secondary)' }}>{formatTrashProxy(p)}</span>
-                      </div>
-                      <div className="col-span-2">
-                        <span className="whitespace-nowrap text-[12px]" style={{ color: 'var(--w-text-secondary)' }}>{formatDeletedRelativeTime(w.deletedAt)}</span>
-                      </div>
-                      <div className="col-span-1">
-                        <span className="t-mono whitespace-nowrap text-[12px]" style={{ color: 'var(--w-text-secondary)' }}>{fmtBytes(profileBytesOf(w))}</span>
-                      </div>
-                      <div className="col-span-2 flex items-center justify-end gap-1.5">
-                        <button
-                          type="button" disabled={busy} aria-label={`恢复 ${w.name}`} onClick={() => void handleRestore([w.id])}
-                          className="inline-flex items-center gap-1 whitespace-nowrap rounded-[8px] px-2 py-1 text-[12px] font-medium disabled:opacity-50"
-                          style={{ background: 'var(--w-accent-soft)', color: 'var(--w-text)' }}
-                        >
-                          <RotateCcw className="size-3" />
-                          <span>恢复</span>
-                        </button>
-                        <button
-                          type="button" disabled={busy} aria-label={`彻底删除 ${w.name}`} onClick={() => setPermanentTarget({ mode: 'single', items: [w] })}
-                          className="inline-flex items-center gap-1 whitespace-nowrap rounded-[8px] px-2 py-1 text-[12px] font-medium transition-colors hover:bg-[var(--w-danger-soft)] disabled:opacity-50"
-                          style={{ color: 'var(--w-danger)' }}
-                        >
-                          <Trash2 className="size-3" />
-                          <span>彻底删除</span>
-                        </button>
-                      </div>
-                    </motion.div>
-                  );
-                })}
-              </AnimatePresence>
-            )}
-          </div>
+                    );
+                  })}
+                </div>
+              )}
+            </AriaTableRowGroup>
+          </AriaTable>
         </section>
       )}
 

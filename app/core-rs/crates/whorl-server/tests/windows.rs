@@ -1987,6 +1987,20 @@ async fn test_window_pin_and_reorder() {
 
     let stored = s.app.store.get_window(&ids[0]).unwrap();
     assert_eq!(stored.seq, 1);
+
+    let r = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{}", ids[1]),
+        &s.key,
+        Some(json!({"orderedIds": [ids[1], ids[2], ids[0]], "pinned": true})),
+    )
+    .await;
+    assert_eq!(r.code(), 200, "{}", r.raw);
+    let moved = s.app.store.get_window(&ids[1]).unwrap();
+    assert!(moved.pinned);
+    assert_eq!(moved.seq, 1);
+    assert!(!s.app.store.get_window(&ids[0]).unwrap().pinned);
 }
 
 #[tokio::test]

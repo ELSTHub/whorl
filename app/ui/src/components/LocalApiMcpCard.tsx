@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useId, useState } from 'react';
 import { Copy, Eye, EyeOff, Loader2, RotateCcw, Terminal } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -68,6 +68,7 @@ async function writeClipboard(text: string, okMessage: string): Promise<boolean>
 }
 
 export function LocalApiMcpCard() {
+  const headingId = useId();
   const queryClient = useQueryClient();
   const isTauri = shellKind() === 'tauri';
 
@@ -279,11 +280,11 @@ export function LocalApiMcpCard() {
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.22, delay: 0.05, ease: EASE_OUT }}
       className="v01-card flex flex-col gap-4 p-5"
-      aria-label="Local API 与 MCP"
+      aria-labelledby={headingId}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-[15px] font-semibold">Local API 与 MCP</h2>
+          <h2 id={headingId} className="text-[15px] font-semibold">Local API 与 MCP</h2>
           <p className="mt-0.5 text-[12px]" style={{ color: 'var(--w-text-muted)' }}>
             供本地 AI Agent 直连 /mcp 或调用 HTTP API（37 个工具含网络抓包）
           </p>

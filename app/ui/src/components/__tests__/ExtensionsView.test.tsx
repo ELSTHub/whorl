@@ -7,10 +7,18 @@ import * as host from '../../lib/host';
 
 const refetchLibrary = vi.fn().mockResolvedValue(undefined);
 const setDeveloperMode = vi.fn().mockResolvedValue(undefined);
+let mockedExtensions: Array<{
+  id: string;
+  name: string;
+  version: string;
+  manifestVersion?: number;
+  sizeBytes?: number;
+  description?: string;
+}> = [];
 
 vi.mock('../../lib/extension-store', () => ({
   useExtensionLibrary: () => ({
-    extensions: [],
+    extensions: mockedExtensions,
     developerMode: true,
     setDeveloperMode,
     removeExtension: vi.fn(),
@@ -28,6 +36,7 @@ vi.mock('../../lib/api', () => ({
 }));
 
 afterEach(() => {
+  mockedExtensions = [];
   cleanup();
   vi.restoreAllMocks();
   vi.clearAllMocks();
@@ -60,5 +69,23 @@ describe('导入扩展 - 本地目录', () => {
       expect(api.extensions.importLocal).toHaveBeenCalledWith('F:\\Extensions\\my-extension');
     });
     expect(api.uploadExtension).not.toHaveBeenCalled();
+  });
+
+  it('无障碍标题层级：h1 视图标题下扩展卡片使用 h2，不跳级到 h3', () => {
+    mockedExtensions = [
+      { id: 'ext_1', name: 'uBlock Origin', version: '1.60.0', manifestVersion: 3, sizeBytes: 1024, description: 'Ad blocker' }
+    ];
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <ExtensionsView />
+      </QueryClientProvider>
+    );
+
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
+    expect(screen.getByRole('heading', { level: 1, name: '扩展管理' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 2, name: 'uBlock Origin' })).toBeInTheDocument();
+    expect(container.querySelectorAll('h3')).toHaveLength(0);
   });
 });

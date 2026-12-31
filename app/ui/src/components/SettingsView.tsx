@@ -580,6 +580,7 @@ export function SettingsView({
 
   return (
     <div className="mx-auto flex w-full max-w-[720px] flex-col gap-4 px-5 py-6">
+      <h1 className="sr-only">系统设置</h1>
       {onBack && (
         <div className="flex items-center gap-2.5">
           <motion.button
@@ -597,6 +598,7 @@ export function SettingsView({
 
       {/* Card 1: Browser Kernel */}
       <motion.section
+        aria-labelledby="settings-kernel-heading"
         initial={{ opacity: 0, y: 8 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.22, ease: EASE_OUT }}
@@ -604,7 +606,7 @@ export function SettingsView({
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-[15px] font-semibold">浏览器内核</h2>
+            <h2 id="settings-kernel-heading" className="text-[15px] font-semibold">浏览器内核</h2>
             <p className="t-mono mt-0.5 text-[12px]" style={{ color: 'var(--w-text-muted)' }}>{kernelUpdateInfo.currentVersion ? `当前 ${kernelUpdateInfo.currentVersion} · 最新 ${kernelUpdateInfo.targetVersion}` : kernelUpdateInfo.targetVersion}</p>
           </div>
           <span
@@ -689,12 +691,13 @@ export function SettingsView({
 
       {/* Card 2: General Preferences */}
       <motion.section
+        aria-labelledby="settings-preferences-heading"
         initial={{ opacity: 0, y: 8 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.22, delay: 0.04, ease: EASE_OUT }}
         className="v01-card p-5"
       >
-        <h2 className="text-[15px] font-semibold">常规偏好</h2>
+        <h2 id="settings-preferences-heading" className="text-[15px] font-semibold">常规偏好</h2>
         <div className="mt-1 divide-y divide-[var(--w-border)]">
 
         {/* Close Action */}
@@ -908,6 +911,7 @@ export function SettingsView({
 
       <motion.section
         ref={updateSectionRef}
+        aria-labelledby="settings-update-heading"
         initial={{ opacity: 0, y: 8 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.22, delay: 0.07, ease: EASE_OUT }}
@@ -915,7 +919,7 @@ export function SettingsView({
       >
           <div className="flex items-center justify-between gap-3">
             <div>
-              <h2 className="text-[15px] font-semibold">软件更新</h2>
+              <h2 id="settings-update-heading" className="text-[15px] font-semibold">软件更新</h2>
               <p className="mt-0.5 text-[12px]" style={{ color: 'var(--w-text-muted)' }}>通过 GitHub Releases 检查与安装新版本</p>
             </div>
             <motion.button
@@ -1079,6 +1083,7 @@ export function SettingsView({
 
       {/* Card 4: About Whorl */}
       <motion.section
+        aria-labelledby="settings-about-heading"
         initial={{ opacity: 0, y: 8 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.22, delay: 0.1, ease: EASE_OUT }}
@@ -1095,7 +1100,7 @@ export function SettingsView({
           />
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-baseline gap-2">
-              <h2 className="text-[16px] font-semibold">关于 Whorl</h2>
+              <h2 id="settings-about-heading" className="text-[16px] font-semibold">关于 Whorl</h2>
               <span className="t-mono text-[12.5px] font-semibold" style={{ color: 'var(--w-text-secondary)' }}>
                 {curVer.short || '…'}
               </span>

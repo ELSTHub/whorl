@@ -1,11 +1,13 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import NumberFlow from '@number-flow/react';
 import {
   AlertTriangle,
   AppWindow,
   Archive,
+  ArrowDown,
+  ArrowUp,
   Globe,
   GripVertical,
   Loader2,
@@ -20,12 +22,25 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  StickyNote,
   Trash2,
   Upload,
   X
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ScrollArea } from './ui';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+  AriaTable,
+  AriaTableCell,
+  AriaTableColumnHeader,
+  AriaTableRow,
+  AriaTableRowGroup,
+  ScrollArea
+} from './ui';
 import { message } from './ui/message';
 import { api, initHostConnection } from '../lib/api';
 import { formatApiError, isKernelMissingError } from '../lib/format';
@@ -34,7 +49,8 @@ import { formatScreenLabel, osLabelOf } from '../lib/v01';
 import type { ProxyModel, WindowModel, WindowTemplate } from '../lib/types';
 import { useProxies, useSettings, useTrash, useWindows } from '../queries/hooks';
 import { queryKeys } from '../queries/keys';
-import { EASE_OUT, SPRING_GLIDE, SPRING_POP, staggerDelay } from './motion';
+import { EASE_OUT, SPRING_GLIDE, SPRING_POP } from './motion';
+import { INITIAL_VIRTUAL_RECT, measureVirtualRowElement, observeVirtualContainerRect } from '../lib/virtual';
 import { WindowFormModal } from './WindowFormModal';
 import { WindowExtensionsModal, normalizeDemoPluginIds } from './WindowExtensionsModal';
 import { useExtensionLibrary } from '../lib/extension-store';
@@ -87,13 +103,12 @@ export function WindowsWorkbench({
 
   const [filter, setFilter] = useState<StatusFilter>('all');
   const [query, setQuery] = useState('');
-  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
-  const [openMenuWin, setOpenMenuWin] = useState<WindowModel | null>(null);
-  const openMenuAnchorRef = useRef<HTMLElement | null>(null);
   const [pendingIds, setPendingIds] = useState<Set<string>>(() => new Set());
   const [pulseId, setPulseId] = useState<string | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dragPreviewIds, setDragPreviewIds] = useState<string[] | null>(null);
+  const [grabbedId, setGrabbedId] = useState<string | null>(null);
+  const [reorderStatus, setReorderStatus] = useState('');
   const dragSessionRef = useRef<{
     sourceId: string;
     startY: number;
@@ -111,6 +126,7 @@ export function WindowsWorkbench({
   const [remarkEdit, setRemarkEdit] = useState<{
     id: string;
     value: string;
+    returnFocusToMenu?: boolean;
   } | null>(null);
 
   // 独立渲染时的本地弹窗兜底（App 传入回调时由 App 统一托管）
@@ -130,60 +146,38 @@ export function WindowsWorkbench({
   const [presetTemplate, setPresetTemplate] = useState<WindowTemplate | null>(null);
 
   const searchRef = useRef<HTMLInputElement>(null);
-  const openMenuRef = useRef<HTMLDivElement>(null);
-  const menuPortalRef = useRef<HTMLDivElement | null>(null);
-  const [menuStyle, setMenuStyle] = useState<{ top: number; left: number } | null>(null);
+  const dragHandleRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const menuTriggerRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const remarkInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingHandleFocusIdRef = useRef<string | null>(null);
+  const pendingRemarkFocusIdRef = useRef<string | null>(null);
+  const pendingMenuTriggerFocusIdRef = useRef<string | null>(null);
+  const scrollAreaRef = useRef<HTMLDivElement | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
+
+  useEffect(() => () => {
+    dragCleanupRef.current?.();
+  }, []);
 
   const windows = useMemo(() => windowsQuery.data ?? [], [windowsQuery.data]);
   const hasRunningWindows = useMemo(() => windows.some(isWindowRunning), [windows]);
   const { extensions: demoExtensions } = useExtensionLibrary({ poll: hasRunningWindows });
+  const demoExtensionIdSet = useMemo(() => new Set(demoExtensions.map((e) => e.id)), [demoExtensions]);
   const backendDown = windowsQuery.isError;
   const settings = settingsQuery.data;
 
   useEffect(() => {
-    if (!openMenuId) return;
-    const onPointerDown = (e: PointerEvent) => {
-      const t = e.target as Node;
-      if ((t instanceof Element && t.closest('[aria-label^="更多操作 "]')) || menuPortalRef.current?.contains(t)) return;
-      setOpenMenuId(null);
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpenMenuId(null);
-    };
-    document.addEventListener('pointerdown', onPointerDown, true);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown, true);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [openMenuId]);
-
-  useLayoutEffect(() => {
-    const trigger = openMenuAnchorRef.current;
-    if (!openMenuId || !trigger || !menuPortalRef.current) {
-      setMenuStyle(null);
+    if (!remarkEdit) {
+      const triggerId = pendingMenuTriggerFocusIdRef.current;
+      if (triggerId) {
+        pendingMenuTriggerFocusIdRef.current = null;
+        menuTriggerRefs.current.get(triggerId)?.focus();
+      }
       return;
     }
-    const rect = trigger.getBoundingClientRect();
-    const menuEl = menuPortalRef.current;
-    const mw = menuEl.offsetWidth || 176;
-    const mh = menuEl.offsetHeight || 150;
-    let top = rect.bottom + 4;
-    if (top + mh > window.innerHeight - 76) top = Math.max(8, rect.top - mh - 4);
-    const left = Math.min(Math.max(8, rect.right - mw), window.innerWidth - mw - 8);
-    setMenuStyle({ top, left });
-  }, [openMenuId]);
-
-  useEffect(() => {
-    if (!openMenuId) return;
-    const close = () => setOpenMenuId(null);
-    window.addEventListener('resize', close);
-    document.addEventListener('scroll', close, true);
-    return () => {
-      window.removeEventListener('resize', close);
-      document.removeEventListener('scroll', close, true);
-    };
-  }, [openMenuId]);
+    remarkInputRef.current?.focus();
+  }, [remarkEdit?.id]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -226,20 +220,43 @@ export function WindowsWorkbench({
   const displayRows = useMemo(() => {
     if (!dragPreviewIds) return visibleRows;
     const byId = new Map(visibleRows.map((w) => [w.id, w]));
+    const previewSet = new Set(dragPreviewIds);
     const out: WindowModel[] = [];
-    dragPreviewIds.forEach((id) => {
+    for (const id of dragPreviewIds) {
       const w = byId.get(id);
       if (w) out.push(w);
-    });
-    visibleRows.forEach((w) => {
-      if (!dragPreviewIds.includes(w.id)) out.push(w);
-    });
+    }
+    for (const w of visibleRows) {
+      if (!previewSet.has(w.id)) out.push(w);
+    }
     return out;
   }, [visibleRows, dragPreviewIds]);
 
+  useEffect(() => {
+    const handleId = pendingHandleFocusIdRef.current;
+    if (!handleId) return;
+    pendingHandleFocusIdRef.current = null;
+    const el = dragHandleRefs.current.get(handleId);
+    if (el && document.activeElement !== el) {
+      el.focus();
+    }
+  }, [displayRows]);
+  const displayRowsRef = useRef<WindowModel[]>(displayRows);
+  displayRowsRef.current = displayRows;
+
+  const rowVirtualizer = useVirtualizer({
+    count: displayRows.length,
+    getScrollElement: () => scrollAreaRef.current,
+    estimateSize: () => 60,
+    overscan: 6,
+    getItemKey: (index) => displayRows[index]?.id ?? index,
+    initialRect: INITIAL_VIRTUAL_RECT,
+    observeElementRect: observeVirtualContainerRect,
+    measureElement: measureVirtualRowElement
+  });
+
   const handleTogglePin = async (win: WindowModel) => {
     const nextPinned = !win.pinned;
-    setOpenMenuId(null);
     try {
       await api.updateWindow(win.id, { pinned: nextPinned });
       queryClient.setQueriesData<WindowModel[]>({ queryKey: queryKeys.windows.all }, (old) =>
@@ -257,33 +274,120 @@ export function WindowsWorkbench({
     }
   };
 
+  const orderPending = useRef(false);
   const persistOrder = async (sourceId: string, ids: string[], nextPinned?: boolean) => {
-    queryClient.setQueriesData<WindowModel[]>({ queryKey: queryKeys.windows.all }, (old) => {
-      if (!Array.isArray(old)) return old;
-      const seqOf = new Map(ids.map((id, i) => [id, i + 1]));
-      return old.map((w) => {
-        if (!seqOf.has(w.id)) return w;
-        const next = { ...w, seq: seqOf.get(w.id)! };
-        if (w.id === sourceId && nextPinned !== undefined) next.pinned = nextPinned;
-        return next;
-      });
-    });
+    if (orderPending.current) return false;
+    orderPending.current = true;
     try {
-      if (nextPinned !== undefined) {
-        await api.updateWindow(sourceId, { pinned: nextPinned });
-      }
-      await api.updateWindow(sourceId, { orderedIds: ids });
+      await api.updateWindow(sourceId, {
+        orderedIds: ids,
+        ...(nextPinned !== undefined ? { pinned: nextPinned } : {})
+      });
+      queryClient.setQueriesData<WindowModel[]>({ queryKey: queryKeys.windows.all }, (old) => {
+        if (!Array.isArray(old)) return old;
+        const seqOf = new Map(ids.map((id, i) => [id, i + 1]));
+        return old.map((w) => {
+          if (!seqOf.has(w.id)) return w;
+          const next = { ...w, seq: seqOf.get(w.id)! };
+          if (w.id === sourceId && nextPinned !== undefined) next.pinned = nextPinned;
+          return next;
+        });
+      });
+      return true;
     } catch (err) {
+      pendingHandleFocusIdRef.current = null;
+      setReorderStatus('排序失败');
       message.error(formatApiError(err) || '排序失败');
+      return false;
     } finally {
       await queryClient.invalidateQueries({ queryKey: queryKeys.windows.all });
+      orderPending.current = false;
     }
   };
 
+  const moveWindowByDelta = async (
+    win: WindowModel,
+    delta: -1 | 1,
+    options?: { focusHandle?: boolean }
+  ): Promise<boolean> => {
+    if (orderPending.current || dragSessionRef.current) return false;
+    const visibleIdx = visibleRows.findIndex((item) => item.id === win.id);
+    const targetVisibleIdx = visibleIdx + delta;
+    if (visibleIdx < 0 || targetVisibleIdx < 0 || targetVisibleIdx >= visibleRows.length) {
+      return false;
+    }
+    const targetRow = visibleRows[targetVisibleIdx];
+    const orderedBase = [...windows].sort(
+      (a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || (a.seq ?? 0) - (b.seq ?? 0)
+    );
+    const nextIds = orderedBase.map((item) => item.id).filter((id) => id !== win.id);
+    const targetPos = nextIds.indexOf(targetRow.id);
+    if (targetPos < 0) return false;
+    const insertAt = delta > 0 ? targetPos + 1 : targetPos;
+    nextIds.splice(insertAt, 0, win.id);
+
+    const nextPinned =
+      Boolean(targetRow.pinned) !== Boolean(win.pinned) ? Boolean(targetRow.pinned) : undefined;
+
+    if (options?.focusHandle) {
+      pendingHandleFocusIdRef.current = win.id;
+    }
+    if (!(await persistOrder(win.id, nextIds, nextPinned))) return false;
+    setReorderStatus(`已将「${win.name}」移至第 ${targetVisibleIdx + 1} 位（共 ${visibleRows.length} 项）`);
+    return true;
+  };
+
+  const handleDragHandleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, w: WindowModel, idx: number) => {
+    if (orderPending.current) {
+      if (['ArrowUp', 'ArrowDown', ' ', 'Enter'].includes(e.key)) e.preventDefault();
+      return;
+    }
+    if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      e.preventDefault();
+      const delta: -1 | 1 = e.key === 'ArrowUp' ? -1 : 1;
+      void moveWindowByDelta(w, delta, { focusHandle: true });
+      return;
+    }
+
+    if (e.key === ' ' || e.key === 'Enter') {
+      e.preventDefault();
+      if (grabbedId === w.id) {
+        setGrabbedId(null);
+        setReorderStatus(`已完成「${w.name}」排序，当前第 ${idx + 1} 位（共 ${displayRows.length} 项）`);
+      } else {
+        setGrabbedId(w.id);
+        setReorderStatus(
+          `已抓取「${w.name}」，当前第 ${idx + 1} 位（共 ${displayRows.length} 项），按上下方向键移动，按空格或回车完成`
+        );
+      }
+      return;
+    }
+
+    if (grabbedId === w.id) {
+      if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        const delta: -1 | 1 = e.key === 'ArrowUp' ? -1 : 1;
+        void moveWindowByDelta(w, delta, { focusHandle: true });
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setGrabbedId(null);
+        setReorderStatus(`已完成「${w.name}」排序，当前第 ${idx + 1} 位（共 ${displayRows.length} 项）`);
+      }
+    }
+  };
+
+  const startRemarkEditFromMenu = (w: WindowModel) => {
+    pendingRemarkFocusIdRef.current = w.id;
+  };
+
   const beginHandleDrag = (e: React.PointerEvent, w: WindowModel) => {
-    if (e.button != null && e.button !== 0) return;
+    if (orderPending.current || (e.button != null && e.button !== 0)) return;
     e.preventDefault();
     e.stopPropagation();
+    dragCleanupRef.current?.();
+
     const orderedBase = [...windows].sort(
       (a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || (a.seq ?? 0) - (b.seq ?? 0)
     );
@@ -291,47 +395,102 @@ export function WindowsWorkbench({
     const session = { sourceId: w.id, startY: e.clientY, active: false, ids: baseIds };
     dragSessionRef.current = session;
 
-    const onMove = (ev: PointerEvent) => {
-      if (Math.abs(ev.clientY - session.startY) < 4 && !session.active) return;
-      session.active = true;
-      setDraggingId(session.sourceId);
+    let rafId: number | null = null;
+    let pendingClientY = e.clientY;
+    let hasPendingMove = false;
+    const EDGE_ZONE = 44;
+    const MAX_SCROLL_STEP = 14;
 
-      const hitEl =
-        document.elementFromPoint?.(ev.clientX, ev.clientY)?.closest?.('[data-window-row]') ?? null;
-      let targetId = hitEl?.getAttribute('data-window-row') || null;
-      if (!targetId) {
-        const rowEls = Array.from(document.querySelectorAll('[data-window-row]'));
-        let best: string | null = null;
-        let bestDist = Infinity;
-        for (const el of rowEls) {
-          const r = el.getBoundingClientRect();
-          const mid = r.top + r.height / 2;
-          const dist = Math.abs(ev.clientY - mid);
-          if (dist < bestDist) {
-            bestDist = dist;
-            best = el.getAttribute('data-window-row');
-          }
-        }
-        targetId = best;
+    const applyDragPosition = (clientY: number) => {
+      if (Math.abs(clientY - session.startY) < 4 && !session.active) return;
+      if (!session.active) {
+        session.active = true;
+        setDraggingId(session.sourceId);
       }
+
+      const scrollEl = scrollAreaRef.current;
+      const containerTop = scrollEl ? scrollEl.getBoundingClientRect().top : 0;
+      const scrollTop = scrollEl ? scrollEl.scrollTop : 0;
+      const totalSize = rowVirtualizer.getTotalSize();
+      if (totalSize <= 0) return;
+
+      const pointerOffsetY = Math.max(0, Math.min(totalSize - 1, clientY - containerTop + scrollTop));
+      const hitItem = rowVirtualizer.getVirtualItemForOffset(pointerOffsetY);
+      const targetId = hitItem ? displayRowsRef.current[hitItem.index]?.id ?? null : null;
       if (!targetId || targetId === session.sourceId) return;
+
+      const sourceIdx = session.ids.indexOf(session.sourceId);
       const currentTargetIdx = session.ids.indexOf(targetId);
-      const movingDown = session.ids.indexOf(session.sourceId) < currentTargetIdx;
+      if (sourceIdx === -1 || currentTargetIdx === -1) return;
+
+      const movingDown = sourceIdx < currentTargetIdx;
       const nextIds = session.ids.filter((id) => id !== session.sourceId);
       const insertAt = nextIds.indexOf(targetId) + (movingDown ? 1 : 0);
+      if (insertAt === sourceIdx) return;
+
       nextIds.splice(insertAt, 0, session.sourceId);
       session.ids = nextIds;
       setDragPreviewIds(nextIds);
     };
 
-    const onUp = () => {
+    const stepFrame = () => {
+      rafId = null;
+      hasPendingMove = false;
+      const scrollEl = scrollAreaRef.current;
+      if ((session.active || Math.abs(pendingClientY - session.startY) >= 4) && scrollEl) {
+        const rect = scrollEl.getBoundingClientRect();
+        if (rect.height > 0) {
+          let scrollDelta = 0;
+          const distTop = pendingClientY - rect.top;
+          const distBottom = rect.bottom - pendingClientY;
+          if (distTop < EDGE_ZONE && scrollEl.scrollTop > 0) {
+            const ratio = Math.max(0, Math.min(1, (EDGE_ZONE - distTop) / EDGE_ZONE));
+            scrollDelta = -Math.ceil(Math.max(2, ratio * MAX_SCROLL_STEP));
+          } else if (distBottom < EDGE_ZONE && scrollEl.scrollTop + scrollEl.clientHeight < scrollEl.scrollHeight) {
+            const ratio = Math.max(0, Math.min(1, (EDGE_ZONE - distBottom) / EDGE_ZONE));
+            scrollDelta = Math.ceil(Math.max(2, ratio * MAX_SCROLL_STEP));
+          }
+          if (scrollDelta !== 0) {
+            scrollEl.scrollTop += scrollDelta;
+            rafId = window.requestAnimationFrame(stepFrame);
+          }
+        }
+      }
+      applyDragPosition(pendingClientY);
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      pendingClientY = ev.clientY;
+      hasPendingMove = true;
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(stepFrame);
+      }
+    };
+
+    const teardown = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      if (dragCleanupRef.current === teardown) {
+        dragCleanupRef.current = null;
+      }
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      const shouldFlush = hasPendingMove;
+      hasPendingMove = false;
+      teardown();
+      if (shouldFlush && ev.type !== 'pointercancel') {
+        applyDragPosition(pendingClientY);
+      }
       dragSessionRef.current = null;
       setDraggingId(null);
       setDragPreviewIds(null);
-      if (!session.active) return;
+      if (!session.active || ev.type === 'pointercancel' || session.ids === baseIds) return;
       const byId = new Map(orderedBase.map((item) => [item.id, item]));
       const selfIdx = session.ids.indexOf(w.id);
       const prevItem = selfIdx > 0 ? byId.get(session.ids[selfIdx - 1]) : undefined;
@@ -341,6 +500,7 @@ export function WindowsWorkbench({
       void persistOrder(w.id, session.ids, nextPinned);
     };
 
+    dragCleanupRef.current = teardown;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
@@ -571,6 +731,7 @@ export function WindowsWorkbench({
 
   return (
     <div className="mx-auto flex min-h-0 w-full max-w-[1120px] flex-1 flex-col gap-4 px-5 pt-5 pb-5">
+      <h1 className="sr-only">浏览器窗口</h1>
       <AnimatePresence>
         {backendDown && (
           <motion.div
@@ -760,7 +921,6 @@ export function WindowsWorkbench({
             type="button"
             whileTap={{ scale: 0.97 }}
             onClick={() => {
-              setOpenMenuId(null);
               setTrashOpen(true);
             }}
             className="inline-flex items-center gap-1.5 rounded-[9px] px-3.5 py-1.5 text-[13px] font-medium transition-colors hover:bg-[var(--w-surface-hover)]"
@@ -838,39 +998,58 @@ export function WindowsWorkbench({
           </motion.button>
         </motion.div>
       ) : (
-        <section className="v01-card flex min-h-0 flex-1 flex-col overflow-hidden">
-          <div
-            className="hidden shrink-0 grid-cols-12 items-center gap-3 px-4 py-2.5 text-[11.5px] font-medium md:grid"
-            style={{
-              color: 'var(--w-text-faint)',
-              borderBottom: '1px solid var(--w-border)'
-            }}
+        <section aria-label="浏览器窗口列表" className="v01-card flex min-h-0 flex-1 flex-col overflow-hidden">
+          <AriaTable
+            aria-label="浏览器窗口列表"
+            rowCount={1 + Math.max(displayRows.length, 1)}
+            colCount={4}
+            className="flex min-h-0 flex-1 flex-col overflow-hidden"
           >
-            <div className="col-span-4">状态与名称</div>
-            <div className="col-span-3">网络与出口</div>
-            <div className="col-span-3">环境摘要</div>
-            <div className="col-span-2 text-right">操作</div>
-          </div>
+            <AriaTableRowGroup className="hidden shrink-0 md:block">
+              <AriaTableRow
+                rowIndex={1}
+                className="grid grid-cols-12 items-center gap-3 px-4 py-2.5 text-[11.5px] font-medium"
+                style={{
+                  color: 'var(--w-text-faint)',
+                  borderBottom: '1px solid var(--w-border)'
+                }}
+              >
+                <AriaTableColumnHeader className="col-span-4">状态与名称</AriaTableColumnHeader>
+                <AriaTableColumnHeader className="col-span-3">网络与出口</AriaTableColumnHeader>
+                <AriaTableColumnHeader className="col-span-3">环境摘要</AriaTableColumnHeader>
+                <AriaTableColumnHeader className="col-span-2 text-right">操作</AriaTableColumnHeader>
+              </AriaTableRow>
+            </AriaTableRowGroup>
 
-          <ScrollArea className="divide-y" style={{ borderColor: 'var(--w-border)' }}>
-            <AnimatePresence initial={false} mode="popLayout">
-              {displayRows.length === 0 ? (
-                <motion.div
-                  key="no-match"
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  className="py-14 text-center text-[13px]"
-                  style={{ color: 'var(--w-text-muted)' }}
-                >
-                  {windowsQuery.isLoading ? '正在加载窗口…' : '没有符合筛选条件的窗口'}
-                </motion.div>
-              ) : (
-                displayRows.map((w, idx) => {
+          <ScrollArea role="rowgroup" ref={scrollAreaRef} style={{ borderColor: 'var(--w-border)' }}>
+            {displayRows.length === 0 ? (
+              <AriaTableRow rowIndex={2}>
+                    <AriaTableCell
+                      colSpan={4}
+                      className="py-14 text-center text-[13px]"
+                      style={{ color: 'var(--w-text-muted)' }}
+                    >
+                      {windowsQuery.isLoading ? '正在加载窗口…' : '没有符合筛选条件的窗口'}
+                    </AriaTableCell>
+              </AriaTableRow>
+            ) : (
+              <div
+                style={{
+                  height: `${rowVirtualizer.getTotalSize()}px`,
+                  width: '100%',
+                  position: 'relative'
+                }}
+              >
+                {rowVirtualizer.getVirtualItems().map((virtualRow) => {
+                  const w = displayRows[virtualRow.index];
+                  if (!w) return null;
+                  const idx = virtualRow.index;
                   const isRunning = isWindowRunning(w);
                   const isPending = pendingIds.has(w.id);
                   const isPulsing = pulseId === w.id;
-                  const menuOpen = openMenuId === w.id;
+                  const isGrabbed = grabbedId === w.id;
+                  const canMoveUp = idx > 0;
+                  const canMoveDown = idx < displayRows.length - 1;
                   const proxy = proxyOf(w);
                   const screenLabel = formatScreenLabel(
                     (
@@ -893,41 +1072,53 @@ export function WindowsWorkbench({
                     !w.hideMediaDevices &&
                     !(Array.isArray(w.allowedLocalFonts) && w.allowedLocalFonts.length > 0);
                   const city = proxy ? proxy.city || proxy.region || proxy.country || proxy.exitIp || '' : '';
-                  const boundExtCount = w.pluginAll ? demoExtensions.length : normalizeDemoPluginIds(w.pluginId).filter((id) => demoExtensions.some((e) => e.id === id)).length;
+                  const boundExtCount = w.pluginAll
+                    ? demoExtensions.length
+                    : normalizeDemoPluginIds(w.pluginId).filter((id) => demoExtensionIdSet.has(id)).length;
 
                   return (
-                    <motion.div
+                    <div
                       key={w.id}
-                      layout="position"
-                      initial={{ opacity: 0, y: 6 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{
-                        opacity: 0,
-                        height: 0,
-                        transition: { duration: 0.2, ease: EASE_OUT }
-                      }}
-                      transition={{
-                        duration: 0.2,
-                        delay: staggerDelay(idx),
-                        ease: EASE_OUT
-                      }}
+                      ref={rowVirtualizer.measureElement}
+                      data-index={virtualRow.index}
+                      role="row"
+                      aria-rowindex={idx + 2}
                       data-window-row={w.id}
                       className="grid min-h-[58px] grid-cols-1 items-center gap-3 overflow-hidden px-4 py-2.5 transition-colors hover:bg-[var(--w-surface-hover)] md:grid-cols-12"
                       style={{
-                        borderColor: 'var(--w-border)',
+                        position: 'absolute',
+                        top: 0,
+                        left: 0,
+                        width: '100%',
+                        transform: `translateY(${virtualRow.start}px)`,
+                        borderTop: virtualRow.index > 0 ? '1px solid var(--w-border)' : undefined,
                         opacity: draggingId === w.id ? 0.55 : 1,
-                        position: 'relative',
                         zIndex: draggingId === w.id ? 2 : undefined
                       }}
                     >
-                      <div className="col-span-4 flex min-w-0 items-center gap-2.5">
+                      <AriaTableCell className="col-span-4 flex min-w-0 items-center gap-2.5">
                         <button
+                          ref={(el) => {
+                            if (el) dragHandleRefs.current.set(w.id, el);
+                            else dragHandleRefs.current.delete(w.id);
+                          }}
                           type="button"
                           aria-label={`拖拽排序 ${w.name}`}
-                          title="按住拖拽调整顺序"
+                          aria-pressed={isGrabbed}
+                          aria-roledescription="可排序手柄"
+                          aria-description="按空格或回车抓取后使用上下方向键移动，或按 Alt 加方向键快速排序"
+                          title="按住拖拽调整顺序，或按空格键后使用上下方向键排序"
                           onPointerDown={(e) => beginHandleDrag(e, w)}
-                          className="inline-flex size-6 shrink-0 touch-none select-none cursor-grab items-center justify-center rounded-[6px] active:cursor-grabbing hover:bg-[var(--w-surface-subtle)]"
-                          style={{ color: 'var(--w-text-faint)' }}
+                          onKeyDown={(e) => handleDragHandleKeyDown(e, w, idx)}
+                          onBlur={() => {
+                            if (grabbedId === w.id && pendingHandleFocusIdRef.current !== w.id) {
+                              setGrabbedId(null);
+                            }
+                          }}
+                          className={`inline-flex size-6 shrink-0 touch-none select-none cursor-grab items-center justify-center rounded-[6px] active:cursor-grabbing hover:bg-[var(--w-surface-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--w-brand)] ${
+                            isGrabbed ? 'bg-[var(--w-brand-soft)] ring-2 ring-[var(--w-brand)]' : ''
+                          }`}
+                          style={{ color: isGrabbed ? 'var(--w-brand)' : 'var(--w-text-faint)' }}
                         >
                           <GripVertical className="size-3.5" />
                         </button>
@@ -943,7 +1134,7 @@ export function WindowsWorkbench({
                           title="双击编辑备注"
                           onDoubleClick={(e) => {
                             e.stopPropagation();
-                            setRemarkEdit({ id: w.id, value: w.remark || '' });
+                            setRemarkEdit({ id: w.id, value: w.remark || '', returnFocusToMenu: false });
                           }}
                         >
                           <p
@@ -955,6 +1146,7 @@ export function WindowsWorkbench({
                           </p>
                           {remarkEdit?.id === w.id ? (
                             <input
+                              ref={remarkInputRef}
                               autoFocus
                               autoComplete="off"
                               aria-label={`编辑备注 ${w.name}`}
@@ -964,8 +1156,20 @@ export function WindowsWorkbench({
                               }
                               onBlur={() => void commitRemark(w)}
                               onKeyDown={(e) => {
-                                if (e.key === 'Enter') void commitRemark(w);
-                                if (e.key === 'Escape') setRemarkEdit(null);
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  if (remarkEdit.returnFocusToMenu) {
+                                    pendingMenuTriggerFocusIdRef.current = w.id;
+                                  }
+                                  void commitRemark(w);
+                                }
+                                if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  if (remarkEdit.returnFocusToMenu) {
+                                    pendingMenuTriggerFocusIdRef.current = w.id;
+                                  }
+                                  setRemarkEdit(null);
+                                }
                               }}
                               className="mt-0.5 w-full rounded border px-1 py-0.5 text-[11.5px] outline-none"
                               style={{
@@ -980,9 +1184,9 @@ export function WindowsWorkbench({
                             </p>
                           )}
                         </div>
-                      </div>
+                      </AriaTableCell>
 
-                      <div className="col-span-3 flex min-w-0 flex-col gap-1.5">
+                      <AriaTableCell className="col-span-3 flex min-w-0 flex-col gap-1.5">
                         <div className="flex items-center gap-1.5 min-w-0">
                           <span
                             className="t-mono truncate text-[12px] font-medium"
@@ -1029,9 +1233,9 @@ export function WindowsWorkbench({
                             <RefreshCw className={`size-3 ${aligningId === w.id ? 'animate-spin' : ''}`} />
                           </button>
                         </div>
-                      </div>
+                      </AriaTableCell>
 
-                      <div className="col-span-3 flex flex-col items-start gap-1.5">
+                      <AriaTableCell className="col-span-3 flex flex-col items-start gap-1.5">
                         <span className="t-mono text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>
                           {[osLabelOf(w.osType), screenLabel].filter(Boolean).join(' · ')}
                         </span>
@@ -1083,9 +1287,9 @@ export function WindowsWorkbench({
                             {w.pluginAll ? '扩展 全部' : `扩展 ${boundExtCount}`}
                           </span>
                         </button>
-                      </div>
+                      </AriaTableCell>
 
-                      <div className="col-span-2 flex items-center justify-end gap-1.5">
+                      <AriaTableCell className="col-span-2 flex items-center justify-end gap-1.5">
                         <motion.button
                           type="button"
                           whileTap={{ scale: 0.92 }}
@@ -1127,31 +1331,91 @@ export function WindowsWorkbench({
                           <span>{isPending ? '处理' : isRunning ? '关闭' : '打开'}</span>
                         </motion.button>
 
-                        <div ref={menuOpen ? openMenuRef : undefined} className="relative">
-                          <motion.button
-                            type="button"
-                            whileTap={{ scale: 0.92 }}
-                            aria-label={`更多操作 ${w.name}`}
-                            aria-expanded={menuOpen}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setOpenMenuId(menuOpen ? null : w.id);
-                              setOpenMenuWin(menuOpen ? null : w);
-                              openMenuAnchorRef.current = e.currentTarget;
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <button
+                              ref={(el) => {
+                                if (el) menuTriggerRefs.current.set(w.id, el);
+                                else menuTriggerRefs.current.delete(w.id);
+                              }}
+                              type="button"
+                              aria-label={`更多操作 ${w.name}`}
+                              onClick={(e) => e.stopPropagation()}
+                              className="inline-flex size-8 items-center justify-center rounded-[8px] transition-all active:scale-90 hover:bg-[var(--w-surface-subtle)]"
+                              style={{ color: 'var(--w-text-muted)' }}
+                            >
+                              <MoreHorizontal className="size-4" />
+                            </button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent
+                            align="end"
+                            className="z-[120] w-[176px]"
+                            onCloseAutoFocus={(e) => {
+                              if (pendingRemarkFocusIdRef.current === w.id) {
+                                e.preventDefault();
+                                pendingRemarkFocusIdRef.current = null;
+                                setRemarkEdit({ id: w.id, value: w.remark || '', returnFocusToMenu: true });
+                              }
                             }}
-                            className="inline-flex size-8 items-center justify-center rounded-[8px] transition-colors hover:bg-[var(--w-surface-subtle)]"
-                            style={{ color: 'var(--w-text-muted)' }}
                           >
-                            <MoreHorizontal className="size-4" />
-                          </motion.button>
-                        </div>
-                      </div>
-                    </motion.div>
+                            <DropdownMenuItem icon={<Pencil />} onSelect={() => openEdit(w)}>
+                              编辑窗口
+                            </DropdownMenuItem>
+                            <DropdownMenuItem icon={<StickyNote />} onSelect={() => startRemarkEditFromMenu(w)}>
+                              编辑备注
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              icon={w.pinned ? <PinOff /> : <Pin />}
+                              onSelect={() => void handleTogglePin(w)}
+                            >
+                              {w.pinned ? '取消置顶' : '置顶'}
+                            </DropdownMenuItem>
+
+                            <DropdownMenuSeparator />
+
+                            <DropdownMenuItem
+                              icon={<ArrowUp />}
+                              disabled={!canMoveUp}
+                              onSelect={() => void moveWindowByDelta(w, -1)}
+                            >
+                              上移
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              icon={<ArrowDown />}
+                              disabled={!canMoveDown}
+                              onSelect={() => void moveWindowByDelta(w, 1)}
+                            >
+                              下移
+                            </DropdownMenuItem>
+
+                            <DropdownMenuSeparator />
+
+                            <DropdownMenuItem icon={<Globe />} onSelect={() => openRisk(w)}>
+                              核验出口 IP
+                            </DropdownMenuItem>
+                            <DropdownMenuItem icon={<Archive />} onSelect={() => openExport(w)}>
+                              导出备份 (.whorl)
+                            </DropdownMenuItem>
+
+                            <DropdownMenuSeparator />
+
+                            <DropdownMenuItem
+                              danger
+                              icon={<Trash2 className="text-error" />}
+                              onSelect={() => openDelete(w)}
+                            >
+                              删除窗口
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </AriaTableCell>
+                    </div>
                   );
-                })
-              )}
-            </AnimatePresence>
+                })}
+              </div>
+            )}
           </ScrollArea>
+          </AriaTable>
         </section>
       )}
 
@@ -1191,96 +1455,9 @@ export function WindowsWorkbench({
         />
       )}
       {!onRequestDelete && <DeleteConfirmModal target={localDelete} onClose={() => setLocalDelete(null)} />}
-      {openMenuId &&
-        openMenuWin &&
-        typeof document !== 'undefined' &&
-        createPortal(
-          <motion.div
-            key={openMenuId}
-            ref={menuPortalRef}
-            role="menu"
-                  initial={{ opacity: 0, scale: 0.94, y: -4 }}
-                  animate={{ opacity: 1, scale: 1, y: 0 }}
-                  exit={{ opacity: 0, scale: 0.95, y: -4 }}
-                  transition={{ duration: 0.14, ease: EASE_OUT }}
-                  style={{
-                    transformOrigin: 'top right',
-                    position: 'fixed',
-                    top: menuStyle?.top ?? -9999,
-                    left: menuStyle?.left ?? -9999,
-                    zIndex: 120,
-                    visibility: menuStyle ? 'visible' : 'hidden'
-                  }}
-                  className="v01-popover w-[176px] p-1"
-                >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setOpenMenuId(null);
-                      openEdit(openMenuWin);
-                    }}
-                    className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--w-surface-subtle)]"
-                  >
-                    <Pencil className="size-3.5" style={{ color: 'var(--w-text-muted)' }} />
-                    <span>编辑窗口</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => void handleTogglePin(openMenuWin)}
-                    className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--w-surface-subtle)]"
-                  >
-                    {openMenuWin.pinned ? (
-                      <PinOff className="size-3.5" style={{ color: 'var(--w-text-muted)' }} />
-                    ) : (
-                      <Pin className="size-3.5" style={{ color: 'var(--w-text-muted)' }} />
-                    )}
-                    <span>{openMenuWin.pinned ? '取消置顶' : '置顶'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setOpenMenuId(null);
-                      openRisk(openMenuWin);
-                    }}
-                    className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--w-surface-subtle)]"
-                  >
-                    <Globe className="size-3.5" style={{ color: 'var(--w-text-muted)' }} />
-                    <span>核验出口 IP</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setOpenMenuId(null);
-                      openExport(openMenuWin);
-                    }}
-                    className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--w-surface-subtle)]"
-                  >
-                    <Archive className="size-3.5" style={{ color: 'var(--w-text-muted)' }} />
-                    <span>导出备份 (.whorl)</span>
-                  </button>
-
-                  <div className="my-1 h-px" style={{ background: 'var(--w-border)' }} />
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setOpenMenuId(null);
-                      openDelete(openMenuWin);
-                    }}
-                    className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--w-danger-soft)]"
-                    style={{ color: 'var(--w-danger)' }}
-                  >
-                    <Trash2 className="size-3.5" />
-                    <span>删除窗口</span>
-                  </button>
-          </motion.div>,
-          document.body
-        )}
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+        {reorderStatus}
+      </div>
       <WindowExtensionsModal
         window={extTarget ? windows.find((item) => item.id === extTarget.id) ?? extTarget : null}
         onClose={() => setExtTarget(null)}

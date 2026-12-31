@@ -5,7 +5,7 @@ import { CheckCircle2, ChevronDown, Eye, EyeOff, Loader2, X, XCircle } from 'luc
 import { AnimatePresence, motion } from 'motion/react';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/Dialog';
 import { message } from './ui/message';
-import { FormFieldGroup, LiveStatus, ScrollArea } from './ui';
+import { FormFieldGroup, LiveStatus, RadioGroup, RadioGroupItem, ScrollArea } from './ui';
 import { api } from '../lib/api';
 import { formatApiError } from '../lib/format';
 import type { ProxyModel, WindowModel, WindowTemplate } from '../lib/types';
@@ -881,43 +881,42 @@ export function WindowFormModal({
                   )}
                 </div>
 
-                <div
-                  role="radiogroup"
+                <RadioGroup
+                  value={proxyMode}
+                  disabled={proxyFieldsLocked}
                   aria-label="代理模式"
+                  onValueChange={(nextMode) => {
+                    if (proxyFieldsLocked) return;
+                    setProxyMode(nextMode as ProxyMode);
+                    setErrorField(null);
+                    setProxyErrorText('');
+                  }}
                   className="grid grid-cols-[2fr_1fr_1fr_1fr] gap-0.5 rounded-[10px] p-1"
                   style={{ background: 'var(--w-surface-subtle)', opacity: proxyFieldsLocked ? 0.55 : 1 }}
                 >
                   {PROXY_MODES.map((m) => {
                     const active = proxyMode === m.id;
                     return (
-                      <button
+                      <RadioGroupItem
                         key={m.id}
-                        type="button"
-                        role="radio"
-                        aria-checked={active}
-                        disabled={proxyFieldsLocked}
-                        onClick={() => {
-                          if (proxyFieldsLocked) return;
-                          setProxyMode(m.id);
-                          setErrorField(null);
-                          setProxyErrorText('');
-                        }}
-                        className="relative rounded-[7px] py-1.5 text-[12px] font-medium transition-colors disabled:cursor-not-allowed"
+                        value={m.id}
+                        className="relative rounded-[7px] py-1.5 text-[12px] font-medium transition-colors disabled:opacity-100"
                         style={{ color: active ? 'var(--w-text)' : 'var(--w-text-muted)' }}
                       >
                         {active && (
                           <motion.span
                             layoutId="v01-proxy-mode-pill"
                             transition={SPRING_GLIDE}
+                            aria-hidden="true"
                             className="absolute inset-0 rounded-[7px]"
                             style={{ background: 'var(--w-surface)', boxShadow: '0 1px 2px rgba(0, 0, 0, 0.08)' }}
                           />
                         )}
                         <span className="relative z-10">{m.label}</span>
-                      </button>
+                      </RadioGroupItem>
                     );
                   })}
-                </div>
+                </RadioGroup>
 
                 <AnimatePresence initial={false}>
                   {needsProxyFields && (

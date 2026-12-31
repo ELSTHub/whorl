@@ -517,6 +517,20 @@ pub async fn cmd_fingerprint(args: &FingerprintArgs) -> Result<()> {
     } else {
         Vec::new()
     };
+    let effective_persona = if flavor == whorl_kernel::KernelFlavor::AliasModeChromium {
+        Some(whorl_kernel::resolve_effective_persona_with_opts(
+            &w,
+            Some(&opts),
+            native_persona.as_ref(),
+        ))
+    } else {
+        None
+    };
+    let drift_warnings = if flavor == whorl_kernel::KernelFlavor::AliasModeChromium {
+        whorl_kernel::kernel_drift_warnings(&w, native_persona.as_ref())
+    } else {
+        Vec::new()
+    };
     let result = if args.json {
         let mut payload = serde_json::Map::new();
         payload.insert("argsCore".to_string(), serde_json::to_value(&core)?);
@@ -524,6 +538,15 @@ pub async fn cmd_fingerprint(args: &FingerprintArgs) -> Result<()> {
             "ignoredFields".to_string(),
             serde_json::to_value(&ignored_fields)?,
         );
+        if let Some(eff) = &effective_persona {
+            payload.insert("effectivePersona".to_string(), serde_json::to_value(eff)?);
+        }
+        if !drift_warnings.is_empty() {
+            payload.insert(
+                "kernelDriftWarnings".to_string(),
+                serde_json::to_value(&drift_warnings)?,
+            );
+        }
         if let Some(p) = &native_persona {
             payload.insert("nativePersona".to_string(), serde_json::to_value(p)?);
         }
@@ -640,6 +663,16 @@ pub async fn cmd_fingerprint(args: &FingerprintArgs) -> Result<()> {
         if !ignored_fields.is_empty() {
             let _ = writeln!(text, "\n内核忽略字段告警:");
             for item in &ignored_fields {
+                let _ = writeln!(text, "  - {item}");
+            }
+        }
+        let extra_drifts: Vec<&String> = drift_warnings
+            .iter()
+            .filter(|w| !ignored_fields.iter().any(|ig| ig == *w))
+            .collect();
+        if !extra_drifts.is_empty() {
+            let _ = writeln!(text, "\n内核对齐漂移告警:");
+            for item in extra_drifts {
                 let _ = writeln!(text, "  - {item}");
             }
         }

@@ -2160,6 +2160,7 @@ dependencies = [
  "thiserror",
  "whorl-fpgen",
  "whorl-golden",
+ "whorl-kernel",
  "whorl-model",
 ]
 

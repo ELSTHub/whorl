@@ -1,6 +1,9 @@
 //! 跨窗口指纹相似度检查：识别同 seed 或共享维度过多的窗口对（防关联风控）。
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
+use whorl_kernel::{GpuSource, NativePersona, resolve_effective_persona};
 use whorl_model::Window;
 
 /// 默认相似度告警阈值（`score >= threshold` 判为高风险）。
@@ -15,6 +18,9 @@ pub struct PairSimilarity {
     pub score: f64,
     pub same_seed: bool,
     pub shared_axes: Vec<String>,
+    /// 内核实际共享表面提示（如宿主 GPU 直通、双窗口未开 `--fingerprint-noise`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared_surface_notes: Vec<String>,
 }
 
 /// 一组窗口的相似度检查汇总。
@@ -35,6 +41,7 @@ const W_CPU_MEMORY: u32 = 15;
 const W_TIMEZONE_LOCALE: u32 = 15;
 const W_WINDOW_SIZE: u32 = 10;
 const W_WEBRTC: u32 = 5;
+const W_NO_NOISE_BONUS: u32 = 10;
 const W_TOTAL: u32 =
     W_PLATFORM + W_GPU + W_SCREEN + W_CPU_MEMORY + W_TIMEZONE_LOCALE + W_WINDOW_SIZE + W_WEBRTC;
 
@@ -42,15 +49,80 @@ fn non_zero_or(v: i64, fallback: i64) -> i64 {
     if v > 0 { v } else { fallback }
 }
 
+/// 窗口在内核有效态下的比对快照（优先 `--fingerprint-explain`，其次准确反映宿主直通与噪声开关）。
+struct EffectiveProfile {
+    platform: String,
+    gpu_vendor: String,
+    gpu_renderer: String,
+    uses_host_gpu: bool,
+    uses_explain_gpu: bool,
+    screen_width: i64,
+    screen_height: i64,
+    device_pixel_ratio: f64,
+    cpu_cores: Option<i64>,
+    device_memory: Option<i64>,
+    timezone: String,
+    locale: String,
+    noise_enabled: bool,
+}
+
+impl EffectiveProfile {
+    fn from_window(w: &Window, explain: Option<&NativePersona>) -> Self {
+        let exp = whorl_fpgen::expected_for(w);
+        let eff = resolve_effective_persona(w, explain);
+        let uses_explain_gpu = eff.gpu_source == GpuSource::KernelExplain;
+        let uses_host_gpu = eff.host_gpu_shared;
+        // 无 explain 且非宿主 GPU 直通时，保留 expected_for 的 GPU 串，兼容历史显式 webGlFirm/webGlVersion 用例；
+        // 有 explain 时以内核报告为唯一真源；宿主直通（hostGpu / Linux pass-through / apostate-profile）清掉合成表。
+        let (gpu_vendor, gpu_renderer) = if uses_explain_gpu {
+            (eff.webgl_vendor, eff.webgl_renderer)
+        } else if uses_host_gpu {
+            (String::new(), String::new())
+        } else {
+            (exp.gpu_vendor, exp.gpu_renderer)
+        };
+        Self {
+            platform: eff.platform,
+            gpu_vendor,
+            gpu_renderer,
+            uses_host_gpu,
+            uses_explain_gpu,
+            screen_width: eff.screen_width,
+            screen_height: eff.screen_height,
+            device_pixel_ratio: eff.device_pixel_ratio,
+            cpu_cores: eff.cpu_cores,
+            device_memory: eff.device_memory,
+            timezone: eff.timezone,
+            locale: eff.locale,
+            noise_enabled: eff.noise_enabled,
+        }
+    }
+}
+
 fn compare_pair(
     a: &Window,
-    ea: &whorl_fpgen::Expected,
+    pa: &EffectiveProfile,
     b: &Window,
-    eb: &whorl_fpgen::Expected,
-) -> (f64, bool, Vec<String>) {
+    pb: &EffectiveProfile,
+) -> (f64, bool, Vec<String>, Vec<String>) {
+    let mut shared_surface_notes = Vec::new();
+    let both_host_gpu = pa.uses_host_gpu && pb.uses_host_gpu;
+    let both_no_noise = !pa.noise_enabled && !pb.noise_enabled;
+    if both_host_gpu {
+        shared_surface_notes.push(
+            "双窗口均使用宿主 GPU 直通（hostGpu / Linux pass-through / apostate-profile），同机 WebGL/WebGPU 硬件签名一致"
+                .to_string(),
+        );
+    }
+    if both_no_noise {
+        shared_surface_notes.push(
+            "双窗口均未开启 --fingerprint-noise，同机 Canvas/Audio/Rects 签名一致".to_string(),
+        );
+    }
+
     let same_seed = a.seed != 0 && a.seed == b.seed;
     if same_seed {
-        return (1.0, true, vec!["seed".to_string()]);
+        return (1.0, true, vec!["seed".to_string()], shared_surface_notes);
     }
 
     let mut matched: u32 = 0;
@@ -66,33 +138,39 @@ fn compare_pair(
 
     matched += record(
         W_PLATFORM,
-        ea.platform == eb.platform,
+        pa.platform == pb.platform,
         "platform",
         &mut shared_axes,
     );
-    matched += record(
-        W_GPU,
-        ea.gpu_vendor == eb.gpu_vendor && ea.gpu_renderer == eb.gpu_renderer,
-        "gpu",
-        &mut shared_axes,
-    );
+
+    let gpu_same = if pa.uses_explain_gpu && pb.uses_explain_gpu {
+        pa.gpu_vendor == pb.gpu_vendor && pa.gpu_renderer == pb.gpu_renderer
+    } else if both_host_gpu {
+        true
+    } else if pa.uses_host_gpu != pb.uses_host_gpu {
+        false
+    } else {
+        pa.gpu_vendor == pb.gpu_vendor && pa.gpu_renderer == pb.gpu_renderer
+    };
+    matched += record(W_GPU, gpu_same, "gpu", &mut shared_axes);
+
     matched += record(
         W_SCREEN,
-        ea.screen_width == eb.screen_width
-            && ea.screen_height == eb.screen_height
-            && (ea.device_pixel_ratio - eb.device_pixel_ratio).abs() < 1e-9,
+        pa.screen_width == pb.screen_width
+            && pa.screen_height == pb.screen_height
+            && (pa.device_pixel_ratio - pb.device_pixel_ratio).abs() < 1e-9,
         "screen",
         &mut shared_axes,
     );
     matched += record(
         W_CPU_MEMORY,
-        ea.cpu_cores == eb.cpu_cores && ea.device_memory == eb.device_memory,
+        pa.cpu_cores == pb.cpu_cores && pa.device_memory == pb.device_memory,
         "cpuMemory",
         &mut shared_axes,
     );
     matched += record(
         W_TIMEZONE_LOCALE,
-        ea.timezone == eb.timezone && ea.locale == eb.locale,
+        pa.timezone == pb.timezone && pa.locale == pb.locale,
         "timezoneLocale",
         &mut shared_axes,
     );
@@ -108,7 +186,17 @@ fn compare_pair(
     );
     matched += record(W_WEBRTC, a.web_rtc == b.web_rtc, "webRtc", &mut shared_axes);
 
-    (f64::from(matched) / f64::from(W_TOTAL), false, shared_axes)
+    if both_no_noise {
+        shared_axes.push("noNoise".to_string());
+        matched = (matched + W_NO_NOISE_BONUS).min(W_TOTAL);
+    }
+
+    (
+        f64::from(matched) / f64::from(W_TOTAL),
+        false,
+        shared_axes,
+        shared_surface_notes,
+    )
 }
 
 /// 对所有 `(i < j)` 窗口对计算相似度，返回 `same_seed || score >= threshold` 的高风险对。
@@ -116,6 +204,18 @@ fn compare_pair(
 /// `high_risk_pairs` 按 `score` 降序、再按窗口 ID（`window_a`、`window_b`）升序稳定排序。
 #[must_use]
 pub fn check_window_similarity(windows: &[Window], threshold: f64) -> FingerprintSimilarityReport {
+    check_window_similarity_with_explain(windows, &HashMap::new(), threshold)
+}
+
+/// 带 `--fingerprint-explain` 快照映射（`window_id -> NativePersona`）的相似度检查。
+///
+/// 提供快照的窗口直接按内核报告的真实 persona 维度比对；未提供快照的窗口按离线内核有效态比对。
+#[must_use]
+pub fn check_window_similarity_with_explain(
+    windows: &[Window],
+    explains: &HashMap<String, NativePersona>,
+    threshold: f64,
+) -> FingerprintSimilarityReport {
     let total_windows = windows.len();
     if total_windows < 2 {
         return FingerprintSimilarityReport {
@@ -127,8 +227,10 @@ pub fn check_window_similarity(windows: &[Window], threshold: f64) -> Fingerprin
         };
     }
 
-    let expected: Vec<whorl_fpgen::Expected> =
-        windows.iter().map(whorl_fpgen::expected_for).collect();
+    let profiles: Vec<EffectiveProfile> = windows
+        .iter()
+        .map(|w| EffectiveProfile::from_window(w, explains.get(&w.id)))
+        .collect();
     let mut checked_pairs = 0usize;
     let mut max_similarity: f64 = 0.0;
     let mut high_risk_pairs: Vec<PairSimilarity> = Vec::new();
@@ -136,8 +238,8 @@ pub fn check_window_similarity(windows: &[Window], threshold: f64) -> Fingerprin
     for i in 0..total_windows {
         for j in (i + 1)..total_windows {
             checked_pairs += 1;
-            let (score, same_seed, shared_axes) =
-                compare_pair(&windows[i], &expected[i], &windows[j], &expected[j]);
+            let (score, same_seed, shared_axes, shared_surface_notes) =
+                compare_pair(&windows[i], &profiles[i], &windows[j], &profiles[j]);
             if score > max_similarity {
                 max_similarity = score;
             }
@@ -148,6 +250,7 @@ pub fn check_window_similarity(windows: &[Window], threshold: f64) -> Fingerprin
                     score,
                     same_seed,
                     shared_axes,
+                    shared_surface_notes,
                 });
             }
         }
@@ -444,19 +547,155 @@ mod tests {
             ]
         );
 
-        // Threshold 0.50: includes all 6 pairs, and each pair matches fresh pairwise expected_for scoring.
+        // Threshold 0.50: includes all 6 pairs, and each pair matches fresh pairwise EffectiveProfile scoring.
         let loose = check_window_similarity(&windows, 0.50);
         assert_eq!(loose.high_risk_pairs.len(), 6);
         for pair in &loose.high_risk_pairs {
             let wa = windows.iter().find(|w| w.id == pair.window_a).unwrap();
             let wb = windows.iter().find(|w| w.id == pair.window_b).unwrap();
-            let ea = whorl_fpgen::expected_for(wa);
-            let eb = whorl_fpgen::expected_for(wb);
-            let (expected_score, expected_same_seed, expected_axes) =
-                compare_pair(wa, &ea, wb, &eb);
+            let pa = EffectiveProfile::from_window(wa, None);
+            let pb = EffectiveProfile::from_window(wb, None);
+            let (expected_score, expected_same_seed, expected_axes, expected_notes) =
+                compare_pair(wa, &pa, wb, &pb);
             assert_eq!(pair.score, expected_score);
             assert_eq!(pair.same_seed, expected_same_seed);
             assert_eq!(pair.shared_axes, expected_axes);
+            assert_eq!(pair.shared_surface_notes, expected_notes);
         }
+    }
+
+    #[test]
+    fn host_gpu_true_recognizes_shared_host_gpu_despite_different_synthetic_strings() {
+        let mut a = win("h-a", 1001);
+        let mut b = win("h-b", 2002);
+        a.host_gpu = true;
+        b.host_gpu = true;
+        a.web_gl_firm = "Google Inc. (NVIDIA)".into();
+        a.web_gl_version = "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Direct3D11, D3D11)".into();
+        b.web_gl_firm = "Google Inc. (AMD)".into();
+        b.web_gl_version = "ANGLE (AMD, AMD Radeon RX 7900 Direct3D11, D3D11)".into();
+
+        let report = check_window_similarity(&[a, b], 0.0);
+        assert_eq!(report.high_risk_pairs.len(), 1);
+        let pair = &report.high_risk_pairs[0];
+        assert!(
+            pair.shared_axes.iter().any(|s| s == "gpu"),
+            "host_gpu=true pair should share gpu axis: {:?}",
+            pair.shared_axes
+        );
+        assert!(
+            pair.shared_surface_notes
+                .iter()
+                .any(|s| s.contains("hostGpu")),
+            "expected hostGpu shared surface note: {:?}",
+            pair.shared_surface_notes
+        );
+    }
+
+    #[test]
+    fn linux_gpu_passthrough_recognizes_shared_host_gpu() {
+        let mut a = default_window_fingerprint("linux");
+        a.id = "lin-a".into();
+        a.seed = 1001;
+        a.web_gl_firm = "Intel".into();
+        a.web_gl_version = "Mesa Intel(R) UHD Graphics 630".into();
+
+        let mut b = default_window_fingerprint("linux");
+        b.id = "lin-b".into();
+        b.seed = 2002;
+        b.web_gl_firm = "AMD".into();
+        b.web_gl_version = "AMD Radeon RX 6700 XT (radeonsi)".into();
+
+        let report = check_window_similarity(&[a, b], 0.0);
+        assert_eq!(report.high_risk_pairs.len(), 1);
+        let pair = &report.high_risk_pairs[0];
+        assert!(
+            pair.shared_axes.iter().any(|s| s == "gpu"),
+            "Linux pass-through windows must share gpu axis: {:?}",
+            pair.shared_axes
+        );
+        assert!(!pair.shared_surface_notes.is_empty());
+    }
+
+    #[test]
+    fn zero_noise_pair_factors_into_similarity_and_adds_shared_surface_note() {
+        let mut a = win("n-a", 1001);
+        let mut b = win("n-b", 2002);
+        a.screen_preset = Some("1920x1080".into());
+        b.screen_preset = Some("2560x1440".into());
+        a.device_cpu = 4;
+        b.device_cpu = 16;
+        a.timezone = "Asia/Tokyo".into();
+        a.language_view = "ja-JP".into();
+        b.timezone = "America/New_York".into();
+        b.language_view = "en-US".into();
+
+        let noisy = check_window_similarity(&[a.clone(), b.clone()], 0.0);
+        let noisy_score = noisy.high_risk_pairs[0].score;
+
+        a.fingerprint_noise = false;
+        b.fingerprint_noise = false;
+        let quiet = check_window_similarity(&[a, b], 0.0);
+        let quiet_pair = &quiet.high_risk_pairs[0];
+        assert!(
+            quiet_pair.score > noisy_score,
+            "zero-noise pair should score higher than noisy pair ({} vs {})",
+            quiet_pair.score,
+            noisy_score
+        );
+        assert!(quiet_pair.shared_axes.iter().any(|s| s == "noNoise"));
+        assert!(
+            quiet_pair
+                .shared_surface_notes
+                .iter()
+                .any(|s| s.contains("--fingerprint-noise"))
+        );
+    }
+
+    #[test]
+    fn explain_snapshots_override_synthetic_fields_in_similarity() {
+        let mut a = win("e-a", 1001);
+        let mut b = win("e-b", 2002);
+        // Synthetic fields differ widely...
+        a.web_gl_firm = "Google Inc. (NVIDIA)".into();
+        a.web_gl_version = "ANGLE (NVIDIA, RTX 4060)".into();
+        a.screen_preset = Some("1920x1080".into());
+        a.device_cpu = 4;
+        a.device_memory = 4;
+
+        b.web_gl_firm = "Google Inc. (AMD)".into();
+        b.web_gl_version = "ANGLE (AMD, RX 7900)".into();
+        b.screen_preset = Some("2560x1440".into());
+        b.device_cpu = 16;
+        b.device_memory = 16;
+
+        // ...but --fingerprint-explain reports identical runtime personas!
+        let explain = NativePersona {
+            chromium: "159.0.8154.113".into(),
+            platform_persona: "windows".into(),
+            webgl_vendor: "Google Inc. (Intel)".into(),
+            webgpu: "Intel(R) Iris(R) Xe Graphics".into(),
+            cpu_cores: 8,
+            memory_gib: 8,
+            screen_width: 1920,
+            screen_height: 1080,
+            device_pixel_ratio: Some(1.0),
+            locale_application: "en-US".into(),
+            locale_timezone: "America/New_York".into(),
+            ..NativePersona::default()
+        };
+        let mut explains = HashMap::new();
+        explains.insert("e-a".to_string(), explain.clone());
+        explains.insert("e-b".to_string(), explain);
+
+        let report =
+            check_window_similarity_with_explain(&[a, b], &explains, DEFAULT_SIMILARITY_THRESHOLD);
+        assert_eq!(report.high_risk_pairs.len(), 1);
+        let pair = &report.high_risk_pairs[0];
+        assert!(pair.shared_axes.iter().any(|s| s == "gpu"));
+        assert!(pair.shared_axes.iter().any(|s| s == "screen"));
+        assert!(pair.shared_axes.iter().any(|s| s == "cpuMemory"));
+        assert!(pair.shared_axes.iter().any(|s| s == "timezoneLocale"));
+        assert!(pair.score >= DEFAULT_SIMILARITY_THRESHOLD);
     }
 }

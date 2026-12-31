@@ -399,6 +399,12 @@ pub async fn create_window(State(app): State<SharedApp>, req: Request) -> Respon
                 );
             }
         }
+        if win.core_type != whorl_model::core_type::MINIBLINK {
+            let drift_warnings = whorl_kernel::kernel_drift_warnings(win, None);
+            if !drift_warnings.is_empty() {
+                v.insert("kernelDriftWarnings".into(), json!(drift_warnings));
+            }
+        }
         views.push(Value::Object(v));
     }
     // autoOpen：每个新建窗口起一个后台任务走同一条 Open 链路（Go `go s.openAsync(v.ID)`）。
@@ -433,6 +439,12 @@ pub async fn get_window(State(app): State<SharedApp>, req: Request) -> Response 
                 sum.window_timezone, sum.proxy_timezone
             )),
         );
+    }
+    if win.core_type != whorl_model::core_type::MINIBLINK {
+        let drift_warnings = whorl_kernel::kernel_drift_warnings(&win, None);
+        if !drift_warnings.is_empty() {
+            v.insert("kernelDriftWarnings".into(), json!(drift_warnings));
+        }
     }
     ok(&Value::Object(v))
 }
@@ -567,6 +579,12 @@ pub async fn update_window(State(app): State<SharedApp>, req: Request) -> Respon
             "restartHint".into(),
             json!("这些字段只在启动时下发给内核。当前环境正在运行，新值尚未生效；关闭后重新打开（POST /windows/{id}/close → /open）即可应用。"),
         );
+    }
+    if updated.core_type != whorl_model::core_type::MINIBLINK {
+        let drift_warnings = whorl_kernel::kernel_drift_warnings(&updated, None);
+        if !drift_warnings.is_empty() {
+            resp.insert("kernelDriftWarnings".into(), json!(drift_warnings));
+        }
     }
     ok(&Value::Object(resp))
 }

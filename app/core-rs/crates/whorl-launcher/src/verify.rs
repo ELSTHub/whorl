@@ -2587,6 +2587,7 @@ mod tests {
             screen_width: 1920,
             screen_height: 1080,
             limitations: Vec::new(),
+            ..whorl_kernel::NativePersona::default()
         };
         let args = vec![
             "--fingerprint-locale=fr-FR".to_string(),

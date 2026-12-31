@@ -42,6 +42,7 @@ fn server_for(home: &Path, kernel_path: &str) -> (Arc<App>, Router, String, temp
     let key = store.ensure_api_key().expect("api key");
     let mut cfg = Config::new(store, key.clone());
     cfg.kernel_path = kernel_path.to_string();
+    cfg.preopen_locale_align = false;
     let app = Arc::new(App::new(cfg));
     let router = build_router(app.clone());
     (app, router, key, tempfile::tempdir().unwrap())
@@ -60,6 +61,7 @@ async fn app_effective_kernel_path_discovers_and_updates_cache() {
     let key = store.ensure_api_key().unwrap();
     let mut cfg = Config::new(store, key);
     cfg.kernel_path = String::new();
+    cfg.preopen_locale_align = false;
     let app = Arc::new(App::new(cfg));
 
     // 启动时没有内核：返回空串（/kernel/integrity 仍 400）。

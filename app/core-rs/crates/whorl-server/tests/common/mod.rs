@@ -66,6 +66,7 @@ fn server() -> TestServer {
     let key = store.ensure_api_key().expect("api key");
     let mut cfg = Config::new(store, key.clone());
     cfg.kernel_path = "/x/chrome".to_string();
+    cfg.preopen_locale_align = false;
     let app = Arc::new(App::new(cfg));
     let router = build_router(app.clone());
     TestServer {

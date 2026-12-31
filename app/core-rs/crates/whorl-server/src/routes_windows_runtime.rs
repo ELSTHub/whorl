@@ -1544,6 +1544,7 @@ mod tests {
         cfg.kernel_path = "/x/chrome".to_string();
         cfg.runtime = Some(rt);
         cfg.debug_cdp = debug_cdp;
+        cfg.preopen_locale_align = false;
         (dir, Arc::new(App::new(cfg)))
     }
 

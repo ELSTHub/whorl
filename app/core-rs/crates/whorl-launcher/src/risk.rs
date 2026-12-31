@@ -1731,6 +1731,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = whorl_store::Store::open(dir.path()).expect("store");
         let app = RiskEnv {
+            preopen_locale_align: false,
             risk_check_endpoint: endpoint,
             ..RiskEnv::new(store)
         };
@@ -1917,6 +1918,7 @@ mod tests {
         let store = whorl_store::Store::open(dir.path()).unwrap();
         let app = RiskEnv {
             preopen_locale_align: true,
+            preopen_align_endpoint: format!("http://127.0.0.1:{port}/json"),
             risk_check_endpoint: format!("http://127.0.0.1:{port}/json"),
             ..RiskEnv::new(store.clone())
         };

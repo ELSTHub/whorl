@@ -154,6 +154,7 @@ async fn lock_blocks_proxy_and_fingerprint_switches_but_allows_exit_align() {
         let key = store.ensure_api_key().expect("api key");
         let mut cfg = whorl_server::Config::new(store, key.clone());
         cfg.kernel_path = "/x/chrome".to_string();
+        cfg.preopen_locale_align = false;
         cfg.risk_check_endpoint = format!("http://{addr}/json");
         let app = std::sync::Arc::new(whorl_server::App::new(cfg));
         let router = whorl_server::build_router(app.clone());

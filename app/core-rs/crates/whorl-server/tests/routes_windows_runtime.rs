@@ -38,6 +38,7 @@ fn server_with_debug(
     cfg.kernel_path = String::new();
     cfg.runtime = Some(runtime);
     cfg.debug_cdp = debug_cdp;
+    cfg.preopen_locale_align = false;
     let app = Arc::new(App::new(cfg));
     let router = build_router(app.clone());
     (app, router, key, dir)
@@ -798,6 +799,7 @@ async fn args_window_debug_cdp_is_controlled_only_by_server_config() {
     let mut cfg = Config::new(store, key.clone());
     cfg.kernel_path = String::new();
     cfg.debug_cdp = true;
+    cfg.preopen_locale_align = false;
     let app = Arc::new(App::new(cfg));
     let router = build_router(app);
     let id = create_window(&router, &key, "args-debug-on").await;
@@ -1843,6 +1845,7 @@ async fn open_ip_location_pause_records_baseline_then_blocks_country_change() {
     cfg.debug_cdp = true;
     cfg.runtime = Some(fake.clone());
     cfg.risk_check_endpoint = format!("http://127.0.0.1:{port}/json");
+    cfg.preopen_align_endpoint = format!("http://127.0.0.1:{port}/json");
     let app2 = Arc::new(App::new(cfg));
     let router = build_router(app2);
 

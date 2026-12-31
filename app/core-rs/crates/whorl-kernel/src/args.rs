@@ -294,6 +294,66 @@ fn host_screen_fingerprint(o: &Opts) -> whorl_fpgen::Fingerprint {
     }
 }
 
+/// 根据 `o.screen_width` / `o.screen_height` 覆盖后的有效屏幕分辨率推算同步的 DPR。
+fn dpr_for_overridden_screen(sw: i64, sh: i64, o: &Opts) -> f64 {
+    if let Some((hsw, hsh, _, _, hdpr)) = o.host_screen
+        && hsw == sw
+        && hsh == sh
+        && hdpr > 0.0
+    {
+        return hdpr;
+    }
+    if aligned_persona_for(o) == "macos" {
+        return whorl_fpgen::SCREEN_TIERS_MACOS
+            .iter()
+            .find(|t| t.w == sw && t.h == sh)
+            .map_or(2.0, |t| t.dpr);
+    }
+    whorl_fpgen::SCREEN_PRESETS
+        .iter()
+        .find(|s| s.width == sw && s.height == sh)
+        .map_or(1.0, |s| s.device_pixel_ratio)
+}
+
+/// 本次启动实际生效的 `(screen_width, screen_height, dpr)`：
+/// - 显式 `screen_preset` 优先；
+/// - 非宿主设备模式下若 `o.screen_width` / `o.screen_height` 有效覆盖了分辨率，
+///   同步更新 `dpr`，避免 `--force-device-scale-factor` 或 `--ozone-override-screen-size`
+///   继续沿用 `screen_for_launch` 的旧 DPR。
+fn effective_screen_for_launch(
+    p: &Window,
+    fp: &whorl_fpgen::Fingerprint,
+    o: &Opts,
+) -> (i64, i64, f64) {
+    if let Some(dims) = p
+        .screen_preset
+        .as_deref()
+        .and_then(whorl_fpgen::screen_preset_dims)
+    {
+        return dims;
+    }
+    let (base_sw, base_sh, base_dpr) = screen_for_launch(p, fp);
+    if host_device_profile(p) {
+        return (base_sw, base_sh, base_dpr);
+    }
+    let (ww, wh) = window_size(p, fp);
+    let eff_sw = if o.screen_width >= ww && o.screen_width > 0 {
+        o.screen_width
+    } else {
+        base_sw
+    };
+    let eff_sh = if o.screen_height >= wh && o.screen_height > 0 {
+        o.screen_height
+    } else {
+        base_sh
+    };
+    if eff_sw == base_sw && eff_sh == base_sh {
+        (base_sw, base_sh, base_dpr)
+    } else {
+        (eff_sw, eff_sh, dpr_for_overridden_screen(eff_sw, eff_sh, o))
+    }
+}
+
 /// 两种 flavor 共用的启动基线。
 fn common_args(p: &Window, proxy: Option<&Proxy>, o: &Opts, use_proxy: bool) -> Vec<String> {
     // 生产默认不输出 --no-sandbox / --enable-automation / --enable-unsafe-swiftshader：
@@ -344,20 +404,22 @@ fn common_args(p: &Window, proxy: Option<&Proxy>, o: &Opts, use_proxy: bool) -> 
     a.extend(kw("window-size", &format_pair(ww, wh)));
     a.extend(kw("window-position", &format_pair(px, py)));
 
+    let (eff_sw, eff_sh, eff_dpr) = effective_screen_for_launch(p, &fp, o);
     if o.headless {
-        let (sw, sh, dpr) = screen_for_launch(p, &fp);
         if host_has_ozone(o) {
             a.extend(kw(
                 "ozone-override-screen-size",
-                &format_pair(go_round(sw as f64 * dpr), go_round(sh as f64 * dpr)),
+                &format_pair(
+                    go_round(eff_sw as f64 * eff_dpr),
+                    go_round(eff_sh as f64 * eff_dpr),
+                ),
             ));
         }
         if use_explicit_screen(p) {
-            a.extend(kw("force-device-scale-factor", &go_format_float(dpr)));
+            a.extend(kw("force-device-scale-factor", &go_format_float(eff_dpr)));
         }
     } else if use_explicit_screen(p) {
-        let (_, _, dpr) = screen_for_launch(p, &fp);
-        a.extend(kw("force-device-scale-factor", &go_format_float(dpr)));
+        a.extend(kw("force-device-scale-factor", &go_format_float(eff_dpr)));
     }
 
     if aligned_persona_for(o) != "linux" {
@@ -593,29 +655,14 @@ fn args_aliasmode(p: &Window, proxy: Option<&Proxy>, o: &Opts) -> Vec<String> {
     }
 
     // 屏幕尺寸与 DPR 必须来自同一对 (sw, sh, dpr)：window_position / window_size / availHeight
-    // 都按 fpgen 的屏幕计算，若让内核单独抽面板会出现 window-position 超出实际屏幕边界。
+    // 都按 fpgen 的屏幕计算，若让内核单独抽面板会出现 window-position 超出实际屏幕边界；
+    // 当 o.screen_width / o.screen_height 覆盖屏幕分辨率时，effective_screen_for_launch
+    // 保证 --fingerprint-screen-* 与 --force-device-scale-factor / --ozone-override-screen-size 同步。
     let fp = whorl_fpgen::from_window(p);
-    let (ww, wh) = window_size(p, &fp);
-    if let Some((sw, sh, _)) = p
-        .screen_preset
-        .as_deref()
-        .and_then(whorl_fpgen::screen_preset_dims)
-    {
+    if !host_device_profile(p) {
+        let (sw, sh, _) = effective_screen_for_launch(p, &fp, o);
         a.extend(kw("fingerprint-screen-width", &sw.to_string()));
         a.extend(kw("fingerprint-screen-height", &sh.to_string()));
-    } else if !host_device_profile(p) {
-        let (sw, sh, _) = screen_for_launch(p, &fp);
-        a.extend(kw("fingerprint-screen-width", &sw.to_string()));
-        a.extend(kw("fingerprint-screen-height", &sh.to_string()));
-        if o.screen_width >= ww && o.screen_width > 0 {
-            a.extend(kw("fingerprint-screen-width", &o.screen_width.to_string()));
-        }
-        if o.screen_height >= wh && o.screen_height > 0 {
-            a.extend(kw(
-                "fingerprint-screen-height",
-                &o.screen_height.to_string(),
-            ));
-        }
     }
 
     // WebRTC UDP：内核 flag 只认 block / direct，省略即 automatic（按代理能力自动决策）。
@@ -1185,6 +1232,175 @@ fn aliasmode_screen_size_and_dpr_stay_paired() {
     assert!(a.iter().any(|x| x == "--fingerprint-screen-width=2048"));
     assert!(a.iter().any(|x| x == "--fingerprint-screen-height=1152"));
     assert!(a.iter().any(|x| x == "--force-device-scale-factor=1.25"));
+}
+
+#[cfg(test)]
+#[test]
+fn aliasmode_screen_override_syncs_dpr_and_ozone_size() {
+    // 找一个 seed 派生 DPR != 1.0（如 2048x1152@1.25 / 2560x1440@1.5 / 1920x1080@2.0）的窗口
+    let mut hidpi_seed = None;
+    for seed in 1..=256i64 {
+        let mut w = whorl_model::defaults::default_window_fingerprint("windows");
+        w.seed = seed;
+        w.screen_preset = None;
+        let fp = whorl_fpgen::from_window(&w);
+        if (fp.device_pixel_ratio - 1.0).abs() > f64::EPSILON
+            && (fp.screen_width, fp.screen_height) != (1920, 1080)
+        {
+            hidpi_seed = Some(seed);
+            break;
+        }
+    }
+    let seed = hidpi_seed.expect("should find a non-1080p HiDPI seed");
+    let mut window = whorl_model::defaults::default_window_fingerprint("windows");
+    window.seed = seed;
+    window.screen_preset = None;
+    window.window_width = 1280;
+    window.window_height = 800;
+
+    // 1) 覆盖为 1920x1080：DPR 必须同步为 1，而不是残留旧的 1.25/1.5；Linux headless ozone 也同步为 1920,1080。
+    for headless in [false, true] {
+        let opts = Opts {
+            headless,
+            host_platform: "linux".into(),
+            screen_width: 1920,
+            screen_height: 1080,
+            ..Opts::default()
+        };
+        let a = args(&window, None, &opts);
+        assert!(
+            a.iter().any(|x| x == "--fingerprint-screen-width=1920"),
+            "{a:?}"
+        );
+        assert!(
+            a.iter().any(|x| x == "--fingerprint-screen-height=1080"),
+            "{a:?}"
+        );
+        assert!(
+            a.iter().any(|x| x == "--force-device-scale-factor=1"),
+            "screen override 1920x1080 必须同步 DPR=1: {a:?}"
+        );
+        if headless {
+            assert!(
+                a.iter()
+                    .any(|x| x == "--ozone-override-screen-size=1920,1080"),
+                "headless ozone 屏幕物理像素必须按有效 screen*DPR 计算: {a:?}"
+            );
+        }
+    }
+
+    // 2) 覆盖为 2048x1152：同步为 1.25，headless ozone 物理像素为 2560,1440。
+    let mut std_window = whorl_model::defaults::default_window_fingerprint("windows");
+    std_window.seed = 1;
+    std_window.screen_preset = None;
+    std_window.window_width = 1280;
+    std_window.window_height = 800;
+    let opts_2048 = Opts {
+        headless: true,
+        host_platform: "linux".into(),
+        screen_width: 2048,
+        screen_height: 1152,
+        ..Opts::default()
+    };
+    let a_2048 = args(&std_window, None, &opts_2048);
+    assert!(
+        a_2048
+            .iter()
+            .any(|x| x == "--fingerprint-screen-width=2048")
+    );
+    assert!(
+        a_2048
+            .iter()
+            .any(|x| x == "--fingerprint-screen-height=1152")
+    );
+    assert!(
+        a_2048
+            .iter()
+            .any(|x| x == "--force-device-scale-factor=1.25"),
+        "screen override 2048x1152 必须同步 DPR=1.25: {a_2048:?}"
+    );
+    assert!(
+        a_2048
+            .iter()
+            .any(|x| x == "--ozone-override-screen-size=2560,1440"),
+        "{a_2048:?}"
+    );
+
+    // 3) 覆盖为非预设桌面分辨率（如 1600x900）：同步回退 DPR=1，不沿用旧 HiDPI。
+    let a_custom = args(
+        &window,
+        None,
+        &Opts {
+            host_platform: "windows".into(),
+            screen_width: 1600,
+            screen_height: 900,
+            ..Opts::default()
+        },
+    );
+    assert!(
+        a_custom
+            .iter()
+            .any(|x| x == "--fingerprint-screen-width=1600")
+    );
+    assert!(
+        a_custom
+            .iter()
+            .any(|x| x == "--fingerprint-screen-height=900")
+    );
+    assert!(
+        a_custom
+            .iter()
+            .any(|x| x == "--force-device-scale-factor=1"),
+        "{a_custom:?}"
+    );
+
+    // 4) 覆盖尺寸恰好匹配 host_screen 时采用 host_screen 的 DPR。
+    let a_host = args(
+        &window,
+        None,
+        &Opts {
+            host_platform: "windows".into(),
+            screen_width: 1600,
+            screen_height: 900,
+            host_screen: Some((1600, 900, 1600, 860, 1.5)),
+            ..Opts::default()
+        },
+    );
+    assert!(
+        a_host
+            .iter()
+            .any(|x| x == "--force-device-scale-factor=1.5"),
+        "{a_host:?}"
+    );
+
+    // 5) 显式 screen_preset 优先于 o.screen_width/o.screen_height。
+    let mut preset_win = window.clone();
+    preset_win.screen_preset = Some("2048x1152".into());
+    let a_preset = args(
+        &preset_win,
+        None,
+        &Opts {
+            host_platform: "windows".into(),
+            screen_width: 1920,
+            screen_height: 1080,
+            ..Opts::default()
+        },
+    );
+    assert!(
+        a_preset
+            .iter()
+            .any(|x| x == "--fingerprint-screen-width=2048")
+    );
+    assert!(
+        a_preset
+            .iter()
+            .any(|x| x == "--fingerprint-screen-height=1152")
+    );
+    assert!(
+        a_preset
+            .iter()
+            .any(|x| x == "--force-device-scale-factor=1.25")
+    );
 }
 
 #[cfg(test)]

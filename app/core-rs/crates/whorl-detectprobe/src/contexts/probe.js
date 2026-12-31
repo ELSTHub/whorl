@@ -2,7 +2,9 @@ import {snapshot} from './snapshot.js';
 
 const localeFields = ['locale', 'timeZone'];
 const navigatorFields = ['userAgent', 'platform', 'language', 'languages', 'hardwareConcurrency'];
+const webglFields = ['webgl1', 'webgl2'];
 const fields = [...localeFields, ...navigatorFields];
+const windowFields = [...fields, ...webglFields];
 const workerUrl = new URL('./worker.js', import.meta.url);
 const workletUrl = new URL('./worklet.js', import.meta.url);
 const frameUrl = new URL('./frame', import.meta.url);
@@ -128,17 +130,25 @@ function collect(task) {
 }
 
 const contextFields = {
-  main: fields,
+  main: windowFields,
   dedicatedWorker: fields,
   sharedWorker: fields,
   serviceWorker: fields,
   audioWorklet: localeFields,
-  iframeAboutBlank: fields,
-  iframeSrcdoc: fields,
-  iframeHttp: fields,
+  iframeAboutBlank: windowFields,
+  iframeSrcdoc: windowFields,
+  iframeHttp: windowFields,
 };
 
 function valid(field, value) {
+  if (field === 'webgl1' || field === 'webgl2') {
+    return value === null || (
+      typeof value === 'object' &&
+      typeof value.vendor === 'string' && value.vendor.length > 0 &&
+      typeof value.renderer === 'string' && value.renderer.length > 0 &&
+      Number.isInteger(value.maxTextureSize) && value.maxTextureSize > 0
+    );
+  }
   if (field === 'hardwareConcurrency') return Number.isInteger(value) && value > 0;
   if (field === 'languages') return Array.isArray(value) && value.length > 0 &&
     value.every(language => typeof language === 'string' && language.length > 0);
@@ -243,11 +253,11 @@ async function canvasPng(gradient) {
   }
 }
 
-function webglReadback() {
+function webglReadback(kind = 'webgl') {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 2;
-  const gl = canvas.getContext('webgl');
-  if (!gl) return {skipped: true, detail: 'WebGL 上下文不可用'};
+  const gl = canvas.getContext(kind);
+  if (!gl) return {skipped: true, detail: `${kind} 上下文不可用`};
   gl.clearColor(1, 0, 1, 1);
   gl.clear(gl.COLOR_BUFFER_BIT);
   const pixels = new Uint8Array(16);
@@ -255,7 +265,9 @@ function webglReadback() {
   const error = gl.getError();
   const expected = [255, 0, 255, 255];
   const pass = error === gl.NO_ERROR && pixels.every((value, i) => value === expected[i % 4]);
-  return {pass, detail: pass ? 'WebGL 纯色读回一致' : `glError=${error}, RGBA=${pixels}`};
+  const lose = gl.getExtension('WEBGL_lose_context');
+  if (lose) lose.loseContext();
+  return {pass, detail: pass ? `${kind} 纯色读回一致` : `glError=${error}, RGBA=${pixels}`};
 }
 
 async function silentAudio() {
@@ -273,7 +285,8 @@ async function behavior() {
   const tasks = {
     canvasRoundTrip: () => canvasPng(false),
     canvasGradient: () => canvasPng(true),
-    webglReadback,
+    webglReadback: () => webglReadback('webgl'),
+    webgl2Readback: () => webglReadback('webgl2'),
     silentAudio,
   };
   const entries = await Promise.all(Object.entries(tasks).map(
@@ -283,7 +296,7 @@ async function behavior() {
     },
   ));
   const passed = entries.every(([name, result]) =>
-    result.pass === true || (name === 'webglReadback' && result.skipped === true));
+    result.pass === true || ((name === 'webglReadback' || name === 'webgl2Readback') && result.skipped === true));
   return {passed, cases: Object.fromEntries(entries)};
 }
 

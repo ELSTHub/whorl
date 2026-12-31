@@ -761,6 +761,92 @@ async fn probe_page_serves_html() {
 }
 
 #[tokio::test]
+async fn probe_page_serves_client_hints_and_cross_origin_iframe() {
+    let page = whorl_detectprobe::run::ProbePage::start().await.unwrap();
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // 1) Root page advertises Accept-CH & Critical-CH for high-entropy client hints.
+    let root = http.get(&page.url).send().await.unwrap();
+    assert_eq!(root.status().as_u16(), 200);
+    let accept_ch = root.headers()["accept-ch"].to_str().unwrap();
+    assert!(
+        accept_ch.contains("Sec-CH-UA-Platform-Version"),
+        "{accept_ch}"
+    );
+    assert!(
+        accept_ch.contains("Sec-CH-UA-Full-Version-List"),
+        "{accept_ch}"
+    );
+    assert!(root.headers().contains_key("critical-ch"));
+
+    // 2) /whorl-context/headers echoes and captures Sec-CH-UA-* headers.
+    let hdr_resp = http
+        .get(format!("{}whorl-context/headers", page.url))
+        .header("User-Agent", "Mozilla/5.0 Chrome/159.0.0.0")
+        .header("Accept-Language", "en-US,en;q=0.9")
+        .header(
+            "Sec-CH-UA",
+            r#""Chromium";v="159", "Google Chrome";v="159""#,
+        )
+        .header("Sec-CH-UA-Mobile", "?0")
+        .header("Sec-CH-UA-Platform", r#""Windows""#)
+        .header("Sec-CH-UA-Platform-Version", r#""15.0.0""#)
+        .header("Sec-CH-UA-Arch", r#""x86""#)
+        .header("Sec-CH-UA-Model", r#""""#)
+        .header(
+            "Sec-CH-UA-Full-Version-List",
+            r#""Chromium";v="159.0.8154.113""#,
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(hdr_resp.status().as_u16(), 200);
+    let body: Value = hdr_resp.json().await.unwrap();
+    assert_eq!(body["secChUaPlatform"], r#""Windows""#);
+    assert_eq!(body["secChUaPlatformVersion"], r#""15.0.0""#);
+    assert_eq!(body["secChUaArch"], r#""x86""#);
+    assert_eq!(body["secChUaMobile"], "?0");
+    let captured = page.captured_client_hints().expect("headers captured");
+    assert_eq!(captured.sec_ch_ua_platform.as_deref(), Some(r#""Windows""#));
+
+    // 3) /whorl-context/meta.json points to a distinct loopback origin/port for cross-origin iframe.
+    let meta: Value = http
+        .get(format!("{}whorl-context/meta.json", page.url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let cross_url = meta["crossOriginFrameUrl"].as_str().unwrap();
+    assert_eq!(cross_url, page.cross_origin_url);
+    assert!(
+        !cross_url.starts_with(&page.url),
+        "must use a different port/origin"
+    );
+    let frame_resp = http
+        .get(format!("{cross_url}?token=abc123"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(frame_resp.status().as_u16(), 200);
+    let html = frame_resp.text().await.unwrap();
+    assert!(html.contains("__detectprobe_xorigin"));
+    assert!(html.contains("webgl2"));
+
+    page.shutdown();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        http.get(cross_url)
+            .timeout(Duration::from_millis(500))
+            .send()
+            .await
+            .is_err(),
+        "cross-origin server should shut down with ProbePage"
+    );
+}
+
+#[tokio::test]
 async fn run_retries_attach_and_waits_for_page() {
     let attach_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let ready_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));

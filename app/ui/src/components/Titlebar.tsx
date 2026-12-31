@@ -99,15 +99,18 @@ export function V01Titlebar({
     if (!desktop) return;
     let alive = true;
     const refresh = () => { void windowIsMaximized().then((m) => { if (alive) setMaximized(m); }).catch(() => {}); };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') refresh();
+    };
     refresh();
     window.addEventListener('focus', refresh);
     window.addEventListener('resize', refresh);
-    const timer = window.setInterval(refresh, 500);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       alive = false;
-      window.clearInterval(timer);
       window.removeEventListener('focus', refresh);
       window.removeEventListener('resize', refresh);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [desktop]);
 
@@ -190,7 +193,7 @@ export function V01Titlebar({
           <button
             type="button"
             onClick={() => onNavigate('windows')}
-            className="flex items-center gap-2.5 rounded-[8px] px-1 py-0.5 transition-opacity hover:opacity-90 focus-visible:outline-none"
+            className="focus-ring flex items-center gap-2.5 rounded-[8px] px-1 py-0.5 transition-opacity hover:opacity-90"
           >
             <AnimatedWhorlMark size={34} />
             <span className="text-[15px] font-semibold tracking-tight" style={{ color: 'var(--w-text)' }}>

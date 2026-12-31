@@ -11,12 +11,19 @@ export interface WindowExtensionState {
   developerMode: boolean;
 }
 
-export function useExtensionLibrary(enabled = true) {
+export interface UseExtensionLibraryOptions {
+  enabled?: boolean;
+  poll?: boolean;
+}
+
+export function useExtensionLibrary(options: boolean | UseExtensionLibraryOptions = true) {
+  const enabled = typeof options === 'boolean' ? options : (options.enabled ?? true);
+  const poll = typeof options === 'boolean' ? false : (options.poll ?? false);
   const queryClient = useQueryClient();
   const extQuery = useQuery({
     queryKey: queryKeys.extensions.list(),
     enabled,
-    refetchInterval: enabled ? 3000 : false,
+    refetchInterval: enabled && poll ? 3000 : false,
     refetchOnWindowFocus: true,
     queryFn: async () => {
       const res = await api.extensions.list();

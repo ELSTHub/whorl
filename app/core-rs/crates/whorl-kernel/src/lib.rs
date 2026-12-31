@@ -11,6 +11,7 @@ pub mod explain;
 mod manifest;
 mod screenleak;
 mod version;
+#[cfg(any(windows, test))]
 mod version_info;
 
 pub use anchor::{

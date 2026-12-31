@@ -22,7 +22,7 @@ const variantCls: Record<ButtonVariant, string> = {
 };
 
 const sizeCls: Record<ButtonSize, string> = {
-  sm: 'px-2.5 py-1 text-label-sm gap-1',
+  sm: 'min-h-[24px] min-w-[24px] px-2.5 py-1 text-label-sm gap-1 hit-target-24',
   md: 'px-4 py-1.5 text-label-md gap-1.5',
   lg: 'px-6 py-2 text-label-lg gap-1.5'
 };
@@ -50,7 +50,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       onClick={handleClick}
       className={cn(
         'shrink-0 w-max inline-flex items-center justify-center rounded-full font-label font-medium select-none',
-        'transition-colors duration-state-change ease-state focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-1',
+        'transition-colors duration-state-change ease-state focus-ring',
         'disabled:opacity-50 disabled:pointer-events-none active:translate-y-px motion-safe:active:translate-y-0',
         variantCls[variant],
         isIcon ? iconSizeCls : sizeCls[size],

@@ -13,6 +13,7 @@ import {
   Trash2
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import { Switch } from './ui';
 import { message } from './ui/message';
 import { api } from '../lib/api';
 import { formatTagVersion, isDevMode } from '../lib/appVersion';
@@ -777,23 +778,12 @@ export function SettingsView({
               锁定窗口代理与指纹，出口对齐不受影响
             </p>
           </div>
-          <button
-            type="button"
-            role="switch"
+          <Switch
             aria-label="禁止切换代理与指纹"
-            aria-checked={lockProxyFingerprint}
+            checked={lockProxyFingerprint}
             disabled={lockSaving}
-            onClick={handleLockToggle}
-            className="relative h-5 w-9 shrink-0 rounded-full p-0.5 transition-colors disabled:opacity-60"
-            style={{ background: lockProxyFingerprint ? 'var(--w-running)' : 'var(--w-border-strong)' }}
-          >
-            <motion.span
-              layout
-              transition={SPRING_GLIDE}
-              className="block size-4 rounded-full bg-white shadow-sm"
-              style={{ marginLeft: lockProxyFingerprint ? 'auto' : 0 }}
-            />
-          </button>
+            onChange={() => handleLockToggle()}
+          />
         </div>
 
         {/* Default Proxy (independent from window proxy; used by store browser) */}
@@ -805,23 +795,12 @@ export function SettingsView({
                 供扩展商店临时浏览器使用，不影响窗口代理
               </p>
             </div>
-            <button
-              type="button"
-              role="switch"
+            <Switch
               aria-label="默认代理"
-              aria-checked={defaultProxyEnabled}
+              checked={defaultProxyEnabled}
               disabled={defaultProxySaving}
-              onClick={() => void handleDefaultProxyToggle()}
-              className="relative h-5 w-9 shrink-0 rounded-full p-0.5 transition-colors disabled:opacity-60"
-              style={{ background: defaultProxyEnabled ? 'var(--w-running)' : 'var(--w-border-strong)' }}
-            >
-              <motion.span
-                layout
-                transition={SPRING_GLIDE}
-                className="block size-4 rounded-full bg-white shadow-sm"
-                style={{ marginLeft: defaultProxyEnabled ? 'auto' : 0 }}
-              />
-            </button>
+              onChange={() => void handleDefaultProxyToggle()}
+            />
           </div>
 
           {defaultProxyEnabled && (
@@ -964,22 +943,11 @@ export function SettingsView({
               发现新版本时在顶部提示，不自动重启
             </p>
           </div>
-          <button
-            type="button"
-            role="switch"
+          <Switch
             aria-label="启动时自动检查更新"
-            aria-checked={autoCheckUpdate}
-            onClick={() => void handleAutoUpdateToggle()}
-            className="relative h-5 w-9 shrink-0 rounded-full p-0.5 transition-colors"
-            style={{ background: autoCheckUpdate ? 'var(--w-running)' : 'var(--w-border-strong)' }}
-          >
-            <motion.span
-              layout
-              transition={SPRING_GLIDE}
-              className="block size-4 rounded-full bg-white shadow-sm"
-              style={{ marginLeft: autoCheckUpdate ? 'auto' : 0 }}
-            />
-          </button>
+            checked={autoCheckUpdate}
+            onChange={() => void handleAutoUpdateToggle()}
+          />
         </div>
 
         {/* Optional Update Proxy */}
@@ -1141,7 +1109,7 @@ export function SettingsView({
                   type="button"
                   onClick={handleCopyVersion}
                   title={`点击复制完整版本号：${curVer.full}`}
-                  className="t-mono inline-flex items-center gap-1.5 rounded-[6px] px-2 py-0.5 text-[11px] transition-colors hover:brightness-95"
+                  className="hit-target-24 t-mono inline-flex items-center gap-1.5 rounded-[6px] px-2 py-0.5 text-[11px] transition-colors hover:brightness-95"
                   style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text-secondary)', border: '1px solid var(--w-border)' }}
                 >
                   <span>{curVer.build}</span>

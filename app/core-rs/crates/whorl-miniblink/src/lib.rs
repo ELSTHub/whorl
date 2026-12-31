@@ -9,6 +9,7 @@
 #![deny(unsafe_code)]
 
 use std::path::Path;
+#[cfg(windows)]
 use std::sync::atomic::AtomicBool;
 
 use serde::{Deserialize, Serialize};
@@ -154,10 +155,13 @@ pub struct ProxyConfig {
 }
 
 /// 事件循环退出标记（`mbOnClose` 回调写入）。
+#[cfg(windows)]
 static CLOSED: AtomicBool = AtomicBool::new(false);
 /// 当前文档已就绪、等待事件循环应用引导脚本。
+#[cfg(windows)]
 static READY: AtomicBool = AtomicBool::new(false);
 /// 当前文档的引导脚本已被事件循环取出执行。
+#[cfg(windows)]
 static APPLIED: AtomicBool = AtomicBool::new(false);
 
 /// 解析隐藏子命令参数（`--config <path>`）并运行宿主事件循环。

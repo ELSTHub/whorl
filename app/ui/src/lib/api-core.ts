@@ -38,9 +38,101 @@ function storageRemove(k: string): void {
   try { localStorage.removeItem(k); } catch { /* ignore */ }
 }
 
+const TAURI_CUSTOM_PROTOCOL_RE = /^(?:whorl-api:\/\/|https?:\/\/whorl-api\.localhost(?:\/|$))/i;
+
+function isLoopbackHostname(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return h === '127.0.0.1' || h === 'localhost' || h === '[::1]' || h === '::1';
+}
+
+function parseOrigin(raw: string | null | undefined): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const u = new URL(trimmed);
+    if (u.origin && u.origin !== 'null') return u.origin;
+    if (u.protocol && u.host) return `${u.protocol}//${u.host}`.toLowerCase();
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/** 校验并规范化 Web 模式下的 API base URL：仅允许 http/https 回环地址，拒绝内嵌凭据或 query/hash。 */
+export function normalizeWebBaseUrl(raw: string | null | undefined): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  let u: URL;
+  try {
+    u = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+  if (u.username || u.password || u.search || u.hash) return null;
+  if (!isLoopbackHostname(u.hostname)) return null;
+  return `${u.origin}${u.pathname}`.replace(/\/+$/, '');
+}
+
+function normalizeBaseUrl(raw: string | null | undefined, opts?: { allowTauriProtocol?: boolean }): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (shellKind() === 'tauri' || (opts?.allowTauriProtocol && TAURI_CUSTOM_PROTOCOL_RE.test(trimmed))) {
+    return trimmed.replace(/\/+$/, '');
+  }
+  return normalizeWebBaseUrl(trimmed);
+}
+
+function isSameOriginAsWindow(candidate: string): boolean {
+  if (typeof window === 'undefined' || !window.location) return false;
+  const winOrigin = typeof window.location.origin === 'string' && window.location.origin !== 'null'
+    ? window.location.origin
+    : parseOrigin(window.location.href);
+  if (!winOrigin) return false;
+  const candOrigin = parseOrigin(candidate);
+  return Boolean(candOrigin && candOrigin === winOrigin);
+}
+
+function clearStoredApiKey(): void {
+  state.apiKey = '';
+  storageRemove(LS_KEY);
+}
+
+function stripSensitiveQueryParams(): void {
+  if (
+    typeof window === 'undefined'
+    || !window.location
+    || typeof window.location.href !== 'string'
+    || !window.history
+    || typeof window.history.replaceState !== 'function'
+  ) {
+    return;
+  }
+  try {
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has('base') && !url.searchParams.has('key')) return;
+    url.searchParams.delete('base');
+    url.searchParams.delete('key');
+    const next = `${url.pathname}${url.search}${url.hash}`;
+    window.history.replaceState(window.history.state, '', next);
+  } catch {
+    /* 忽略不支持 replaceState 的环境 */
+  }
+}
+
+const storedBase = shellKind() === 'tauri' ? null : storageGet(LS_BASE);
+const webBase = normalizeWebBaseUrl(storedBase);
+if (storedBase !== null && !webBase) {
+  storageRemove(LS_KEY);
+  storageRemove(LS_BASE);
+}
+
 export const state: ApiState = {
-  baseUrl: shellKind() === 'tauri' ? '' : storageGet(LS_BASE) || DEFAULT_BASE,
-  apiKey: shellKind() === 'tauri' ? '' : storageGet(LS_KEY) || seed.apiKey.value,
+  baseUrl: shellKind() === 'tauri' ? '' : webBase || DEFAULT_BASE,
+  apiKey: shellKind() === 'tauri' || (storedBase !== null && !webBase) ? '' : storageGet(LS_KEY) || seed.apiKey.value,
   mockMode: 'auto',
   degraded: false,
   lastError: null,
@@ -66,13 +158,29 @@ export function applyQueryParams(): void {
   const forced = qs('mock');
   const qBase = qs('base');
   const qKey = qs('key');
-  if (qBase && shellKind() !== 'tauri') {
-    state.baseUrl = qBase.replace(/\/+$/, '');
-    storageSet(LS_BASE, state.baseUrl);
+  if (shellKind() !== 'tauri') {
+    let baseRejected = false;
+    if (qBase) {
+      const validated = normalizeWebBaseUrl(qBase);
+      const allowed = Boolean(validated && (isSameOriginAsWindow(validated) || qKey));
+      if (validated && allowed) {
+        const originChanged = parseOrigin(validated) !== parseOrigin(state.baseUrl);
+        state.baseUrl = validated;
+        storageSet(LS_BASE, state.baseUrl);
+        if (originChanged && !qKey) {
+          clearStoredApiKey();
+        }
+      } else {
+        baseRejected = true;
+      }
+    }
+    if (qKey && !baseRejected) {
+      state.apiKey = qKey;
+      storageSet(LS_KEY, qKey);
+    }
   }
-  if (qKey && shellKind() !== 'tauri') {
-    state.apiKey = qKey;
-    storageSet(LS_KEY, qKey);
+  if (qBase !== null || qKey !== null) {
+    stripSensitiveQueryParams();
   }
   if (forced === '0') {
     state.mockMode = 'off';
@@ -87,8 +195,16 @@ export function applyQueryParams(): void {
 applyQueryParams();
 
 export function setBaseUrl(v: string): void {
-  state.baseUrl = (v || DEFAULT_BASE).replace(/\/+$/, '');
-  storageSet(LS_BASE, state.baseUrl);
+  const next = normalizeBaseUrl(v || DEFAULT_BASE, { allowTauriProtocol: true });
+  if (!next) return;
+  const originChanged = parseOrigin(next) !== parseOrigin(state.baseUrl);
+  state.baseUrl = next;
+  if (shellKind() !== 'tauri') {
+    storageSet(LS_BASE, state.baseUrl);
+  }
+  if (originChanged) {
+    clearStoredApiKey();
+  }
   emitApiState();
 }
 
@@ -277,8 +393,6 @@ export async function rawRequest<T = any>(path: string, { method = 'GET', body, 
     detach();
   }
 }
-
-const TAURI_CUSTOM_PROTOCOL_RE = /^(?:whorl-api:\/\/|https?:\/\/whorl-api\.localhost(?:\/|$))/i;
 
 /** 是否走 Tauri 自定义协议（WebView2 在此协议下会丢弃 FormData 内 File/Blob 字节，需预序列化）。 */
 export function isTauriCustomProtocol(): boolean {

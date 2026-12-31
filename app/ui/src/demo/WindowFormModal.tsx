@@ -483,7 +483,7 @@ export function WindowFormModal({
                             style={{
                               background: 'var(--w-surface)',
                               color: 'var(--w-text)',
-                              border: '1px solid var(--w-border-strong)'
+                              border: '1px solid var(--w-border-control)'
                             }}
                           >
                             {testing && <Loader2 className="size-3 animate-spin" />}
@@ -648,7 +648,7 @@ export function WindowFormModal({
                               aria-checked={autoFollowExit}
                               onClick={() => setAutoFollowExit((v) => !v)}
                               className="relative h-5 w-9 shrink-0 rounded-full p-0.5 transition-colors"
-                              style={{ background: autoFollowExit ? 'var(--w-running)' : 'var(--w-border-strong)' }}
+                              style={{ background: autoFollowExit ? 'var(--w-running)' : 'var(--w-border-control)' }}
                             >
                               <motion.span
                                 layout

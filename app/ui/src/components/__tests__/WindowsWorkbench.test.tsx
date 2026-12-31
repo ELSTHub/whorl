@@ -774,4 +774,35 @@ describe('WindowsWorkbench 真实数据接线', () => {
     expect(rows[1].querySelectorAll(':scope > [role="cell"]')).toHaveLength(4);
     expect(rows[2].querySelectorAll(':scope > [role="cell"]')).toHaveLength(4);
   });
+
+  it('状态指示器暴露 img 角色与非颜色形状差异，扩展按钮 aria-label 以可见文本开头', async () => {
+    currentWindows = [
+      { ...fixtureWindows()[0], id: 'w1', name: '东京主号', status: 'running', running: true, pluginAll: true },
+      { ...fixtureWindows()[1], id: 'w2', name: '美西店铺', status: 'stopped', running: false, pluginAll: false, pluginId: [] }
+    ];
+    wrap(<WindowsWorkbench />);
+    await screen.findByText('东京主号');
+
+    const runningDot = screen.getByRole('img', { name: '运行中' });
+    const stoppedDot = screen.getByRole('img', { name: '已停止' });
+    expect(runningDot.style.background).toContain('var(--w-running)');
+    expect(stoppedDot.style.background).toBe('transparent');
+    expect(stoppedDot.style.border).toContain('var(--w-stopped)');
+
+    expect(screen.getByRole('button', { name: '扩展 全部，管理 东京主号' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '扩展 0，管理 美西店铺' })).toBeInTheDocument();
+  });
+
+  it('无匹配筛选结果时通过 polite LiveStatus 区域播报空态', async () => {
+    wrap(<WindowsWorkbench />);
+    await screen.findByText('东京主号');
+
+    const search = screen.getByPlaceholderText(/搜索/);
+    fireEvent.change(search, { target: { value: '不存在的关键词xyz' } });
+
+    await waitFor(() => {
+      const statuses = screen.getAllByRole('status');
+      expect(statuses.some((el) => el.getAttribute('aria-live') === 'polite' && el.textContent?.includes('没有符合筛选条件的窗口'))).toBe(true);
+    });
+  });
 });

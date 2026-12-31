@@ -5,7 +5,7 @@ import { CheckCircle2, ChevronDown, Eye, EyeOff, Loader2, X, XCircle } from 'luc
 import { AnimatePresence, motion } from 'motion/react';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/Dialog';
 import { message } from './ui/message';
-import { ScrollArea } from './ui';
+import { FormFieldGroup, LiveStatus, ScrollArea } from './ui';
 import { api } from '../lib/api';
 import { formatApiError } from '../lib/format';
 import type { ProxyModel, WindowModel, WindowTemplate } from '../lib/types';
@@ -259,8 +259,13 @@ export function WindowFormModal({
   }, [open, editing, proxyMode, proxyHost, proxyPort, proxyUser, proxyPass]);
 
   const [errorField, setErrorField] = useState<'proxy' | 'size' | null>(null);
+  const [proxyErrorText, setProxyErrorText] = useState('');
   const [sizeErrorText, setSizeErrorText] = useState('');
   const [, setShakeTick] = useState(0);
+  const proxyHostRef = useRef<HTMLInputElement>(null);
+  const proxyPortRef = useRef<HTMLInputElement>(null);
+  const customWRef = useRef<HTMLInputElement>(null);
+  const customHRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!open) {
@@ -300,6 +305,7 @@ export function WindowFormModal({
     setShowPass(false);
     setSaving(false);
     setErrorField(null);
+    setProxyErrorText('');
     setSizeErrorText('');
   }, [open, editing]);
 
@@ -440,6 +446,7 @@ export function WindowFormModal({
   const handleHostChange = (val: string) => {
     if (proxyFieldsLocked) return;
     setErrorField(null);
+    setProxyErrorText('');
     const parsed = parseProxyPaste(val);
     if (parsed && (val.includes('://') || val.includes(':'))) {
       if (parsed.mode) setProxyMode(parsed.mode);
@@ -636,10 +643,18 @@ export function WindowFormModal({
   const handleSave = async () => {
     if (saving) return;
     if (!proxyFieldsLocked && needsProxyFields) {
+      const hostEmpty = !proxyHost.trim();
       const portNum = Number(proxyPort);
-      if (!proxyHost.trim() || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+      const portInvalid = !proxyPort.trim() || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535;
+      if (hostEmpty || portInvalid) {
         setErrorField('proxy');
+        setProxyErrorText(
+          hostEmpty
+            ? '请填写代理主机地址'
+            : '代理端口必须为 1–65535 之间的整数'
+        );
         setShakeTick((t) => t + 1);
+        (hostEmpty ? proxyHostRef : proxyPortRef).current?.focus();
         return;
       }
     }
@@ -649,10 +664,13 @@ export function WindowFormModal({
     if (sizePreset === 'custom') {
       const w = Number(customW);
       const h = Number(customH);
-      if (!Number.isInteger(w) || !Number.isInteger(h) || w < 800 || w > 3840 || h < 600 || h > 2160) {
+      const wInvalid = !Number.isInteger(w) || w < 800 || w > 3840;
+      const hInvalid = !Number.isInteger(h) || h < 600 || h > 2160;
+      if (wInvalid || hInvalid) {
         setErrorField('size');
         setSizeErrorText('窗口尺寸超出允许范围：宽 800–3840、高 600–2160，且必须为整数');
         setShakeTick((t) => t + 1);
+        (wInvalid ? customWRef : customHRef).current?.focus();
         return;
       }
       width = w;
@@ -882,6 +900,7 @@ export function WindowFormModal({
                           if (proxyFieldsLocked) return;
                           setProxyMode(m.id);
                           setErrorField(null);
+                          setProxyErrorText('');
                         }}
                         className="relative rounded-[7px] py-1.5 text-[12px] font-medium transition-colors disabled:cursor-not-allowed"
                         style={{ color: active ? 'var(--w-text)' : 'var(--w-text-muted)' }}
@@ -920,30 +939,41 @@ export function WindowFormModal({
                           border: errorField === 'proxy' ? '1px solid var(--w-danger)' : '1px solid var(--w-border)'
                         }}
                       >
-                        <div className="grid grid-cols-12 gap-2">
-                          <input
-                            autoComplete="off"
-                            spellCheck={false}
-                            disabled={proxyFieldsLocked}
-                            value={proxyHost}
-                            onChange={(e) => handleHostChange(e.target.value)}
-                            placeholder="主机地址（支持直接粘贴 socks5://user:pass@host:port）"
-                            aria-label="代理主机"
-                            className="t-mono col-span-8 rounded-[8px] px-2.5 py-1.5 text-[12.5px] outline-none disabled:cursor-not-allowed"
-                            style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
-                          />
-                          <input
-                            autoComplete="off"
-                            spellCheck={false}
-                            disabled={proxyFieldsLocked}
-                            value={proxyPort}
-                            onChange={(e) => { if (proxyFieldsLocked) return; setProxyPort(e.target.value); setErrorField(null); }}
-                            placeholder="端口"
-                            aria-label="代理端口"
-                            className="t-mono col-span-4 rounded-[8px] px-2.5 py-1.5 text-[12.5px] outline-none disabled:cursor-not-allowed"
-                            style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
-                          />
-                        </div>
+                        <FormFieldGroup
+                          error={errorField === 'proxy' ? proxyErrorText : ''}
+                          errorStyle={{ color: 'var(--w-danger)' }}
+                        >
+                          {({ getInputProps }) => (
+                            <div className="grid grid-cols-12 gap-2">
+                              <input
+                                ref={proxyHostRef}
+                                autoComplete="off"
+                                spellCheck={false}
+                                disabled={proxyFieldsLocked}
+                                value={proxyHost}
+                                onChange={(e) => handleHostChange(e.target.value)}
+                                placeholder="主机地址（支持直接粘贴 socks5://user:pass@host:port）"
+                                aria-label="代理主机"
+                                {...getInputProps()}
+                                className="t-mono col-span-8 rounded-[8px] px-2.5 py-1.5 text-[12.5px] outline-none disabled:cursor-not-allowed"
+                                style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
+                              />
+                              <input
+                                ref={proxyPortRef}
+                                autoComplete="off"
+                                spellCheck={false}
+                                disabled={proxyFieldsLocked}
+                                value={proxyPort}
+                                onChange={(e) => { if (proxyFieldsLocked) return; setProxyPort(e.target.value); setErrorField(null); setProxyErrorText(''); }}
+                                placeholder="端口"
+                                aria-label="代理端口"
+                                {...getInputProps()}
+                                className="t-mono col-span-4 rounded-[8px] px-2.5 py-1.5 text-[12.5px] outline-none disabled:cursor-not-allowed"
+                                style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
+                              />
+                            </div>
+                          )}
+                        </FormFieldGroup>
 
                         <div className="grid grid-cols-2 gap-2">
                           <input
@@ -988,7 +1018,11 @@ export function WindowFormModal({
                           </p>
                         )}
                         <div className="flex items-center justify-between gap-2 pt-0.5">
-                          <div className="min-w-0 flex-1 text-[12px]">
+                          <LiveStatus
+                            politeness={testResult && !testResult.ok ? 'assertive' : 'polite'}
+                            active={Boolean(testResult)}
+                            className="min-w-0 flex-1 text-[12px]"
+                          >
                             <AnimatePresence mode="wait">
                               {testResult && (
                                 <motion.span
@@ -1005,7 +1039,7 @@ export function WindowFormModal({
                                 </motion.span>
                               )}
                             </AnimatePresence>
-                          </div>
+                          </LiveStatus>
 
                           <motion.button
                             type="button"
@@ -1013,7 +1047,7 @@ export function WindowFormModal({
                             disabled={testing || proxyFieldsLocked}
                             onClick={() => void handleTestProxy()}
                             className="inline-flex shrink-0 items-center gap-1.5 rounded-[8px] px-3 py-1 text-[12px] font-medium disabled:opacity-60"
-                            style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border-strong)' }}
+                            style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border-control)' }}
                           >
                             {testing && <Loader2 className="size-3 animate-spin" />}
                             <span>{testing ? '测试中…' : '测试连通'}</span>
@@ -1084,39 +1118,45 @@ export function WindowFormModal({
                       transition={{ duration: 0.2, ease: EASE_OUT }}
                       className="overflow-hidden"
                     >
-                      <div className="grid grid-cols-2 gap-2 pt-1">
-                        <div className="flex items-center gap-2 rounded-[9px] px-3 py-1.5" style={{ background: 'var(--w-surface-subtle)', border: errorField === 'size' ? '1px solid var(--w-danger)' : '1px solid var(--w-border)' }}>
-                          <span className="text-[12px]" style={{ color: 'var(--w-text-muted)' }}>宽</span>
-                          <input
-                            type="number"
-                            min={800}
-                            max={3840}
-                            aria-label="自定义宽度"
-                            value={customW}
-                            onChange={(e) => { setCustomW(e.target.value); setErrorField(null); setSizeErrorText(''); }}
-                            className="t-mono w-full bg-transparent text-[13px] outline-none"
-                          />
-                          <span className="t-mono text-[11px]" style={{ color: 'var(--w-text-faint)' }}>800–3840</span>
-                        </div>
-                        <div className="flex items-center gap-2 rounded-[9px] px-3 py-1.5" style={{ background: 'var(--w-surface-subtle)', border: errorField === 'size' ? '1px solid var(--w-danger)' : '1px solid var(--w-border)' }}>
-                          <span className="text-[12px]" style={{ color: 'var(--w-text-muted)' }}>高</span>
-                          <input
-                            type="number"
-                            min={600}
-                            max={2160}
-                            aria-label="自定义高度"
-                            value={customH}
-                            onChange={(e) => { setCustomH(e.target.value); setErrorField(null); setSizeErrorText(''); }}
-                            className="t-mono w-full bg-transparent text-[13px] outline-none"
-                          />
-                          <span className="t-mono text-[11px]" style={{ color: 'var(--w-text-faint)' }}>600–2160</span>
-                        </div>
-                      </div>
-                      {sizeErrorText && (
-                        <p role="alert" className="mt-1.5 text-[11.5px] font-medium" style={{ color: 'var(--w-danger)' }}>
-                          {sizeErrorText}
-                        </p>
-                      )}
+                      <FormFieldGroup
+                        error={sizeErrorText}
+                        errorStyle={{ color: 'var(--w-danger)' }}
+                      >
+                        {({ getInputProps }) => (
+                          <div className="grid grid-cols-2 gap-2 pt-1">
+                            <div className="flex items-center gap-2 rounded-[9px] px-3 py-1.5" style={{ background: 'var(--w-surface-subtle)', border: errorField === 'size' ? '1px solid var(--w-danger)' : '1px solid var(--w-border)' }}>
+                              <span className="text-[12px]" style={{ color: 'var(--w-text-muted)' }}>宽</span>
+                              <input
+                                ref={customWRef}
+                                type="number"
+                                min={800}
+                                max={3840}
+                                aria-label="自定义宽度"
+                                value={customW}
+                                onChange={(e) => { setCustomW(e.target.value); setErrorField(null); setSizeErrorText(''); }}
+                                {...getInputProps()}
+                                className="t-mono w-full bg-transparent text-[13px] outline-none"
+                              />
+                              <span className="t-mono text-[11px]" style={{ color: 'var(--w-text-faint)' }}>800–3840</span>
+                            </div>
+                            <div className="flex items-center gap-2 rounded-[9px] px-3 py-1.5" style={{ background: 'var(--w-surface-subtle)', border: errorField === 'size' ? '1px solid var(--w-danger)' : '1px solid var(--w-border)' }}>
+                              <span className="text-[12px]" style={{ color: 'var(--w-text-muted)' }}>高</span>
+                              <input
+                                ref={customHRef}
+                                type="number"
+                                min={600}
+                                max={2160}
+                                aria-label="自定义高度"
+                                value={customH}
+                                onChange={(e) => { setCustomH(e.target.value); setErrorField(null); setSizeErrorText(''); }}
+                                {...getInputProps()}
+                                className="t-mono w-full bg-transparent text-[13px] outline-none"
+                              />
+                              <span className="t-mono text-[11px]" style={{ color: 'var(--w-text-faint)' }}>600–2160</span>
+                            </div>
+                          </div>
+                        )}
+                      </FormFieldGroup>
                     </motion.div>
                   )}
                 </AnimatePresence>
@@ -1162,7 +1202,7 @@ export function WindowFormModal({
                               aria-checked={autoFollowExit}
                               onClick={() => setAutoFollowExit((v) => !v)}
                               className="relative h-5 w-9 shrink-0 rounded-full p-0.5 transition-colors disabled:cursor-not-allowed disabled:opacity-60"
-                              style={{ background: autoFollowExit ? 'var(--w-running)' : 'var(--w-border-strong)' }}
+                              style={{ background: autoFollowExit ? 'var(--w-running)' : 'var(--w-border-control)' }}
                             >
                               <motion.span
                                 layout

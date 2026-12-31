@@ -83,7 +83,9 @@ describe('SimilarityModal', () => {
     expect(screen.getByText('显卡 GPU')).toBeInTheDocument();
     expect(screen.getByText('屏幕分辨率')).toBeInTheDocument();
     expect(screen.getByText('CPU 与内存')).toBeInTheDocument();
-    expect(screen.getByText('发现 2 对高关联风险窗口')).toBeInTheDocument();
+    const status = screen.getByRole('status');
+    expect(status).toHaveAttribute('aria-live', 'polite');
+    expect(status).toHaveTextContent('发现 2 对高关联风险窗口');
 
     const pressed = screen.getByRole('button', { name: '0.85' });
     expect(pressed).toHaveAttribute('aria-pressed', 'true');

@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  LiveStatus,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -1029,7 +1030,7 @@ export function WindowsWorkbench({
                       className="py-14 text-center text-[13px]"
                       style={{ color: 'var(--w-text-muted)' }}
                     >
-                      {windowsQuery.isLoading ? '正在加载窗口…' : '没有符合筛选条件的窗口'}
+                      <LiveStatus>{windowsQuery.isLoading ? '正在加载窗口…' : '没有符合筛选条件的窗口'}</LiveStatus>
                     </AriaTableCell>
               </AriaTableRow>
             ) : (
@@ -1123,11 +1124,16 @@ export function WindowsWorkbench({
                           <GripVertical className="size-3.5" />
                         </button>
                         <span
+                          role="img"
                           aria-label={isRunning ? '运行中' : '已停止'}
+                          title={isRunning ? '运行中' : '已停止'}
+                          data-status={isRunning ? 'running' : 'stopped'}
                           className={`size-2 shrink-0 rounded-full ${isRunning ? 'dot-running' : ''} ${isPulsing ? 'animate-pulse-confirm' : ''}`}
-                          style={{
-                            background: isRunning ? 'var(--w-running)' : 'var(--w-stopped)'
-                          }}
+                          style={
+                            isRunning
+                              ? { background: 'var(--w-running)' }
+                              : { background: 'transparent', border: '2px solid var(--w-stopped)' }
+                          }
                         />
                         <div
                           className="min-w-0 flex-1"
@@ -1275,7 +1281,7 @@ export function WindowsWorkbench({
                             setExtTarget(w);
                           }}
                           title="扩展管理"
-                          aria-label={`扩展管理 ${w.name}`}
+                          aria-label={`${w.pluginAll ? '扩展 全部' : `扩展 ${boundExtCount}`}，管理 ${w.name}`}
                           className="hit-target-24 group inline-flex w-fit items-center gap-1 whitespace-nowrap py-0.5 text-left text-[11.5px] leading-4 transition-colors"
                           style={{
                             background: 'transparent',

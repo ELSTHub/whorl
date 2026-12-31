@@ -18,7 +18,7 @@ import { formatTagVersion, isDevMode } from '../lib/appVersion';
 import { useHealth } from '../queries/hooks';
 import { MODERN_NAV_ITEMS, type RouteId } from './ModernNavs';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/Popover';
-import { EASE_OUT } from './motion';
+import { EASE_OUT, SPRING_POP } from './motion';
 
 export interface V01TitlebarProps {
   route: RouteId;
@@ -190,8 +190,10 @@ export function V01Titlebar({
         className={`flex h-full w-full items-center justify-between ${desktop && isMac ? 'pl-[84px] pr-4' : 'px-4'}`}
       >
         <div className="flex items-center gap-2.5">
-          <button
+          <motion.button
             type="button"
+            whileTap={{ scale: 0.94 }}
+            transition={SPRING_POP}
             onClick={() => onNavigate('windows')}
             className="focus-ring flex items-center gap-2.5 rounded-[8px] px-1 py-0.5 transition-opacity hover:opacity-90"
           >
@@ -199,7 +201,7 @@ export function V01Titlebar({
             <span className="text-[15px] font-semibold tracking-tight" style={{ color: 'var(--w-text)' }}>
               Whorl
             </span>
-          </button>
+          </motion.button>
 
           {versionLabel.text && (
             <div data-no-drag="true" className="hidden sm:block">
@@ -322,7 +324,7 @@ export function V01Titlebar({
               whileTap={{ scale: 0.92 }}
               onClick={() => setPaletteOpen((v) => !v)}
               title={`切换主题色板（当前：${currentTheme.label}）`}
-              aria-label="切换主题色板"
+              aria-label={`${currentTheme.label}，切换主题色板`}
               aria-expanded={paletteOpen}
               className="inline-flex h-8 items-center gap-1.5 rounded-[8px] px-2.5 text-[12px] font-medium transition-colors hover:bg-[var(--w-surface-subtle)]"
               style={{
@@ -330,13 +332,15 @@ export function V01Titlebar({
                 color: paletteOpen ? 'var(--w-text)' : 'var(--w-text-muted)'
               }}
             >
-              <Palette className="size-3.5" />
+              <Palette className="size-3.5" aria-hidden="true" />
               <span className="hidden sm:inline">{currentTheme.label}</span>
             </motion.button>
 
             <AnimatePresence>
               {paletteOpen && (
                 <motion.div
+                  role="radiogroup"
+                  aria-label="主题色板"
                   initial={{ opacity: 0, scale: 0.95, y: -4 }}
                   animate={{ opacity: 1, scale: 1, y: 0 }}
                   exit={{ opacity: 0, scale: 0.96, y: -4 }}
@@ -353,19 +357,21 @@ export function V01Titlebar({
                       <button
                         key={t.id}
                         type="button"
+                        role="radio"
+                        aria-checked={active}
                         onClick={(e) => handlePickTheme(t.id, e)}
                         className="flex w-full items-center justify-between rounded-[8px] px-2 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--w-surface-subtle)]"
                         style={{ background: active ? 'var(--w-surface-subtle)' : undefined }}
                       >
                         <span className="flex items-center gap-2">
-                          <span className="flex -space-x-1">
+                          <span className="flex -space-x-1" aria-hidden="true">
                             {t.swatches.map((hex, i) => (
                               <span key={i} className="size-3.5 rounded-full border border-black/15" style={{ background: hex }} />
                             ))}
                           </span>
                           <span className="font-medium">{t.label}</span>
                         </span>
-                        {active && <Check className="size-3.5" style={{ color: 'var(--w-brand)' }} />}
+                        {active && <Check className="size-3.5" style={{ color: 'var(--w-brand)' }} aria-hidden="true" />}
                       </button>
                     );
                   })}
@@ -379,19 +385,21 @@ export function V01Titlebar({
                       <button
                         key={t.id}
                         type="button"
+                        role="radio"
+                        aria-checked={active}
                         onClick={(e) => handlePickTheme(t.id, e)}
                         className="flex w-full items-center justify-between rounded-[8px] px-2 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--w-surface-subtle)]"
                         style={{ background: active ? 'var(--w-surface-subtle)' : undefined }}
                       >
                         <span className="flex items-center gap-2">
-                          <span className="flex -space-x-1">
+                          <span className="flex -space-x-1" aria-hidden="true">
                             {t.swatches.map((hex, i) => (
                               <span key={i} className="size-3.5 rounded-full border border-white/20" style={{ background: hex }} />
                             ))}
                           </span>
                           <span className="font-medium">{t.label}</span>
                         </span>
-                        {active && <Check className="size-3.5" style={{ color: 'var(--w-brand)' }} />}
+                        {active && <Check className="size-3.5" style={{ color: 'var(--w-brand)' }} aria-hidden="true" />}
                       </button>
                     );
                   })}

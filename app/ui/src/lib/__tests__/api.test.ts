@@ -13,6 +13,15 @@ const loadApi = async (search = '', seedStorage?: () => void) => {
   return import('../api');
 };
 
+it('discards a legacy remote key when falling back to loopback', async () => {
+  await loadApi('', () => {
+    localStorage.setItem('whorl.baseUrl', 'https://example.org');
+    localStorage.setItem('whorl.apiKey', 'legacy');
+  });
+  expect(localStorage.getItem('whorl.apiKey')).toBeNull();
+  expect((await import('../api-core')).state.apiKey).toBe('');
+});
+
 function stubTauriInvoke(impl: (cmd: string, args?: Record<string, unknown>) => unknown) {
   const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => impl(cmd, args));
   (window as Window & { __TAURI__?: unknown }).__TAURI__ = { core: { invoke } };
@@ -656,6 +665,68 @@ describe('query 参数注入（?base=&key=&mock=）与宿主连接', () => {
 
     mod.setMockMode('auto');
     expect(localStorage.getItem('whorl.mockPreferred')).toBeNull();
+  });
+
+  it('拒绝非回环与未携带 key 的跨源 ?base=，并从地址栏清除 base/key 参数', async () => {
+    vi.resetModules();
+    localStorage.clear();
+    localStorage.setItem('whorl.baseUrl', 'http://127.0.0.1:52800');
+    localStorage.setItem('whorl.apiKey', 'whorl_canary_secret_key');
+    window.history.replaceState(null, '', 'http://localhost:5173/?base=https%3A%2F%2Funtrusted.example&key=evil-key&mock=0');
+
+    const mod = await import('../api');
+    expect(mod.state.baseUrl).toBe('http://127.0.0.1:52800');
+    expect(mod.state.apiKey).toBe('whorl_canary_secret_key');
+    expect(localStorage.getItem('whorl.baseUrl')).toBe('http://127.0.0.1:52800');
+    expect(localStorage.getItem('whorl.apiKey')).toBe('whorl_canary_secret_key');
+    expect(window.location.search).toBe('?mock=0');
+
+    // 跨源回环但未提供 ?key=：拒绝覆盖，避免把既有密钥发往其它端口/主机
+    const core = await import('../api-core');
+    window.history.replaceState(null, '', 'http://localhost:5173/?base=http%3A%2F%2F127.0.0.1%3A59999&mock=0');
+    core.applyQueryParams();
+    expect(mod.state.baseUrl).toBe('http://127.0.0.1:52800');
+    expect(mod.state.apiKey).toBe('whorl_canary_secret_key');
+    expect(localStorage.getItem('whorl.baseUrl')).toBe('http://127.0.0.1:52800');
+    expect(window.location.search).toBe('?mock=0');
+
+    // 同源 ?base= 允许生效，且跨源切换到同源且无 ?key= 时清空旧 apiKey
+    window.history.replaceState(null, '', 'http://localhost:5173/?base=http%3A%2F%2Flocalhost%3A5173%2F&mock=0');
+    core.applyQueryParams();
+    expect(mod.state.baseUrl).toBe('http://localhost:5173');
+    expect(localStorage.getItem('whorl.baseUrl')).toBe('http://localhost:5173');
+    expect(mod.state.apiKey).toBe('');
+    expect(localStorage.getItem('whorl.apiKey')).toBeNull();
+    expect(window.location.search).toBe('?mock=0');
+  });
+
+  it('setBaseUrl 拒绝非回环或非法协议，切换回环源时清空已存储的 apiKey', async () => {
+    const mod = await loadApi('?mock=0', () => {
+      localStorage.setItem('whorl.baseUrl', 'http://127.0.0.1:52800');
+      localStorage.setItem('whorl.apiKey', 'stored-secret-key');
+    });
+    expect(mod.state.baseUrl).toBe('http://127.0.0.1:52800');
+    expect(mod.state.apiKey).toBe('stored-secret-key');
+
+    for (const bad of ['https://untrusted.example', 'http://192.168.1.10:52800', 'javascript:alert(1)', 'file:///etc/passwd', 'not-a-url']) {
+      mod.setBaseUrl(bad);
+      expect(mod.state.baseUrl).toBe('http://127.0.0.1:52800');
+      expect(mod.state.apiKey).toBe('stored-secret-key');
+      expect(localStorage.getItem('whorl.baseUrl')).toBe('http://127.0.0.1:52800');
+      expect(localStorage.getItem('whorl.apiKey')).toBe('stored-secret-key');
+    }
+
+    // 同源带尾部斜杠不清空 apiKey
+    mod.setBaseUrl('http://127.0.0.1:52800/');
+    expect(mod.state.baseUrl).toBe('http://127.0.0.1:52800');
+    expect(mod.state.apiKey).toBe('stored-secret-key');
+
+    // 切换到不同回环源清空 apiKey 与 localStorage['whorl.apiKey']
+    mod.setBaseUrl('http://[::1]:52801');
+    expect(mod.state.baseUrl).toBe('http://[::1]:52801');
+    expect(localStorage.getItem('whorl.baseUrl')).toBe('http://[::1]:52801');
+    expect(mod.state.apiKey).toBe('');
+    expect(localStorage.getItem('whorl.apiKey')).toBeNull();
   });
 
   it('subscribeApiState 在 setBaseUrl / setMockMode 时通知且取消订阅后不再触发', async () => {

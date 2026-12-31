@@ -15,9 +15,11 @@ export function splitVersionTag(raw: string): { short: string; build: string | n
 
 export type ThemeId =
   | 'light'
+  | 'high-contrast-light'
   | 'glacier-slate'
   | 'birch-paper'
   | 'dark'
+  | 'high-contrast-dark'
   | 'deep-reef'
   | 'midnight-pine'
   | 'volcanic-basalt';
@@ -39,6 +41,14 @@ export const V01_THEMES: ThemeMeta[] = [
     contrast: 'AAA 16.4:1',
     desc: '中性冷灰白底 + 纯黑主按钮',
     swatches: ['#F7F8FA', '#FFFFFF', '#18181B']
+  },
+  {
+    id: 'high-contrast-light',
+    label: '高对比浅色',
+    mode: 'light',
+    contrast: 'AAA 21.0:1',
+    desc: '纯白高对比底色，满足 WCAG AAA 7:1 增强阅读标准',
+    swatches: ['#FFFFFF', '#F2F4F7', '#004099']
   },
   {
     id: 'glacier-slate',
@@ -63,6 +73,14 @@ export const V01_THEMES: ThemeMeta[] = [
     contrast: 'AAA 15.6:1',
     desc: '纯净深炭灰 + 高对比素白强调',
     swatches: ['#111318', '#181B22', '#F1F5F9']
+  },
+  {
+    id: 'high-contrast-dark',
+    label: '高对比深色',
+    mode: 'dark',
+    contrast: 'AAA 21.0:1',
+    desc: '纯黑高对比底色，满足 WCAG AAA 7:1 增强阅读标准',
+    swatches: ['#000000', '#0A0D12', '#67E8F9']
   },
   {
     id: 'deep-reef',

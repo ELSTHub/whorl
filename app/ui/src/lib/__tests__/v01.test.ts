@@ -1,6 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseProxyLine, parseProxyText } from '../parse-proxy';
-import { formatScreenLabel, parseProxyPaste, splitVersionTag } from '../v01';
+import {
+  V01_THEMES,
+  V01_THEME_STORAGE_KEY,
+  formatScreenLabel,
+  getV01Theme,
+  isThemeId,
+  parseProxyPaste,
+  persistV01Theme,
+  splitVersionTag
+} from '../v01';
 
 describe('parse-proxy 与代理粘贴解析', () => {
   it('parseProxyLine / parseProxyText 解析协议、鉴权与备注，拒绝非法端口', () => {
@@ -69,5 +78,83 @@ describe('splitVersionTag 与屏幕摘要格式化', () => {
 
     expect(formatScreenLabel({ width: 0, height: 1080 })).toBeNull();
     expect(formatScreenLabel(undefined)).toBeNull();
+  });
+});
+
+describe('主题列表、高对比自动检测与持久化', () => {
+  const originalMatchMedia = window.matchMedia;
+
+  afterEach(() => {
+    localStorage.removeItem(V01_THEME_STORAGE_KEY);
+    Object.defineProperty(window, 'matchMedia', {
+      value: originalMatchMedia,
+      configurable: true,
+      writable: true
+    });
+    document.documentElement.removeAttribute('data-v01-theme');
+    document.documentElement.classList.remove('dark');
+  });
+
+  function mockMatchMedia(matchesByQuery: Record<string, boolean>) {
+    Object.defineProperty(window, 'matchMedia', {
+      value: vi.fn((query: string) => ({
+        matches: Boolean(matchesByQuery[query]),
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn()
+      })),
+      configurable: true,
+      writable: true
+    });
+  }
+
+  it('V01_THEMES 包含 9 套主题并暴露高对比浅色与高对比深色', () => {
+    expect(V01_THEMES).toHaveLength(9);
+    const hcLight = V01_THEMES.find((t) => t.id === 'high-contrast-light');
+    const hcDark = V01_THEMES.find((t) => t.id === 'high-contrast-dark');
+    expect(hcLight).toMatchObject({ mode: 'light', contrast: 'AAA 21.0:1' });
+    expect(hcDark).toMatchObject({ mode: 'dark', contrast: 'AAA 21.0:1' });
+    expect(isThemeId('high-contrast-light')).toBe(true);
+    expect(isThemeId('high-contrast-dark')).toBe(true);
+    expect(isThemeId('unknown-theme')).toBe(false);
+  });
+
+  it('localStorage 为空且开启 prefers-contrast: more 时按系统明暗自动选择高对比主题', () => {
+    localStorage.removeItem(V01_THEME_STORAGE_KEY);
+
+    mockMatchMedia({ '(prefers-contrast: more)': true, '(prefers-color-scheme: dark)': false });
+    expect(getV01Theme()).toBe('high-contrast-light');
+
+    mockMatchMedia({ '(prefers-contrast: more)': true, '(prefers-color-scheme: dark)': true });
+    expect(getV01Theme()).toBe('high-contrast-dark');
+
+    mockMatchMedia({ '(prefers-contrast: more)': false, '(prefers-color-scheme: dark)': true });
+    expect(getV01Theme()).toBe('light');
+  });
+
+  it('已保存主题优先于 prefers-contrast，matchMedia 缺失时安全回退 light', () => {
+    mockMatchMedia({ '(prefers-contrast: more)': true, '(prefers-color-scheme: dark)': true });
+    localStorage.setItem(V01_THEME_STORAGE_KEY, 'birch-paper');
+    expect(getV01Theme()).toBe('birch-paper');
+
+    localStorage.removeItem(V01_THEME_STORAGE_KEY);
+    Object.defineProperty(window, 'matchMedia', { value: undefined, configurable: true, writable: true });
+    expect(getV01Theme()).toBe('light');
+  });
+
+  it('persistV01Theme 正确写入 localStorage、data-v01-theme 与 dark class', () => {
+    persistV01Theme('high-contrast-dark');
+    expect(localStorage.getItem(V01_THEME_STORAGE_KEY)).toBe('high-contrast-dark');
+    expect(document.documentElement.getAttribute('data-v01-theme')).toBe('high-contrast-dark');
+    expect(document.documentElement.classList.contains('dark')).toBe(true);
+
+    persistV01Theme('high-contrast-light');
+    expect(localStorage.getItem(V01_THEME_STORAGE_KEY)).toBe('high-contrast-light');
+    expect(document.documentElement.getAttribute('data-v01-theme')).toBe('high-contrast-light');
+    expect(document.documentElement.classList.contains('dark')).toBe(false);
   });
 });

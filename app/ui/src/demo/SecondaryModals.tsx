@@ -480,7 +480,7 @@ export function BundleModal({ mode, targetName, onClose, onSuccess }: BundleModa
                   aria-checked={includeProxy}
                   onClick={() => setIncludeProxy((v) => !v)}
                   className="relative h-5 w-9 shrink-0 rounded-full p-0.5 transition-colors"
-                  style={{ background: includeProxy ? 'var(--w-running)' : 'var(--w-border-strong)' }}
+                  style={{ background: includeProxy ? 'var(--w-running)' : 'var(--w-border-control)' }}
                 >
                   <motion.span
                     layout

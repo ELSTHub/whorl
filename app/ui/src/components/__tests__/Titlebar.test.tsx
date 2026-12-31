@@ -188,6 +188,30 @@ describe('V01Titlebar 平台窗口控制按钮', () => {
     expect(trigger).toHaveAttribute('aria-expanded', 'false');
     await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
+
+  it('无障碍属性：隐藏 logo 不含 tabindex，主题按钮包含可见名称且选项暴露 radiogroup/radio 状态', async () => {
+    const { container } = renderTitlebar();
+
+    const logoBtn = screen.getByRole('button', { name: 'Whorl' });
+    const hiddenNodes = logoBtn.querySelectorAll('[aria-hidden="true"]');
+    expect(hiddenNodes.length).toBeGreaterThan(0);
+    for (const node of hiddenNodes) {
+      expect(node).not.toHaveAttribute('tabindex');
+    }
+
+    const themeBtn = screen.getByRole('button', { name: /^经典极简，切换主题色板$/ });
+    expect(themeBtn).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(themeBtn);
+    expect(themeBtn).toHaveAttribute('aria-expanded', 'true');
+
+    const group = screen.getByRole('radiogroup', { name: '主题色板' });
+    expect(group).toBeInTheDocument();
+    const activeOption = screen.getByRole('radio', { name: '经典极简' });
+    const inactiveOption = screen.getByRole('radio', { name: '经典暗夜' });
+    expect(activeOption).toHaveAttribute('aria-checked', 'true');
+    expect(inactiveOption).toHaveAttribute('aria-checked', 'false');
+    expect(container.querySelectorAll('[aria-hidden="true"][tabindex]').length).toBe(0);
+  });
 });
 
 describe('V01Titlebar 最大化状态事件刷新（无空闲轮询）', () => {

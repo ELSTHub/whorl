@@ -88,4 +88,17 @@ describe('导入扩展 - 本地目录', () => {
     expect(screen.getByRole('heading', { level: 2, name: 'uBlock Origin' })).toBeInTheDocument();
     expect(container.querySelectorAll('h3')).toHaveLength(0);
   });
+
+  it('搜索框和空状态提供可访问名称及播报', () => {
+    mockedExtensions = [];
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={qc}><ExtensionsView /></QueryClientProvider>);
+    const searchInput = screen.getByRole('textbox', { name: '搜索名称或描述' });
+    expect(searchInput).toBeInTheDocument();
+    const icon = searchInput.parentElement?.querySelector('svg');
+    expect(icon).toHaveAttribute('aria-hidden', 'true');
+    const statuses = screen.getAllByRole('status');
+    expect(statuses.some((el) => el.getAttribute('aria-live') === 'polite' && el.textContent?.includes('已安装 0 个扩展'))).toBe(true);
+    expect(statuses.some((el) => el.getAttribute('aria-live') === 'polite' && el.textContent?.includes('没有匹配的扩展'))).toBe(true);
+  });
 });

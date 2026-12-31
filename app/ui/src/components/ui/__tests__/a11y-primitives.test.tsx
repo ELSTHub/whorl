@@ -153,7 +153,7 @@ describe('Centralized focus ring and hit-area primitives', () => {
         ]}
       />
     );
-    const trigger = screen.getByRole('combobox', { name: '选择分组' });
+    const trigger = screen.getByRole('button', { name: '选择分组' });
     expect(trigger.className).toContain('focus-ring');
     expect(trigger.className).not.toContain('focus:outline-none');
   });

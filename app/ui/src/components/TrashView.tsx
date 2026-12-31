@@ -20,6 +20,7 @@ import {
   AriaTableRowGroup
 } from './ui/AriaTable';
 import { message } from './ui/message';
+import { LiveStatus } from './ui';
 import { EASE_OUT, SPRING_POP } from './motion';
 
 export type PermanentDeleteMode = 'single' | 'batch' | 'empty';
@@ -400,13 +401,13 @@ export function TrashView({ onBack }: TrashViewProps) {
               {trashQuery.isLoading ? (
                 <AriaTableRow rowIndex={2}>
                   <AriaTableCell colSpan={5} className="py-14 text-center text-[13px]" style={{ color: 'var(--w-text-muted)' }}>
-                    正在加载回收站…
+                    <LiveStatus>正在加载回收站…</LiveStatus>
                   </AriaTableCell>
                 </AriaTableRow>
               ) : visibleItems.length === 0 ? (
                 <AriaTableRow rowIndex={2}>
                   <AriaTableCell colSpan={5} className="flex flex-col items-center gap-2 py-12 text-center text-[13px]" style={{ color: 'var(--w-text-muted)' }}>
-                    <span>没有符合搜索条件的已删窗口</span>
+                    <LiveStatus>没有符合搜索条件的已删窗口</LiveStatus>
                     <button type="button" onClick={() => setQuery('')} className="text-[12px] font-medium hover:underline" style={{ color: 'var(--w-brand)' }}>
                       清除搜索条件
                     </button>
@@ -454,7 +455,7 @@ export function TrashView({ onBack }: TrashViewProps) {
                             <p className="truncate text-[13.5px] font-medium leading-snug" style={{ color: 'var(--w-text)' }}>{w.name}</p>
                             <p className="truncate text-[11.5px] leading-snug" style={{ color: 'var(--w-text-faint)' }}>{w.remark || '无备注'}</p>
                             {failures.has(w.id) && (
-                              <p className="break-all text-[11.5px] leading-snug" style={{ color: 'var(--w-danger)' }}>{failures.get(w.id)}</p>
+                              <p role="alert" className="break-all text-[11.5px] leading-snug" style={{ color: 'var(--w-danger)' }}>{failures.get(w.id)}</p>
                             )}
                           </div>
                         </div>

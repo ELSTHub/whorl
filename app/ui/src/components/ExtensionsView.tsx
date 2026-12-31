@@ -16,7 +16,7 @@ import {
 import { motion } from 'motion/react';
 import { Dialog, DialogContent, DialogTitle } from './ui/Dialog';
 import { message } from './ui/message';
-import { ScrollArea } from './ui';
+import { LiveStatus, ScrollArea } from './ui';
 import { api } from '../lib/api';
 import { pickFolder } from '../lib/host';
 import { formatApiError, fmtBytes } from '../lib/format';
@@ -259,7 +259,7 @@ function ImportExtensionModal({
                     type="button"
                     onClick={() => pkgInputRef.current?.click()}
                     className="flex w-full flex-col items-center justify-center gap-1.5 rounded-[12px] border border-dashed px-4 py-5 transition-colors hover:bg-[var(--w-surface-subtle)]"
-                    style={{ borderColor: 'var(--w-border-strong)', background: 'var(--w-surface-subtle)' }}
+                    style={{ borderColor: 'var(--w-border-control)', background: 'var(--w-surface-subtle)' }}
                   >
                     <Upload className="size-5" style={{ color: 'var(--w-brand)' }} />
                     <span className="text-[13px] font-medium">{pkgFile ? pkgFile.name : '选择 ZIP 或 CRX 文件'}</span>
@@ -274,35 +274,40 @@ function ImportExtensionModal({
                     type="button"
                     onClick={() => void handlePickLocalFolder()}
                     className="flex w-full flex-col items-center justify-center gap-1.5 rounded-[12px] border border-dashed px-4 py-5 transition-colors hover:bg-[var(--w-surface-subtle)]"
-                    style={{ borderColor: 'var(--w-border-strong)', background: 'var(--w-surface-subtle)' }}
+                    style={{ borderColor: 'var(--w-border-control)', background: 'var(--w-surface-subtle)' }}
                   >
                     <FolderOpen className="size-5" style={{ color: 'var(--w-brand)' }} />
                     <span className="text-[13px] font-medium">选择本地文件夹</span>
                     <span className="text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>读取目录内的 manifest.json</span>
                   </button>
 
-                  {picked && (
-                    <div
-                      className="rounded-[10px] border px-3 py-2.5 text-[12px]"
-                      style={{
-                        borderColor: picked.error ? 'var(--w-danger)' : 'var(--w-border)',
-                        background: 'var(--w-surface)'
-                      }}
-                    >
-                      {picked.error ? (
-                        <p style={{ color: 'var(--w-danger)' }}>{picked.error}</p>
-                      ) : (
-                        <>
-                          <p className="font-medium" style={{ color: 'var(--w-text)' }}>
-                            {picked.manifestName || picked.rootName} {picked.version ? `· v${picked.version}` : ''}
-                          </p>
-                          <p className="mt-0.5 text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>
-                            共 {picked.files.length} 个文件 · {fmtBytes(picked.files.reduce((a, f) => a + f.size, 0))}
-                          </p>
-                        </>
-                      )}
-                    </div>
-                  )}
+                  <LiveStatus
+                    politeness={picked?.error ? 'assertive' : 'polite'}
+                    active={Boolean(picked)}
+                  >
+                    {picked && (
+                      <div
+                        className="rounded-[10px] border px-3 py-2.5 text-[12px]"
+                        style={{
+                          borderColor: picked.error ? 'var(--w-danger)' : 'var(--w-border)',
+                          background: 'var(--w-surface)'
+                        }}
+                      >
+                        {picked.error ? (
+                          <p style={{ color: 'var(--w-danger)' }}>{picked.error}</p>
+                        ) : (
+                          <>
+                            <p className="font-medium" style={{ color: 'var(--w-text)' }}>
+                              {picked.manifestName || picked.rootName} {picked.version ? `· v${picked.version}` : ''}
+                            </p>
+                            <p className="mt-0.5 text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>
+                              共 {picked.files.length} 个文件 · {fmtBytes(picked.files.reduce((a, f) => a + f.size, 0))}
+                            </p>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </LiveStatus>
 
                   <div>
                     <label className="mb-1.5 block text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>
@@ -593,7 +598,7 @@ export function ExtensionsView() {
             <span>开发者模式</span>
             <span
               className="relative inline-flex h-3.5 w-6 items-center rounded-full transition-colors"
-              style={{ background: developerMode ? 'var(--w-brand)' : 'var(--w-border-strong)' }}
+              style={{ background: developerMode ? 'var(--w-brand)' : 'var(--w-border-control)' }}
             >
               <motion.span
                 initial={false}
@@ -608,20 +613,23 @@ export function ExtensionsView() {
 
       {/* 工具栏（固定吸附顶部） */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-3">
-        <span className="text-[12.5px]" style={{ color: 'var(--w-text-muted)' }}>
-          已安装 {extensions.length} 个扩展
-        </span>
+        <LiveStatus politeness="polite" className="text-[12.5px]" style={{ color: 'var(--w-text-muted)' }}>
+          {q.trim()
+            ? `已安装 ${extensions.length} 个扩展 · 匹配 ${filtered.length} 个`
+            : `已安装 ${extensions.length} 个扩展`}
+        </LiveStatus>
 
         <div className="flex items-center gap-2">
           <div
             className="focus-ring-within flex w-[240px] items-center gap-2 rounded-[9px] border px-3 py-1.5"
             style={{ borderColor: 'var(--w-border)', background: 'var(--w-surface)' }}
           >
-            <Search className="size-3.5 shrink-0" style={{ color: 'var(--w-text-faint)' }} />
+            <Search className="size-3.5 shrink-0" style={{ color: 'var(--w-text-faint)' }} aria-hidden="true" />
             <input
               value={q}
               onChange={(e) => setQ(e.target.value)}
               placeholder="搜索名称或描述"
+              aria-label="搜索名称或描述"
               className="w-full bg-transparent text-[12.5px] outline-none"
               style={{ color: 'var(--w-text)' }}
             />
@@ -631,12 +639,15 @@ export function ExtensionsView() {
 
       {/* 卡片网格（仅卡片区域滚动） */}
       <ScrollArea>
-        {filtered.length === 0 ? (
-          <div className="v01-card flex flex-col items-center justify-center gap-2 py-16 text-center">
-            <Puzzle className="size-7" style={{ color: 'var(--w-text-faint)' }} />
-            <p className="text-[13px]" style={{ color: 'var(--w-text-muted)' }}>没有匹配的扩展</p>
-          </div>
-        ) : (
+        <LiveStatus politeness="polite">
+          {filtered.length === 0 && (
+            <div className="v01-card flex flex-col items-center justify-center gap-2 py-16 text-center">
+              <Puzzle className="size-7" style={{ color: 'var(--w-text-faint)' }} />
+              <p className="text-[13px]" style={{ color: 'var(--w-text-muted)' }}>没有匹配的扩展</p>
+            </div>
+          )}
+        </LiveStatus>
+        {filtered.length > 0 && (
           <div className="grid grid-cols-1 gap-3.5 pb-2 md:grid-cols-2 xl:grid-cols-3">
             {filtered.map((ext) => (
               <ExtensionCard
@@ -651,23 +662,25 @@ export function ExtensionsView() {
         )}
       </ScrollArea>
 
-      {storeSessionId && (
-        <div
-          className="fixed bottom-24 right-5 z-[70] flex items-center gap-3 rounded-[12px] border px-4 py-2.5 shadow-lg"
-          style={{ background: 'var(--w-surface)', borderColor: 'var(--w-border)', boxShadow: 'var(--w-shadow-float)' }}
-        >
-          <Loader2 className="size-4 animate-spin" style={{ color: 'var(--w-brand)' }} />
-          <span className="text-[12.5px]" style={{ color: 'var(--w-text)' }}>在商店窗口点「添加至 Chrome」，装好后自动关闭</span>
-          <button
-            type="button"
-            onClick={() => void handleCancelStoreSession()}
-            className="text-[12px]"
-            style={{ color: 'var(--w-text-muted)' }}
+      <LiveStatus politeness="polite" active={Boolean(storeSessionId)}>
+        {storeSessionId && (
+          <div
+            className="fixed bottom-24 right-5 z-[70] flex items-center gap-3 rounded-[12px] border px-4 py-2.5 shadow-lg"
+            style={{ background: 'var(--w-surface)', borderColor: 'var(--w-border)', boxShadow: 'var(--w-shadow-float)' }}
           >
-            关闭
-          </button>
-        </div>
-      )}
+            <Loader2 className="size-4 animate-spin" style={{ color: 'var(--w-brand)' }} />
+            <span className="text-[12.5px]" style={{ color: 'var(--w-text)' }}>在商店窗口点「添加至 Chrome」，装好后自动关闭</span>
+            <button
+              type="button"
+              onClick={() => void handleCancelStoreSession()}
+              className="text-[12px]"
+              style={{ color: 'var(--w-text-muted)' }}
+            >
+              关闭
+            </button>
+          </div>
+        )}
+      </LiveStatus>
       <ImportExtensionModal
         open={importOpen}
         developerMode={developerMode}

@@ -1,5 +1,7 @@
 //! 窗口模板 CRUD 与跨窗口指纹相似度检查 HTTP 处理器。
 
+use std::collections::HashMap;
+
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -151,7 +153,22 @@ pub async fn window_similarity(State(app): State<SharedApp>, req: Request) -> Re
 
     let report = check_window_similarity(&windows, threshold);
     let mut body = val(&report);
-    if let Some(pairs) = body.get_mut("highRiskPairs").and_then(Value::as_array_mut) {
+    if let Some(pairs) = body.get_mut("highRiskPairs").and_then(Value::as_array_mut)
+        && !pairs.is_empty()
+    {
+        let mut name_by_id: HashMap<&str, String> = HashMap::with_capacity(windows.len());
+        for w in &windows {
+            name_by_id
+                .entry(w.id.as_str())
+                .or_insert_with(|| window_display_name(w));
+        }
+        let name_of = |id: &str| -> String {
+            name_by_id
+                .get(id)
+                .cloned()
+                .or_else(|| app.store.get_window(id).map(|w| window_display_name(&w)))
+                .unwrap_or_else(|| id.to_string())
+        };
         for pair in pairs.iter_mut() {
             if let Some(obj) = pair.as_object_mut() {
                 let a = obj
@@ -164,14 +181,6 @@ pub async fn window_similarity(State(app): State<SharedApp>, req: Request) -> Re
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
-                let name_of = |id: &str| -> String {
-                    windows
-                        .iter()
-                        .find(|w| w.id == id)
-                        .map(window_display_name)
-                        .or_else(|| app.store.get_window(id).map(|w| window_display_name(&w)))
-                        .unwrap_or_else(|| id.to_string())
-                };
                 let name_a = name_of(&a);
                 let name_b = name_of(&b);
                 obj.insert("windowAName".into(), json!(name_a));

@@ -42,14 +42,17 @@ fn non_zero_or(v: i64, fallback: i64) -> i64 {
     if v > 0 { v } else { fallback }
 }
 
-fn compare_pair(a: &Window, b: &Window) -> (f64, bool, Vec<String>) {
+fn compare_pair(
+    a: &Window,
+    ea: &whorl_fpgen::Expected,
+    b: &Window,
+    eb: &whorl_fpgen::Expected,
+) -> (f64, bool, Vec<String>) {
     let same_seed = a.seed != 0 && a.seed == b.seed;
     if same_seed {
         return (1.0, true, vec!["seed".to_string()]);
     }
 
-    let ea = whorl_fpgen::expected_for(a);
-    let eb = whorl_fpgen::expected_for(b);
     let mut matched: u32 = 0;
     let mut shared_axes = Vec::new();
     let record = |weight: u32, ok: bool, axis: &str, axes: &mut Vec<String>| {
@@ -114,6 +117,18 @@ fn compare_pair(a: &Window, b: &Window) -> (f64, bool, Vec<String>) {
 #[must_use]
 pub fn check_window_similarity(windows: &[Window], threshold: f64) -> FingerprintSimilarityReport {
     let total_windows = windows.len();
+    if total_windows < 2 {
+        return FingerprintSimilarityReport {
+            total_windows,
+            checked_pairs: 0,
+            threshold,
+            high_risk_pairs: Vec::new(),
+            max_similarity: 0.0,
+        };
+    }
+
+    let expected: Vec<whorl_fpgen::Expected> =
+        windows.iter().map(whorl_fpgen::expected_for).collect();
     let mut checked_pairs = 0usize;
     let mut max_similarity: f64 = 0.0;
     let mut high_risk_pairs: Vec<PairSimilarity> = Vec::new();
@@ -121,7 +136,8 @@ pub fn check_window_similarity(windows: &[Window], threshold: f64) -> Fingerprin
     for i in 0..total_windows {
         for j in (i + 1)..total_windows {
             checked_pairs += 1;
-            let (score, same_seed, shared_axes) = compare_pair(&windows[i], &windows[j]);
+            let (score, same_seed, shared_axes) =
+                compare_pair(&windows[i], &expected[i], &windows[j], &expected[j]);
             if score > max_similarity {
                 max_similarity = score;
             }
@@ -338,5 +354,109 @@ mod tests {
             .collect();
         assert_eq!(ordered_ids, vec!["a-1", "s-win", "z-win"]);
         assert!(mixed.high_risk_pairs.iter().all(|p| p.score == 1.0));
+    }
+
+    #[test]
+    fn zero_seed_pair_does_not_trigger_same_seed_and_uses_precomputed_fingerprint() {
+        let mut a = win("z-a", 0);
+        let mut b = win("z-b", 0);
+        a.screen_preset = Some("1920x1080".into());
+        a.device_cpu = 8;
+        a.device_memory = 8;
+        a.timezone = "Asia/Tokyo".into();
+        a.language_view = "ja-JP".into();
+        a.window_width = 1440;
+        a.window_height = 900;
+        a.web_rtc = "webRtcProxy".into();
+
+        b.screen_preset = Some("2560x1440".into());
+        b.device_cpu = 16;
+        b.device_memory = 4;
+        b.timezone = "America/New_York".into();
+        b.language_view = "en-US".into();
+        b.window_width = 1280;
+        b.window_height = 800;
+        b.web_rtc = "webRtcDisabled".into();
+
+        let report = check_window_similarity(&[a, b], 0.0);
+        assert_eq!(report.checked_pairs, 1);
+        assert_eq!(report.high_risk_pairs.len(), 1);
+        let pair = &report.high_risk_pairs[0];
+        assert!(!pair.same_seed, "seed == 0 must not trigger same_seed");
+        assert!(!pair.shared_axes.iter().any(|s| s == "seed"));
+        assert!(
+            pair.score < 1.0,
+            "expected partial score, got {}",
+            pair.score
+        );
+    }
+
+    #[test]
+    fn duplicate_seeds_and_mixed_thresholds_match_pairwise_rules() {
+        let mut a = win("w-a", 101);
+        let mut b = win("w-b", 101);
+        let mut c = win("w-c", 202);
+        let mut d = win("w-d", 0);
+
+        for w in [&mut a, &mut b, &mut c, &mut d] {
+            w.web_gl_firm = "Google Inc. (NVIDIA)".into();
+            w.web_gl_version =
+                "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11 vs_5_0 ps_5_0, D3D11)".into();
+            w.screen_preset = Some("1920x1080".into());
+            w.device_cpu = 8;
+            w.device_memory = 8;
+            w.timezone = "Asia/Tokyo".into();
+            w.language_view = "ja-JP".into();
+            w.window_width = 1440;
+            w.window_height = 900;
+            w.web_rtc = "webRtcProxy".into();
+        }
+        // Make w-c differ on GPU and screen (45 points) so score against w-a/w-b/w-d is 0.55.
+        c.web_gl_firm = "Google Inc. (AMD)".into();
+        c.web_gl_version = "ANGLE (AMD, AMD Radeon RX 7900 Direct3D11 vs_5_0 ps_5_0, D3D11)".into();
+        c.screen_preset = Some("2560x1440".into());
+
+        let windows = vec![a, b, c, d];
+
+        // Threshold > 1.0: only same-seed non-zero pair (w-a, w-b) is included.
+        let strict = check_window_similarity(&windows, 1.2);
+        assert_eq!(strict.checked_pairs, 6);
+        assert_eq!(strict.high_risk_pairs.len(), 1);
+        assert_eq!(strict.high_risk_pairs[0].window_a, "w-a");
+        assert_eq!(strict.high_risk_pairs[0].window_b, "w-b");
+        assert!(strict.high_risk_pairs[0].same_seed);
+        assert_eq!(strict.high_risk_pairs[0].shared_axes, vec!["seed"]);
+
+        // Threshold 0.60: excludes 0.55 pairs involving w-c, includes 1.0 pairs (w-a,w-b), (w-a,w-d), (w-b,w-d).
+        let mid = check_window_similarity(&windows, 0.60);
+        assert_eq!(mid.high_risk_pairs.len(), 3);
+        let mid_ids: Vec<(&str, &str, bool)> = mid
+            .high_risk_pairs
+            .iter()
+            .map(|p| (p.window_a.as_str(), p.window_b.as_str(), p.same_seed))
+            .collect();
+        assert_eq!(
+            mid_ids,
+            vec![
+                ("w-a", "w-b", true),
+                ("w-a", "w-d", false),
+                ("w-b", "w-d", false),
+            ]
+        );
+
+        // Threshold 0.50: includes all 6 pairs, and each pair matches fresh pairwise expected_for scoring.
+        let loose = check_window_similarity(&windows, 0.50);
+        assert_eq!(loose.high_risk_pairs.len(), 6);
+        for pair in &loose.high_risk_pairs {
+            let wa = windows.iter().find(|w| w.id == pair.window_a).unwrap();
+            let wb = windows.iter().find(|w| w.id == pair.window_b).unwrap();
+            let ea = whorl_fpgen::expected_for(wa);
+            let eb = whorl_fpgen::expected_for(wb);
+            let (expected_score, expected_same_seed, expected_axes) =
+                compare_pair(wa, &ea, wb, &eb);
+            assert_eq!(pair.score, expected_score);
+            assert_eq!(pair.same_seed, expected_same_seed);
+            assert_eq!(pair.shared_axes, expected_axes);
+        }
     }
 }

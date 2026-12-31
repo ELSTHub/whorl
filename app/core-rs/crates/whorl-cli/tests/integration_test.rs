@@ -41,23 +41,26 @@ fn run_in_without_kernel(home: &Path, args: &[&str]) -> Output {
     if !iso.exists() {
         std::fs::copy(bin(), &iso).expect("copy whorl binary");
     }
-    for attempt in 0..10 {
-        match Command::new(&iso)
-            .args(args)
+    let mut attempts = 0;
+    loop {
+        let mut cmd = Command::new(&iso);
+        cmd.args(args)
             .current_dir(home)
             .env("WHORL_HOME", home)
             .env("WHORL_KERNEL", home.join("definitely-missing-kernel.exe"))
             .env("WHORL_KERNEL_DIR", home.join("missing-kernel-dir"))
-            .output()
-        {
+            .env_remove("PLAYWRIGHT_BROWSERS_PATH");
+        #[cfg(unix)]
+        cmd.env("HOME", home);
+        match cmd.output() {
             Ok(out) => return out,
-            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 9 => {
-                std::thread::sleep(std::time::Duration::from_millis(20));
+            Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 20 => {
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            Err(e) => panic!("启动 whorl 二进制失败: {e:?}"),
+            Err(err) => panic!("启动 whorl 二进制失败: {err:?}"),
         }
     }
-    unreachable!()
 }
 
 fn ok_json(o: &Output) -> Value {

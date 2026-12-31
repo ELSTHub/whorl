@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { AlertTriangle, HelpCircle, Loader2, Trash2 } from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
-import { EASE_OUT } from './motion';
+import { motion } from 'motion/react';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/Dialog';
 
 export interface ConfirmModalProps {
   open: boolean;
@@ -21,7 +21,6 @@ export function ConfirmModal({
   title,
   description,
   note,
-  ariaLabel,
   tone = 'default',
   confirmText = '确定',
   cancelText = '取消',
@@ -33,15 +32,6 @@ export function ConfirmModal({
   useEffect(() => {
     if (!open) setBusy(false);
   }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busy) onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, busy, onClose]);
 
   const handleConfirm = async () => {
     if (busy) return;
@@ -68,36 +58,26 @@ export function ConfirmModal({
   const Icon = tone === 'danger' ? Trash2 : tone === 'warning' ? AlertTriangle : HelpCircle;
 
   return (
-    <AnimatePresence>
-      {open && (
-        <div className="fixed inset-0 z-[80] flex items-center justify-center p-4">
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.16 }}
-            className="fixed inset-0 bg-black/35 backdrop-blur-[2px]"
-          />
-          <motion.div
-            role="dialog"
-            aria-modal="true"
-            aria-label={ariaLabel || title}
-            initial={{ opacity: 0, scale: 0.96, y: 8 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.97, y: 5 }}
-            transition={{ duration: 0.18, ease: EASE_OUT }}
-            className="v01-modal relative z-10 w-full max-w-[400px] p-5"
-          >
+    <Dialog open={open} onOpenChange={(next) => { if (!next && !busy) onClose(); }}>
+      <DialogContent
+        animated
+        variant="v01"
+        size="400"
+        hideClose
+        preventClose={busy}
+        className="p-5"
+        {...(description ? {} : { 'aria-describedby': undefined })}
+      >
             <div className="flex items-start gap-3">
               <div className="flex size-9 shrink-0 items-center justify-center rounded-[10px]" style={iconBoxStyle}>
                 <Icon className="size-4" />
               </div>
               <div className="min-w-0">
-                <h2 className="text-[15px] font-semibold leading-snug">{title}</h2>
+                <DialogTitle className="text-[15px] font-semibold leading-snug text-inherit">{title}</DialogTitle>
                 {description && (
-                  <p className="mt-1.5 text-[12.5px] leading-relaxed" style={{ color: 'var(--w-text-muted)' }}>
+                  <DialogDescription className="mt-1.5 text-[12.5px] leading-relaxed" style={{ color: 'var(--w-text-muted)' }}>
                     {description}
-                  </p>
+                  </DialogDescription>
                 )}
                 {note && <div className="mt-2">{note}</div>}
               </div>
@@ -125,9 +105,7 @@ export function ConfirmModal({
                 <span>{confirmText}</span>
               </motion.button>
             </div>
-          </motion.div>
-        </div>
-      )}
-    </AnimatePresence>
+      </DialogContent>
+    </Dialog>
   );
 }

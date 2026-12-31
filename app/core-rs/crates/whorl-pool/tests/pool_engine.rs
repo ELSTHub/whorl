@@ -551,3 +551,119 @@ async fn acquire_and_risk_rotation_align_window_timezone_to_selected_proxy() {
     pool.shutdown().await.unwrap();
     responder.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn shutdown_closes_leased_and_warm_sessions_concurrently_without_orphans() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    #[cfg(not(windows))]
+    let kernel = {
+        use std::os::unix::fs::PermissionsExt;
+        let p = tmp.path().join("slow-exit-kernel.sh");
+        // 收到 SIGTERM 后延时 250ms 退出，模拟真实浏览器关闭耗时。
+        std::fs::write(
+            &p,
+            "#!/bin/sh\ntrap 'sleep 0.25; exit 0' TERM\nwhile true; do sleep 0.05; done\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    };
+    #[cfg(windows)]
+    let kernel = write_fake_kernel(tmp.path());
+
+    // 注册 8 个显式代理（已知时区，避免外网探测），验证 shutdown 对 leased 释放代理、对 warm 保持不重复释放。
+    let mut proxies = Vec::new();
+    for i in 0..8 {
+        let px = Proxy {
+            id: format!("px_sd_{i}"),
+            protocol: "http".into(),
+            host: "127.0.0.1".into(),
+            port: 18000 + i as i64,
+            timezone: "America/New_York".into(),
+            country: "US".into(),
+            ..Proxy::default()
+        };
+        store.put_proxy(px.clone()).expect("put proxy");
+        proxies.push(px);
+    }
+
+    let mgr = Arc::new(Manager::new(tmp.path(), &kernel));
+    let cfg = PoolConfig {
+        max_concurrency: 8,
+        warm_size: 4,
+        acquire_timeout: Duration::from_secs(10),
+        health_check_interval: Duration::from_secs(60),
+        ephemeral: true,
+        ..PoolConfig::default()
+    };
+    let pool = CrawlerPool::new(Arc::clone(&mgr), store.clone(), cfg).unwrap();
+    let responder = ReadyResponder::start(tmp.path().to_path_buf());
+
+    // 并发获取 8 个临时会话：前 4 个释放进 warm_queue（release 时已释放代理），后 4 个保持 leased（shutdown 时释放代理）。
+    let mut acquired = Vec::new();
+    for (i, px) in proxies.iter().enumerate() {
+        let mut req = AcquireRequest::new(Window {
+            id: format!("w_sd_{i}"),
+            name: format!("sd-{i}"),
+            ..Window::default()
+        });
+        req.proxy = Some(px.clone());
+        req.ephemeral = Some(true);
+        acquired.push(pool.acquire(req).await.expect("acquire"));
+    }
+    let eph_dirs: Vec<PathBuf> = acquired
+        .iter()
+        .filter_map(|s| s.ephemeral_dir.clone())
+        .collect();
+    assert_eq!(eph_dirs.len(), 8);
+    for s in acquired.iter().take(4) {
+        pool.release(&s.lease_id).await.expect("release to warm");
+    }
+    // 确认 shutdown 前 4 个 warm 代理已归零、4 个 leased 代理仍在占用。
+    let before = pool.proxy_health_list();
+    for i in 0..4 {
+        let warm_h = before
+            .iter()
+            .find(|h| h.proxy_id == format!("px_sd_{i}"))
+            .unwrap();
+        assert_eq!(warm_h.in_use, 0, "released warm proxy should have in_use=0");
+    }
+    for i in 4..8 {
+        let leased_h = before
+            .iter()
+            .find(|h| h.proxy_id == format!("px_sd_{i}"))
+            .unwrap();
+        assert_eq!(
+            leased_h.in_use, 1,
+            "active leased proxy should have in_use=1"
+        );
+    }
+
+    let started = std::time::Instant::now();
+    pool.shutdown().await.expect("shutdown");
+    let elapsed = started.elapsed();
+    responder.stop().await;
+
+    assert!(mgr.list().is_empty(), "shutdown 后不得残留活跃会话");
+    for h in pool.proxy_health_list() {
+        assert_eq!(h.in_use, 0, "shutdown 后不得有未释放的代理: {}", h.proxy_id);
+    }
+    for dir in &eph_dirs {
+        assert!(
+            !dir.exists(),
+            "shutdown 后不得残留临时目录: {}",
+            dir.display()
+        );
+    }
+    #[cfg(not(windows))]
+    {
+        // 8 × 250ms = 2000ms 串行基线；8 并发应远低于 1000ms（>= 3x 加速）。
+        assert!(
+            elapsed < Duration::from_millis(1000),
+            "SessionPool::shutdown 应并发销毁 8 个慢会话，实际耗时 {elapsed:?}"
+        );
+    }
+    #[cfg(windows)]
+    let _ = elapsed;
+}

@@ -150,11 +150,31 @@ impl SessionPool {
                 st.warm_queue.drain(..).collect::<Vec<_>>(),
             )
         };
-        for l in leased {
-            self.destroy_pooled(&l.pooled, true).await;
-        }
-        for w in warm {
-            self.destroy_pooled(&w.pooled, false).await;
+        let targets: Vec<(PooledSession, bool)> = leased
+            .into_iter()
+            .map(|l| (l.pooled, true))
+            .chain(warm.into_iter().map(|w| (w.pooled, false)))
+            .collect();
+        if !targets.is_empty() {
+            const SHUTDOWN_CONCURRENCY: usize = 8;
+            let sem = Arc::new(Semaphore::new(SHUTDOWN_CONCURRENCY));
+            let mut set = tokio::task::JoinSet::new();
+            for (pooled, release_proxy) in targets {
+                let Ok(permit) = Arc::clone(&sem).acquire_owned().await else {
+                    break;
+                };
+                let manager = Arc::clone(&self.manager);
+                let scheduler = Arc::clone(&self.scheduler);
+                set.spawn(async move {
+                    let _permit = permit;
+                    destroy_pooled_parts(&manager, &scheduler, &pooled, release_proxy).await;
+                });
+            }
+            while let Some(joined) = set.join_next().await {
+                if let Err(e) = joined {
+                    tracing::warn!(target: "whorl_pool", error = %e, "shutdown destroy task failed");
+                }
+            }
         }
         Ok(())
     }
@@ -612,13 +632,7 @@ impl SessionPool {
     }
 
     async fn destroy_pooled(&self, pooled: &PooledSession, release_proxy: bool) {
-        let _ = self.manager.close(&pooled.window_id).await;
-        if let Some(ref dir) = pooled.ephemeral_dir {
-            remove_ephemeral_dir(dir).await;
-        }
-        if release_proxy && let Some(ref pid) = pooled.proxy_id {
-            self.scheduler.release_proxy(pid);
-        }
+        destroy_pooled_parts(&self.manager, &self.scheduler, pooled, release_proxy).await;
     }
 
     fn next_lease_id(&self) -> String {
@@ -631,6 +645,21 @@ impl SessionPool {
             global,
             local
         )
+    }
+}
+
+async fn destroy_pooled_parts(
+    manager: &Manager,
+    scheduler: &ProxyScheduler,
+    pooled: &PooledSession,
+    release_proxy: bool,
+) {
+    let _ = manager.close(&pooled.window_id).await;
+    if let Some(ref dir) = pooled.ephemeral_dir {
+        remove_ephemeral_dir(dir).await;
+    }
+    if release_proxy && let Some(ref pid) = pooled.proxy_id {
+        scheduler.release_proxy(pid);
     }
 }
 

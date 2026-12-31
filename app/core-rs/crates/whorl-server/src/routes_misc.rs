@@ -1495,13 +1495,251 @@ async fn arrange_connect(
         .map_err(|e| e.to_string())
 }
 
+const ARRANGE_CONCURRENCY: usize = 8;
+const ARRANGE_TOTAL_TIMEOUT: Duration = Duration::from_secs(20);
+
+enum ProbeOutcome {
+    OsEnumerated {
+        win: Window,
+        windows: Vec<whorl_proc::window::OsWindowInfo>,
+    },
+    CdpReady(ReadyWindow),
+    Skipped(Value),
+}
+
+async fn probe_arrange_candidate(
+    app: &App,
+    w: Window,
+    sess: crate::runtime::SessionView,
+) -> ProbeOutcome {
+    if sess.port == 0 {
+        // 零 CDP 回退：按内核 pid 查找真实可见 OS 顶层窗口；找到则纳入统一网格，
+        // 找不到（fake pid / 无头 / 无 DISPLAY）仍按原逻辑计入 zero_cdp_windows。
+        let mut windows = Vec::new();
+        if sess.pid > 0 {
+            let pid = sess.pid;
+            let listed = tokio::task::spawn_blocking(move || {
+                whorl_proc::window::find_top_level_windows_for_pid(pid)
+            })
+            .await;
+            match listed {
+                Ok(Ok(list)) => windows = list,
+                Ok(Err(e)) => {
+                    tracing::warn!(
+                        "[whorl] arrange: enumerate os windows for pid {pid} failed: {e}"
+                    );
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "[whorl] arrange: enumerate os windows task for pid {pid} failed: {e}"
+                    );
+                }
+            }
+        }
+        return ProbeOutcome::OsEnumerated { win: w, windows };
+    }
+    let client = match arrange_connect(app, &w.id, Some(sess.port)).await {
+        Ok(c) => c,
+        Err(e) => {
+            return ProbeOutcome::Skipped(arrange_skip(&w.id, &w.name, &format!("no_cdp: {e}")));
+        }
+    };
+    let _guard = whorl_launcher::targetlock::target_lock(&w.id).await;
+    let target = match tokio::time::timeout(Duration::from_secs(8), client.first_page()).await {
+        Ok(Ok(t)) => t,
+        Ok(Err(e)) => {
+            client.close();
+            return ProbeOutcome::Skipped(arrange_skip(
+                &w.id,
+                &w.name,
+                &format!("no_cdp: 没有 page target: {e}"),
+            ));
+        }
+        Err(_) => {
+            client.close();
+            return ProbeOutcome::Skipped(arrange_skip(
+                &w.id,
+                &w.name,
+                "no_cdp: 没有 page target: 操作超时",
+            ));
+        }
+    };
+    let info = tokio::time::timeout(
+        Duration::from_secs(8),
+        client.send_with_timeout(
+            None,
+            "Browser.getWindowForTarget",
+            json!({"targetId": target.target_id}),
+            Duration::from_secs(8),
+        ),
+    )
+    .await;
+    let info = match info {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => {
+            client.close();
+            let reason = if browser_api_missing(&e) {
+                format!("browser_window_api_missing: {e}")
+            } else {
+                format!("get_window_failed: {e}")
+            };
+            return ProbeOutcome::Skipped(arrange_skip(&w.id, &w.name, &reason));
+        }
+        Err(_) => {
+            client.close();
+            return ProbeOutcome::Skipped(arrange_skip(
+                &w.id,
+                &w.name,
+                "get_window_failed: 操作超时",
+            ));
+        }
+    };
+    drop(_guard);
+    let (cdp_window_id, _, _, _, _, state) = cdp_window_info(&info);
+    ProbeOutcome::CdpReady(ReadyWindow {
+        win: w,
+        client,
+        target_id: target.target_id,
+        cdp_window_id,
+        state,
+    })
+}
+
+async fn apply_cdp_window(rw: &ReadyWindow, cell: &ArrangeCell) -> Value {
+    let mut item = Map::new();
+    item.insert("windowId".into(), json!(rw.win.id));
+    if !rw.win.name.is_empty() {
+        item.insert("name".into(), json!(rw.win.name));
+    }
+    item.insert("cdpWindowId".into(), json!(rw.cdp_window_id));
+    item.insert("column".into(), json!(cell.column));
+    item.insert("row".into(), json!(cell.row));
+    item.insert("left".into(), json!(cell.left));
+    item.insert("top".into(), json!(cell.top));
+    item.insert("width".into(), json!(cell.width));
+    item.insert("height".into(), json!(cell.height));
+    if rw.state == "minimized" || rw.state == "maximized" {
+        let _ = rw
+            .client
+            .send_with_timeout(
+                None,
+                "Browser.setWindowBounds",
+                json!({"windowId": rw.cdp_window_id, "bounds": {"windowState": "normal"}}),
+                Duration::from_secs(8),
+            )
+            .await;
+    }
+    let set_res = rw
+        .client
+        .send_with_timeout(
+            None,
+            "Browser.setWindowBounds",
+            json!({
+                "windowId": rw.cdp_window_id,
+                "bounds": {
+                    "left": cell.left, "top": cell.top,
+                    "width": cell.width, "height": cell.height,
+                    "windowState": "normal",
+                }
+            }),
+            Duration::from_secs(8),
+        )
+        .await;
+    match set_res {
+        Err(e) => {
+            item.insert("error".into(), json!(format!("set_window_failed: {e}")));
+        }
+        Ok(_) => {
+            let rb = rw
+                .client
+                .send_with_timeout(
+                    None,
+                    "Browser.getWindowForTarget",
+                    json!({"targetId": rw.target_id}),
+                    Duration::from_secs(8),
+                )
+                .await;
+            match rb {
+                Ok(v) => {
+                    let (_, left, top, width, height, state) = cdp_window_info(&v);
+                    item.insert(
+                        "readBack".into(),
+                        json!({"left": left, "top": top, "width": width,
+                           "height": height, "windowState": state}),
+                    );
+                }
+                Err(e) => {
+                    item.insert(
+                        "readBack".into(),
+                        json!({"error": format!("readback_failed: {e}")}),
+                    );
+                }
+            }
+        }
+    }
+    Value::Object(item)
+}
+
+async fn apply_os_window(rw: &ReadyOsWindow, cell: &ArrangeCell) -> Value {
+    let mut item = Map::new();
+    item.insert("windowId".into(), json!(rw.win.id));
+    if !rw.win.name.is_empty() {
+        item.insert("name".into(), json!(rw.win.name));
+    }
+    item.insert("engine".into(), json!("os"));
+    item.insert("osWindowHandle".into(), json!(rw.info.handle));
+    item.insert("column".into(), json!(cell.column));
+    item.insert("row".into(), json!(cell.row));
+    item.insert("left".into(), json!(cell.left));
+    item.insert("top".into(), json!(cell.top));
+    item.insert("width".into(), json!(cell.width));
+    item.insert("height".into(), json!(cell.height));
+    let target = whorl_proc::window::WindowRect {
+        left: i32::try_from(cell.left).unwrap_or(i32::MAX),
+        top: i32::try_from(cell.top).unwrap_or(i32::MAX),
+        width: i32::try_from(cell.width).unwrap_or(i32::MAX),
+        height: i32::try_from(cell.height).unwrap_or(i32::MAX),
+    };
+    let handle = rw.info.handle;
+    let set_res =
+        tokio::task::spawn_blocking(move || whorl_proc::window::set_window_bounds(handle, target))
+            .await;
+    match set_res {
+        Ok(Ok(rb)) => {
+            item.insert(
+                "readBack".into(),
+                json!({
+                    "left": rb.left, "top": rb.top,
+                    "width": rb.width, "height": rb.height,
+                    "windowState": "normal",
+                }),
+            );
+        }
+        Ok(Err(e)) => {
+            item.insert("error".into(), json!(format!("set_window_failed: {e}")));
+        }
+        Err(e) => {
+            item.insert("error".into(), json!(format!("set_window_failed: {e}")));
+        }
+    }
+    Value::Object(item)
+}
+
 /// `POST /windows/arrange`：探测每个存活环境的 Browser window bounds，统一算网格，
-/// 逐个 `setWindowBounds` 并读回。参数错误 400 `invalid`；没有可排窗口 200 `ok:false`。
+/// 并发 `setWindowBounds` 并读回。参数错误 400 `invalid`；没有可排窗口 200 `ok:false`。
 pub async fn arrange_windows(State(app): State<SharedApp>, req: Request) -> Response {
     let input: ArrangeRequest = match read_struct(req, ARRANGE_KEYS).await {
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
+    arrange_windows_with_timeout(app, input, ARRANGE_TOTAL_TIMEOUT).await
+}
+
+async fn arrange_windows_with_timeout(
+    app: SharedApp,
+    input: ArrangeRequest,
+    total_timeout: Duration,
+) -> Response {
     let defaults = whorl_model::defaults::default_sync_state();
     let mut columns = defaults.columns;
     let mut gap = defaults.gap;
@@ -1525,7 +1763,8 @@ pub async fn arrange_windows(State(app): State<SharedApp>, req: Request) -> Resp
         ))
         .into_response();
     }
-    let mut applied: Vec<Value> = Vec::new();
+    let applied_slots: std::sync::Arc<std::sync::Mutex<Vec<Option<Value>>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let mut skipped: Vec<Value> = Vec::new();
     let mut live_windows = 0usize;
     let mut zero_cdp_windows = 0usize;
@@ -1533,14 +1772,14 @@ pub async fn arrange_windows(State(app): State<SharedApp>, req: Request) -> Resp
     let mut cols = 0i64;
     let mut rows = 0i64;
     // 整体 20s（Go `arrangeTotalTimeout` + `context.WithTimeout(r.Context(), 20s)`）：
-    // 逐操作 8s 只是单步上限，N 个窗口最坏 N×(8+8+8+8)s。超时按 Go 语义返回已收集的
-    // 部分结果（仍 200）；被丢弃的 future 里挂着的 CDP 连接由 `Client` 的 Drop 关闭。
-    let timed_out = tokio::time::timeout(Duration::from_secs(20), async {
-        let mut cands: Vec<Window> = Vec::new();
+    // 探测与设置两阶段各按 ARRANGE_CONCURRENCY 有界并发执行；超时按 Go 语义返回已收集的
+    // 部分结果（仍 200）；被取消的 JoinSet 任务里挂着的 CDP 连接由 `Client` 的 Drop 关闭。
+    let timed_out = tokio::time::timeout(total_timeout, async {
+        let mut cands: Vec<(Window, crate::runtime::SessionView)> = Vec::new();
         if input.window_ids.is_empty() {
             for w in app.store.list_windows() {
-                if crate::runtime::live_session(&app, &w.id).await.is_some() {
-                    cands.push(w);
+                if let Some(sess) = crate::runtime::live_session(&app, &w.id).await {
+                    cands.push((w, sess));
                 }
             }
         } else {
@@ -1549,148 +1788,89 @@ pub async fn arrange_windows(State(app): State<SharedApp>, req: Request) -> Resp
                     skipped.push(arrange_skip(id, "", "not_found"));
                     continue;
                 };
-                if crate::runtime::live_session(&app, id).await.is_none() {
+                let Some(sess) = crate::runtime::live_session(&app, id).await else {
                     skipped.push(arrange_skip(id, &w.name, "not_running"));
                     continue;
+                };
+                cands.push((w, sess));
+            }
+        }
+        let cand_count = cands.len();
+        let mut probe_results: Vec<Option<ProbeOutcome>> = (0..cand_count).map(|_| None).collect();
+        if cand_count > 0 {
+            let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(ARRANGE_CONCURRENCY));
+            let mut probe_set = tokio::task::JoinSet::new();
+            for (idx, (w, sess)) in cands.into_iter().enumerate() {
+                let Ok(permit) = std::sync::Arc::clone(&sem).acquire_owned().await else {
+                    break;
+                };
+                let app = std::sync::Arc::clone(&app);
+                probe_set.spawn(async move {
+                    let _permit = permit;
+                    let outcome = probe_arrange_candidate(&app, w, sess).await;
+                    (idx, outcome)
+                });
+            }
+            while let Some(joined) = probe_set.join_next().await {
+                match joined {
+                    Ok((idx, outcome)) => probe_results[idx] = Some(outcome),
+                    Err(e) => {
+                        tracing::warn!("[whorl] arrange: probe task join failed: {e}");
+                    }
                 }
-                cands.push(w);
             }
         }
         let mut ready: Vec<ReadyWindow> = Vec::new();
         let mut os_ready: Vec<ReadyOsWindow> = Vec::new();
         let mut seen: std::collections::HashMap<i64, String> = std::collections::HashMap::new();
         let mut seen_os: HashSet<u64> = HashSet::new();
-        for w in &cands {
-            let live = crate::runtime::live_session(&app, &w.id).await;
-            if let Some(s) = &live {
-                live_windows += 1;
-                if s.port == 0 {
-                    // 零 CDP 回退：按内核 pid 查找真实可见 OS 顶层窗口；找到则纳入统一网格，
-                    // 找不到（fake pid / 无头 / 无 DISPLAY）仍按原逻辑计入 zero_cdp_windows。
+        for outcome in probe_results.into_iter().flatten() {
+            live_windows += 1;
+            match outcome {
+                ProbeOutcome::OsEnumerated { win, windows } => {
                     let mut found = Vec::new();
-                    if s.pid > 0 {
-                        let pid = s.pid;
-                        let listed = tokio::task::spawn_blocking(move || {
-                            whorl_proc::window::find_top_level_windows_for_pid(pid)
-                        })
-                        .await;
-                        match listed {
-                            Ok(Ok(list)) => {
-                                for info in list {
-                                    if seen_os.insert(info.handle) {
-                                        found.push(info);
-                                    }
-                                }
-                            }
-                            Ok(Err(e)) => {
-                                tracing::warn!(
-                                    "[whorl] arrange: enumerate os windows for pid {pid} failed: {e}"
-                                );
-                            }
-                            Err(e) => {
-                                tracing::warn!(
-                                    "[whorl] arrange: enumerate os windows task for pid {pid} failed: {e}"
-                                );
-                            }
+                    for info in windows {
+                        if seen_os.insert(info.handle) {
+                            found.push(info);
                         }
                     }
                     if !found.is_empty() {
                         for info in found {
                             os_ready.push(ReadyOsWindow {
-                                win: w.clone(),
+                                win: win.clone(),
                                 info,
                             });
                         }
-                        continue;
-                    }
-                    zero_cdp_windows += 1;
-                    zero_cdp_ids.push(w.id.clone());
-                    skipped.push(arrange_skip(
-                        &w.id,
-                        &w.name,
-                        &crate::runtime::cdp_unavailable_message("窗口排列"),
-                    ));
-                    continue;
-                }
-            }
-            let port = live.as_ref().map(|s| s.port);
-            let client = match arrange_connect(&app, &w.id, port).await {
-                Ok(c) => c,
-                Err(e) => {
-                    skipped.push(arrange_skip(&w.id, &w.name, &format!("no_cdp: {e}")));
-                    continue;
-                }
-            };
-            let _guard = whorl_launcher::targetlock::target_lock(&w.id).await;
-            let target =
-                match tokio::time::timeout(Duration::from_secs(8), client.first_page()).await {
-                    Ok(Ok(t)) => t,
-                    Ok(Err(e)) => {
-                        client.close();
-                        skipped.push(arrange_skip(
-                            &w.id,
-                            &w.name,
-                            &format!("no_cdp: 没有 page target: {e}"),
-                        ));
-                        continue;
-                    }
-                    Err(_) => {
-                        client.close();
-                        skipped.push(arrange_skip(
-                            &w.id,
-                            &w.name,
-                            "no_cdp: 没有 page target: 操作超时",
-                        ));
-                        continue;
-                    }
-                };
-            let info = tokio::time::timeout(
-                Duration::from_secs(8),
-                client.send_with_timeout(
-                    None,
-                    "Browser.getWindowForTarget",
-                    json!({"targetId": target.target_id}),
-                    Duration::from_secs(8),
-                ),
-            )
-            .await;
-            let info = match info {
-                Ok(Ok(v)) => v,
-                Ok(Err(e)) => {
-                    client.close();
-                    let reason = if browser_api_missing(&e) {
-                        format!("browser_window_api_missing: {e}")
                     } else {
-                        format!("get_window_failed: {e}")
-                    };
-                    skipped.push(arrange_skip(&w.id, &w.name, &reason));
-                    continue;
+                        zero_cdp_windows += 1;
+                        zero_cdp_ids.push(win.id.clone());
+                        skipped.push(arrange_skip(
+                            &win.id,
+                            &win.name,
+                            &crate::runtime::cdp_unavailable_message("窗口排列"),
+                        ));
+                    }
                 }
-                Err(_) => {
-                    client.close();
-                    skipped.push(arrange_skip(&w.id, &w.name, "get_window_failed: 操作超时"));
-                    continue;
+                ProbeOutcome::CdpReady(rw) => {
+                    if let Some(prev) = seen.get(&rw.cdp_window_id) {
+                        rw.client.close();
+                        skipped.push(arrange_skip(
+                            &rw.win.id,
+                            &rw.win.name,
+                            &format!(
+                                "duplicate_window: 与 {prev} 共用 CDP windowId {}",
+                                rw.cdp_window_id
+                            ),
+                        ));
+                        continue;
+                    }
+                    seen.insert(rw.cdp_window_id, rw.win.id.clone());
+                    ready.push(rw);
                 }
-            };
-            drop(_guard);
-            let (cdp_window_id, _, _, _, _, state) = cdp_window_info(&info);
-            if let Some(prev) = seen.get(&cdp_window_id) {
-                client.close();
-                skipped.push(arrange_skip(
-                    &w.id,
-                    &w.name,
-                    &format!("duplicate_window: 与 {prev} 共用 CDP windowId {cdp_window_id}"),
-                ));
-                continue;
+                ProbeOutcome::Skipped(sk) => {
+                    skipped.push(sk);
+                }
             }
-            seen.insert(cdp_window_id, w.id.clone());
-            ready.push(ReadyWindow {
-                win: w.clone(),
-                client,
-                target_id: target.target_id,
-                cdp_window_id,
-                state,
-            });
         }
         let total_ready = ready.len() + os_ready.len();
         if total_ready > 0 {
@@ -1703,132 +1883,53 @@ pub async fn arrange_windows(State(app): State<SharedApp>, req: Request) -> Resp
             );
             cols = c;
             rows = r;
-            for (rw, cell) in ready.iter().zip(cells.iter()) {
-                let mut item = Map::new();
-                item.insert("windowId".into(), json!(rw.win.id));
-                if !rw.win.name.is_empty() {
-                    item.insert("name".into(), json!(rw.win.name));
-                }
-                item.insert("cdpWindowId".into(), json!(rw.cdp_window_id));
-                item.insert("column".into(), json!(cell.column));
-                item.insert("row".into(), json!(cell.row));
-                item.insert("left".into(), json!(cell.left));
-                item.insert("top".into(), json!(cell.top));
-                item.insert("width".into(), json!(cell.width));
-                item.insert("height".into(), json!(cell.height));
-                if rw.state == "minimized" || rw.state == "maximized" {
-                    let _ = rw
-                    .client
-                    .send_with_timeout(
-                        None,
-                        "Browser.setWindowBounds",
-                        json!({"windowId": rw.cdp_window_id, "bounds": {"windowState": "normal"}}),
-                        Duration::from_secs(8),
-                    )
-                    .await;
-                }
-                let set_res = rw
-                    .client
-                    .send_with_timeout(
-                        None,
-                        "Browser.setWindowBounds",
-                        json!({
-                            "windowId": rw.cdp_window_id,
-                            "bounds": {
-                                "left": cell.left, "top": cell.top,
-                                "width": cell.width, "height": cell.height,
-                                "windowState": "normal",
-                            }
-                        }),
-                        Duration::from_secs(8),
-                    )
-                    .await;
-                match set_res {
-                    Err(e) => {
-                        item.insert("error".into(), json!(format!("set_window_failed: {e}")));
-                    }
-                    Ok(_) => {
-                        let rb = rw
-                            .client
-                            .send_with_timeout(
-                                None,
-                                "Browser.getWindowForTarget",
-                                json!({"targetId": rw.target_id}),
-                                Duration::from_secs(8),
-                            )
-                            .await;
-                        match rb {
-                            Ok(v) => {
-                                let (_, left, top, width, height, state) = cdp_window_info(&v);
-                                item.insert(
-                                    "readBack".into(),
-                                    json!({"left": left, "top": top, "width": width,
-                                       "height": height, "windowState": state}),
-                                );
-                            }
-                            Err(e) => {
-                                item.insert(
-                                    "readBack".into(),
-                                    json!({"error": format!("readback_failed: {e}")}),
-                                );
-                            }
-                        }
-                    }
-                }
-                applied.push(Value::Object(item));
-            }
-            for (rw, cell) in os_ready.iter().zip(cells.iter().skip(ready.len())) {
-                let mut item = Map::new();
-                item.insert("windowId".into(), json!(rw.win.id));
-                if !rw.win.name.is_empty() {
-                    item.insert("name".into(), json!(rw.win.name));
-                }
-                item.insert("engine".into(), json!("os"));
-                item.insert("osWindowHandle".into(), json!(rw.info.handle));
-                item.insert("column".into(), json!(cell.column));
-                item.insert("row".into(), json!(cell.row));
-                item.insert("left".into(), json!(cell.left));
-                item.insert("top".into(), json!(cell.top));
-                item.insert("width".into(), json!(cell.width));
-                item.insert("height".into(), json!(cell.height));
-                let target = whorl_proc::window::WindowRect {
-                    left: i32::try_from(cell.left).unwrap_or(i32::MAX),
-                    top: i32::try_from(cell.top).unwrap_or(i32::MAX),
-                    width: i32::try_from(cell.width).unwrap_or(i32::MAX),
-                    height: i32::try_from(cell.height).unwrap_or(i32::MAX),
+            *applied_slots.lock().unwrap_or_else(|e| e.into_inner()) = vec![None; total_ready];
+            let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(ARRANGE_CONCURRENCY));
+            let mut apply_set = tokio::task::JoinSet::new();
+            let ready_len = ready.len();
+            for (idx, (rw, cell)) in ready.into_iter().zip(cells.iter().cloned()).enumerate() {
+                let Ok(permit) = std::sync::Arc::clone(&sem).acquire_owned().await else {
+                    break;
                 };
-                let handle = rw.info.handle;
-                let set_res = tokio::task::spawn_blocking(move || {
-                    whorl_proc::window::set_window_bounds(handle, target)
-                })
-                .await;
-                match set_res {
-                    Ok(Ok(rb)) => {
-                        item.insert(
-                            "readBack".into(),
-                            json!({
-                                "left": rb.left, "top": rb.top,
-                                "width": rb.width, "height": rb.height,
-                                "windowState": "normal",
-                            }),
-                        );
-                    }
-                    Ok(Err(e)) => {
-                        item.insert("error".into(), json!(format!("set_window_failed: {e}")));
-                    }
-                    Err(e) => {
-                        item.insert("error".into(), json!(format!("set_window_failed: {e}")));
-                    }
-                }
-                applied.push(Value::Object(item));
+                let slots = std::sync::Arc::clone(&applied_slots);
+                apply_set.spawn(async move {
+                    let _permit = permit;
+                    let item = apply_cdp_window(&rw, &cell).await;
+                    rw.client.close();
+                    slots.lock().unwrap_or_else(|e| e.into_inner())[idx] = Some(item);
+                });
             }
-            for rw in &ready {
-                rw.client.close();
+            for (offset, (rw, cell)) in os_ready
+                .into_iter()
+                .zip(cells.into_iter().skip(ready_len))
+                .enumerate()
+            {
+                let Ok(permit) = std::sync::Arc::clone(&sem).acquire_owned().await else {
+                    break;
+                };
+                let slots = std::sync::Arc::clone(&applied_slots);
+                let idx = ready_len + offset;
+                apply_set.spawn(async move {
+                    let _permit = permit;
+                    let item = apply_os_window(&rw, &cell).await;
+                    slots.lock().unwrap_or_else(|e| e.into_inner())[idx] = Some(item);
+                });
+            }
+            while let Some(joined) = apply_set.join_next().await {
+                if let Err(e) = joined {
+                    tracing::warn!("[whorl] arrange: apply task join failed: {e}");
+                }
             }
         }
     })
     .await
     .is_err();
+    let applied: Vec<Value> = applied_slots
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter_mut()
+        .filter_map(Option::take)
+        .collect();
     if timed_out {
         tracing::warn!(
             "[whorl] arrange: 20s 总超时，按 Go 语义返回已收集的部分结果（applied={}）",
@@ -2174,5 +2275,362 @@ mod tests {
         let before = v.clone();
         canonicalize_data(&mut v);
         assert_eq!(v, before);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn arrange_returns_partial_applied_results_on_timeout() {
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        use tokio::sync::mpsc;
+
+        use crate::runtime::{
+            AdoptOk, BoxFuture, OpenRequest, PlanRequest, PlanView, RuntimeError, RuntimeOwnership,
+            SessionView, WindowRuntime,
+        };
+
+        struct StubRuntime(Mutex<Vec<SessionView>>);
+        impl WindowRuntime for StubRuntime {
+            fn name(&self) -> &'static str {
+                "arrange-timeout-stub"
+            }
+            fn session(&self, id: &str) -> Option<SessionView> {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|s| s.window_id == id)
+                    .cloned()
+            }
+            fn list(&self) -> Vec<SessionView> {
+                self.0.lock().unwrap().clone()
+            }
+            fn open<'a>(
+                &'a self,
+                _req: OpenRequest,
+            ) -> BoxFuture<'a, Result<SessionView, RuntimeError>> {
+                Box::pin(async { Err(RuntimeError::Failed("stub".into())) })
+            }
+            fn adopt_or_open<'a>(
+                &'a self,
+                _req: crate::runtime::AdoptRequest,
+            ) -> BoxFuture<'a, Result<AdoptOk, RuntimeError>> {
+                Box::pin(async { Err(RuntimeError::Failed("stub".into())) })
+            }
+            fn close<'a>(&'a self, _id: &'a str) -> BoxFuture<'a, Result<(), RuntimeError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn close_owned<'a>(
+                &'a self,
+                _id: &'a str,
+                _own: RuntimeOwnership,
+            ) -> BoxFuture<'a, Result<(), RuntimeError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn verify_session<'a>(
+                &'a self,
+                _id: &'a str,
+            ) -> BoxFuture<'a, Result<whorl_launcher::Actual, RuntimeError>> {
+                Box::pin(async { Err(RuntimeError::Failed("stub".into())) })
+            }
+            fn plan_launch(&self, _req: PlanRequest) -> Result<PlanView, RuntimeError> {
+                Err(RuntimeError::Failed("stub".into()))
+            }
+        }
+
+        async fn start_mock_cdp(window_id: i64, set_bounds_delay: Duration) -> u16 {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                loop {
+                    let Ok((mut stream, _)) = listener.accept().await else {
+                        break;
+                    };
+                    tokio::spawn(async move {
+                        let mut head = Vec::new();
+                        let mut buf = [0u8; 2048];
+                        loop {
+                            let Ok(n) = stream.read(&mut buf).await else {
+                                return;
+                            };
+                            if n == 0 {
+                                return;
+                            }
+                            head.extend_from_slice(&buf[..n]);
+                            if head.windows(4).any(|w| w == b"\r\n\r\n") || head.len() > 16384 {
+                                break;
+                            }
+                        }
+                        let text_head = String::from_utf8_lossy(&head).to_string();
+                        if !text_head
+                            .to_ascii_lowercase()
+                            .contains("upgrade: websocket")
+                        {
+                            let body = format!(
+                                r#"{{"Browser":"Chrome/150","Protocol-Version":"1.3","User-Agent":"ua","webSocketDebuggerUrl":"ws://127.0.0.1:{port}/devtools/browser/fake"}}"#
+                            );
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            );
+                            let _ = stream.write_all(resp.as_bytes()).await;
+                            return;
+                        }
+                        let key = text_head
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.trim()
+                                    .eq_ignore_ascii_case("sec-websocket-key")
+                                    .then(|| v.trim().to_string())
+                            })
+                            .unwrap_or_default();
+                        let accept = {
+                            // RFC 6455 Sec-WebSocket-Accept (SHA-1 + base64)
+                            let input = format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+                            let mut h: [u32; 5] =
+                                [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
+                            let mut msg = input.into_bytes();
+                            let bit_len = (msg.len() as u64) * 8;
+                            msg.push(0x80);
+                            while (msg.len() % 64) != 56 {
+                                msg.push(0);
+                            }
+                            msg.extend_from_slice(&bit_len.to_be_bytes());
+                            for chunk in msg.as_chunks::<64>().0 {
+                                let mut w = [0u32; 80];
+                                for i in 0..16 {
+                                    w[i] = u32::from_be_bytes([
+                                        chunk[i * 4],
+                                        chunk[i * 4 + 1],
+                                        chunk[i * 4 + 2],
+                                        chunk[i * 4 + 3],
+                                    ]);
+                                }
+                                for i in 16..80 {
+                                    w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16])
+                                        .rotate_left(1);
+                                }
+                                let (mut a, mut b, mut c, mut d, mut e) =
+                                    (h[0], h[1], h[2], h[3], h[4]);
+                                for (i, &wi) in w.iter().enumerate() {
+                                    let (f, k) = match i {
+                                        0..=19 => ((b & c) | ((!b) & d), 0x5A827999),
+                                        20..=39 => (b ^ c ^ d, 0x6ED9EBA1),
+                                        40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDC),
+                                        _ => (b ^ c ^ d, 0xCA62C1D6),
+                                    };
+                                    let t = a
+                                        .rotate_left(5)
+                                        .wrapping_add(f)
+                                        .wrapping_add(e)
+                                        .wrapping_add(k)
+                                        .wrapping_add(wi);
+                                    e = d;
+                                    d = c;
+                                    c = b.rotate_left(30);
+                                    b = a;
+                                    a = t;
+                                }
+                                h[0] = h[0].wrapping_add(a);
+                                h[1] = h[1].wrapping_add(b);
+                                h[2] = h[2].wrapping_add(c);
+                                h[3] = h[3].wrapping_add(d);
+                                h[4] = h[4].wrapping_add(e);
+                            }
+                            let mut digest = [0u8; 20];
+                            for (i, x) in h.iter().enumerate() {
+                                digest[i * 4..i * 4 + 4].copy_from_slice(&x.to_be_bytes());
+                            }
+                            use base64::Engine as _;
+                            base64::engine::general_purpose::STANDARD.encode(digest)
+                        };
+                        let handshake = format!(
+                            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+                        );
+                        if stream.write_all(handshake.as_bytes()).await.is_err() {
+                            return;
+                        }
+                        let mut pending = match head.windows(4).position(|w| w == b"\r\n\r\n") {
+                            Some(i) => head[i + 4..].to_vec(),
+                            None => Vec::new(),
+                        };
+                        let (mut rd, mut wr) = stream.into_split();
+                        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+                        let send_task = tokio::spawn(async move {
+                            while let Some(text) = rx.recv().await {
+                                let data = text.as_bytes();
+                                let mut frame = Vec::with_capacity(data.len() + 10);
+                                frame.push(0x81);
+                                if data.len() < 126 {
+                                    frame.push(data.len() as u8);
+                                } else {
+                                    frame.push(126);
+                                    frame.extend_from_slice(&(data.len() as u16).to_be_bytes());
+                                }
+                                frame.extend_from_slice(data);
+                                if wr.write_all(&frame).await.is_err() {
+                                    break;
+                                }
+                            }
+                        });
+                        loop {
+                            while pending.len() < 2 {
+                                let mut b = [0u8; 1024];
+                                let Ok(n) = rd.read(&mut b).await else {
+                                    send_task.abort();
+                                    return;
+                                };
+                                if n == 0 {
+                                    send_task.abort();
+                                    return;
+                                }
+                                pending.extend_from_slice(&b[..n]);
+                            }
+                            let b0 = pending[0];
+                            let b1 = pending[1];
+                            let opcode = b0 & 0x0f;
+                            let masked = (b1 & 0x80) != 0;
+                            let mut hdr = 2usize;
+                            let mut len = usize::from(b1 & 0x7f);
+                            if len == 126 {
+                                while pending.len() < 4 {
+                                    let mut b = [0u8; 1024];
+                                    let Ok(n) = rd.read(&mut b).await else {
+                                        send_task.abort();
+                                        return;
+                                    };
+                                    if n == 0 {
+                                        send_task.abort();
+                                        return;
+                                    }
+                                    pending.extend_from_slice(&b[..n]);
+                                }
+                                len = usize::from(u16::from_be_bytes([pending[2], pending[3]]));
+                                hdr = 4;
+                            }
+                            let need = hdr + if masked { 4 } else { 0 } + len;
+                            while pending.len() < need {
+                                let mut b = [0u8; 1024];
+                                let Ok(n) = rd.read(&mut b).await else {
+                                    send_task.abort();
+                                    return;
+                                };
+                                if n == 0 {
+                                    send_task.abort();
+                                    return;
+                                }
+                                pending.extend_from_slice(&b[..n]);
+                            }
+                            let frame: Vec<u8> = pending.drain(..need).collect();
+                            if opcode == 0x8 {
+                                break;
+                            }
+                            if opcode != 0x1 {
+                                continue;
+                            }
+                            let payload: Vec<u8> = if masked {
+                                let mask = &frame[hdr..hdr + 4];
+                                frame[hdr + 4..]
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, v)| v ^ mask[i % 4])
+                                    .collect()
+                            } else {
+                                frame[hdr..].to_vec()
+                            };
+                            let Ok(v) = serde_json::from_slice::<Value>(&payload) else {
+                                continue;
+                            };
+                            let Some(id) = v.get("id").cloned() else {
+                                continue;
+                            };
+                            let method = v.get("method").and_then(Value::as_str).unwrap_or("");
+                            let result = match method {
+                                "Target.getTargets" => json!({
+                                    "targetInfos": [{"targetId": "T1", "type": "page", "title": "p", "url": "https://example.com"}]
+                                }),
+                                "Browser.getWindowForTarget" => json!({
+                                    "windowId": window_id,
+                                    "bounds": {"left": 0, "top": 0, "width": 800, "height": 600, "windowState": "normal"},
+                                }),
+                                "Browser.setWindowBounds" => {
+                                    if !set_bounds_delay.is_zero() {
+                                        tokio::time::sleep(set_bounds_delay).await;
+                                    }
+                                    json!({})
+                                }
+                                _ => json!({}),
+                            };
+                            let _ = tx.send(json!({"id": id, "result": result}).to_string());
+                        }
+                        send_task.abort();
+                    });
+                }
+            });
+            port
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = whorl_store::Store::open(dir.path()).unwrap();
+        let key = store.ensure_api_key().unwrap();
+        let fast1 = store.create_default_window("windows", "fast-1").unwrap();
+        let slow = store.create_default_window("windows", "slow-1").unwrap();
+        let fast2 = store.create_default_window("windows", "fast-2").unwrap();
+
+        let p1 = start_mock_cdp(101, Duration::ZERO).await;
+        let p_slow = start_mock_cdp(102, Duration::from_secs(3)).await;
+        let p2 = start_mock_cdp(103, Duration::ZERO).await;
+        let pid = std::process::id();
+        let mk_view = |id: &str, port: u16| SessionView {
+            window_id: id.to_string(),
+            pid,
+            port,
+            version: "150".into(),
+            browser: "Chrome/150".into(),
+            user_data_dir: format!("/tmp/{id}"),
+            log_path: format!("/tmp/{id}.log"),
+            args: vec![],
+            started_at: now_ms(),
+            headless: true,
+            injection_mode: "extension".into(),
+        };
+        let rt = Arc::new(StubRuntime(Mutex::new(vec![
+            mk_view(&fast1.id, p1),
+            mk_view(&slow.id, p_slow),
+            mk_view(&fast2.id, p2),
+        ])));
+        let mut cfg = crate::Config::new(store, key);
+        cfg.runtime = Some(rt);
+        let app = Arc::new(App::new(cfg));
+
+        let started = std::time::Instant::now();
+        let resp = arrange_windows_with_timeout(
+            app,
+            ArrangeRequest {
+                window_ids: vec![fast1.id.clone(), slow.id.clone(), fast2.id.clone()],
+                ..ArrangeRequest::default()
+            },
+            Duration::from_millis(500),
+        )
+        .await;
+        let elapsed = started.elapsed();
+
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["ok"], true, "超时应返回已完成的部分结果: {body}");
+        let applied = body["applied"].as_array().unwrap();
+        let ids: Vec<&str> = applied
+            .iter()
+            .filter_map(|v| v["windowId"].as_str())
+            .collect();
+        assert_eq!(ids, vec![fast1.id.as_str(), fast2.id.as_str()]);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "超时取消后应立刻返回部分结果，实际 {elapsed:?}"
+        );
     }
 }

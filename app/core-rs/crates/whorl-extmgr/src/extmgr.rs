@@ -1122,16 +1122,16 @@ fn hex_to_crx(bytes: &[u8]) -> String {
 #[must_use]
 pub fn id_for_path(dir: &Path) -> String {
     let abs = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    #[cfg_attr(not(windows), allow(unused_mut))]
-    let mut s = abs.to_string_lossy().replace('/', "\\");
+    let s = abs.to_string_lossy().replace('/', "\\");
     #[cfg(windows)]
-    {
-        s = s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s);
+    let s = {
+        let mut s = s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s);
         let bytes = s.as_bytes();
         if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_lowercase() {
             s.replace_range(0..1, &(bytes[0] as char).to_ascii_uppercase().to_string());
         }
-    }
+        s
+    };
     let wide: Vec<u8> = s.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
     let sum = Sha256::digest(&wide);
     hex_to_crx(&sum)

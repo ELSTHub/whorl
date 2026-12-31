@@ -638,7 +638,7 @@ export function WindowsWorkbench({
                 type="button"
                 aria-label="清空搜索"
                 onClick={() => setQuery('')}
-                className="absolute right-2.5 rounded p-0.5 hover:bg-[var(--w-surface-subtle)]"
+                className="hit-target-24 absolute right-2.5 inline-flex items-center justify-center rounded p-0.5 hover:bg-[var(--w-surface-subtle)]"
                 style={{ color: 'var(--w-text-muted)' }}
               >
                 <X className="size-3.5" />
@@ -982,7 +982,7 @@ export function WindowsWorkbench({
                         </div>
                       </div>
 
-                      <div className="col-span-3 flex min-w-0 flex-col gap-0.5">
+                      <div className="col-span-3 flex min-w-0 flex-col gap-1.5">
                         <div className="flex items-center gap-1.5 min-w-0">
                           <span
                             className="t-mono truncate text-[12px] font-medium"
@@ -998,7 +998,7 @@ export function WindowsWorkbench({
                                 e.stopPropagation();
                                 openRisk(w);
                               }}
-                              className="shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+                              className="hit-target-24 shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium"
                               style={{
                                 background: 'var(--w-warning-soft)',
                                 color: 'var(--w-warning)'
@@ -1023,7 +1023,7 @@ export function WindowsWorkbench({
                             }}
                             title="按当前出口 IP 重新探测并对齐时区与语言"
                             aria-label={`按出口对齐时区与语言 ${w.name}`}
-                            className="inline-flex shrink-0 items-center justify-center rounded-[6px] p-0.5 transition-colors hover:bg-[var(--w-surface-subtle)] disabled:opacity-60"
+                            className="hit-target-24 inline-flex shrink-0 items-center justify-center rounded-[6px] p-0.5 transition-colors hover:bg-[var(--w-surface-subtle)] disabled:opacity-60"
                             style={{ color: 'var(--w-text-faint)' }}
                           >
                             <RefreshCw className={`size-3 ${aligningId === w.id ? 'animate-spin' : ''}`} />
@@ -1031,7 +1031,7 @@ export function WindowsWorkbench({
                         </div>
                       </div>
 
-                      <div className="col-span-3 flex flex-col items-start gap-0.5">
+                      <div className="col-span-3 flex flex-col items-start gap-1.5">
                         <span className="t-mono text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>
                           {[osLabelOf(w.osType), screenLabel].filter(Boolean).join(' · ')}
                         </span>
@@ -1054,7 +1054,7 @@ export function WindowsWorkbench({
                                 e.stopPropagation();
                                 openEdit(w);
                               }}
-                              className="shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+                              className="hit-target-24 shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium"
                               style={{
                                 background: 'var(--w-warning-soft)',
                                 color: 'var(--w-warning)'
@@ -1072,7 +1072,7 @@ export function WindowsWorkbench({
                           }}
                           title="扩展管理"
                           aria-label={`扩展管理 ${w.name}`}
-                          className="group inline-flex w-fit items-center gap-1 whitespace-nowrap py-0.5 text-left text-[11.5px] leading-4 transition-colors"
+                          className="hit-target-24 group inline-flex w-fit items-center gap-1 whitespace-nowrap py-0.5 text-left text-[11.5px] leading-4 transition-colors"
                           style={{
                             background: 'transparent',
                             color: w.pluginAll || boundExtCount > 0 ? 'var(--w-brand)' : 'var(--w-text-faint)'

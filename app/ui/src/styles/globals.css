@@ -460,18 +460,88 @@ p {
   mix-blend-mode: normal;
 }
 
+@layer components {
+  /* W3C Technique C42: expand compact interactive targets to >= 24x24 CSS px without altering layout */
+  .hit-target-24 {
+    position: relative;
+  }
+
+  .hit-target-24::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    min-width: 24px;
+    min-height: 24px;
+    width: max(100%, 24px);
+    height: max(100%, 24px);
+  }
+}
+
+/* W3C Technique G195 & C40: two-color focus indicator (>3:1 contrast across all 7 themes) */
 :focus-visible {
   outline: 2px solid var(--w-brand);
   outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--w-surface);
 }
 
 input:focus-visible,
 textarea:focus-visible,
 select:focus-visible {
-  outline: none;
+  outline: 2px solid var(--w-brand);
+  outline-offset: 2px;
   border-color: var(--w-brand) !important;
-  box-shadow: 0 0 0 3px var(--w-brand-soft);
+  box-shadow: 0 0 0 2px var(--w-surface);
   transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.focus-ring:focus-visible {
+  outline: 2px solid var(--w-brand);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--w-surface);
+}
+
+.focus-ring-inset:focus-visible,
+.focus-ring-inset:focus,
+.focus-ring-inset[data-highlighted] {
+  outline: 2px solid var(--w-brand);
+  outline-offset: -2px;
+  box-shadow: inset 0 0 0 3px var(--w-surface);
+}
+
+.focus-ring-within:focus-within {
+  outline: 2px solid var(--w-brand);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--w-surface);
+  border-color: var(--w-brand) !important;
+}
+
+.focus-ring-within-inset:focus-within {
+  outline: 2px solid var(--w-brand);
+  outline-offset: -2px;
+  box-shadow: inset 0 0 0 3px var(--w-surface);
+}
+
+.focus-ring-within input:focus-visible,
+.focus-ring-within-inset input:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+@media (forced-colors: active) {
+  :focus-visible,
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible,
+  .focus-ring:focus-visible,
+  .focus-ring-inset:focus-visible,
+  .focus-ring-inset:focus,
+  .focus-ring-inset[data-highlighted],
+  .focus-ring-within:focus-within,
+  .focus-ring-within-inset:focus-within {
+    outline-color: Highlight;
+  }
 }
 
 input[type='search']::-webkit-search-decoration,

@@ -274,26 +274,34 @@ export function WindowsWorkbench({
     }
   };
 
+  const orderPending = useRef(false);
   const persistOrder = async (sourceId: string, ids: string[], nextPinned?: boolean) => {
-    queryClient.setQueriesData<WindowModel[]>({ queryKey: queryKeys.windows.all }, (old) => {
-      if (!Array.isArray(old)) return old;
-      const seqOf = new Map(ids.map((id, i) => [id, i + 1]));
-      return old.map((w) => {
-        if (!seqOf.has(w.id)) return w;
-        const next = { ...w, seq: seqOf.get(w.id)! };
-        if (w.id === sourceId && nextPinned !== undefined) next.pinned = nextPinned;
-        return next;
-      });
-    });
+    if (orderPending.current) return false;
+    orderPending.current = true;
     try {
-      if (nextPinned !== undefined) {
-        await api.updateWindow(sourceId, { pinned: nextPinned });
-      }
-      await api.updateWindow(sourceId, { orderedIds: ids });
+      await api.updateWindow(sourceId, {
+        orderedIds: ids,
+        ...(nextPinned !== undefined ? { pinned: nextPinned } : {})
+      });
+      queryClient.setQueriesData<WindowModel[]>({ queryKey: queryKeys.windows.all }, (old) => {
+        if (!Array.isArray(old)) return old;
+        const seqOf = new Map(ids.map((id, i) => [id, i + 1]));
+        return old.map((w) => {
+          if (!seqOf.has(w.id)) return w;
+          const next = { ...w, seq: seqOf.get(w.id)! };
+          if (w.id === sourceId && nextPinned !== undefined) next.pinned = nextPinned;
+          return next;
+        });
+      });
+      return true;
     } catch (err) {
+      pendingHandleFocusIdRef.current = null;
+      setReorderStatus('排序失败');
       message.error(formatApiError(err) || '排序失败');
+      return false;
     } finally {
       await queryClient.invalidateQueries({ queryKey: queryKeys.windows.all });
+      orderPending.current = false;
     }
   };
 
@@ -302,6 +310,7 @@ export function WindowsWorkbench({
     delta: -1 | 1,
     options?: { focusHandle?: boolean }
   ): Promise<boolean> => {
+    if (orderPending.current || dragSessionRef.current) return false;
     const visibleIdx = visibleRows.findIndex((item) => item.id === win.id);
     const targetVisibleIdx = visibleIdx + delta;
     if (visibleIdx < 0 || targetVisibleIdx < 0 || targetVisibleIdx >= visibleRows.length) {
@@ -323,12 +332,16 @@ export function WindowsWorkbench({
     if (options?.focusHandle) {
       pendingHandleFocusIdRef.current = win.id;
     }
+    if (!(await persistOrder(win.id, nextIds, nextPinned))) return false;
     setReorderStatus(`已将「${win.name}」移至第 ${targetVisibleIdx + 1} 位（共 ${visibleRows.length} 项）`);
-    await persistOrder(win.id, nextIds, nextPinned);
     return true;
   };
 
   const handleDragHandleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, w: WindowModel, idx: number) => {
+    if (orderPending.current) {
+      if (['ArrowUp', 'ArrowDown', ' ', 'Enter'].includes(e.key)) e.preventDefault();
+      return;
+    }
     if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
       e.preventDefault();
       const delta: -1 | 1 = e.key === 'ArrowUp' ? -1 : 1;
@@ -370,7 +383,7 @@ export function WindowsWorkbench({
   };
 
   const beginHandleDrag = (e: React.PointerEvent, w: WindowModel) => {
-    if (e.button != null && e.button !== 0) return;
+    if (orderPending.current || (e.button != null && e.button !== 0)) return;
     e.preventDefault();
     e.stopPropagation();
     dragCleanupRef.current?.();
@@ -423,10 +436,8 @@ export function WindowsWorkbench({
     const stepFrame = () => {
       rafId = null;
       hasPendingMove = false;
-      applyDragPosition(pendingClientY);
-
       const scrollEl = scrollAreaRef.current;
-      if (session.active && scrollEl) {
+      if ((session.active || Math.abs(pendingClientY - session.startY) >= 4) && scrollEl) {
         const rect = scrollEl.getBoundingClientRect();
         if (rect.height > 0) {
           let scrollDelta = 0;
@@ -441,11 +452,11 @@ export function WindowsWorkbench({
           }
           if (scrollDelta !== 0) {
             scrollEl.scrollTop += scrollDelta;
-            applyDragPosition(pendingClientY);
             rafId = window.requestAnimationFrame(stepFrame);
           }
         }
       }
+      applyDragPosition(pendingClientY);
     };
 
     const onMove = (ev: PointerEvent) => {
@@ -469,17 +480,17 @@ export function WindowsWorkbench({
       }
     };
 
-    const onUp = () => {
+    const onUp = (ev: PointerEvent) => {
       const shouldFlush = hasPendingMove;
       hasPendingMove = false;
       teardown();
-      if (shouldFlush) {
+      if (shouldFlush && ev.type !== 'pointercancel') {
         applyDragPosition(pendingClientY);
       }
       dragSessionRef.current = null;
       setDraggingId(null);
       setDragPreviewIds(null);
-      if (!session.active) return;
+      if (!session.active || ev.type === 'pointercancel' || session.ids === baseIds) return;
       const byId = new Map(orderedBase.map((item) => [item.id, item]));
       const selfIdx = session.ids.indexOf(w.id);
       const prevItem = selfIdx > 0 ? byId.get(session.ids[selfIdx - 1]) : undefined;

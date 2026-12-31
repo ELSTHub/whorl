@@ -464,6 +464,11 @@ pub async fn update_window(State(app): State<SharedApp>, req: Request) -> Respon
                 {
                     next += 1;
                     w.seq = next;
+                    if w.id == id
+                        && let Some(pinned) = in_map.get("pinned").and_then(Value::as_bool)
+                    {
+                        w.pinned = pinned;
+                    }
                     w.updated_at = now;
                 }
             }

@@ -281,7 +281,7 @@ describe('Virtualized lists & frame-paced drag regression tests', () => {
 
     const handle = screen.getByRole('button', { name: '拖拽排序 窗口-1' });
     fireEvent.pointerDown(handle, { button: 0, clientX: 10, clientY: 10 });
-    fireEvent.pointerMove(window, { clientX: 10, clientY: 590 });
+    fireEvent.pointerMove(window, { clientX: 10, clientY: 570 });
 
     await act(async () => {
       const cb = rafCallbacks.shift();
@@ -290,7 +290,9 @@ describe('Virtualized lists & frame-paced drag regression tests', () => {
 
     expect(scrollContainer.scrollTop).toBeGreaterThan(0);
 
-    fireEvent.pointerUp(window, { clientX: 10, clientY: 590 });
+    fireEvent.pointerUp(window, { clientX: 10, clientY: 570 });
+    expect(mockedApi.updateWindow).toHaveBeenCalledTimes(1);
+    expect(mockedApi.updateWindow.mock.calls[0][1].orderedIds.indexOf('w-1')).toBe(9);
     rafSpy.mockRestore();
   });
 });

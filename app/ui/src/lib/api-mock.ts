@@ -202,7 +202,11 @@ const mockCore = {
       let next = 0;
       ids.forEach((oid) => {
         const w = db.windows.find((x) => x.id === oid);
-        if (w) { next += 1; w.seq = next; }
+        if (w) {
+          next += 1;
+          w.seq = next;
+          if (oid === id && typeof payload.pinned === 'boolean') w.pinned = payload.pinned;
+        }
       });
       db.windows
         .filter((x) => !ids.includes(x.id))

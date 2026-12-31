@@ -216,6 +216,20 @@ describe('WindowsWorkbench 真实数据接线', () => {
     expect(rowC).toBeTruthy();
   });
 
+  it('排序保存中拒绝重入，失败时不播报成功', async () => {
+    let rejectSave!: (reason: Error) => void;
+    mockedApi.updateWindow.mockImplementationOnce(() => new Promise((_, reject) => { rejectSave = reject; }));
+    wrap(<WindowsWorkbench />);
+    const handle = await screen.findByRole('button', { name: '拖拽排序 东京主号' });
+    fireEvent.keyDown(handle, { key: 'ArrowDown', altKey: true });
+    fireEvent.keyDown(handle, { key: 'ArrowDown', altKey: true });
+    expect(mockedApi.updateWindow).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('status')).not.toHaveTextContent('已将');
+    rejectSave(new Error('保存失败'));
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('排序失败'));
+    expect(message.error).toHaveBeenCalled();
+  });
+
   it('空列表时展示创建引导空态', async () => {
     currentWindows = [];
     wrap(<WindowsWorkbench />);
@@ -611,7 +625,7 @@ describe('WindowsWorkbench 真实数据接线', () => {
         const ids = patch.orderedIds as string[];
         currentWindows = ids.map((itemId, i) => {
           const found = currentWindows.find((w) => w.id === itemId)!;
-          return { ...found, seq: i + 1 };
+          return { ...found, seq: i + 1, ...(itemId === id && typeof patch.pinned === 'boolean' ? { pinned: patch.pinned } : {}) };
         });
       } else {
         currentWindows = currentWindows.map((w) => (w.id === id ? { ...w, ...patch } : w));
@@ -631,9 +645,8 @@ describe('WindowsWorkbench 真实数据接线', () => {
 
     // 置顶的窗口A下移跨过未置顶的窗口B时同步取消置顶并更新顺序
     fireEvent.click(moveDownFirst);
-    await waitFor(() => expect(mockedApi.updateWindow).toHaveBeenCalledWith('w1', { pinned: false }));
-    await waitFor(() => expect(mockedApi.updateWindow).toHaveBeenCalledWith('w1', { orderedIds: ['w2', 'w1', 'w3'] }));
-    expect(screen.getByRole('status')).toHaveTextContent('已将「窗口A」移至第 2 位（共 3 项）');
+    await waitFor(() => expect(mockedApi.updateWindow).toHaveBeenCalledWith('w1', { pinned: false, orderedIds: ['w2', 'w1', 'w3'] }));
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('已将「窗口A」移至第 2 位（共 3 项）'));
 
     // 末行禁用「下移」，启用「上移」
     openRowMenu(screen.getByRole('button', { name: '更多操作 窗口C' }));
@@ -644,7 +657,7 @@ describe('WindowsWorkbench 真实数据接线', () => {
 
     fireEvent.click(moveUpLast);
     await waitFor(() => expect(mockedApi.updateWindow).toHaveBeenCalledWith('w3', { orderedIds: ['w2', 'w3', 'w1'] }));
-    expect(screen.getByRole('status')).toHaveTextContent('已将「窗口C」移至第 2 位（共 3 项）');
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('已将「窗口C」移至第 2 位（共 3 项）'));
   });
 
   it('拖拽手柄支持键盘抓取模式与 Alt+方向键排序，并保持焦点与状态播报', async () => {
@@ -687,7 +700,7 @@ describe('WindowsWorkbench 真实数据接线', () => {
       );
       expect(ids).toEqual(['w2', 'w1', 'w3']);
     });
-    expect(screen.getByRole('status')).toHaveTextContent('已将「窗口A」移至第 2 位（共 3 项）');
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('已将「窗口A」移至第 2 位（共 3 项）'));
     await waitFor(() => expect(screen.getByRole('button', { name: '拖拽排序 窗口A' })).toHaveFocus());
 
     // Escape 退出抓取模式
@@ -699,7 +712,7 @@ describe('WindowsWorkbench 真实数据接线', () => {
     await waitFor(() =>
       expect(mockedApi.updateWindow).toHaveBeenCalledWith('w1', { orderedIds: ['w1', 'w2', 'w3'] })
     );
-    expect(screen.getByRole('status')).toHaveTextContent('已将「窗口A」移至第 1 位（共 3 项）');
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('已将「窗口A」移至第 1 位（共 3 项）'));
     await waitFor(() => expect(screen.getByRole('button', { name: '拖拽排序 窗口A' })).toHaveFocus());
   });
 

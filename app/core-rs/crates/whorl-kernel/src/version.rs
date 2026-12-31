@@ -30,6 +30,10 @@ pub(crate) fn hide_console(cmd: &mut Command) {
         use std::os::windows::process::CommandExt as _;
         cmd.creation_flags(0x0800_0000);
     }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+    }
 }
 
 pub(crate) fn run_capture(

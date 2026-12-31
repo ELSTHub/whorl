@@ -42,7 +42,7 @@ export const DropdownMenuItem = forwardRef<
       ref={ref}
       className={cn(
         'relative flex cursor-pointer select-none items-center gap-2 rounded-md px-2.5 py-1.5 text-body-sm outline-none',
-        'transition-colors duration-state-change focus:bg-surface-low focus:text-on-surface',
+        'transition-colors duration-state-change focus:bg-surface-container focus:text-on-surface focus:ring-2 focus:ring-inset focus:ring-primary',
         'data-[disabled]:pointer-events-none data-[disabled]:opacity-45',
         inset && 'pl-8',
         danger && 'text-error focus:bg-error-container focus:text-on-error-container',
@@ -66,7 +66,7 @@ export const DropdownMenuCheckboxItem = forwardRef<
       checked={checked}
       className={cn(
         'relative flex cursor-pointer select-none items-center rounded-md py-1.5 pl-8 pr-2.5 text-body-sm outline-none',
-        'focus:bg-surface-low data-[disabled]:pointer-events-none data-[disabled]:opacity-45',
+        'focus:bg-surface-container focus:ring-2 focus:ring-inset focus:ring-primary data-[disabled]:pointer-events-none data-[disabled]:opacity-45',
         className
       )}
       {...props}
@@ -88,7 +88,7 @@ export const DropdownMenuRadioItem = forwardRef<
       ref={ref}
       className={cn(
         'relative flex cursor-pointer select-none items-center rounded-md py-1.5 pl-8 pr-2.5 text-body-sm outline-none',
-        'focus:bg-surface-low data-[disabled]:pointer-events-none data-[disabled]:opacity-45',
+        'focus:bg-surface-container focus:ring-2 focus:ring-inset focus:ring-primary data-[disabled]:pointer-events-none data-[disabled]:opacity-45',
         className
       )}
       {...props}
@@ -132,7 +132,7 @@ export const DropdownMenuSubTrigger = forwardRef<
   return (
     <RadixDropdown.SubTrigger
       ref={ref}
-      className={cn('flex cursor-pointer items-center rounded-md px-2.5 py-1.5 text-body-sm outline-none focus:bg-surface-low', className)}
+      className={cn('flex cursor-pointer items-center rounded-md px-2.5 py-1.5 text-body-sm outline-none focus:bg-surface-container focus:ring-2 focus:ring-inset focus:ring-primary', className)}
       {...props}
     >
       {children}

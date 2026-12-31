@@ -1921,3 +1921,104 @@ fn read_cache_multi_thread_concurrent_reads_and_writes_are_consistent() {
     assert_eq!(s.list_windows().len(), 30);
     assert_eq!(open(&dir).list_windows().len(), 30, "磁盘与内存快照一致");
 }
+
+#[test]
+fn auth_api_key_handles_writes_cross_process_rotation_and_corruption() {
+    let dir = TempDir::new().expect("tempdir");
+    let s1 = open(&dir);
+    let key1 = s1.ensure_api_key().expect("ensure key");
+    assert_eq!(s1.auth_api_key().expect("warm after ensure"), key1);
+
+    // 进程内无关写入刷新 auth_cache 后仍返回当前 key。
+    s1.add_window(win("post-write-auth")).expect("add window");
+    assert_eq!(s1.auth_api_key().expect("warm after write"), key1);
+
+    // 跨进程轮换并强制还原 mtime，且新旧 key 等长（长度不变）：必须立即穿透并返回新 key。
+    let path = dir.path().join(FILE_STORE);
+    let old_meta = fs::metadata(&path).expect("meta");
+    let old_mtime = old_meta.modified().expect("mtime");
+    let old_len = old_meta.len();
+
+    let s2 = open(&dir);
+    let key2 = s2.reset_api_key().expect("reset key from other handle");
+    assert_ne!(key1, key2);
+    assert_eq!(key1.len(), key2.len());
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .expect("open for mtime")
+        .set_modified(old_mtime)
+        .expect("restore mtime");
+    // 确认文件长度可能相同（相同毫秒或接近长度）且 mtime 完全还原。
+    let _ = old_len;
+    assert_eq!(
+        s1.auth_api_key().expect("cross-process rotation"),
+        key2,
+        "跨进程轮换即使 mtime 未变也必须立即生效"
+    );
+
+    // 主文件损坏时即使 auth_cache 已热且 .previous 完好，也必须 fail-closed（绝不回退）。
+    assert!(dir.path().join(FILE_PREVIOUS).exists());
+    fs::write(&path, b"{corrupt").expect("corrupt main");
+    assert!(
+        s1.auth_api_key().is_err(),
+        "主文件损坏时 auth_api_key 必须报错，不能复用旧缓存或 .previous"
+    );
+
+    // 主文件缺失时同样 fail-closed。
+    fs::remove_file(&path).expect("remove main");
+    assert!(
+        s1.auth_api_key().is_err(),
+        "主文件缺失时 auth_api_key 必须报错"
+    );
+}
+
+#[test]
+fn auth_api_key_reads_legacy_uppercase_settings_and_apikey() {
+    use aes_gcm::aead::{Aead, KeyInit, Payload};
+    use aes_gcm::{Aes256Gcm, Key, Nonce};
+
+    let dir = TempDir::new().expect("tempdir");
+    let s = open(&dir);
+    let _ = s.ensure_api_key().expect("init key file");
+
+    // 用当前 store 的对称密钥手工加密一份旧版大写键名的明文 JSON。
+    #[cfg(not(windows))]
+    let raw_key = fs::read(dir.path().join(FILE_KEY)).expect("read key");
+    #[cfg(windows)]
+    let raw_key = whorl_store::unprotect_key(
+        &fs::read(dir.path().join(whorl_store::FILE_KEY_DPAPI)).expect("read dpapi key"),
+    )
+    .expect("unprotect key");
+
+    let key_arr: [u8; 32] = raw_key[..32].try_into().expect("32-byte key");
+    let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(key_arr));
+    let iv = [7u8; 12];
+    let plain = br#"{"Windows":[{"ID":"win_1","Name":"legacy"}],"Settings":{"ApiKey":"whorl_legacy_upper_key"}}"#;
+    let sealed = cipher
+        .encrypt(
+            &Nonce::from(iv),
+            Payload {
+                msg: plain,
+                aad: &[],
+            },
+        )
+        .expect("encrypt");
+    let (body, tag) = sealed.split_at(sealed.len() - 16);
+    let envelope = serde_json::json!({
+        "iv": BASE64.encode(iv),
+        "authTag": BASE64.encode(tag),
+        "data": BASE64.encode(body),
+        "version": 1,
+    });
+    fs::write(
+        dir.path().join(FILE_STORE),
+        serde_json::to_vec_pretty(&envelope).unwrap(),
+    )
+    .expect("write legacy envelope");
+
+    assert_eq!(
+        s.auth_api_key().expect("decode legacy uppercase key"),
+        "whorl_legacy_upper_key"
+    );
+}

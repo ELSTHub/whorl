@@ -13,9 +13,11 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::error::CdpError;
+use crate::human_input::{HumanInput, Point, Rect};
+#[cfg(windows)]
 use crate::human_input::{
-    HumanInput, HumanInputConfig, Point, Rect, SplitMix64, plan_mouse_trajectory, plan_typing_plan,
-    sample_point_in_rect, scaled_ms,
+    HumanInputConfig, SplitMix64, plan_mouse_trajectory, plan_typing_plan, sample_point_in_rect,
+    scaled_ms,
 };
 
 /// 视口 CSS `(0, 0)` 对应的屏幕物理像素坐标 `(x, y)` 与 CSS→物理缩放系数 `scale`。

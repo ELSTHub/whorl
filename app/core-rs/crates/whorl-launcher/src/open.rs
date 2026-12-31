@@ -4176,7 +4176,7 @@ mod tests {
         let h = d.path().to_str().unwrap();
         let mgr = Manager::new(h, "no-such-kernel");
         let n = 8usize;
-        let delay_ms = 200u64;
+        let delay_ms = 1_000u64;
         let mut fakes = Vec::with_capacity(n);
         let mut ids = Vec::with_capacity(n);
         for i in 0..n {
@@ -4223,9 +4223,9 @@ mod tests {
                 "close_all 后不得残留运行记录 {id}"
             );
         }
-        // 8 × 200ms = 1600ms 串行基线；8 并发应远低于串行时间（>= 3x 加速）。
+        // 计入 Windows 上 HTTP 失败后的进程回收时间，仍要求总耗时低于串行 CDP 延迟的三分之一。
         assert!(
-            elapsed < Duration::from_millis(900),
+            elapsed < Duration::from_millis(delay_ms * n as u64 / 3),
             "Manager::close_all 应并发关闭 8 个慢会话，实际耗时 {elapsed:?}"
         );
     }

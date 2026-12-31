@@ -454,9 +454,9 @@ export function TrashView({ onBack }: TrashViewProps) {
                           <div className="min-w-0 flex-1">
                             <p className="truncate text-[13.5px] font-medium leading-snug" style={{ color: 'var(--w-text)' }}>{w.name}</p>
                             <p className="truncate text-[11.5px] leading-snug" style={{ color: 'var(--w-text-faint)' }}>{w.remark || '无备注'}</p>
-                            {failures.has(w.id) && (
-                              <p role="alert" className="break-all text-[11.5px] leading-snug" style={{ color: 'var(--w-danger)' }}>{failures.get(w.id)}</p>
-                            )}
+                            <LiveStatus politeness="assertive" active={failures.has(w.id)}>
+                              {failures.has(w.id) && <p className="break-all text-[11.5px] leading-snug" style={{ color: 'var(--w-danger)' }}>{failures.get(w.id)}</p>}
+                            </LiveStatus>
                           </div>
                         </div>
                         <div role="cell" className="col-span-3 min-w-0">

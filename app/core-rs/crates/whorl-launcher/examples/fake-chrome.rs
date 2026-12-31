@@ -6,7 +6,7 @@
 //! 当未知 flag 直接退出，所以单独给一个可执行文件：可执行名本身就含 `chrom`
 //! （`fake-chrome.exe`），参数原样进 cmdline。
 //!
-//! 它**不做** CDP、不起窗口、不碰 profile、不写任何文件 —— 只是个按秒存活的空壳。
+//! 默认只按秒存活。指定 --fake-cdp-delay-ms 时，在调试端口延迟返回 HTTP 500，模拟关闭超时路径。
 //!
 //! 用法（由 `open.rs` 的 `FakeChrome::start` 拉起）：
 //!

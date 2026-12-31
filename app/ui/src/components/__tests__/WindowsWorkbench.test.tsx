@@ -301,7 +301,7 @@ describe('WindowsWorkbench 真实数据接线', () => {
     openRowMenu(screen.getByLabelText('更多操作 美西店铺'));
     fireEvent.click(await screen.findByRole('menuitem', { name: '删除窗口' }));
 
-    const dialog = await screen.findByRole('dialog', { name: '确认删除窗口' });
+    const dialog = await screen.findByRole('dialog', { name: '移入回收站「美西店铺」？' });
     expect(dialog).toHaveTextContent('移入回收站「美西店铺」？');
     expect(dialog).toHaveTextContent('本地 Profile 将压缩暂存到回收站（保留 Cookie、登录态与指纹，跳过纯缓存以节省空间），随时可以恢复。');
     expect(dialog).not.toHaveTextContent('归档');
@@ -353,11 +353,11 @@ describe('WindowsWorkbench 真实数据接线', () => {
     openRowMenu(screen.getByLabelText('更多操作 东京主号'));
     fireEvent.click(await screen.findByRole('menuitem', { name: '删除窗口' }));
 
-    const dialog = await screen.findByRole('dialog', { name: '确认删除窗口' });
+    const dialog = await screen.findByRole('dialog', { name: '移入回收站「东京主号」？' });
     expect(dialog).toHaveTextContent('将先停止浏览器进程');
     fireEvent.click(screen.getByLabelText('跳过回收站，立即彻底删除（不可恢复）'));
     expect(await screen.findByText('彻底删除「东京主号」？')).toBeInTheDocument();
-    expect(screen.getByRole('dialog', { name: '确认删除窗口' })).toHaveTextContent(
+    expect(screen.getByRole('dialog', { name: '彻底删除「东京主号」？' })).toHaveTextContent(
       '将永久删除窗口记录与本地 Profile 数据，不保留任何归档或备份，操作不可恢复。'
     );
     fireEvent.click(screen.getByRole('button', { name: '停止并彻底删除' }));
@@ -365,7 +365,7 @@ describe('WindowsWorkbench 真实数据接线', () => {
     await waitFor(() => expect(mockedApi.deleteWindow).toHaveBeenCalledWith('w1', { permanent: true }));
     expect(mockedApi.closeWindow).toHaveBeenCalledWith('w1');
     expect(mockedApi.closeWindow.mock.invocationCallOrder[0]).toBeLessThan(mockedApi.deleteWindow.mock.invocationCallOrder[0]);
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: '确认删除窗口' })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '彻底删除「东京主号」？' })).not.toBeInTheDocument());
     expect(screen.queryByRole('dialog', { name: /已删除窗口记录/ })).not.toBeInTheDocument();
     expect(message.success).toHaveBeenCalledWith('已彻底删除「东京主号」');
     expect(message.warning).not.toHaveBeenCalled();
@@ -384,7 +384,7 @@ describe('WindowsWorkbench 真实数据接线', () => {
     fireEvent.click(screen.getByLabelText('跳过回收站，立即彻底删除（不可恢复）'));
     fireEvent.click(screen.getByRole('button', { name: '彻底删除' }));
     await waitFor(() => expect(message[level]).toHaveBeenCalledWith(expect.stringContaining(expectedText)));
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: '确认删除窗口' })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '彻底删除「美西店铺」？' })).not.toBeInTheDocument());
     expect(screen.queryByRole('dialog', { name: /已删除窗口记录/ })).not.toBeInTheDocument();
     expect(mockedApi.closeWindow).not.toHaveBeenCalled();
     if (!('archiveError' in result)) {
@@ -565,7 +565,7 @@ describe('WindowsWorkbench 真实数据接线', () => {
     await screen.findByText('东京主号');
 
     fireEvent.click(screen.getByRole('button', { name: '相似度检查' }));
-    expect(await screen.findByRole('dialog', { name: '跨窗口相似度检查' })).toBeInTheDocument();
+    expect(await screen.findByRole('dialog', { name: '相似度检查' })).toBeInTheDocument();
     await waitFor(() => expect(mockedApi.getWindowSimilarity).toHaveBeenCalled());
     fireEvent.click(screen.getByRole('button', { name: '关闭相似度检查' }));
 

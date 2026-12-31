@@ -40,7 +40,11 @@ import {
   AriaTableColumnHeader,
   AriaTableRow,
   AriaTableRowGroup,
-  ScrollArea
+  ScrollArea,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger
 } from './ui';
 import { message } from './ui/message';
 import { api, initHostConnection } from '../lib/api';
@@ -783,106 +787,109 @@ export function WindowsWorkbench({
         )}
       </AnimatePresence>
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex w-full flex-wrap items-center gap-2.5 sm:w-auto">
-          <div className="relative flex w-full items-center sm:w-72">
-            <Search
-              className="pointer-events-none absolute left-3 size-3.5"
-              style={{ color: 'var(--w-text-faint)' }}
-              aria-hidden="true"
-            />
-            <input
-              ref={searchRef}
-              type="search"
-              autoComplete="off"
-              spellCheck={false}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜索窗口、备注或代理…"
-              aria-label="搜索窗口"
-              className={`w-full rounded-[9px] py-1.5 pl-8 text-body-sm outline-none transition-colors ${query ? 'pr-8' : 'pr-12'}`}
-              style={{
-                background: 'var(--w-surface)',
-                color: 'var(--w-text)',
-                border: '1px solid var(--w-border)'
-              }}
-            />
-            {query ? (
-              <button
-                type="button"
-                aria-label="清空搜索"
-                onClick={() => setQuery('')}
-                className="hit-target-24 absolute right-2.5 inline-flex items-center justify-center rounded p-0.5 hover:bg-[var(--w-surface-subtle)]"
-                style={{ color: 'var(--w-text-muted)' }}
-              >
-                <X className="size-3.5" />
-              </button>
-            ) : (
-              <kbd
-                className="t-mono pointer-events-none absolute right-2 rounded px-1.5 py-0.5 text-mono-sm"
+      <Tabs
+        value={filter}
+        onValueChange={(v) => setFilter(v as StatusFilter)}
+        className="flex min-h-0 flex-1 flex-col gap-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex w-full flex-wrap items-center gap-2.5 sm:w-auto">
+            <div className="relative flex w-full items-center sm:w-72">
+              <Search
+                className="pointer-events-none absolute left-3 size-3.5"
+                style={{ color: 'var(--w-text-faint)' }}
+                aria-hidden="true"
+              />
+              <input
+                ref={searchRef}
+                type="search"
+                autoComplete="off"
+                spellCheck={false}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="搜索窗口、备注或代理…"
+                aria-label="搜索窗口"
+                className={`w-full rounded-[9px] py-1.5 pl-8 text-body-sm outline-none transition-colors ${query ? 'pr-8' : 'pr-12'}`}
                 style={{
-                  background: 'var(--w-surface-subtle)',
-                  color: 'var(--w-text-faint)'
+                  background: 'var(--w-surface)',
+                  color: 'var(--w-text)',
+                  border: '1px solid var(--w-border)'
                 }}
-              >
-                ⌘K
-              </kbd>
-            )}
-          </div>
-
-          <div
-            role="tablist"
-            aria-label="窗口状态筛选"
-            className="inline-flex items-center gap-0.5 rounded-[9px] p-0.5"
-            style={{
-              background: 'var(--w-surface-subtle)',
-              border: '1px solid var(--w-border)'
-            }}
-          >
-            {(
-              [
-                { id: 'all', label: '全部', count: windows.length },
-                { id: 'running', label: '运行中', count: runningCount }
-              ] as const
-            ).map((item) => {
-              const active = filter === item.id;
-              return (
+              />
+              {query ? (
                 <button
-                  key={item.id}
                   type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setFilter(item.id)}
-                  className="relative inline-flex items-center gap-1.5 rounded-[7px] px-3 py-1 text-body-sm font-medium transition-colors"
+                  aria-label="清空搜索"
+                  onClick={() => setQuery('')}
+                  className="hit-target-24 absolute right-2.5 inline-flex items-center justify-center rounded p-0.5 hover:bg-[var(--w-surface-subtle)]"
+                  style={{ color: 'var(--w-text-muted)' }}
+                >
+                  <X className="size-3.5" />
+                </button>
+              ) : (
+                <kbd
+                  className="t-mono pointer-events-none absolute right-2 rounded px-1.5 py-0.5 text-mono-sm"
                   style={{
-                    color: active ? 'var(--w-text)' : 'var(--w-text-muted)'
+                    background: 'var(--w-surface-subtle)',
+                    color: 'var(--w-text-faint)'
                   }}
                 >
-                  {active && (
-                    <motion.span
-                      layoutId="v01-status-filter-pill"
-                      transition={SPRING_GLIDE}
-                      className="absolute inset-0 rounded-[7px]"
-                      style={{
-                        background: 'var(--w-surface)',
-                        boxShadow: '0 1px 2px rgba(0,0,0,0.06)'
-                      }}
-                    />
-                  )}
-                  <span className="relative z-10">{item.label}</span>
-                  <span
-                    className="t-nums relative z-10 text-label-sm"
+                  ⌘K
+                </kbd>
+              )}
+            </div>
+
+            <TabsList
+              aria-label="窗口状态筛选"
+              className="inline-flex flex-nowrap items-center gap-0.5 rounded-[9px] p-0.5"
+              style={{
+                background: 'var(--w-surface-subtle)',
+                border: '1px solid var(--w-border)'
+              }}
+            >
+              {(
+                [
+                  { id: 'all', label: '全部', count: windows.length },
+                  { id: 'running', label: '运行中', count: runningCount }
+                ] as const
+              ).map((item) => {
+                const active = filter === item.id;
+                return (
+                  <TabsTrigger
+                    key={item.id}
+                    value={item.id}
+                    onClick={() => setFilter(item.id)}
+                    className="relative inline-flex items-center gap-1.5 rounded-[7px] px-3 py-1 text-body-sm font-medium transition-colors data-[state=active]:border-0 data-[state=active]:bg-transparent data-[state=active]:shadow-none"
                     style={{
-                      color: item.id === 'running' && item.count > 0 ? 'var(--w-running)' : 'var(--w-text-faint)'
+                      color: active ? 'var(--w-text)' : 'var(--w-text-muted)'
                     }}
                   >
-                    (<NumberFlow value={item.count} />)
-                  </span>
-                </button>
-              );
-            })}
+                    {active && (
+                      <motion.span
+                        layoutId="v01-status-filter-pill"
+                        transition={SPRING_GLIDE}
+                        aria-hidden="true"
+                        className="absolute inset-0 rounded-[7px]"
+                        style={{
+                          background: 'var(--w-surface)',
+                          boxShadow: '0 1px 2px rgba(0,0,0,0.06)'
+                        }}
+                      />
+                    )}
+                    <span className="relative z-10">{item.label}</span>
+                    <span
+                      className="t-nums relative z-10 text-label-sm"
+                      style={{
+                        color: item.id === 'running' && item.count > 0 ? 'var(--w-running)' : 'var(--w-text-faint)'
+                      }}
+                    >
+                      (<NumberFlow value={item.count} />)
+                    </span>
+                  </TabsTrigger>
+                );
+              })}
+            </TabsList>
           </div>
-        </div>
 
         <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
           <motion.button
@@ -975,7 +982,8 @@ export function WindowsWorkbench({
         </div>
       </div>
 
-      {!windowsQuery.isLoading && windows.length === 0 ? (
+      <TabsContent value={filter} className="mt-0 flex min-h-0 flex-1 flex-col">
+        {!windowsQuery.isLoading && windows.length === 0 ? (
         <motion.div
           initial={{ opacity: 0, y: 10 }}
           animate={{ opacity: 1, y: 0 }}
@@ -1436,6 +1444,8 @@ export function WindowsWorkbench({
           </AriaTable>
         </section>
       )}
+      </TabsContent>
+      </Tabs>
 
       {!onNewWindow && (
         <WindowFormModal

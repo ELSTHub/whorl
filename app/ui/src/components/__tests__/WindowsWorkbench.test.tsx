@@ -833,4 +833,51 @@ describe('WindowsWorkbench 真实数据接线', () => {
     fireEvent.click(screen.getByRole('button', { name: '← 返回窗口列表' }));
     expect(onTrashOpenChange).toHaveBeenCalledWith(false);
   });
+
+  it('状态筛选 tablist 支持 roving tabIndex、方向键切换并与 tabpanel 建立 aria-controls 关联', async () => {
+    wrap(<WindowsWorkbench />);
+    await screen.findByText('东京主号');
+
+    const tablist = screen.getByRole('tablist', { name: '窗口状态筛选' });
+    expect(tablist).toBeInTheDocument();
+
+    const allTab = screen.getByRole('tab', { name: /全部/ });
+    const runningTab = screen.getByRole('tab', { name: /运行中/ });
+    const panel = screen.getByRole('tabpanel');
+
+    expect(allTab).toHaveAttribute('aria-selected', 'true');
+    expect(runningTab).toHaveAttribute('aria-selected', 'false');
+    expect(allTab).toHaveAttribute('aria-controls', panel.id);
+    expect(panel).toHaveAttribute('aria-labelledby', allTab.id);
+
+    // Entering the tablist via Tab focuses the active tab and establishes roving tabIndex
+    fireEvent.focus(allTab);
+    await waitFor(() => {
+      expect(allTab).toHaveAttribute('tabindex', '0');
+      expect(runningTab).toHaveAttribute('tabindex', '-1');
+    });
+
+    fireEvent.keyDown(allTab, { key: 'ArrowRight' });
+
+    await waitFor(() => {
+      expect(runningTab).toHaveAttribute('aria-selected', 'true');
+      expect(runningTab).toHaveAttribute('tabindex', '0');
+      expect(allTab).toHaveAttribute('tabindex', '-1');
+      expect(screen.getByText('东京主号')).toBeInTheDocument();
+      expect(screen.queryByText('美西店铺')).toBeNull();
+    });
+
+    const runningPanel = screen.getByRole('tabpanel');
+    expect(runningTab).toHaveAttribute('aria-controls', runningPanel.id);
+    expect(runningPanel).toHaveAttribute('aria-labelledby', runningTab.id);
+
+    fireEvent.keyDown(runningTab, { key: 'ArrowLeft' });
+
+    await waitFor(() => {
+      expect(allTab).toHaveAttribute('aria-selected', 'true');
+      expect(allTab).toHaveAttribute('tabindex', '0');
+      expect(runningTab).toHaveAttribute('tabindex', '-1');
+      expect(screen.getByText('美西店铺')).toBeInTheDocument();
+    });
+  });
 });

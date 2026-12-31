@@ -1,5 +1,7 @@
 //! MCP 模板与相似度工具：`check_similarity` / `list_templates` / `create_template` 及模板查找辅助。
 
+use std::collections::HashMap;
+
 use serde_json::{Map, Value, json};
 use whorl_consistency::{DEFAULT_SIMILARITY_THRESHOLD, check_window_similarity};
 use whorl_model::{Window, WindowTemplate, canonicalize_keys};
@@ -192,23 +194,27 @@ pub(crate) async fn execute(
 
 /// 给相似度报告中的每个 `highRiskPairs` 项补充 `windowAName` / `windowBName`。
 pub(crate) fn enrich_report_names(report_val: &mut Value, windows: &[Window]) {
-    let name_of = |id: &str| -> String {
-        windows
-            .iter()
-            .find(|w| w.id == id)
-            .map(|w| {
+    if let Some(pairs) = report_val
+        .get_mut("highRiskPairs")
+        .and_then(Value::as_array_mut)
+        && !pairs.is_empty()
+    {
+        let mut name_by_id: HashMap<&str, String> = HashMap::with_capacity(windows.len());
+        for w in windows {
+            name_by_id.entry(w.id.as_str()).or_insert_with(|| {
                 if w.name.trim().is_empty() {
                     w.id.clone()
                 } else {
                     w.name.clone()
                 }
-            })
-            .unwrap_or_else(|| id.to_string())
-    };
-    if let Some(pairs) = report_val
-        .get_mut("highRiskPairs")
-        .and_then(Value::as_array_mut)
-    {
+            });
+        }
+        let name_of = |id: &str| -> String {
+            name_by_id
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| id.to_string())
+        };
         for pair in pairs.iter_mut() {
             if let Some(obj) = pair.as_object_mut() {
                 let a = obj
@@ -588,4 +594,40 @@ pub(crate) fn finalize_template_window(
     String,
 > {
     finalize_with_proxy(w, inline_proxy, &service.store, true).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use whorl_model::defaults::default_window_fingerprint;
+
+    fn named_window(id: &str, name: &str) -> Window {
+        let mut w = default_window_fingerprint("windows");
+        w.id = id.to_string();
+        w.name = name.to_string();
+        w
+    }
+
+    #[test]
+    fn enrich_report_names_uses_first_match_and_preserves_fallbacks() {
+        let windows = vec![
+            named_window("w1", "主窗口"),
+            named_window("w1", "重复ID后出现"),
+            named_window("w2", "   "),
+        ];
+        let mut report = json!({
+            "highRiskPairs": [
+                { "windowA": "w1", "windowB": "w2" },
+                { "windowA": "w2", "windowB": "w_missing" }
+            ]
+        });
+
+        enrich_report_names(&mut report, &windows);
+
+        let pairs = report["highRiskPairs"].as_array().unwrap();
+        assert_eq!(pairs[0]["windowAName"], "主窗口");
+        assert_eq!(pairs[0]["windowBName"], "w2");
+        assert_eq!(pairs[1]["windowAName"], "w2");
+        assert_eq!(pairs[1]["windowBName"], "w_missing");
+    }
 }

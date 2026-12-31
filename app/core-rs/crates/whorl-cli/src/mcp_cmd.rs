@@ -38,39 +38,20 @@ fn build_pool_config(args: &McpArgs) -> PoolConfig {
     }
 }
 
-fn build_mcp_config(
-    home: &str,
-    http_addr: Option<&str>,
-    args: &McpArgs,
-    store: &whorl_store::Store,
-) -> Result<McpConfig, String> {
-    let explicit_token = args
+fn build_mcp_config(home: &str, http_addr: Option<&str>, args: &McpArgs) -> McpConfig {
+    let token = args
         .token
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    let token = match explicit_token {
-        Some(t) => Some(t),
-        None => {
-            let key = store
-                .ensure_api_key()
-                .map_err(|e| format!("读取 Whorl API Key 失败: {e}"))?;
-            let trimmed = key.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed.to_string())
-            }
-        }
-    };
-    Ok(McpConfig {
+    McpConfig {
         home: PathBuf::from(home),
         http_addr: http_addr.unwrap_or_default().to_string(),
         token,
         allowed_origins: Vec::new(),
         server_version: VERSION.to_string(),
-    })
+    }
 }
 
 /// 启动原生 MCP Server（默认 `stdio`，传入 `--http <addr>` 时走独立 Streamable HTTP）。
@@ -85,13 +66,13 @@ pub(crate) async fn cmd_mcp(args: &McpArgs) -> Result<(), String> {
         .map_err(|e| format!("初始化爬虫会话池失败: {e}"))?;
     pool.start_background();
 
-    let using_custom_token = args
-        .token
-        .as_deref()
-        .map(str::trim)
-        .is_some_and(|s| !s.is_empty());
-    let config = build_mcp_config(&ctx.home, http_addr, args, &ctx.st)?;
-    let service = McpService::new(config, ctx.st, manager, Arc::clone(&pool));
+    let config = build_mcp_config(&ctx.home, http_addr, args);
+    let using_custom_token = config.token.is_some();
+    let service = if http_addr.is_some() && !using_custom_token {
+        McpService::new_with_store_auth(config, ctx.st, manager, Arc::clone(&pool))
+    } else {
+        McpService::new(config, ctx.st, manager, Arc::clone(&pool))
+    };
 
     let serve_res = match http_addr {
         Some(addr) => {
@@ -161,8 +142,6 @@ mod tests {
 
     #[test]
     fn builders_map_flags_to_pool_and_mcp_config() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let store = whorl_store::Store::open(tmp.path()).expect("open store");
         let args = McpArgs {
             http: Some("127.0.0.1:52801".to_string()),
             home: Some("/tmp/whorl-home".to_string()),
@@ -176,8 +155,7 @@ mod tests {
         assert_eq!(pool_cfg.warm_size, 2);
         assert!(pool_cfg.ip_location_pause_switch);
 
-        let mcp_cfg = build_mcp_config("/tmp/whorl-home", Some("127.0.0.1:52801"), &args, &store)
-            .expect("build_mcp_config");
+        let mcp_cfg = build_mcp_config("/tmp/whorl-home", Some("127.0.0.1:52801"), &args);
         assert_eq!(mcp_cfg.home, PathBuf::from("/tmp/whorl-home"));
         assert_eq!(mcp_cfg.http_addr, "127.0.0.1:52801");
         assert_eq!(mcp_cfg.token.as_deref(), Some("secret-token"));
@@ -185,38 +163,14 @@ mod tests {
     }
 
     #[test]
-    fn build_mcp_config_defaults_token_to_store_api_key_when_omitted_or_blank() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let store = whorl_store::Store::open(tmp.path()).expect("open store");
-        let expected_key = store.ensure_api_key().expect("ensure api key");
-        assert!(!expected_key.trim().is_empty());
-
-        let args_none = McpArgs {
-            http: Some("127.0.0.1:52801".to_string()),
-            token: None,
-            ..default_args()
-        };
-        let cfg_none = build_mcp_config(
-            &tmp.path().to_string_lossy(),
-            Some("127.0.0.1:52801"),
-            &args_none,
-            &store,
-        )
-        .expect("build_mcp_config with None token");
-        assert_eq!(cfg_none.token.as_deref(), Some(expected_key.as_str()));
-
-        let args_blank = McpArgs {
-            http: Some("127.0.0.1:52801".to_string()),
-            token: Some("   ".to_string()),
-            ..default_args()
-        };
-        let cfg_blank = build_mcp_config(
-            &tmp.path().to_string_lossy(),
-            Some("127.0.0.1:52801"),
-            &args_blank,
-            &store,
-        )
-        .expect("build_mcp_config with blank token");
-        assert_eq!(cfg_blank.token.as_deref(), Some(expected_key.as_str()));
+    fn missing_or_blank_token_does_not_pin_a_key_snapshot() {
+        for token in [None, Some("   ".to_string())] {
+            let args = McpArgs {
+                token,
+                ..default_args()
+            };
+            let config = build_mcp_config("/tmp/whorl-home", Some("127.0.0.1:52801"), &args);
+            assert!(config.token.is_none());
+        }
     }
 }

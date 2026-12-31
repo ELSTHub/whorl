@@ -112,7 +112,7 @@ MCP 服务器通过 **标准输入/输出** 与客户端通信（stdout 只输�
 - `env` 为可选。只有要用 **MiniBlink 内核** 时才需要配 `WHORL_MINIBLINK_DLL`（或把 `mb132_x64.dll` 放到 `<home>/kernel/<目录>/`）。
 - 用默认 aliasmode-chromium 启动真实浏览器前，需要已装内核（例如 `Whorl CLI kernel install 159.0.8154.113` 或设 `WHORL_KERNEL`）；`preview_fingerprint`、`create_window` 这类参数定义工具不要求本机已装内核。
 - 注意 `settings.lockProxyFingerprint` 默认开启：期间 `update_window` 改代理或指纹字段、对已有窗口 `browser_open` 时覆盖不同的代理/指纹参数、以及 `proxy_rotate` 都会被拒绝（`isError: true`）。改代理可以在窗口表单里临时解锁单次保存，或在桌面端「系统设置 → 常规偏好」关闭该开关；改名称、备注不受影响。
-- 也可加 `--http 127.0.0.1:52801` 走独立 Streamable HTTP（`/mcp` 端点）。独立 HTTP 模式默认启用 Bearer 鉴权（未指定 `--token` / `WHORL_MCP_TOKEN` 时自动使用当前存储 API Key，可通过 `whorl apikey` 查看），同时在回环监听下强制校验回环 `Host`、同源或白名单 `Origin` 与 `Content-Type: application/json`。
+- 也可加 `--http 127.0.0.1:52801` 走独立 Streamable HTTP（`/mcp` 端点）。独立 HTTP 模式默认启用 Bearer 鉴权（未指定 `--token` / `WHORL_MCP_TOKEN` 时自动使用当前存储 API Key，重置后下次请求立即生效，可通过 `whorl apikey` 查看），同时在回环监听下强制校验回环 `Host`、同源或白名单 `Origin` 与 `Content-Type: application/json`。
 
 ---
 

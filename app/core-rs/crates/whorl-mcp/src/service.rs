@@ -101,6 +101,7 @@ pub(crate) fn build_human_input(
 pub struct McpService {
     pub(crate) config: McpConfig,
     pub(crate) store: Store,
+    pub(crate) store_auth: bool,
     pub(crate) manager: Arc<Manager>,
     pub(crate) pool: Arc<CrawlerPool>,
     pub(crate) leases: Arc<Mutex<HashMap<String, ActiveLeaseEntry>>>,
@@ -129,7 +130,30 @@ impl McpService {
         manager: Arc<Manager>,
         pool: Arc<CrawlerPool>,
     ) -> Arc<Self> {
+        Self::build(config, store, manager, pool, false)
+    }
+
+    /// 使用当前存储 API Key 鉴权，重置密钥后无需重启 HTTP 服务。
+    #[must_use]
+    pub fn new_with_store_auth(
+        mut config: McpConfig,
+        store: Store,
+        manager: Arc<Manager>,
+        pool: Arc<CrawlerPool>,
+    ) -> Arc<Self> {
+        config.token = None;
+        Self::build(config, store, manager, pool, true)
+    }
+
+    fn build(
+        config: McpConfig,
+        store: Store,
+        manager: Arc<Manager>,
+        pool: Arc<CrawlerPool>,
+        store_auth: bool,
+    ) -> Arc<Self> {
         Arc::new(Self {
+            store_auth,
             config,
             store,
             manager,

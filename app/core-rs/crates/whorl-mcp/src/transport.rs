@@ -211,16 +211,27 @@ where
 
 /// 在独立监听地址上启动 MCP Streamable HTTP 传输（`GET /health`、`POST /mcp`、`DELETE /mcp`）。
 ///
-/// 所有监听地址（含回环地址）均必须配置非空 `config.token`，否则拒绝绑定。
+/// 所有监听地址均要求非空自定义令牌或显式启用存储 API Key。
 ///
 /// # Errors
 /// 监听地址不满足安全策略、TCP 绑定失败或服务运行异常时返回错误。
 pub async fn serve_streamable_http(service: Arc<McpService>, listen: &str) -> anyhow::Result<()> {
-    let has_token = service
-        .config
-        .token
-        .as_deref()
-        .is_some_and(|t| !t.trim().is_empty());
+    let has_token = if service.store_auth {
+        let store = service.store.clone();
+        !tokio::task::spawn_blocking(move || {
+            store.ensure_api_key()?;
+            store.auth_api_key()
+        })
+        .await??
+        .trim()
+        .is_empty()
+    } else {
+        service
+            .config
+            .token
+            .as_deref()
+            .is_some_and(|t| !t.trim().is_empty())
+    };
     if !has_token {
         if !is_loopback_listen_addr(listen) {
             bail!("refusing to bind non-loopback address {listen} without a non-empty auth token");
@@ -292,7 +303,7 @@ async fn handle_mcp_post(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if !check_bearer_auth(&state.service, &headers) {
+    if !check_bearer_auth(&state.service, &headers).await {
         return json_error_response(StatusCode::UNAUTHORIZED, "unauthorized");
     }
     if !check_origin(&state, &headers) {
@@ -319,7 +330,7 @@ async fn handle_mcp_post(
 }
 
 async fn handle_mcp_delete(State(state): State<HttpState>, headers: HeaderMap) -> Response {
-    if !check_bearer_auth(&state.service, &headers) {
+    if !check_bearer_auth(&state.service, &headers).await {
         return json_error_response(StatusCode::UNAUTHORIZED, "unauthorized");
     }
     if !check_origin(&state, &headers) {
@@ -363,16 +374,7 @@ fn new_session_id() -> String {
     format!("mcp_{}_{r}", whorl_model::now_millis())
 }
 
-fn check_bearer_auth(service: &McpService, headers: &HeaderMap) -> bool {
-    let Some(expected) = service
-        .config
-        .token
-        .as_deref()
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-    else {
-        return false;
-    };
+async fn check_bearer_auth(service: &McpService, headers: &HeaderMap) -> bool {
     let Some(auth) = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -385,7 +387,18 @@ fn check_bearer_auth(service: &McpService, headers: &HeaderMap) -> bool {
     else {
         return false;
     };
-    constant_time_eq(provided.trim().as_bytes(), expected.as_bytes())
+    let live_key;
+    let expected = if service.store_auth {
+        let store = service.store.clone();
+        let Ok(Ok(key)) = tokio::task::spawn_blocking(move || store.auth_api_key()).await else {
+            return false;
+        };
+        live_key = key;
+        live_key.trim()
+    } else {
+        service.config.token.as_deref().unwrap_or_default().trim()
+    };
+    !expected.is_empty() && constant_time_eq(provided.trim().as_bytes(), expected.as_bytes())
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -535,8 +548,35 @@ mod tests {
         assert!(!constant_time_eq(b"secret", b"short"));
     }
 
-    #[test]
-    fn bearer_auth_fails_closed_when_token_unset() {
+    #[tokio::test]
+    async fn store_bearer_tracks_rotation_by_an_independent_writer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(tmp.path()).unwrap();
+        let old = store.ensure_api_key().unwrap();
+        let mgr = Arc::new(Manager::new(tmp.path(), "no-such-kernel"));
+        let pool =
+            CrawlerPool::new(Arc::clone(&mgr), store.clone(), PoolConfig::default()).unwrap();
+        let svc = McpService::new_with_store_auth(McpConfig::default(), store, mgr, pool);
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            format!("Bearer {old}").parse().unwrap(),
+        );
+        assert!(check_bearer_auth(&svc, &headers).await);
+        let writer = Store::open(tmp.path()).unwrap();
+        let new_key = writer.reset_api_key().unwrap();
+        assert!(!check_bearer_auth(&svc, &headers).await);
+        headers.insert(
+            header::AUTHORIZATION,
+            format!("Bearer {new_key}").parse().unwrap(),
+        );
+        assert!(check_bearer_auth(&svc, &headers).await);
+        std::fs::write(tmp.path().join("main-store.json"), b"broken").unwrap();
+        assert!(!check_bearer_auth(&svc, &headers).await);
+    }
+
+    #[tokio::test]
+    async fn bearer_auth_fails_closed_when_token_unset() {
         let tmp = tempfile::tempdir().expect("tmp");
         let store = Store::open(tmp.path()).expect("store");
         let mgr = Arc::new(Manager::new(tmp.path(), "no-such-kernel"));
@@ -545,7 +585,7 @@ mod tests {
         let svc = McpService::new(McpConfig::default(), store, mgr, pool);
 
         let headers = HeaderMap::new();
-        assert!(!check_bearer_auth(&svc, &headers));
+        assert!(!check_bearer_auth(&svc, &headers).await);
     }
 
     #[test]

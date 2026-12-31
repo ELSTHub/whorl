@@ -11,7 +11,6 @@
 //! 以 `main-store.json` 的 `(len, modified)` 为失效锚点，锚点不变直接命中内存，
 //! 外部进程改盘导致 metadata 变化或进程内写盘成功时立即重新读盘 / 原子更新缓存。
 
-use std::borrow::Cow;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -1436,7 +1435,7 @@ impl Store {
 
     /// 解密并仅流式提取 `settings.apiKey`，避免整库 `Value` 分配与全表键名归一。
     ///
-    /// 键名匹配遵循 Go `encoding/json` 语义：精确匹配优先，其次 ASCII 大小写不敏感；
+    /// 与完整读库共用键名归一及反序列化逻辑，大小写不同的同名键按顺序覆盖。
     /// `settings` 或 `apiKey` 缺失或为 `null` 时返回空串，其余字段流式跳过但仍校验 JSON 合法性。
     fn decode_api_key(&self, raw: &[u8]) -> Result<String, StoreError> {
         let plain = self.decrypt(raw)?;
@@ -1567,80 +1566,25 @@ impl<'de> Deserialize<'de> for AuthApiKeyDoc {
             where
                 A: serde::de::MapAccess<'de>,
             {
-                let mut exact: Option<String> = None;
-                let mut folded: Option<String> = None;
-                while let Some(key) = map.next_key::<Cow<'de, str>>()? {
-                    if key.as_ref() == "settings" {
-                        let parsed = map.next_value::<AuthApiKeySettings>()?;
-                        exact = Some(parsed.api_key);
-                    } else if key.eq_ignore_ascii_case("settings") {
-                        let parsed = map.next_value::<AuthApiKeySettings>()?;
-                        folded = Some(parsed.api_key);
+                // Preserve duplicate settings keys exactly as decode_data does.
+                let mut settings = serde_json::Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if key.eq_ignore_ascii_case("settings") {
+                        settings.insert(key, map.next_value::<Value>()?);
                     } else {
-                        let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        map.next_value::<serde::de::IgnoredAny>()?;
                     }
                 }
+                let mut doc = Value::Object(settings);
+                canonicalize_data(&mut doc);
+                let data: Data = serde_json::from_value(doc).map_err(serde::de::Error::custom)?;
                 Ok(AuthApiKeyDoc {
-                    api_key: exact.or(folded).unwrap_or_default(),
+                    api_key: data.settings.api_key,
                 })
             }
         }
 
         deserializer.deserialize_map(DocVisitor)
-    }
-}
-
-struct AuthApiKeySettings {
-    api_key: String,
-}
-
-impl<'de> Deserialize<'de> for AuthApiKeySettings {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        struct SettingsVisitor;
-
-        impl<'de> serde::de::Visitor<'de> for SettingsVisitor {
-            type Value = AuthApiKeySettings;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("settings object or null")
-            }
-
-            fn visit_unit<E>(self) -> Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                Ok(AuthApiKeySettings {
-                    api_key: String::new(),
-                })
-            }
-
-            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-            where
-                A: serde::de::MapAccess<'de>,
-            {
-                let mut exact: Option<String> = None;
-                let mut folded: Option<String> = None;
-                while let Some(key) = map.next_key::<Cow<'de, str>>()? {
-                    if key.as_ref() == "apiKey" {
-                        let val = map.next_value::<Option<String>>()?;
-                        exact = Some(val.unwrap_or_default());
-                    } else if key.eq_ignore_ascii_case("apiKey") {
-                        let val = map.next_value::<Option<String>>()?;
-                        folded = Some(val.unwrap_or_default());
-                    } else {
-                        let _ = map.next_value::<serde::de::IgnoredAny>()?;
-                    }
-                }
-                Ok(AuthApiKeySettings {
-                    api_key: exact.or(folded).unwrap_or_default(),
-                })
-            }
-        }
-
-        deserializer.deserialize_any(SettingsVisitor)
     }
 }
 
@@ -2111,25 +2055,22 @@ mod auth_cache_tests {
             "whorl_legacy"
         );
 
-        // Exact-match precedence over case-insensitive variants regardless of order.
-        assert_eq!(
-            decode(r#"{"Settings":{"ApiKey":"ci"},"settings":{"apiKey":"exact"}}"#).unwrap(),
-            "exact"
-        );
-        assert_eq!(
-            decode(r#"{"settings":{"apiKey":"exact"},"Settings":{"ApiKey":"ci"}}"#).unwrap(),
-            "exact"
-        );
-        assert_eq!(
-            decode(r#"{"settings":{"ApiKey":"ci","apiKey":"exact"}}"#).unwrap(),
-            "exact"
-        );
-        assert_eq!(
-            decode(r#"{"settings":{"apiKey":"exact","ApiKey":"ci"}}"#).unwrap(),
-            "exact"
-        );
+        for json in [
+            r#"{"Settings":{"ApiKey":"ci"},"settings":{"apiKey":"exact"}}"#,
+            r#"{"settings":{"apiKey":"exact"},"Settings":{"ApiKey":"ci"}}"#,
+            r#"{"settings":{"ApiKey":"ci","apiKey":"exact"}}"#,
+            r#"{"settings":{"apiKey":"exact","ApiKey":"ci"}}"#,
+            r#"{"settings":{"apiKey":"a","ApiKey":"b","apiKey":"c"}}"#,
+            r#"{"settings":123,"Settings":{"ApiKey":"ci"}}"#,
+        ] {
+            let enc = store.encrypt(json.as_bytes()).unwrap();
+            assert_eq!(
+                store.decode_api_key(&enc).unwrap(),
+                store.decode_data(&enc).unwrap().settings.api_key
+            );
+        }
 
-        // Escaped JSON keys work via Cow<'de, str>.
+        // Escaped JSON keys.
         assert_eq!(
             decode(r#"{"\u0073ettings":{"\u0061piKey":"whorl_escaped"}}"#).unwrap(),
             "whorl_escaped"
@@ -2142,7 +2083,7 @@ mod auth_cache_tests {
         assert_eq!(decode(r#"{"settings":{"apiKey":null}}"#).unwrap(), "");
         assert_eq!(
             decode(r#"{"settings":{"apiKey":null,"ApiKey":"ci"}}"#).unwrap(),
-            ""
+            "ci"
         );
 
         // Malformed / wrong-type payloads fail closed.

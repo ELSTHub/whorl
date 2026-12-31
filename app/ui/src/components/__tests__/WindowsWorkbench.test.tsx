@@ -332,7 +332,8 @@ describe('WindowsWorkbench 真实数据接线', () => {
     const successCall = (toast.success as ReturnType<typeof vi.fn>).mock.calls.find(
       (c) => String(c[0]).includes('已移入回收站')
     )!;
-    const opts = successCall[1] as { action: { onClick: () => void } };
+    const opts = successCall[1] as { duration?: number; action: { onClick: () => void } };
+    expect(opts.duration).toBeUndefined();
     opts.action.onClick();
     await waitFor(() => expect(mockedApi.restoreTrash).toHaveBeenCalledWith(['w2']));
   });
@@ -445,13 +446,13 @@ describe('WindowsWorkbench 真实数据接线', () => {
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
       '打开「美西店铺」失败：尚未安装浏览器内核',
       expect.objectContaining({
-        duration: 6000,
         action: expect.objectContaining({ label: '去下载' })
       })
     ));
 
     const calls = (toast.error as ReturnType<typeof vi.fn>).mock.calls;
-    const lastOpts = calls[calls.length - 1]?.[1] as { action?: { label: string; onClick: () => void } };
+    const lastOpts = calls[calls.length - 1]?.[1] as { duration?: number; action?: { label: string; onClick: () => void } };
+    expect(lastOpts.duration).toBeUndefined();
     expect(lastOpts.action?.label).toBe('去下载');
     lastOpts.action?.onClick();
     expect(onOpenKernelSetup).toHaveBeenCalledTimes(1);
@@ -476,6 +477,7 @@ describe('WindowsWorkbench 真实数据接线', () => {
     const lastOpts = calls[calls.length - 1]?.[1] as Record<string, unknown>;
     expect(calls[calls.length - 1]?.[0]).toContain('尚未安装浏览器内核');
     expect('action' in lastOpts).toBe(false);
+    expect(lastOpts.duration).toBe(6000);
   });
 
   it('普通打开失败错误走 formatApiError 并展示具体原因', async () => {

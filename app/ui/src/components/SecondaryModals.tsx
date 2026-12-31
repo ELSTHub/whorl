@@ -757,7 +757,6 @@ export function DeleteConfirmModal({ target, onClose, onConfirm }: DeleteConfirm
           await invalidateWindowAndTrash();
           closeModal();
           message.success(`已移入回收站「${target.name}」`, {
-            duration: 5000,
             action: {
               label: '撤销',
               onClick: () => { void handleUndoRestore(target); }

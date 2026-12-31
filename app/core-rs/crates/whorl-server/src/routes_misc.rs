@@ -1038,31 +1038,47 @@ pub async fn kernel_remove(State(app): State<SharedApp>, _req: Request) -> Respo
     }
 
     let kernel_root = whorl_kernel::kernel_root_dir(app.home());
-    let mut removed: Vec<String> = Vec::new();
-    let mut freed_bytes: u64 = 0;
-    if let Ok(rd) = fs::read_dir(&kernel_root) {
-        for ent in rd.flatten() {
-            let p = ent.path();
-            let Ok(ft) = ent.file_type() else {
-                continue;
-            };
-            if !(ft.is_dir() || ft.is_file() || ft.is_symlink()) {
-                continue;
-            }
-            let name = ent.file_name().to_string_lossy().into_owned();
-            let sz = dir_size_bytes(&p);
-            let ok = if ft.is_dir() {
-                fs::remove_dir_all(&p).is_ok()
-            } else {
-                fs::remove_file(&p).is_ok()
-            };
-            if ok {
-                removed.push(name);
-                freed_bytes = freed_bytes.saturating_add(sz);
+    let remove_root = kernel_root.clone();
+    let (removed, freed_bytes) = match tokio::task::spawn_blocking(move || {
+        let mut removed: Vec<String> = Vec::new();
+        let mut freed_bytes: u64 = 0;
+        if let Ok(rd) = fs::read_dir(&remove_root) {
+            for ent in rd.flatten() {
+                let p = ent.path();
+                let Ok(ft) = ent.file_type() else {
+                    continue;
+                };
+                if !(ft.is_dir() || ft.is_file() || ft.is_symlink()) {
+                    continue;
+                }
+                let name = ent.file_name().to_string_lossy().into_owned();
+                let sz = dir_size_bytes(&p);
+                let ok = if ft.is_dir() {
+                    fs::remove_dir_all(&p).is_ok()
+                } else {
+                    fs::remove_file(&p).is_ok()
+                };
+                if ok {
+                    removed.push(name);
+                    freed_bytes = freed_bytes.saturating_add(sz);
+                }
             }
         }
-    }
-    removed.sort();
+        removed.sort();
+        (removed, freed_bytes)
+    })
+    .await
+    {
+        Ok(res) => res,
+        Err(e) => {
+            return AppError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                codes::FS_ERROR,
+                format!("移除内核任务异常中止: {e}"),
+            )
+            .into_response();
+        }
+    };
 
     let mut st = app.store.settings();
     let mut settings_changed = false;
@@ -1246,12 +1262,10 @@ pub async fn import_proxies(State(app): State<SharedApp>, req: Request) -> Respo
         Err(e) => return e.into_response(),
     };
     let (parsed, failed) = parse_batch(&input.text, &input.default_scheme);
-    let mut added = Vec::new();
-    for p in parsed {
-        if let Ok(saved) = app.store.add_proxy(p) {
-            added.push(saved);
-        }
-    }
+    let added = match app.store.add_proxies(parsed) {
+        Ok(saved) => saved,
+        Err(e) => return store_err(e).into_response(),
+    };
     let views = new_proxy_views(&added);
     ok(&json!({
         "imported": views, "count": added.len(), "failed": failed, "failedN": failed.len(),

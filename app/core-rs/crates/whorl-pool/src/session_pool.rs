@@ -782,10 +782,10 @@ fn create_ephemeral_dir(lease_id: &str) -> Result<PathBuf, PoolError> {
 
 async fn remove_ephemeral_dir(dir: &Path) {
     for attempt in 0..24 {
-        if !dir.exists() {
+        if let Ok(false) = tokio::fs::try_exists(dir).await {
             return;
         }
-        match std::fs::remove_dir_all(dir) {
+        match tokio::fs::remove_dir_all(dir).await {
             Ok(()) => return,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
             Err(_) if attempt < 23 => tokio::time::sleep(Duration::from_millis(50)).await,
@@ -958,5 +958,40 @@ mod tests {
         assert_eq!(w.timezone, "Asia/Tokyo");
         assert_eq!(w.language_view, "ja-JP");
         assert_eq!(w.proxy_id, "px_jp");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn remove_ephemeral_dir_offloads_off_current_thread_worker() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let target = tmp.path().join("ephemeral_profile");
+        for sub in 0..8 {
+            let sub_dir = target.join(format!("dir_{sub}"));
+            std::fs::create_dir_all(&sub_dir).expect("mkdir");
+            for i in 0..16 {
+                std::fs::write(sub_dir.join(format!("f_{i}.dat")), vec![b'x'; 2048])
+                    .expect("write");
+            }
+        }
+
+        let heavy_done = Arc::new(AtomicBool::new(false));
+        let heavy_done_flag = Arc::clone(&heavy_done);
+        let dir_to_remove = target.clone();
+        let heavy = tokio::spawn(async move {
+            remove_ephemeral_dir(&dir_to_remove).await;
+            heavy_done_flag.store(true, Ordering::SeqCst);
+        });
+
+        let probe_done = Arc::clone(&heavy_done);
+        let probe = tokio::spawn(async move { !probe_done.load(Ordering::SeqCst) });
+
+        let (heavy_res, probe_res) = tokio::join!(heavy, probe);
+        heavy_res.expect("heavy task");
+        assert!(
+            probe_res.expect("probe task"),
+            "remove_ephemeral_dir 在单线程 Tokio 运行时上应让出 worker 线程，不能同步阻塞"
+        );
+        assert!(!target.exists(), "ephemeral 目录应已彻底删除");
     }
 }

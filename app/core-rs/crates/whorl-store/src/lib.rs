@@ -14,6 +14,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
@@ -425,6 +426,8 @@ pub struct Store {
     /// 只读内存缓存（`Arc<Data>` 只读共享，永不原地修改；metadata 锚点校验失效）。
     read_cache: std::sync::Arc<RwLock<Option<ReadCacheEntry>>>,
     auth_cache: Arc<RwLock<Option<AuthCacheEntry>>>,
+    /// 本进程内成功落盘次数（跨克隆共享，用于观测与批量写回归测试）。
+    persist_count: Arc<AtomicU64>,
 }
 
 impl std::fmt::Debug for Store {
@@ -444,6 +447,7 @@ impl Clone for Store {
             last_good: std::sync::Arc::clone(&self.last_good),
             read_cache: std::sync::Arc::clone(&self.read_cache),
             auth_cache: Arc::clone(&self.auth_cache),
+            persist_count: Arc::clone(&self.persist_count),
         }
     }
 }
@@ -470,6 +474,7 @@ impl Store {
             last_good: std::sync::Arc::new(Mutex::new(None)),
             read_cache: std::sync::Arc::new(RwLock::new(None)),
             auth_cache: Arc::new(RwLock::new(None)),
+            persist_count: Arc::new(AtomicU64::new(0)),
         };
         let store = match store.load() {
             Ok(d) => {
@@ -507,6 +512,12 @@ impl Store {
     #[must_use]
     pub fn home(&self) -> &Path {
         &self.dir
+    }
+
+    /// 返回本进程内 `Store` 句柄（及其克隆）成功落盘的累计次数。
+    #[must_use]
+    pub fn persist_count(&self) -> u64 {
+        self.persist_count.load(Ordering::Relaxed)
     }
 
     /// 返回当前数据的深拷贝快照（对应 Go `Store.Snapshot`）。外部进程改盘会被 metadata 校验捕获。
@@ -723,28 +734,54 @@ impl Store {
     /// 随机源或落盘失败。
     pub fn add_window_with_proxy(
         &self,
-        mut w: Window,
+        w: Window,
         proxy: Option<Proxy>,
     ) -> Result<Window, StoreError> {
-        self.try_update(|d| -> Result<Window, StoreError> {
-            d.seq += 1;
-            w.seq = d.seq;
-            if w.id.is_empty() {
-                w.id = whorl_model::new_window_id(d.seq)?;
-            }
+        let mut saved = self.add_windows_with_proxy(vec![w], proxy)?;
+        Ok(saved.remove(0))
+    }
+
+    /// 批量创建窗口，可在同一事务中新增并绑定一个代理，整批只落盘一次。
+    ///
+    /// - 空列表且无代理时直接返回空列表，不触发写盘；
+    /// - 若提供了 `proxy`，在同一次事务中插入一次代理，并将本次新建的所有窗口绑定到该代理 ID；
+    /// - 每个窗口按顺序递增 `seq`、补齐空 `id` / `created_at` / `updated_at` / `status`。
+    ///
+    /// # Errors
+    /// 随机源、代理 ID 冲突或落盘失败（失败时不落盘）。
+    pub fn add_windows_with_proxy(
+        &self,
+        mut windows: Vec<Window>,
+        proxy: Option<Proxy>,
+    ) -> Result<Vec<Window>, StoreError> {
+        if windows.is_empty() && proxy.is_none() {
+            return Ok(Vec::new());
+        }
+        self.try_update(|d| -> Result<Vec<Window>, StoreError> {
+            let proxy_id = match proxy {
+                Some(p) => Some(Self::insert_proxy(&mut d.proxies, p)?.id),
+                None => None,
+            };
             let now = whorl_model::now_millis();
-            if w.created_at == 0 {
-                w.created_at = now;
+            for w in &mut windows {
+                d.seq += 1;
+                w.seq = d.seq;
+                if w.id.is_empty() {
+                    w.id = whorl_model::new_window_id(d.seq)?;
+                }
+                if w.created_at == 0 {
+                    w.created_at = now;
+                }
+                w.updated_at = now;
+                if w.status.is_empty() {
+                    w.status = status::IDLE.to_string();
+                }
+                if let Some(ref pid) = proxy_id {
+                    w.proxy_id = pid.clone();
+                }
+                d.windows.push(w.clone());
             }
-            w.updated_at = now;
-            if w.status.is_empty() {
-                w.status = status::IDLE.to_string();
-            }
-            if let Some(p) = proxy {
-                w.proxy_id = Self::insert_proxy(&mut d.proxies, p)?.id;
-            }
-            d.windows.push(w.clone());
-            Ok(w)
+            Ok(windows)
         })
     }
 
@@ -917,6 +954,25 @@ impl Store {
     /// 随机源或落盘失败。
     pub fn add_proxy(&self, p: Proxy) -> Result<Proxy, StoreError> {
         self.try_update(|d| Self::insert_proxy(&mut d.proxies, p))
+    }
+
+    /// 批量写入代理（整批只落盘一次）。单条插入失败（如 ID 冲突）会跳过，确保其余合法代理正常落盘。
+    ///
+    /// # Errors
+    /// 读取或落盘失败。
+    pub fn add_proxies(&self, proxies: Vec<Proxy>) -> Result<Vec<Proxy>, StoreError> {
+        if proxies.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.try_update(|d| -> Result<Vec<Proxy>, StoreError> {
+            let mut added = Vec::with_capacity(proxies.len());
+            for p in proxies {
+                if let Ok(saved) = Self::insert_proxy(&mut d.proxies, p) {
+                    added.push(saved);
+                }
+            }
+            Ok(added)
+        })
     }
 
     fn insert_proxy(proxies: &mut Vec<Proxy>, mut p: Proxy) -> Result<Proxy, StoreError> {
@@ -1483,6 +1539,7 @@ impl Store {
         self.remember(Arc::clone(&arc));
         self.cache_put(stamp, &arc);
         self.auth_cache_put(enc, data.settings.api_key.clone());
+        self.persist_count.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 

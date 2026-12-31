@@ -235,22 +235,35 @@ pub async fn upload_extension(State(app): State<SharedApp>, req: Request) -> Res
         Ok(v) => v,
         Err(e) => return AppError::bad_request(e).into_response(),
     };
+    let raw_len = raw.len();
     let home = app.home().to_string_lossy().into_owned();
-    let res = match extmgr::unpack(
-        &home,
-        &raw,
-        &extmgr::Options {
-            source: whorl_model::ext_source::UPLOAD.to_string(),
-            source_url: String::new(),
-            id: String::new(),
-        },
-    ) {
-        Ok(v) => v,
-        Err(e) => {
+    let res = match tokio::task::spawn_blocking(move || {
+        extmgr::unpack(
+            &home,
+            &raw,
+            &extmgr::Options {
+                source: whorl_model::ext_source::UPLOAD.to_string(),
+                source_url: String::new(),
+                id: String::new(),
+            },
+        )
+    })
+    .await
+    {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => {
             return AppError::new(
                 StatusCode::BAD_REQUEST,
                 codes::INVALID_EXTENSION,
                 e.to_string(),
+            )
+            .into_response();
+        }
+        Err(e) => {
+            return AppError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                codes::FS_ERROR,
+                format!("解包扩展任务异常中止: {e}"),
             )
             .into_response();
         }
@@ -276,7 +289,7 @@ pub async fn upload_extension(State(app): State<SharedApp>, req: Request) -> Res
         "extension": ext_view(&saved),
         "filename": filename,
         "files": res.files,
-        "sizeBytes": raw.len(),
+        "sizeBytes": raw_len,
     }))
 }
 
@@ -299,13 +312,24 @@ pub async fn import_local_extension(State(app): State<SharedApp>, req: Request) 
         Err(e) => return AppError::bad_request(format!("JSON 解析失败: {e}")).into_response(),
     };
     let home = app.home().to_string_lossy().into_owned();
-    let res = match extmgr::import_local_dir(&home, &input.path) {
-        Ok(v) => v,
-        Err(e) => {
+    let src_path = input.path;
+    let res = match tokio::task::spawn_blocking(move || extmgr::import_local_dir(&home, &src_path))
+        .await
+    {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => {
             return AppError::new(
                 StatusCode::BAD_REQUEST,
                 codes::INVALID_EXTENSION,
                 e.to_string(),
+            )
+            .into_response();
+        }
+        Err(e) => {
+            return AppError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                codes::FS_ERROR,
+                format!("导入扩展任务异常中止: {e}"),
             )
             .into_response();
         }
@@ -407,26 +431,40 @@ pub async fn webstore_extension(State(app): State<SharedApp>, req: Request) -> R
         )
         .into_response();
     }
+    let dl_len = dl.bytes.len();
+    let dl_bytes = dl.bytes;
     let home = app.home().to_string_lossy().into_owned();
-    let res = match extmgr::unpack(
-        &home,
-        &dl.bytes,
-        &extmgr::Options {
-            source: whorl_model::ext_source::WEBSTORE.to_string(),
-            source_url: extmgr::webstore_detail_url(&id),
-            id: String::new(),
-        },
-    ) {
-        Ok(v) => v,
-        Err(e) => {
+    let source_url = extmgr::webstore_detail_url(&id);
+    let res = match tokio::task::spawn_blocking(move || {
+        extmgr::unpack(
+            &home,
+            &dl_bytes,
+            &extmgr::Options {
+                source: whorl_model::ext_source::WEBSTORE.to_string(),
+                source_url,
+                id: String::new(),
+            },
+        )
+    })
+    .await
+    {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => {
             return AppError::new(
                 StatusCode::BAD_REQUEST,
                 codes::INVALID_EXTENSION,
                 format!(
                     "crx 已下载（HTTP {}，{} 字节）但解包失败: {e}",
-                    dl.http_status,
-                    dl.bytes.len()
+                    dl.http_status, dl_len
                 ),
+            )
+            .into_response();
+        }
+        Err(e) => {
+            return AppError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                codes::FS_ERROR,
+                format!("解包商店扩展任务异常中止: {e}"),
             )
             .into_response();
         }
@@ -448,7 +486,7 @@ pub async fn webstore_extension(State(app): State<SharedApp>, req: Request) -> R
         "[ext] 商店安装 {id}（{} {}，crx {} 字节）",
         res.extension.name,
         res.extension.version,
-        dl.bytes.len()
+        dl_len
     );
     if !window_id.is_empty() {
         crate::webstore_browser::bind_and_load_live(&app, &window_id, &saved).await;
@@ -458,7 +496,7 @@ pub async fn webstore_extension(State(app): State<SharedApp>, req: Request) -> R
         "extension": ext_view(&saved),
         "httpStatus": dl.http_status,
         "url": dl.url,
-        "crxBytes": dl.bytes.len(),
+        "crxBytes": dl_len,
         "files": res.files,
         "webstoreId": id,
     }))

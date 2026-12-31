@@ -226,7 +226,7 @@ pub async fn create_window(State(app): State<SharedApp>, req: Request) -> Respon
         Ok(b) => b,
         Err(e) => return AppError::bad_request(format!("JSON 解析失败: {e}")).into_response(),
     };
-    let (in_map, mut new_proxy) = match window_input(&body, with_proxy) {
+    let (in_map, new_proxy) = match window_input(&body, with_proxy) {
         Ok(input) => input,
         Err(e) => return e.into_response(),
     };
@@ -360,20 +360,17 @@ pub async fn create_window(State(app): State<SharedApp>, req: Request) -> Respon
         aligns.push(al);
     }
 
-    let mut created: Vec<Window> = Vec::with_capacity(pending.len());
-    for w in pending {
-        match app.store.add_window_with_proxy(w, new_proxy.take()) {
-            Ok(saved) => created.push(saved),
-            Err(e) => {
-                return AppError::new(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    codes::STORE_ERROR,
-                    e.to_string(),
-                )
-                .into_response();
-            }
+    let created = match app.store.add_windows_with_proxy(pending, new_proxy) {
+        Ok(saved) => saved,
+        Err(e) => {
+            return AppError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                codes::STORE_ERROR,
+                e.to_string(),
+            )
+            .into_response();
         }
-    }
+    };
 
     let d = new_decorator(&app.store);
     let mut views: Vec<Value> = Vec::with_capacity(created.len());
@@ -586,7 +583,7 @@ pub async fn delete_window(State(app): State<SharedApp>, req: Request) -> Respon
             .as_str(),
         "true" | "1"
     );
-    let _profile_guard = crate::bundle_routes::window_lock(app.home(), &id)
+    let profile_guard = crate::bundle_routes::window_lock(app.home(), &id)
         .lock_owned()
         .await;
     match crate::runtime::profile_window(&app, &id) {
@@ -602,11 +599,17 @@ pub async fn delete_window(State(app): State<SharedApp>, req: Request) -> Respon
     {
         return AppError::new(StatusCode::CONFLICT, "close_failed", e.message()).into_response();
     }
-    let res = if permanent {
-        crate::trash::permanent_delete_response(&app, &id).await
-    } else {
-        crate::trash::soft_delete_response(&app, &id).await
-    };
+    // 清理启动后即使客户端断开，也要持锁完成文件和窗口记录更新。
+    let res = tokio::spawn(async move {
+        let _guard = profile_guard;
+        if permanent {
+            crate::trash::permanent_delete_response(&app, &id).await
+        } else {
+            crate::trash::soft_delete_response(&app, &id).await
+        }
+    })
+    .await
+    .unwrap_or_else(|e| Err(AppError::store(e.to_string())));
     match res {
         Ok(v) => ok(&v),
         Err(e) => e.into_response(),

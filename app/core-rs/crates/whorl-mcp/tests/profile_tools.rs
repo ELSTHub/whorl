@@ -435,3 +435,94 @@ async fn miniblink_real_launch_via_mcp_when_dll_available() {
     let close = call_tool(&srv, "close_window", &json!({"windowId": id})).await;
     assert!(!is_err(&close));
 }
+
+#[tokio::test]
+async fn batch_create_window_with_and_without_template_and_proxy_commits_once() {
+    let fx = fixture();
+    let srv = Arc::clone(&fx.service);
+
+    // 1. 普通批量建窗（count=5 + 内联代理）：只落盘 1 次，代理只创建 1 个。
+    let before_plain = fx.store.persist_count();
+    let r1 = call_tool(
+        &srv,
+        "create_window",
+        &json!({
+            "name": "McpBatch",
+            "count": 5,
+            "proxy": { "protocol": "http", "host": "127.0.0.1", "port": 19001 }
+        }),
+    )
+    .await;
+    assert!(!is_err(&r1), "create_window failed: {}", tool_text(&r1));
+    assert_eq!(
+        fx.store.persist_count(),
+        before_plain + 1,
+        "MCP create_window count=5 + inline proxy 应只落盘 1 次"
+    );
+    assert_eq!(r1["structuredContent"]["created"], json!(5));
+    assert_eq!(fx.store.list_proxies().len(), 1);
+    let first_px_id = fx.store.list_proxies()[0].id.clone();
+    let items1 = r1["structuredContent"]["items"].as_array().unwrap();
+    assert_eq!(items1.len(), 5);
+    assert_eq!(items1[0]["createdProxyId"], json!(first_px_id));
+    for item in &items1[1..] {
+        assert!(item["createdProxyId"].is_null());
+    }
+    for item in items1 {
+        let wid = item["window"]["id"].as_str().expect("window id");
+        assert_eq!(fx.store.get_window(wid).unwrap().proxy_id, first_px_id);
+        assert_eq!(item["window"]["proxy"]["id"], json!(first_px_id));
+    }
+
+    // 2. 创建模板后用 templateId + count=4 + 新内联代理批量建窗：只落盘 1 次，新代理只创建 1 个。
+    let tpl_res = call_tool(
+        &srv,
+        "create_template",
+        &json!({ "name": "BatchTpl", "osType": "windows" }),
+    )
+    .await;
+    assert!(
+        !is_err(&tpl_res),
+        "create_template failed: {}",
+        tool_text(&tpl_res)
+    );
+    let tpl_id = fx.store.list_templates()[0].id.clone();
+
+    let before_tpl = fx.store.persist_count();
+    let r2 = call_tool(
+        &srv,
+        "create_window",
+        &json!({
+            "name": "McpTplBatch",
+            "templateId": tpl_id,
+            "count": 4,
+            "proxy": { "protocol": "socks5", "host": "127.0.0.1", "port": 19002 }
+        }),
+    )
+    .await;
+    assert!(
+        !is_err(&r2),
+        "create_window(templateId) failed: {}",
+        tool_text(&r2)
+    );
+    assert_eq!(
+        fx.store.persist_count(),
+        before_tpl + 1,
+        "MCP create_window(templateId) count=4 + inline proxy 应只落盘 1 次"
+    );
+    assert_eq!(r2["structuredContent"]["created"], json!(4));
+    assert_eq!(fx.store.list_proxies().len(), 2);
+    let items2 = r2["structuredContent"]["items"].as_array().unwrap();
+    let tpl_px_id = items2[0]["createdProxyId"]
+        .as_str()
+        .expect("createdProxyId on first template item")
+        .to_string();
+    for item in &items2[1..] {
+        assert!(item["createdProxyId"].is_null());
+    }
+    for item in items2 {
+        let wid = item["window"]["id"].as_str().expect("window id");
+        assert_eq!(fx.store.get_window(wid).unwrap().proxy_id, tpl_px_id);
+        assert_eq!(item["window"]["proxy"]["id"], json!(tpl_px_id));
+    }
+}

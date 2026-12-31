@@ -6,10 +6,7 @@ use serde_json::{Map, Value, json};
 use whorl_consistency::{DEFAULT_SIMILARITY_THRESHOLD, check_window_similarity};
 use whorl_model::{Window, WindowTemplate, canonicalize_keys};
 
-use crate::profile::{
-    FingerprintSpec, ProxySpec, compile_profile, finalize_with_proxy, random_seed,
-    resolve_window_ref,
-};
+use crate::profile::{FingerprintSpec, compile_profile, random_seed, resolve_window_ref};
 use crate::service::McpService;
 
 /// `WindowTemplate` 原生字段（不含 id / 时间戳）。
@@ -577,23 +574,6 @@ pub(crate) fn compile_with_template(
     w.validate().map_err(|e| e.to_string())?;
     compiled.window = w.clone();
     Ok((w, compiled.notes))
-}
-
-/// 完成模板窗口的代理对齐与落库（代理只来自调用方显式 `proxy` 参数，模板本身不含代理）。
-pub(crate) fn finalize_template_window(
-    service: &McpService,
-    w: Window,
-    inline_proxy: Option<ProxySpec>,
-) -> Result<
-    (
-        Window,
-        Option<whorl_model::Proxy>,
-        Option<String>,
-        whorl_consistency::AlignResult,
-    ),
-    String,
-> {
-    finalize_with_proxy(w, inline_proxy, &service.store, true).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

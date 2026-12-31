@@ -797,6 +797,91 @@ pub fn finalize_with_proxy(
     Ok((w, proxy, created_proxy_id, align))
 }
 
+/// 解析内联代理（复用已有同 host/port/protocol 记录，或校验并分配新代理 ID，不写盘）。
+///
+/// 返回 `(resolved_proxy, pending_new_proxy)`：
+/// - 复用已有代理时 `pending_new_proxy` 为 `None`；
+/// - 需新建代理时 `pending_new_proxy` 为 `Some(p)`（已分配 `px_...` ID，待随窗口一起落盘）。
+pub fn prepare_inline_proxy(
+    inline_proxy: &ProxySpec,
+    store: &whorl_store::Store,
+) -> Result<(Proxy, Option<Proxy>), SpecError> {
+    let want_proto = inline_proxy
+        .protocol
+        .as_deref()
+        .unwrap_or("http")
+        .to_ascii_lowercase();
+    if let Some(existing) = store.list_proxies().into_iter().find(|p| {
+        p.host.eq_ignore_ascii_case(inline_proxy.host.trim())
+            && p.port == inline_proxy.port
+            && p.protocol.eq_ignore_ascii_case(&want_proto)
+    }) {
+        return Ok((existing, None));
+    }
+    let mut p = Proxy {
+        name: inline_proxy
+            .name
+            .clone()
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| {
+                format!(
+                    "MCP-Proxy-{}:{}",
+                    inline_proxy.host.trim(),
+                    inline_proxy.port
+                )
+            }),
+        protocol: want_proto,
+        host: inline_proxy.host.clone(),
+        port: inline_proxy.port,
+        username: inline_proxy.username.clone().unwrap_or_default(),
+        password: inline_proxy.password.clone().unwrap_or_default(),
+        ..Proxy::default()
+    };
+    whorl_model::proxyvalidate::validate_proxy(&mut p).map_err(|e| SpecError {
+        field: "proxy".into(),
+        message: e,
+    })?;
+    p.id = whorl_model::new_id("px").map_err(|e| SpecError {
+        field: "proxy".into(),
+        message: format!("生成代理 ID 失败: {e}"),
+    })?;
+    Ok((p.clone(), Some(p)))
+}
+
+/// 使用已解析好的内联代理（或窗口绑定的 `proxy_id`）完成对齐与校验，不触发任何写盘。
+pub fn finalize_window_with_proxy(
+    mut w: Window,
+    resolved_inline_proxy: Option<&Proxy>,
+    store: &whorl_store::Store,
+) -> Result<(Window, Option<Proxy>, whorl_consistency::AlignResult), SpecError> {
+    let proxy: Option<Proxy> = if let Some(p) = resolved_inline_proxy {
+        Some(p.clone())
+    } else if !w.proxy_id.is_empty() {
+        store.get_proxy(&w.proxy_id)
+    } else {
+        None
+    };
+
+    if let Some(p) = &proxy {
+        if !p.id.is_empty() {
+            w.proxy_id = p.id.clone();
+        }
+    } else if !w.proxy_id.is_empty() {
+        return Err(SpecError {
+            field: "proxyId".into(),
+            message: format!("绑定的代理 {} 不存在", w.proxy_id),
+        });
+    }
+
+    let align = whorl_consistency::align(&mut w, proxy.as_ref());
+    w.normalize_defaults();
+    w.validate().map_err(|e| SpecError {
+        field: "window".into(),
+        message: e.to_string(),
+    })?;
+    Ok((w, proxy, align))
+}
+
 /// 计算预览参数：`launchArgs`（真实下发内核命令行）、期望指纹、自洽问题与生效说明。
 #[must_use]
 pub fn build_preview(w: &Window, proxy: Option<&Proxy>, home: &Path) -> Value {

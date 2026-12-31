@@ -1262,12 +1262,10 @@ pub async fn import_proxies(State(app): State<SharedApp>, req: Request) -> Respo
         Err(e) => return e.into_response(),
     };
     let (parsed, failed) = parse_batch(&input.text, &input.default_scheme);
-    let mut added = Vec::new();
-    for p in parsed {
-        if let Ok(saved) = app.store.add_proxy(p) {
-            added.push(saved);
-        }
-    }
+    let added = match app.store.add_proxies(parsed) {
+        Ok(saved) => saved,
+        Err(e) => return store_err(e).into_response(),
+    };
     let views = new_proxy_views(&added);
     ok(&json!({
         "imported": views, "count": added.len(), "failed": failed, "failedN": failed.len(),

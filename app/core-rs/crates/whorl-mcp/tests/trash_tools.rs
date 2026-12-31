@@ -439,3 +439,98 @@ async fn mcp_delete_restore_purge_offload_off_current_thread_worker() {
     assert_eq!(sc(&perm_res)["trashed"], json!(false));
     assert_eq!(sc(&perm_res)["deleted"], json!(true));
 }
+
+#[tokio::test]
+async fn batch_restore_and_purge_trash_commit_once() {
+    let fx = fixture();
+    let svc = fx.service.as_ref();
+
+    let cr = call_tool(
+        svc,
+        "create_window",
+        &json!({ "name": "McpTrashBatch", "count": 4 }),
+    )
+    .await;
+    let ids: Vec<String> = sc(&cr)["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["window"]["id"].as_str().unwrap().to_string())
+        .collect();
+
+    for id in &ids {
+        write_profile(&fx.home, id, b"mcp-cookie-payload");
+        let del = call_tool(svc, "delete_window", &json!({ "windowId": id })).await;
+        assert_eq!(sc(&del)["trashed"], json!(true));
+    }
+
+    // 1. 批量 restore_windows 只落盘 1 次，不存在的 id 隔离在 failed。
+    let before_restore = fx.store.persist_count();
+    let restore = call_tool(
+        svc,
+        "restore_windows",
+        &json!({ "windowIds": [&ids[0], &ids[1], &ids[2], "win_missing"] }),
+    )
+    .await;
+    let restore_sc = sc(&restore);
+    assert_eq!(
+        fx.store.persist_count(),
+        before_restore + 1,
+        "MCP restore_windows 批量恢复应只落盘 1 次"
+    );
+    assert_eq!(restore_sc["count"], json!(3));
+    assert_eq!(restore_sc["failed"].as_array().unwrap().len(), 1);
+
+    // 重新软删除前 2 个窗口（加上原本还在回收站的 ids[3] 共 3 个），验证 purge_trash 只落盘 1 次。
+    for id in &ids[..2] {
+        let del = call_tool(svc, "delete_window", &json!({ "windowId": id })).await;
+        assert_eq!(sc(&del)["trashed"], json!(true));
+    }
+    let before_purge = fx.store.persist_count();
+    let purge = call_tool(
+        svc,
+        "purge_trash",
+        &json!({ "windowIds": [&ids[0], &ids[1], &ids[3], &ids[2], "win_missing"] }),
+    )
+    .await;
+    let purge_sc = sc(&purge);
+    assert_eq!(
+        fx.store.persist_count(),
+        before_purge + 1,
+        "MCP purge_trash 批量清理应只落盘 1 次"
+    );
+    assert_eq!(purge_sc["count"], json!(3));
+    assert_eq!(purge_sc["failed"].as_array().unwrap().len(), 2);
+    assert!(fx.store.get_window(&ids[2]).is_some());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn permanent_delete_finishes_store_update_after_caller_cancels() {
+    let fx = fixture();
+    let id = create_window(&fx.service, "CancelPermanent", "").await;
+    let dir = write_profile(&fx.home, &id, b"cookie");
+    let args = json!({"windowId": id, "permanent": true});
+    {
+        // 首次轮询提交后台清理；文件删除之后不再轮询调用方，模拟客户端断开。
+        let mut request = Box::pin(call_tool(&fx.service, "delete_window", &args));
+        std::future::poll_fn(|cx| {
+            assert!(request.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while dir.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("后台应已完成目录清理");
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while fx.store.get_window_any(&id).is_some() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("取消调用后不应遗留文件已删除的窗口记录");
+}

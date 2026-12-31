@@ -164,6 +164,15 @@ pub fn window_position(w: &Window, fp: &Fingerprint) -> (i64, i64) {
 #[must_use]
 pub fn screen_for_launch(w: &Window, fp: &Fingerprint) -> (i64, i64, f64) {
     let exp = whorl_fpgen::expected_for(w);
+    screen_for_launch_from_expected(&exp, fp)
+}
+
+/// 从已计算好的 `Expected` 与 `Fingerprint` 提取内核启动用屏幕参数，避免重复派生指纹。
+#[must_use]
+pub fn screen_for_launch_from_expected(
+    exp: &whorl_fpgen::Expected,
+    fp: &Fingerprint,
+) -> (i64, i64, f64) {
     let mut sw = exp.screen_width;
     let mut sh = exp.screen_height;
     let mut dpr = exp.device_pixel_ratio;

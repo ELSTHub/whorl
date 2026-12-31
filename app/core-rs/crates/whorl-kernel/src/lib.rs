@@ -15,7 +15,8 @@ mod version;
 mod version_info;
 
 pub use anchor::{
-    default_window_height, default_window_width, screen_for_launch, window_position, window_size,
+    default_window_height, default_window_width, screen_for_launch,
+    screen_for_launch_from_expected, window_position, window_size,
 };
 pub use args::{
     Arg, DEFAULT_DISABLE_FEATURES, FONT_ENV_KEYS, LOCALE_ENV_KEYS, PROXY_FEATURE_DROPS, args,
@@ -47,7 +48,8 @@ pub use manifest::{
     select_entry_for_target, target_for, validate_dir_name, validate_exec_rel_path,
 };
 pub use screenleak::{
-    HeadfulScreenLeak, evaluate_headful_screen, expected_physical, parse_xdpyinfo_dimensions,
+    HeadfulScreenLeak, evaluate_headful_screen, expected_physical, expected_physical_from_expected,
+    parse_xdpyinfo_dimensions,
 };
 pub use version::{parse_version, query_version};
 

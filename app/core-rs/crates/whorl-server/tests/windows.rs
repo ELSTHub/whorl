@@ -1988,3 +1988,339 @@ async fn test_window_pin_and_reorder() {
     let stored = s.app.store.get_window(&ids[0]).unwrap();
     assert_eq!(stored.seq, 1);
 }
+
+#[tokio::test]
+async fn list_windows_filters_status_and_query_before_decoration_preserving_total_all() {
+    use whorl_launcher::runtime::RuntimeRecord;
+
+    let s = new_test_server();
+    let home = s.dir.path().to_string_lossy().into_owned();
+
+    let mut ids = Vec::new();
+    for (name, remark) in [
+        ("win-live", "alpha-live"),
+        ("win-dead", "alpha-dead"),
+        ("win-err", "alpha-err"),
+        ("win-other", "beta-idle"),
+        ("win-deleted", "alpha-deleted"),
+    ] {
+        let r = do_req(
+            &s,
+            "POST",
+            "/windows",
+            &s.key,
+            Some(json!({"name": name, "remark": remark})),
+        )
+        .await;
+        assert_eq!(r.code(), 201, "{}", r.raw);
+        ids.push(r.json["id"].as_str().unwrap().to_string());
+    }
+
+    // win-live: persisted idle, live PID in runtime.json -> effective status "running"
+    whorl_launcher::runtime::put_runtime(
+        &home,
+        &RuntimeRecord {
+            window_id: ids[0].clone(),
+            pid: i64::from(std::process::id()),
+            port: 9501,
+            injection_mode: "extension".to_string(),
+            ..RuntimeRecord::default()
+        },
+    )
+    .unwrap();
+
+    // win-dead: persisted running, dead PID in runtime.json -> effective status "idle"
+    s.app
+        .store
+        .patch_window(&ids[1], |w| {
+            w.status = whorl_model::status::RUNNING.to_string();
+        })
+        .unwrap();
+    whorl_launcher::runtime::put_runtime(
+        &home,
+        &RuntimeRecord {
+            window_id: ids[1].clone(),
+            pid: 999_999_999,
+            port: 9502,
+            ..RuntimeRecord::default()
+        },
+    )
+    .unwrap();
+
+    // win-err: persisted error, no live PID -> effective status "error"
+    s.app
+        .store
+        .patch_window(&ids[2], |w| {
+            w.status = whorl_model::status::ERROR.to_string();
+        })
+        .unwrap();
+
+    // win-deleted: soft-deleted -> excluded from both items and totalAll
+    s.app
+        .store
+        .patch_window(&ids[4], |w| {
+            w.deleted_at = 1_700_000_000;
+        })
+        .unwrap();
+
+    // Invalid status returns 400 INVALID_STATUS.
+    let bad = do_req(&s, "GET", "/windows?status=bogus", &s.key, None).await;
+    assert_eq!(bad.code(), 400, "{}", bad.raw);
+    assert_eq!(bad.err_code(), whorl_server::error::codes::INVALID_STATUS);
+
+    // status=running matches only live PID window; totalAll stays 4.
+    let r_running = do_req(&s, "GET", "/windows?status=running", &s.key, None).await;
+    assert_eq!(r_running.code(), 200, "{}", r_running.raw);
+    assert_eq!(r_running.json["total"], 1);
+    assert_eq!(r_running.json["totalAll"], 4);
+    assert_eq!(items(&r_running.json)[0]["id"], ids[0]);
+    assert_eq!(items(&r_running.json)[0]["status"], "running");
+    assert_eq!(items(&r_running.json)[0]["running"], true);
+
+    // status=idle includes dead-PID persisted-running window + normal idle window.
+    let r_idle = do_req(&s, "GET", "/windows?status=idle", &s.key, None).await;
+    assert_eq!(r_idle.code(), 200, "{}", r_idle.raw);
+    assert_eq!(r_idle.json["total"], 2);
+    assert_eq!(r_idle.json["totalAll"], 4);
+    let idle_ids: Vec<&str> = items(&r_idle.json)
+        .iter()
+        .map(|v| v["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(idle_ids, vec![ids[1].as_str(), ids[3].as_str()]);
+    assert_eq!(items(&r_idle.json)[0]["status"], "idle");
+    assert_eq!(items(&r_idle.json)[0]["running"], false);
+
+    // status=error matches only error window.
+    let r_err = do_req(&s, "GET", "/windows?status=error", &s.key, None).await;
+    assert_eq!(r_err.code(), 200, "{}", r_err.raw);
+    assert_eq!(r_err.json["total"], 1);
+    assert_eq!(r_err.json["totalAll"], 4);
+    assert_eq!(items(&r_err.json)[0]["id"], ids[2]);
+
+    // Combined status=idle&q=alpha matches only win-dead, preserving totalAll=4.
+    let r_combo = do_req(&s, "GET", "/windows?status=idle&q=ALPHA", &s.key, None).await;
+    assert_eq!(r_combo.code(), 200, "{}", r_combo.raw);
+    assert_eq!(r_combo.json["total"], 1);
+    assert_eq!(r_combo.json["totalAll"], 4);
+    assert_eq!(items(&r_combo.json)[0]["id"], ids[1]);
+
+    // Non-matching query returns empty list, preserving totalAll=4.
+    let r_empty = do_req(&s, "GET", "/windows?q=no-match-anywhere", &s.key, None).await;
+    assert_eq!(r_empty.code(), 200, "{}", r_empty.raw);
+    assert_eq!(r_empty.json["total"], 0);
+    assert_eq!(r_empty.json["totalAll"], 4);
+    assert!(items(&r_empty.json).is_empty());
+}
+
+#[tokio::test]
+async fn expected_screen_reuses_cache_without_cross_os_or_preset_bleed() {
+    struct ScreenCase {
+        name: &'static str,
+        os: &'static str,
+        preset: Option<&'static str>,
+        tb: i64,
+        ww: i64,
+        wh: i64,
+    }
+
+    let s = new_test_server();
+    let shared_seed: i64 = 424_242;
+
+    let specs = [
+        ScreenCase {
+            name: "win-base",
+            os: "windows",
+            preset: None,
+            tb: 0,
+            ww: 1280,
+            wh: 800,
+        },
+        ScreenCase {
+            name: "mac-base",
+            os: "macos",
+            preset: None,
+            tb: 0,
+            ww: 1280,
+            wh: 800,
+        },
+        ScreenCase {
+            name: "win-preset",
+            os: "windows",
+            preset: Some("3840x2160"),
+            tb: 60,
+            ww: 2500,
+            wh: 1400,
+        },
+        ScreenCase {
+            name: "win-preset-2x",
+            os: "windows",
+            preset: Some("3840x2160@2"),
+            tb: 48,
+            ww: 1900,
+            wh: 1050,
+        },
+        ScreenCase {
+            name: "win-taskbar",
+            os: "windows",
+            preset: None,
+            tb: 120,
+            ww: 1900,
+            wh: 1020,
+        },
+    ];
+
+    let mut ids = Vec::new();
+    for c in &specs {
+        let r = do_req(
+            &s,
+            "POST",
+            "/windows",
+            &s.key,
+            Some(json!({"name": c.name, "osType": c.os})),
+        )
+        .await;
+        assert_eq!(r.code(), 201, "{}", r.raw);
+        let id = r.json["id"].as_str().unwrap().to_string();
+        s.app
+            .store
+            .patch_window(&id, |w| {
+                w.seed = shared_seed;
+                w.os_type = c.os.to_string();
+                w.screen_preset = c.preset.map(ToString::to_string);
+                w.taskbar_height = c.tb;
+                w.window_width = c.ww;
+                w.window_height = c.wh;
+            })
+            .unwrap();
+        ids.push(id);
+    }
+
+    let list = do_req(&s, "GET", "/windows", &s.key, None).await;
+    assert_eq!(list.code(), 200, "{}", list.raw);
+    assert_eq!(list.json["total"], specs.len());
+
+    for item in items(&list.json) {
+        let id = item["id"].as_str().unwrap();
+        let w = s.app.store.get_window(id).unwrap();
+        let fp = whorl_fpgen::from_window(&w);
+        let exp = whorl_fpgen::expected_for(&w);
+        let (pw, ph) = whorl_kernel::expected_physical(&w, &fp);
+        let (ew, eh) = whorl_kernel::window_size(&w, &fp);
+
+        let es = &item["expectedScreen"];
+        assert_eq!(
+            es["width"], exp.screen_width,
+            "width mismatch for {}",
+            w.name
+        );
+        assert_eq!(
+            es["height"], exp.screen_height,
+            "height mismatch for {}",
+            w.name
+        );
+        assert_eq!(
+            es["devicePixelRatio"],
+            whorl_server::wire::go_number(exp.device_pixel_ratio),
+            "dpr mismatch for {}",
+            w.name
+        );
+        assert_eq!(es["physicalWidth"], pw, "pw mismatch for {}", w.name);
+        assert_eq!(es["physicalHeight"], ph, "ph mismatch for {}", w.name);
+        assert_eq!(
+            item["effectiveWindowWidth"], ew,
+            "effectiveWindowWidth mismatch for {}",
+            w.name
+        );
+        assert_eq!(
+            item["effectiveWindowHeight"], eh,
+            "effectiveWindowHeight mismatch for {}",
+            w.name
+        );
+    }
+
+    // Verify preset windows actually reflect their preset dimensions.
+    let preset_item = items(&list.json)
+        .iter()
+        .find(|v| v["name"] == "win-preset")
+        .unwrap();
+    assert_eq!(preset_item["expectedScreen"]["width"], 2560);
+    assert_eq!(preset_item["expectedScreen"]["height"], 1440);
+    assert_eq!(preset_item["expectedScreen"]["devicePixelRatio"], 1.5);
+    assert_eq!(preset_item["expectedScreen"]["physicalWidth"], 3840);
+    assert_eq!(preset_item["expectedScreen"]["physicalHeight"], 2160);
+}
+
+#[tokio::test]
+async fn decorate_one_matches_decorator_decorate_exactly() {
+    let s = new_test_server();
+
+    // Create multiple proxies and groups so Decorator builds non-trivial maps.
+    let mut proxy_ids = Vec::new();
+    for i in 0..5 {
+        let r = call(
+            &s,
+            "POST",
+            "/proxies",
+            Some(json!({
+                "host": format!("10.0.0.{}", i + 1),
+                "port": 8080 + i,
+                "username": format!("user{i}"),
+                "password": format!("secret{i}"),
+                "country": "US",
+            })),
+        )
+        .await;
+        assert_eq!(r.code(), 201, "{}", r.raw);
+        proxy_ids.push(r.json["id"].as_str().unwrap().to_string());
+    }
+    let mut group_ids = Vec::new();
+    for name in ["grp-a", "grp-b", "grp-c"] {
+        let r = call(&s, "POST", "/groups", Some(json!({"name": name}))).await;
+        assert_eq!(r.code(), 201, "{}", r.raw);
+        group_ids.push(r.json["id"].as_str().unwrap().to_string());
+    }
+
+    // Create windows covering proxy+group, proxy-only, group-only, neither, and dangling IDs.
+    let cases = [
+        (
+            "both-1",
+            Some(proxy_ids[0].as_str()),
+            Some(group_ids[0].as_str()),
+        ),
+        (
+            "both-2",
+            Some(proxy_ids[1].as_str()),
+            Some(group_ids[0].as_str()),
+        ),
+        ("proxy-only", Some(proxy_ids[2].as_str()), None),
+        ("group-only", None, Some(group_ids[1].as_str())),
+        ("neither", None, None),
+        ("dangling", Some("px_missing"), Some("grp_missing")),
+    ];
+    let mut win_ids = Vec::new();
+    for (name, pid, gid) in cases {
+        let r = do_req(&s, "POST", "/windows", &s.key, Some(json!({"name": name}))).await;
+        assert_eq!(r.code(), 201, "{}", r.raw);
+        let wid = r.json["id"].as_str().unwrap().to_string();
+        s.app
+            .store
+            .patch_window(&wid, |w| {
+                w.proxy_id = pid.unwrap_or("").to_string();
+                w.group_id = gid.unwrap_or("").to_string();
+            })
+            .unwrap();
+        win_ids.push(wid);
+    }
+
+    let decorator = whorl_server::wire::new_decorator(&s.app.store);
+    for wid in &win_ids {
+        let w = s.app.store.get_window(wid).unwrap();
+        let from_batch = Value::Object(decorator.decorate(&w));
+        let from_one = Value::Object(whorl_server::wire::decorate_one(&s.app.store, &w));
+        assert_eq!(
+            from_one, from_batch,
+            "decorate_one parity failed for {}",
+            w.name
+        );
+    }
+}

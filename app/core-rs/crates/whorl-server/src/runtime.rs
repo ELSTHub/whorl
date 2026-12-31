@@ -979,6 +979,14 @@ impl ListRuntimeIndex {
         }
     }
 
+    /// 解析窗口在当前运行态下的有效状态（与 [`Self::apply`] / `project_runtime` 保持同一口径）。
+    #[must_use]
+    pub fn effective_status<'a>(&self, w: &'a Window) -> &'a str {
+        let (running, _) =
+            resolve_running_and_port(self.sessions.get(&w.id), self.records.get(&w.id));
+        resolve_effective_status(&w.status, running)
+    }
+
     /// 给单个窗口的 wire 对象补运行态，字段与 [`with_runtime`] 完全一致。
     pub fn apply(&self, mut v: Map<String, Value>, w: &Window) -> Map<String, Value> {
         if let Some(risk) = self.risks.get(&w.id) {
@@ -995,6 +1003,33 @@ impl ListRuntimeIndex {
     }
 }
 
+fn resolve_running_and_port(mem: Option<&SessionView>, rec: Option<&RuntimeRecord>) -> (bool, i64) {
+    if let Some(s) = mem
+        && pid_alive(s.pid)
+    {
+        return (true, i64::from(s.port));
+    }
+    if let Some(r) = rec
+        && whorl_launcher::runtime::pid_alive(r.pid)
+    {
+        return (true, r.port);
+    }
+    (false, 0)
+}
+
+fn resolve_effective_status(persisted_status: &str, running: bool) -> &str {
+    if running {
+        whorl_model::status::RUNNING
+    } else if persisted_status.is_empty()
+        || persisted_status == whorl_model::status::RUNNING
+        || persisted_status == whorl_model::status::STARTING
+    {
+        whorl_model::status::IDLE
+    } else {
+        persisted_status
+    }
+}
+
 fn project_runtime(
     v: &mut Map<String, Value>,
     w: &Window,
@@ -1002,36 +1037,13 @@ fn project_runtime(
     rec: Option<&RuntimeRecord>,
     injection_lost: bool,
 ) {
-    let mut running = false;
-    let mut port: i64 = 0;
-    if let Some(s) = mem
-        && pid_alive(s.pid)
-    {
-        port = i64::from(s.port);
-        running = true;
-    }
-    if !running
-        && let Some(r) = rec
-        && whorl_launcher::runtime::pid_alive(r.pid)
-    {
-        port = r.port;
-        running = true;
-    }
+    let (running, port) = resolve_running_and_port(mem, rec);
     let cur_status = v
         .get("status")
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    let status = if running {
-        whorl_model::status::RUNNING.to_string()
-    } else if cur_status.is_empty()
-        || cur_status == whorl_model::status::RUNNING
-        || cur_status == whorl_model::status::STARTING
-    {
-        whorl_model::status::IDLE.to_string()
-    } else {
-        cur_status
-    };
+    let status = resolve_effective_status(&cur_status, running).to_string();
     v.insert("status".into(), json!(status));
     v.insert("running".into(), json!(running));
     if running {
@@ -1047,51 +1059,12 @@ fn project_runtime(
             v.insert("injectionMode".into(), json!(mode));
         }
     }
-    // 屏幕几何只取决于 `(os_type, seed)`，而 `from_window` 每次会完整派生整套指纹
-    // （字体/语音/GPU/重采样校验）。按 `(os_type, seed)` 缓存屏幕三元组，再交给同一个
-    // `model_ext::window_size`，输出（含缩放日志分支）与逐次 `from_window` 完全一致。
-    let fp = screen_fingerprint(w);
+    // 复用按 `(os_type, seed)` 缓存的基础屏幕尺寸 + 当前窗口 `screenPreset`/`taskbarHeight` 覆盖，
+    // 避免逐窗口重复执行完整的 `whorl_fpgen::from_window`。
+    let fp = crate::wire::screen_fingerprint(w);
     let (ew, eh) = crate::model_ext::window_size(w, &fp);
     v.insert("effectiveWindowWidth".into(), json!(ew));
     v.insert("effectiveWindowHeight".into(), json!(eh));
-}
-
-fn screen_fingerprint(w: &Window) -> whorl_fpgen::Fingerprint {
-    use std::cell::RefCell;
-    // 槽位 0 = windows（含未知 os 回落）/ 1 = macos / 2 = linux，与 `from_window` 的 OS 归一一致。
-    type ScreenDims = (i64, i64, i64);
-    type ScreenCache = HashMap<i64, [ScreenDims; 3]>;
-    thread_local! {
-        static SCREENS: RefCell<ScreenCache> = RefCell::new(HashMap::new());
-    }
-    let slot = match w.os_type.as_str() {
-        "macos" => 1,
-        "linux" => 2,
-        _ => 0,
-    };
-    let dims = SCREENS.with(|c| c.borrow().get(&w.seed).map(|row| row[slot]));
-    let (sw, sh, ah) = match dims {
-        Some(d) => d,
-        None => {
-            let full = whorl_fpgen::from_window(w);
-            let d = (full.screen_width, full.screen_height, full.avail_height);
-            SCREENS.with(|c| {
-                let mut g = c.borrow_mut();
-                if g.len() >= 4096 {
-                    g.clear();
-                }
-                g.entry(w.seed).or_insert([d; 3])[slot] = d;
-            });
-            d
-        }
-    };
-    whorl_fpgen::Fingerprint {
-        screen_width: sw,
-        screen_height: sh,
-        avail_width: sw,
-        avail_height: ah,
-        ..whorl_fpgen::Fingerprint::default()
-    }
 }
 
 /// Go `s.liveSession(id)`：唯一"真的在跑吗"口径。

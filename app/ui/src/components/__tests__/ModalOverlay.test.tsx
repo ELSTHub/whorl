@@ -14,11 +14,12 @@ function wrap(ui: ReactNode) {
 describe('弹框遮罩点击不关闭', () => {
   it('ConfirmModal 点遮罩不关闭，点取消关闭', () => {
     const onClose = vi.fn();
-    const { container } = render(
+    render(
       <ConfirmModal open title="确认删除" description="确定删除吗" onClose={onClose} onConfirm={() => {}} />
     );
-    const overlay = container.querySelector('.bg-black\\/35') as HTMLElement;
+    const overlay = document.querySelector('[data-state="open"].fixed.inset-0') as HTMLElement;
     expect(overlay).toBeTruthy();
+    fireEvent.pointerDown(overlay);
     fireEvent.click(overlay);
     expect(onClose).not.toHaveBeenCalled();
 
@@ -28,9 +29,10 @@ describe('弹框遮罩点击不关闭', () => {
 
   it('WindowFormModal 点遮罩不关闭，点取消关闭', () => {
     const onClose = vi.fn();
-    const { container } = render(wrap(<WindowFormModal open onClose={onClose} />));
-    const overlay = container.querySelector('.bg-black\\/35') as HTMLElement;
+    render(wrap(<WindowFormModal open onClose={onClose} />));
+    const overlay = document.querySelector('[data-state="open"].fixed.inset-0') as HTMLElement;
     expect(overlay).toBeTruthy();
+    fireEvent.pointerDown(overlay);
     fireEvent.click(overlay);
     expect(onClose).not.toHaveBeenCalled();
 

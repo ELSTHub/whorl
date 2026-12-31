@@ -4,6 +4,7 @@ pub mod client;
 pub mod error;
 pub mod http;
 pub mod human_input;
+pub mod input_backend;
 pub mod pipe;
 
 pub use client::{
@@ -16,4 +17,12 @@ pub use http::{
     http_json_version, ws_url, ws_url_port,
 };
 pub use human_input::{HumanInput, HumanInputConfig, Point, Rect};
+#[cfg(windows)]
+pub use input_backend::OsInputBackend;
+#[cfg(windows)]
+pub use input_backend::windows_render_viewport_origin;
+pub use input_backend::{
+    CdpInputBackend, FallbackInputBackend, InputBackend, InputBackendError, InputResult,
+    ViewportOrigin, ViewportOriginProvider,
+};
 pub use pipe::PipeCdp;

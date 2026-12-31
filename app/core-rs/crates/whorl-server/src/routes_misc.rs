@@ -512,431 +512,6 @@ fn canonicalize_data(v: &mut Value) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn late_probe_preserves_renames_and_rejects_changed_or_deleted_proxies() {
-        let dir = tempfile::tempdir().unwrap();
-        let app = App::new(crate::Config::new(
-            whorl_store::Store::open(dir.path()).unwrap(),
-            "k",
-        ));
-        let snapshot = app
-            .store
-            .add_proxy(Proxy {
-                host: "localhost".into(),
-                port: 8080,
-                password: "old".into(),
-                ..Proxy::default()
-            })
-            .unwrap();
-        let mut edited = snapshot.clone();
-        edited.name = "renamed".into();
-        app.store.put_proxy(edited).unwrap();
-        let (mut saved, _) = save_probe(&app, &snapshot, |p| p.latency_ms = 12, true).unwrap();
-        assert_eq!(saved.name, "renamed");
-        assert_eq!(saved.latency_ms, 12);
-        saved.password = "new".into();
-        app.store.put_proxy(saved).unwrap();
-        let stale = save_probe(&app, &snapshot, |_| panic!("stale credentials"), true).unwrap_err();
-        assert_eq!(stale.status, StatusCode::CONFLICT);
-        assert_eq!(app.store.get_proxy(&snapshot.id).unwrap().password, "new");
-        assert!(app.store.delete_proxy(&snapshot.id).unwrap());
-        assert!(save_probe(&app, &snapshot, |_| panic!("deleted"), false).is_err());
-        assert!(app.store.get_proxy(&snapshot.id).is_none());
-    }
-
-    /// `POST /import` 的 Go 口径：每一层键名都不区分大小写。
-    /// 修之前：`Windows` 被 serde 当未知键丢掉（`has("windows")` 精确匹配失败 → 400），
-    /// 元素里的 `Name` / `OsType` 被丢掉 → 静默落盘一条空名窗口。
-    #[test]
-    fn canonicalize_data_makes_import_case_insensitive_like_go() {
-        let mut v = json!({
-            "Windows": [{"Name": "x", "OsType": "windows", "Seed": 7}],
-            "Proxies": [{"Host": "1.2.3.4", "Port": 8080}],
-            "Groups": []
-        });
-        canonicalize_data(&mut v);
-        assert!(v.get("windows").is_some(), "顶层集合键归一");
-        assert!(v.get("proxies").is_some(), "顶层集合键归一");
-        let d: whorl_store::Data = serde_json::from_value(v).expect("Data 反序列化");
-        assert_eq!(d.windows.len(), 1);
-        assert_eq!(d.windows[0].name, "x", "元素键归一后不再被当未知键丢弃");
-        assert_eq!(d.windows[0].os_type, "windows");
-        assert_eq!(d.windows[0].seed, 7);
-        assert_eq!(d.proxies[0].host, "1.2.3.4");
-        assert_eq!(d.proxies[0].port, 8080);
-    }
-
-    /// 已是规范拼写时不动（快速路径），且不误伤未知键。
-    #[test]
-    fn canonicalize_data_keeps_canonical_and_unknown_keys() {
-        let mut v = json!({"windows": [{"name": "y", "zzz": 1}], "seq": 3});
-        let before = v.clone();
-        canonicalize_data(&mut v);
-        assert_eq!(v, before);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn arrange_returns_partial_applied_results_on_timeout() {
-        use std::sync::{Arc, Mutex};
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::TcpListener;
-        use tokio::sync::mpsc;
-
-        use crate::runtime::{
-            AdoptOk, BoxFuture, OpenRequest, PlanRequest, PlanView, RuntimeError, RuntimeOwnership,
-            SessionView, WindowRuntime,
-        };
-
-        struct StubRuntime(Mutex<Vec<SessionView>>);
-        impl WindowRuntime for StubRuntime {
-            fn name(&self) -> &'static str {
-                "arrange-timeout-stub"
-            }
-            fn session(&self, id: &str) -> Option<SessionView> {
-                self.0
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .find(|s| s.window_id == id)
-                    .cloned()
-            }
-            fn list(&self) -> Vec<SessionView> {
-                self.0.lock().unwrap().clone()
-            }
-            fn open<'a>(
-                &'a self,
-                _req: OpenRequest,
-            ) -> BoxFuture<'a, Result<SessionView, RuntimeError>> {
-                Box::pin(async { Err(RuntimeError::Failed("stub".into())) })
-            }
-            fn adopt_or_open<'a>(
-                &'a self,
-                _req: crate::runtime::AdoptRequest,
-            ) -> BoxFuture<'a, Result<AdoptOk, RuntimeError>> {
-                Box::pin(async { Err(RuntimeError::Failed("stub".into())) })
-            }
-            fn close<'a>(&'a self, _id: &'a str) -> BoxFuture<'a, Result<(), RuntimeError>> {
-                Box::pin(async { Ok(()) })
-            }
-            fn close_owned<'a>(
-                &'a self,
-                _id: &'a str,
-                _own: RuntimeOwnership,
-            ) -> BoxFuture<'a, Result<(), RuntimeError>> {
-                Box::pin(async { Ok(()) })
-            }
-            fn verify_session<'a>(
-                &'a self,
-                _id: &'a str,
-            ) -> BoxFuture<'a, Result<whorl_launcher::Actual, RuntimeError>> {
-                Box::pin(async { Err(RuntimeError::Failed("stub".into())) })
-            }
-            fn plan_launch(&self, _req: PlanRequest) -> Result<PlanView, RuntimeError> {
-                Err(RuntimeError::Failed("stub".into()))
-            }
-        }
-
-        async fn start_mock_cdp(window_id: i64, set_bounds_delay: Duration) -> u16 {
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let port = listener.local_addr().unwrap().port();
-            tokio::spawn(async move {
-                loop {
-                    let Ok((mut stream, _)) = listener.accept().await else {
-                        break;
-                    };
-                    tokio::spawn(async move {
-                        let mut head = Vec::new();
-                        let mut buf = [0u8; 2048];
-                        loop {
-                            let Ok(n) = stream.read(&mut buf).await else {
-                                return;
-                            };
-                            if n == 0 {
-                                return;
-                            }
-                            head.extend_from_slice(&buf[..n]);
-                            if head.windows(4).any(|w| w == b"\r\n\r\n") || head.len() > 16384 {
-                                break;
-                            }
-                        }
-                        let text_head = String::from_utf8_lossy(&head).to_string();
-                        if !text_head
-                            .to_ascii_lowercase()
-                            .contains("upgrade: websocket")
-                        {
-                            let body = format!(
-                                r#"{{"Browser":"Chrome/150","Protocol-Version":"1.3","User-Agent":"ua","webSocketDebuggerUrl":"ws://127.0.0.1:{port}/devtools/browser/fake"}}"#
-                            );
-                            let resp = format!(
-                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                                body.len()
-                            );
-                            let _ = stream.write_all(resp.as_bytes()).await;
-                            return;
-                        }
-                        let key = text_head
-                            .lines()
-                            .find_map(|l| {
-                                let (k, v) = l.split_once(':')?;
-                                k.trim()
-                                    .eq_ignore_ascii_case("sec-websocket-key")
-                                    .then(|| v.trim().to_string())
-                            })
-                            .unwrap_or_default();
-                        let accept = {
-                            // RFC 6455 Sec-WebSocket-Accept (SHA-1 + base64)
-                            let input = format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
-                            let mut h: [u32; 5] =
-                                [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
-                            let mut msg = input.into_bytes();
-                            let bit_len = (msg.len() as u64) * 8;
-                            msg.push(0x80);
-                            while (msg.len() % 64) != 56 {
-                                msg.push(0);
-                            }
-                            msg.extend_from_slice(&bit_len.to_be_bytes());
-                            for chunk in msg.as_chunks::<64>().0 {
-                                let mut w = [0u32; 80];
-                                for i in 0..16 {
-                                    w[i] = u32::from_be_bytes([
-                                        chunk[i * 4],
-                                        chunk[i * 4 + 1],
-                                        chunk[i * 4 + 2],
-                                        chunk[i * 4 + 3],
-                                    ]);
-                                }
-                                for i in 16..80 {
-                                    w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16])
-                                        .rotate_left(1);
-                                }
-                                let (mut a, mut b, mut c, mut d, mut e) =
-                                    (h[0], h[1], h[2], h[3], h[4]);
-                                for (i, &wi) in w.iter().enumerate() {
-                                    let (f, k) = match i {
-                                        0..=19 => ((b & c) | ((!b) & d), 0x5A827999),
-                                        20..=39 => (b ^ c ^ d, 0x6ED9EBA1),
-                                        40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDC),
-                                        _ => (b ^ c ^ d, 0xCA62C1D6),
-                                    };
-                                    let t = a
-                                        .rotate_left(5)
-                                        .wrapping_add(f)
-                                        .wrapping_add(e)
-                                        .wrapping_add(k)
-                                        .wrapping_add(wi);
-                                    e = d;
-                                    d = c;
-                                    c = b.rotate_left(30);
-                                    b = a;
-                                    a = t;
-                                }
-                                h[0] = h[0].wrapping_add(a);
-                                h[1] = h[1].wrapping_add(b);
-                                h[2] = h[2].wrapping_add(c);
-                                h[3] = h[3].wrapping_add(d);
-                                h[4] = h[4].wrapping_add(e);
-                            }
-                            let mut digest = [0u8; 20];
-                            for (i, x) in h.iter().enumerate() {
-                                digest[i * 4..i * 4 + 4].copy_from_slice(&x.to_be_bytes());
-                            }
-                            use base64::Engine as _;
-                            base64::engine::general_purpose::STANDARD.encode(digest)
-                        };
-                        let handshake = format!(
-                            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
-                        );
-                        if stream.write_all(handshake.as_bytes()).await.is_err() {
-                            return;
-                        }
-                        let mut pending = match head.windows(4).position(|w| w == b"\r\n\r\n") {
-                            Some(i) => head[i + 4..].to_vec(),
-                            None => Vec::new(),
-                        };
-                        let (mut rd, mut wr) = stream.into_split();
-                        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-                        let send_task = tokio::spawn(async move {
-                            while let Some(text) = rx.recv().await {
-                                let data = text.as_bytes();
-                                let mut frame = Vec::with_capacity(data.len() + 10);
-                                frame.push(0x81);
-                                if data.len() < 126 {
-                                    frame.push(data.len() as u8);
-                                } else {
-                                    frame.push(126);
-                                    frame.extend_from_slice(&(data.len() as u16).to_be_bytes());
-                                }
-                                frame.extend_from_slice(data);
-                                if wr.write_all(&frame).await.is_err() {
-                                    break;
-                                }
-                            }
-                        });
-                        loop {
-                            while pending.len() < 2 {
-                                let mut b = [0u8; 1024];
-                                let Ok(n) = rd.read(&mut b).await else {
-                                    send_task.abort();
-                                    return;
-                                };
-                                if n == 0 {
-                                    send_task.abort();
-                                    return;
-                                }
-                                pending.extend_from_slice(&b[..n]);
-                            }
-                            let b0 = pending[0];
-                            let b1 = pending[1];
-                            let opcode = b0 & 0x0f;
-                            let masked = (b1 & 0x80) != 0;
-                            let mut hdr = 2usize;
-                            let mut len = usize::from(b1 & 0x7f);
-                            if len == 126 {
-                                while pending.len() < 4 {
-                                    let mut b = [0u8; 1024];
-                                    let Ok(n) = rd.read(&mut b).await else {
-                                        send_task.abort();
-                                        return;
-                                    };
-                                    if n == 0 {
-                                        send_task.abort();
-                                        return;
-                                    }
-                                    pending.extend_from_slice(&b[..n]);
-                                }
-                                len = usize::from(u16::from_be_bytes([pending[2], pending[3]]));
-                                hdr = 4;
-                            }
-                            let need = hdr + if masked { 4 } else { 0 } + len;
-                            while pending.len() < need {
-                                let mut b = [0u8; 1024];
-                                let Ok(n) = rd.read(&mut b).await else {
-                                    send_task.abort();
-                                    return;
-                                };
-                                if n == 0 {
-                                    send_task.abort();
-                                    return;
-                                }
-                                pending.extend_from_slice(&b[..n]);
-                            }
-                            let frame: Vec<u8> = pending.drain(..need).collect();
-                            if opcode == 0x8 {
-                                break;
-                            }
-                            if opcode != 0x1 {
-                                continue;
-                            }
-                            let payload: Vec<u8> = if masked {
-                                let mask = &frame[hdr..hdr + 4];
-                                frame[hdr + 4..]
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, v)| v ^ mask[i % 4])
-                                    .collect()
-                            } else {
-                                frame[hdr..].to_vec()
-                            };
-                            let Ok(v) = serde_json::from_slice::<Value>(&payload) else {
-                                continue;
-                            };
-                            let Some(id) = v.get("id").cloned() else {
-                                continue;
-                            };
-                            let method = v.get("method").and_then(Value::as_str).unwrap_or("");
-                            let result = match method {
-                                "Target.getTargets" => json!({
-                                    "targetInfos": [{"targetId": "T1", "type": "page", "title": "p", "url": "https://example.com"}]
-                                }),
-                                "Browser.getWindowForTarget" => json!({
-                                    "windowId": window_id,
-                                    "bounds": {"left": 0, "top": 0, "width": 800, "height": 600, "windowState": "normal"},
-                                }),
-                                "Browser.setWindowBounds" => {
-                                    if !set_bounds_delay.is_zero() {
-                                        tokio::time::sleep(set_bounds_delay).await;
-                                    }
-                                    json!({})
-                                }
-                                _ => json!({}),
-                            };
-                            let _ = tx.send(json!({"id": id, "result": result}).to_string());
-                        }
-                        send_task.abort();
-                    });
-                }
-            });
-            port
-        }
-
-        let dir = tempfile::tempdir().unwrap();
-        let store = whorl_store::Store::open(dir.path()).unwrap();
-        let key = store.ensure_api_key().unwrap();
-        let fast1 = store.create_default_window("windows", "fast-1").unwrap();
-        let slow = store.create_default_window("windows", "slow-1").unwrap();
-        let fast2 = store.create_default_window("windows", "fast-2").unwrap();
-
-        let p1 = start_mock_cdp(101, Duration::ZERO).await;
-        let p_slow = start_mock_cdp(102, Duration::from_secs(3)).await;
-        let p2 = start_mock_cdp(103, Duration::ZERO).await;
-        let pid = std::process::id();
-        let mk_view = |id: &str, port: u16| SessionView {
-            window_id: id.to_string(),
-            pid,
-            port,
-            version: "150".into(),
-            browser: "Chrome/150".into(),
-            user_data_dir: format!("/tmp/{id}"),
-            log_path: format!("/tmp/{id}.log"),
-            args: vec![],
-            started_at: now_ms(),
-            headless: true,
-            injection_mode: "extension".into(),
-        };
-        let rt = Arc::new(StubRuntime(Mutex::new(vec![
-            mk_view(&fast1.id, p1),
-            mk_view(&slow.id, p_slow),
-            mk_view(&fast2.id, p2),
-        ])));
-        let mut cfg = crate::Config::new(store, key);
-        cfg.runtime = Some(rt);
-        let app = Arc::new(App::new(cfg));
-
-        let started = std::time::Instant::now();
-        let resp = arrange_windows_with_timeout(
-            app,
-            ArrangeRequest {
-                window_ids: vec![fast1.id.clone(), slow.id.clone(), fast2.id.clone()],
-                ..ArrangeRequest::default()
-            },
-            Duration::from_millis(500),
-        )
-        .await;
-        let elapsed = started.elapsed();
-
-        assert_eq!(resp.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
-            .await
-            .unwrap();
-        let body: Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(body["ok"], true, "超时应返回已完成的部分结果: {body}");
-        let applied = body["applied"].as_array().unwrap();
-        let ids: Vec<&str> = applied
-            .iter()
-            .filter_map(|v| v["windowId"].as_str())
-            .collect();
-        assert_eq!(ids, vec![fast1.id.as_str(), fast2.id.as_str()]);
-        assert!(
-            elapsed < Duration::from_secs(2),
-            "超时取消后应立刻返回部分结果，实际 {elapsed:?}"
-        );
-    }
-}
-
 // ---- updates ----
 
 const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -2633,4 +2208,429 @@ pub async fn regenerate_window(State(app): State<SharedApp>, req: Request) -> Re
     let decorated = crate::wire::decorate_one(&app.store, &updated);
     let with_rt = with_runtime(&app, decorated, &updated);
     ok(&Value::Object(with_rt))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn late_probe_preserves_renames_and_rejects_changed_or_deleted_proxies() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::new(crate::Config::new(
+            whorl_store::Store::open(dir.path()).unwrap(),
+            "k",
+        ));
+        let snapshot = app
+            .store
+            .add_proxy(Proxy {
+                host: "localhost".into(),
+                port: 8080,
+                password: "old".into(),
+                ..Proxy::default()
+            })
+            .unwrap();
+        let mut edited = snapshot.clone();
+        edited.name = "renamed".into();
+        app.store.put_proxy(edited).unwrap();
+        let (mut saved, _) = save_probe(&app, &snapshot, |p| p.latency_ms = 12, true).unwrap();
+        assert_eq!(saved.name, "renamed");
+        assert_eq!(saved.latency_ms, 12);
+        saved.password = "new".into();
+        app.store.put_proxy(saved).unwrap();
+        let stale = save_probe(&app, &snapshot, |_| panic!("stale credentials"), true).unwrap_err();
+        assert_eq!(stale.status, StatusCode::CONFLICT);
+        assert_eq!(app.store.get_proxy(&snapshot.id).unwrap().password, "new");
+        assert!(app.store.delete_proxy(&snapshot.id).unwrap());
+        assert!(save_probe(&app, &snapshot, |_| panic!("deleted"), false).is_err());
+        assert!(app.store.get_proxy(&snapshot.id).is_none());
+    }
+
+    /// `POST /import` 的 Go 口径：每一层键名都不区分大小写。
+    /// 修之前：`Windows` 被 serde 当未知键丢掉（`has("windows")` 精确匹配失败 → 400），
+    /// 元素里的 `Name` / `OsType` 被丢掉 → 静默落盘一条空名窗口。
+    #[test]
+    fn canonicalize_data_makes_import_case_insensitive_like_go() {
+        let mut v = json!({
+            "Windows": [{"Name": "x", "OsType": "windows", "Seed": 7}],
+            "Proxies": [{"Host": "1.2.3.4", "Port": 8080}],
+            "Groups": []
+        });
+        canonicalize_data(&mut v);
+        assert!(v.get("windows").is_some(), "顶层集合键归一");
+        assert!(v.get("proxies").is_some(), "顶层集合键归一");
+        let d: whorl_store::Data = serde_json::from_value(v).expect("Data 反序列化");
+        assert_eq!(d.windows.len(), 1);
+        assert_eq!(d.windows[0].name, "x", "元素键归一后不再被当未知键丢弃");
+        assert_eq!(d.windows[0].os_type, "windows");
+        assert_eq!(d.windows[0].seed, 7);
+        assert_eq!(d.proxies[0].host, "1.2.3.4");
+        assert_eq!(d.proxies[0].port, 8080);
+    }
+
+    /// 已是规范拼写时不动（快速路径），且不误伤未知键。
+    #[test]
+    fn canonicalize_data_keeps_canonical_and_unknown_keys() {
+        let mut v = json!({"windows": [{"name": "y", "zzz": 1}], "seq": 3});
+        let before = v.clone();
+        canonicalize_data(&mut v);
+        assert_eq!(v, before);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn arrange_returns_partial_applied_results_on_timeout() {
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        use tokio::sync::mpsc;
+
+        use crate::runtime::{
+            AdoptOk, BoxFuture, OpenRequest, PlanRequest, PlanView, RuntimeError, RuntimeOwnership,
+            SessionView, WindowRuntime,
+        };
+
+        struct StubRuntime(Mutex<Vec<SessionView>>);
+        impl WindowRuntime for StubRuntime {
+            fn name(&self) -> &'static str {
+                "arrange-timeout-stub"
+            }
+            fn session(&self, id: &str) -> Option<SessionView> {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|s| s.window_id == id)
+                    .cloned()
+            }
+            fn list(&self) -> Vec<SessionView> {
+                self.0.lock().unwrap().clone()
+            }
+            fn open<'a>(
+                &'a self,
+                _req: OpenRequest,
+            ) -> BoxFuture<'a, Result<SessionView, RuntimeError>> {
+                Box::pin(async { Err(RuntimeError::Failed("stub".into())) })
+            }
+            fn adopt_or_open<'a>(
+                &'a self,
+                _req: crate::runtime::AdoptRequest,
+            ) -> BoxFuture<'a, Result<AdoptOk, RuntimeError>> {
+                Box::pin(async { Err(RuntimeError::Failed("stub".into())) })
+            }
+            fn close<'a>(&'a self, _id: &'a str) -> BoxFuture<'a, Result<(), RuntimeError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn close_owned<'a>(
+                &'a self,
+                _id: &'a str,
+                _own: RuntimeOwnership,
+            ) -> BoxFuture<'a, Result<(), RuntimeError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn verify_session<'a>(
+                &'a self,
+                _id: &'a str,
+            ) -> BoxFuture<'a, Result<whorl_launcher::Actual, RuntimeError>> {
+                Box::pin(async { Err(RuntimeError::Failed("stub".into())) })
+            }
+            fn plan_launch(&self, _req: PlanRequest) -> Result<PlanView, RuntimeError> {
+                Err(RuntimeError::Failed("stub".into()))
+            }
+        }
+
+        async fn start_mock_cdp(window_id: i64, set_bounds_delay: Duration) -> u16 {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                loop {
+                    let Ok((mut stream, _)) = listener.accept().await else {
+                        break;
+                    };
+                    tokio::spawn(async move {
+                        let mut head = Vec::new();
+                        let mut buf = [0u8; 2048];
+                        loop {
+                            let Ok(n) = stream.read(&mut buf).await else {
+                                return;
+                            };
+                            if n == 0 {
+                                return;
+                            }
+                            head.extend_from_slice(&buf[..n]);
+                            if head.windows(4).any(|w| w == b"\r\n\r\n") || head.len() > 16384 {
+                                break;
+                            }
+                        }
+                        let text_head = String::from_utf8_lossy(&head).to_string();
+                        if !text_head
+                            .to_ascii_lowercase()
+                            .contains("upgrade: websocket")
+                        {
+                            let body = format!(
+                                r#"{{"Browser":"Chrome/150","Protocol-Version":"1.3","User-Agent":"ua","webSocketDebuggerUrl":"ws://127.0.0.1:{port}/devtools/browser/fake"}}"#
+                            );
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            );
+                            let _ = stream.write_all(resp.as_bytes()).await;
+                            return;
+                        }
+                        let key = text_head
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.trim()
+                                    .eq_ignore_ascii_case("sec-websocket-key")
+                                    .then(|| v.trim().to_string())
+                            })
+                            .unwrap_or_default();
+                        let accept = {
+                            // RFC 6455 Sec-WebSocket-Accept (SHA-1 + base64)
+                            let input = format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+                            let mut h: [u32; 5] =
+                                [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
+                            let mut msg = input.into_bytes();
+                            let bit_len = (msg.len() as u64) * 8;
+                            msg.push(0x80);
+                            while (msg.len() % 64) != 56 {
+                                msg.push(0);
+                            }
+                            msg.extend_from_slice(&bit_len.to_be_bytes());
+                            for chunk in msg.as_chunks::<64>().0 {
+                                let mut w = [0u32; 80];
+                                for i in 0..16 {
+                                    w[i] = u32::from_be_bytes([
+                                        chunk[i * 4],
+                                        chunk[i * 4 + 1],
+                                        chunk[i * 4 + 2],
+                                        chunk[i * 4 + 3],
+                                    ]);
+                                }
+                                for i in 16..80 {
+                                    w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16])
+                                        .rotate_left(1);
+                                }
+                                let (mut a, mut b, mut c, mut d, mut e) =
+                                    (h[0], h[1], h[2], h[3], h[4]);
+                                for (i, &wi) in w.iter().enumerate() {
+                                    let (f, k) = match i {
+                                        0..=19 => ((b & c) | ((!b) & d), 0x5A827999),
+                                        20..=39 => (b ^ c ^ d, 0x6ED9EBA1),
+                                        40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDC),
+                                        _ => (b ^ c ^ d, 0xCA62C1D6),
+                                    };
+                                    let t = a
+                                        .rotate_left(5)
+                                        .wrapping_add(f)
+                                        .wrapping_add(e)
+                                        .wrapping_add(k)
+                                        .wrapping_add(wi);
+                                    e = d;
+                                    d = c;
+                                    c = b.rotate_left(30);
+                                    b = a;
+                                    a = t;
+                                }
+                                h[0] = h[0].wrapping_add(a);
+                                h[1] = h[1].wrapping_add(b);
+                                h[2] = h[2].wrapping_add(c);
+                                h[3] = h[3].wrapping_add(d);
+                                h[4] = h[4].wrapping_add(e);
+                            }
+                            let mut digest = [0u8; 20];
+                            for (i, x) in h.iter().enumerate() {
+                                digest[i * 4..i * 4 + 4].copy_from_slice(&x.to_be_bytes());
+                            }
+                            use base64::Engine as _;
+                            base64::engine::general_purpose::STANDARD.encode(digest)
+                        };
+                        let handshake = format!(
+                            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+                        );
+                        if stream.write_all(handshake.as_bytes()).await.is_err() {
+                            return;
+                        }
+                        let mut pending = match head.windows(4).position(|w| w == b"\r\n\r\n") {
+                            Some(i) => head[i + 4..].to_vec(),
+                            None => Vec::new(),
+                        };
+                        let (mut rd, mut wr) = stream.into_split();
+                        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+                        let send_task = tokio::spawn(async move {
+                            while let Some(text) = rx.recv().await {
+                                let data = text.as_bytes();
+                                let mut frame = Vec::with_capacity(data.len() + 10);
+                                frame.push(0x81);
+                                if data.len() < 126 {
+                                    frame.push(data.len() as u8);
+                                } else {
+                                    frame.push(126);
+                                    frame.extend_from_slice(&(data.len() as u16).to_be_bytes());
+                                }
+                                frame.extend_from_slice(data);
+                                if wr.write_all(&frame).await.is_err() {
+                                    break;
+                                }
+                            }
+                        });
+                        loop {
+                            while pending.len() < 2 {
+                                let mut b = [0u8; 1024];
+                                let Ok(n) = rd.read(&mut b).await else {
+                                    send_task.abort();
+                                    return;
+                                };
+                                if n == 0 {
+                                    send_task.abort();
+                                    return;
+                                }
+                                pending.extend_from_slice(&b[..n]);
+                            }
+                            let b0 = pending[0];
+                            let b1 = pending[1];
+                            let opcode = b0 & 0x0f;
+                            let masked = (b1 & 0x80) != 0;
+                            let mut hdr = 2usize;
+                            let mut len = usize::from(b1 & 0x7f);
+                            if len == 126 {
+                                while pending.len() < 4 {
+                                    let mut b = [0u8; 1024];
+                                    let Ok(n) = rd.read(&mut b).await else {
+                                        send_task.abort();
+                                        return;
+                                    };
+                                    if n == 0 {
+                                        send_task.abort();
+                                        return;
+                                    }
+                                    pending.extend_from_slice(&b[..n]);
+                                }
+                                len = usize::from(u16::from_be_bytes([pending[2], pending[3]]));
+                                hdr = 4;
+                            }
+                            let need = hdr + if masked { 4 } else { 0 } + len;
+                            while pending.len() < need {
+                                let mut b = [0u8; 1024];
+                                let Ok(n) = rd.read(&mut b).await else {
+                                    send_task.abort();
+                                    return;
+                                };
+                                if n == 0 {
+                                    send_task.abort();
+                                    return;
+                                }
+                                pending.extend_from_slice(&b[..n]);
+                            }
+                            let frame: Vec<u8> = pending.drain(..need).collect();
+                            if opcode == 0x8 {
+                                break;
+                            }
+                            if opcode != 0x1 {
+                                continue;
+                            }
+                            let payload: Vec<u8> = if masked {
+                                let mask = &frame[hdr..hdr + 4];
+                                frame[hdr + 4..]
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, v)| v ^ mask[i % 4])
+                                    .collect()
+                            } else {
+                                frame[hdr..].to_vec()
+                            };
+                            let Ok(v) = serde_json::from_slice::<Value>(&payload) else {
+                                continue;
+                            };
+                            let Some(id) = v.get("id").cloned() else {
+                                continue;
+                            };
+                            let method = v.get("method").and_then(Value::as_str).unwrap_or("");
+                            let result = match method {
+                                "Target.getTargets" => json!({
+                                    "targetInfos": [{"targetId": "T1", "type": "page", "title": "p", "url": "https://example.com"}]
+                                }),
+                                "Browser.getWindowForTarget" => json!({
+                                    "windowId": window_id,
+                                    "bounds": {"left": 0, "top": 0, "width": 800, "height": 600, "windowState": "normal"},
+                                }),
+                                "Browser.setWindowBounds" => {
+                                    if !set_bounds_delay.is_zero() {
+                                        tokio::time::sleep(set_bounds_delay).await;
+                                    }
+                                    json!({})
+                                }
+                                _ => json!({}),
+                            };
+                            let _ = tx.send(json!({"id": id, "result": result}).to_string());
+                        }
+                        send_task.abort();
+                    });
+                }
+            });
+            port
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = whorl_store::Store::open(dir.path()).unwrap();
+        let key = store.ensure_api_key().unwrap();
+        let fast1 = store.create_default_window("windows", "fast-1").unwrap();
+        let slow = store.create_default_window("windows", "slow-1").unwrap();
+        let fast2 = store.create_default_window("windows", "fast-2").unwrap();
+
+        let p1 = start_mock_cdp(101, Duration::ZERO).await;
+        let p_slow = start_mock_cdp(102, Duration::from_secs(3)).await;
+        let p2 = start_mock_cdp(103, Duration::ZERO).await;
+        let pid = std::process::id();
+        let mk_view = |id: &str, port: u16| SessionView {
+            window_id: id.to_string(),
+            pid,
+            port,
+            version: "150".into(),
+            browser: "Chrome/150".into(),
+            user_data_dir: format!("/tmp/{id}"),
+            log_path: format!("/tmp/{id}.log"),
+            args: vec![],
+            started_at: now_ms(),
+            headless: true,
+            injection_mode: "extension".into(),
+        };
+        let rt = Arc::new(StubRuntime(Mutex::new(vec![
+            mk_view(&fast1.id, p1),
+            mk_view(&slow.id, p_slow),
+            mk_view(&fast2.id, p2),
+        ])));
+        let mut cfg = crate::Config::new(store, key);
+        cfg.runtime = Some(rt);
+        let app = Arc::new(App::new(cfg));
+
+        let started = std::time::Instant::now();
+        let resp = arrange_windows_with_timeout(
+            app,
+            ArrangeRequest {
+                window_ids: vec![fast1.id.clone(), slow.id.clone(), fast2.id.clone()],
+                ..ArrangeRequest::default()
+            },
+            Duration::from_millis(500),
+        )
+        .await;
+        let elapsed = started.elapsed();
+
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["ok"], true, "超时应返回已完成的部分结果: {body}");
+        let applied = body["applied"].as_array().unwrap();
+        let ids: Vec<&str> = applied
+            .iter()
+            .filter_map(|v| v["windowId"].as_str())
+            .collect();
+        assert_eq!(ids, vec![fast1.id.as_str(), fast2.id.as_str()]);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "超时取消后应立刻返回部分结果，实际 {elapsed:?}"
+        );
+    }
 }

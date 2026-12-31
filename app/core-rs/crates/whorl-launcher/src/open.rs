@@ -4170,7 +4170,7 @@ mod tests {
         let h = d.path().to_str().unwrap();
         let mgr = Manager::new(h, "no-such-kernel");
         let n = 8usize;
-        let delay_ms = 200u64;
+        let delay_ms = 400u64;
         let mut fakes = Vec::with_capacity(n);
         let mut ids = Vec::with_capacity(n);
         for i in 0..n {
@@ -4217,10 +4217,16 @@ mod tests {
                 "close_all 后不得残留运行记录 {id}"
             );
         }
-        // 8 × 200ms = 1600ms 串行基线；8 并发应远低于串行时间（>= 3x 加速）。
+        // 8 × 400ms = 3200ms 串行基线（Windows 上另含每次 taskkill 软终止 200ms 宽限，串行 >= 4800ms）；
+        // 8 并发应远低于串行时间（>= 3x 加速）。
+        let max_elapsed = if cfg!(windows) {
+            Duration::from_millis(2200)
+        } else {
+            Duration::from_millis(1200)
+        };
         assert!(
-            elapsed < Duration::from_millis(900),
-            "Manager::close_all 应并发关闭 8 个慢会话，实际耗时 {elapsed:?}"
+            elapsed < max_elapsed,
+            "Manager::close_all 应并发关闭 8 个慢会话，实际耗时 {elapsed:?}（上限 {max_elapsed:?}）"
         );
     }
 

@@ -743,7 +743,7 @@ export function WindowsWorkbench({
   }
 
   return (
-    <div className="mx-auto flex min-h-0 w-full max-w-[1120px] flex-1 flex-col gap-4 px-5 pt-5 pb-5">
+    <div className="mx-auto flex min-h-0 w-full max-w-[1120px] flex-1 flex-col gap-4 px-3 pt-4 pb-5 sm:px-5 sm:pt-5">
       <h1 className="sr-only">浏览器窗口</h1>
       <AnimatePresence>
         {backendDown && (
@@ -756,7 +756,7 @@ export function WindowsWorkbench({
           >
             <div
               role="alert"
-              className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] px-4 py-2.5 text-[13px]"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] px-4 py-2.5 text-body-sm"
               style={{
                 background: 'var(--w-danger-soft)',
                 border: '1px solid var(--w-danger)',
@@ -772,7 +772,7 @@ export function WindowsWorkbench({
                 whileTap={{ scale: 0.96 }}
                 disabled={restartingBackend}
                 onClick={() => void handleRestartBackend()}
-                className="inline-flex items-center gap-1.5 rounded-[8px] px-3 py-1 text-[12px] font-medium text-white disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 rounded-[8px] px-3 py-1 text-label-md font-medium text-white disabled:opacity-60"
                 style={{ background: 'var(--w-danger)' }}
               >
                 <RefreshCw className={`size-3.5 ${restartingBackend ? 'animate-spin' : ''}`} />
@@ -784,8 +784,8 @@ export function WindowsWorkbench({
       </AnimatePresence>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="relative flex w-72 items-center">
+        <div className="flex w-full flex-wrap items-center gap-2.5 sm:w-auto">
+          <div className="relative flex w-full items-center sm:w-72">
             <Search
               className="pointer-events-none absolute left-3 size-3.5"
               style={{ color: 'var(--w-text-faint)' }}
@@ -800,7 +800,7 @@ export function WindowsWorkbench({
               onChange={(e) => setQuery(e.target.value)}
               placeholder="搜索窗口、备注或代理…"
               aria-label="搜索窗口"
-              className={`w-full rounded-[9px] py-1.5 pl-8 text-[13px] outline-none transition-colors ${query ? 'pr-8' : 'pr-12'}`}
+              className={`w-full rounded-[9px] py-1.5 pl-8 text-body-sm outline-none transition-colors ${query ? 'pr-8' : 'pr-12'}`}
               style={{
                 background: 'var(--w-surface)',
                 color: 'var(--w-text)',
@@ -819,7 +819,7 @@ export function WindowsWorkbench({
               </button>
             ) : (
               <kbd
-                className="t-mono pointer-events-none absolute right-2 rounded px-1.5 py-0.5 text-[10.5px]"
+                className="t-mono pointer-events-none absolute right-2 rounded px-1.5 py-0.5 text-mono-sm"
                 style={{
                   background: 'var(--w-surface-subtle)',
                   color: 'var(--w-text-faint)'
@@ -853,7 +853,7 @@ export function WindowsWorkbench({
                   role="tab"
                   aria-selected={active}
                   onClick={() => setFilter(item.id)}
-                  className="relative inline-flex items-center gap-1.5 rounded-[7px] px-3 py-1 text-[12.5px] font-medium transition-colors"
+                  className="relative inline-flex items-center gap-1.5 rounded-[7px] px-3 py-1 text-body-sm font-medium transition-colors"
                   style={{
                     color: active ? 'var(--w-text)' : 'var(--w-text-muted)'
                   }}
@@ -871,7 +871,7 @@ export function WindowsWorkbench({
                   )}
                   <span className="relative z-10">{item.label}</span>
                   <span
-                    className="t-nums relative z-10 text-[11.5px]"
+                    className="t-nums relative z-10 text-label-sm"
                     style={{
                       color: item.id === 'running' && item.count > 0 ? 'var(--w-running)' : 'var(--w-text-faint)'
                     }}
@@ -884,19 +884,19 @@ export function WindowsWorkbench({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
           <motion.button
             type="button"
             whileTap={{ scale: 0.97 }}
             onClick={() => setSimilarityOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-[9px] px-3.5 py-1.5 text-[13px] font-medium transition-colors hover:bg-[var(--w-surface-hover)]"
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-[9px] px-3 py-1.5 text-body-sm font-medium transition-colors hover:bg-[var(--w-surface-hover)] sm:px-3.5"
             style={{
               background: 'var(--w-surface)',
               color: 'var(--w-text-secondary)',
               border: '1px solid var(--w-border)'
             }}
           >
-            <ShieldCheck className="size-3.5" />
+            <ShieldCheck className="size-3.5 shrink-0" />
             <span>相似度检查</span>
           </motion.button>
 
@@ -904,14 +904,14 @@ export function WindowsWorkbench({
             type="button"
             whileTap={{ scale: 0.97 }}
             onClick={() => setTemplatesOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-[9px] px-3.5 py-1.5 text-[13px] font-medium transition-colors hover:bg-[var(--w-surface-hover)]"
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-[9px] px-3 py-1.5 text-body-sm font-medium transition-colors hover:bg-[var(--w-surface-hover)] sm:px-3.5"
             style={{
               background: 'var(--w-surface)',
               color: 'var(--w-text-secondary)',
               border: '1px solid var(--w-border)'
             }}
           >
-            <LayoutTemplate className="size-3.5" />
+            <LayoutTemplate className="size-3.5 shrink-0" />
             <span>模板</span>
           </motion.button>
 
@@ -919,14 +919,14 @@ export function WindowsWorkbench({
             type="button"
             whileTap={{ scale: 0.97 }}
             onClick={openImport}
-            className="inline-flex items-center gap-1.5 rounded-[9px] px-3.5 py-1.5 text-[13px] font-medium transition-colors hover:bg-[var(--w-surface-hover)]"
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-[9px] px-3 py-1.5 text-body-sm font-medium transition-colors hover:bg-[var(--w-surface-hover)] sm:px-3.5"
             style={{
               background: 'var(--w-surface)',
               color: 'var(--w-text-secondary)',
               border: '1px solid var(--w-border)'
             }}
           >
-            <Upload className="size-3.5" />
+            <Upload className="size-3.5 shrink-0" />
             <span>导入备份</span>
           </motion.button>
 
@@ -936,18 +936,18 @@ export function WindowsWorkbench({
             onClick={() => {
               setTrashOpen(true);
             }}
-            className="inline-flex items-center gap-1.5 rounded-[9px] px-3.5 py-1.5 text-[13px] font-medium transition-colors hover:bg-[var(--w-surface-hover)]"
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-[9px] px-3 py-1.5 text-body-sm font-medium transition-colors hover:bg-[var(--w-surface-hover)] sm:px-3.5"
             style={{
               background: 'var(--w-surface)',
               color: 'var(--w-text-secondary)',
               border: '1px solid var(--w-border)'
             }}
           >
-            <Trash2 className="size-3.5" />
+            <Trash2 className="size-3.5 shrink-0" />
             <span>回收站</span>
             <span
               data-testid="workbench-trash-badge"
-              className="t-nums inline-flex min-w-[20px] items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-semibold"
+              className="t-nums inline-flex min-w-[20px] items-center justify-center rounded-full px-1.5 py-0.5 text-label-sm font-semibold"
               style={{
                 background: trashCount > 0 ? 'var(--w-brand-soft)' : 'var(--w-surface-subtle)',
                 color: trashCount > 0 ? 'var(--w-brand)' : 'var(--w-text-muted)'
@@ -963,13 +963,13 @@ export function WindowsWorkbench({
             whileTap={{ scale: 0.97 }}
             transition={SPRING_POP}
             onClick={openNew}
-            className="inline-flex items-center gap-1.5 rounded-[9px] px-4 py-1.5 text-[13px] font-medium"
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-[9px] px-4 py-1.5 text-body-sm font-medium"
             style={{
               background: 'var(--w-accent)',
               color: 'var(--w-accent-fg)'
             }}
           >
-            <Plus className="size-4" />
+            <Plus className="size-4 shrink-0" />
             <span>新建窗口</span>
           </motion.button>
         </div>
@@ -991,8 +991,8 @@ export function WindowsWorkbench({
           >
             <Monitor className="size-6" />
           </div>
-          <h2 className="mt-4 text-[16px] font-semibold">还没有隔离浏览器窗口</h2>
-          <p className="mt-1.5 max-w-[360px] text-[13px]" style={{ color: 'var(--w-text-muted)' }}>
+          <h2 className="mt-4 text-title-md font-semibold">还没有隔离浏览器窗口</h2>
+          <p className="mt-1.5 max-w-[360px] text-body-sm" style={{ color: 'var(--w-text-muted)' }}>
             每个窗口拥有独立的本地 Profile、确定性硬件指纹与代理出口，互不串号、零云端上传。
           </p>
           <motion.button
@@ -1000,7 +1000,7 @@ export function WindowsWorkbench({
             whileHover={{ scale: 1.02 }}
             whileTap={{ scale: 0.97 }}
             onClick={openNew}
-            className="mt-6 inline-flex items-center gap-2 rounded-[10px] px-5 py-2.5 text-[13.5px] font-medium"
+            className="mt-6 inline-flex items-center gap-2 rounded-[10px] px-5 py-2.5 text-body-md font-medium"
             style={{
               background: 'var(--w-accent)',
               color: 'var(--w-accent-fg)'
@@ -1021,7 +1021,7 @@ export function WindowsWorkbench({
             <AriaTableRowGroup className="hidden shrink-0 md:block">
               <AriaTableRow
                 rowIndex={1}
-                className="grid grid-cols-12 items-center gap-3 px-4 py-2.5 text-[11.5px] font-medium"
+                className="grid grid-cols-12 items-center gap-3 px-4 py-2.5 text-label-sm font-medium"
                 style={{
                   color: 'var(--w-text-faint)',
                   borderBottom: '1px solid var(--w-border)'
@@ -1034,12 +1034,12 @@ export function WindowsWorkbench({
               </AriaTableRow>
             </AriaTableRowGroup>
 
-          <ScrollArea role="rowgroup" ref={scrollAreaRef} style={{ borderColor: 'var(--w-border)' }}>
+          <ScrollArea responsive role="rowgroup" ref={scrollAreaRef} style={{ borderColor: 'var(--w-border)' }}>
             {displayRows.length === 0 ? (
               <AriaTableRow rowIndex={2}>
                     <AriaTableCell
                       colSpan={4}
-                      className="py-14 text-center text-[13px]"
+                      className="py-14 text-center text-body-sm"
                       style={{ color: 'var(--w-text-muted)' }}
                     >
                       <LiveStatus>{windowsQuery.isLoading ? '正在加载窗口…' : '没有符合筛选条件的窗口'}</LiveStatus>
@@ -1109,7 +1109,7 @@ export function WindowsWorkbench({
                         zIndex: draggingId === w.id ? 2 : undefined
                       }}
                     >
-                      <AriaTableCell className="col-span-4 flex min-w-0 items-center gap-2.5">
+                      <AriaTableCell className="flex min-w-0 items-center gap-2.5 md:col-span-4">
                         <button
                           ref={(el) => {
                             if (el) dragHandleRefs.current.set(w.id, el);
@@ -1156,7 +1156,7 @@ export function WindowsWorkbench({
                           }}
                         >
                           <p
-                            className="flex items-center gap-1 truncate text-[13.5px] font-medium leading-snug"
+                            className="flex items-center gap-1 truncate text-body-md font-medium leading-snug"
                             style={{ color: 'var(--w-text)' }}
                           >
                             {w.pinned && <Pin className="size-3 shrink-0" style={{ color: 'var(--w-brand)' }} aria-label="已置顶" />}
@@ -1189,7 +1189,7 @@ export function WindowsWorkbench({
                                   setRemarkEdit(null);
                                 }
                               }}
-                              className="mt-0.5 w-full rounded border px-1 py-0.5 text-[11.5px] outline-none"
+                              className="mt-0.5 w-full rounded border px-1 py-0.5 text-label-sm outline-none"
                               style={{
                                 background: 'var(--w-surface)',
                                 borderColor: 'var(--w-brand)',
@@ -1197,17 +1197,17 @@ export function WindowsWorkbench({
                               }}
                             />
                           ) : (
-                            <p className="truncate text-[11.5px] leading-snug" style={{ color: 'var(--w-text-faint)' }}>
+                            <p className="truncate text-label-sm leading-snug" style={{ color: 'var(--w-text-faint)' }}>
                               {w.remark || '双击添加备注'}
                             </p>
                           )}
                         </div>
                       </AriaTableCell>
 
-                      <AriaTableCell className="col-span-3 flex min-w-0 flex-col gap-1.5">
-                        <div className="flex items-center gap-1.5 min-w-0">
+                      <AriaTableCell className="flex min-w-0 flex-col gap-1.5 md:col-span-3">
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5 md:flex-nowrap">
                           <span
-                            className="t-mono truncate text-[12px] font-medium"
+                            className="t-mono break-words [overflow-wrap:anywhere] text-mono-sm font-medium md:truncate"
                             style={{ color: 'var(--w-text-secondary)' }}
                           >
                             {formatProxyLine(proxy)}
@@ -1220,7 +1220,7 @@ export function WindowsWorkbench({
                                 e.stopPropagation();
                                 openRisk(w);
                               }}
-                              className="hit-target-24 shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+                              className="hit-target-24 shrink-0 rounded-full px-2 py-0.5 text-label-sm font-medium"
                               style={{
                                 background: 'var(--w-warning-soft)',
                                 color: 'var(--w-warning)'
@@ -1231,7 +1231,7 @@ export function WindowsWorkbench({
                           )}
                         </div>
                         <div className="flex min-w-0 items-center gap-1">
-                          <span className="t-mono truncate text-[11.5px]" style={{ color: 'var(--w-text-faint)' }}>
+                          <span className="t-mono truncate text-mono-sm" style={{ color: 'var(--w-text-faint)' }}>
                             {proxy
                               ? [city, tz].filter(Boolean).join(' · ') || '出口待探测'
                               : tz || '出口待探测'}
@@ -1253,14 +1253,14 @@ export function WindowsWorkbench({
                         </div>
                       </AriaTableCell>
 
-                      <AriaTableCell className="col-span-3 flex flex-col items-start gap-1.5">
-                        <span className="t-mono text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>
+                      <AriaTableCell className="flex min-w-0 flex-col items-start gap-1.5 md:col-span-3">
+                        <span className="t-mono text-mono-sm font-medium" style={{ color: 'var(--w-text-secondary)' }}>
                           {[osLabelOf(w.osType), screenLabel].filter(Boolean).join(' · ')}
                         </span>
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span
                             title={`启动窗口大小：${w.windowWidth || 1280} × ${w.windowHeight || 800}${settings?.headless ? '（默认无头模式）' : ''}`}
-                            className="t-mono inline-flex items-center gap-1 text-[11.5px]"
+                            className="t-mono inline-flex items-center gap-1 text-mono-sm"
                             style={{ color: 'var(--w-text-faint)' }}
                           >
                             <AppWindow className="size-3 shrink-0 opacity-80" aria-hidden="true" />
@@ -1276,7 +1276,7 @@ export function WindowsWorkbench({
                                 e.stopPropagation();
                                 openEdit(w);
                               }}
-                              className="hit-target-24 shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+                              className="hit-target-24 shrink-0 rounded-full px-2 py-0.5 text-label-sm font-medium"
                               style={{
                                 background: 'var(--w-warning-soft)',
                                 color: 'var(--w-warning)'
@@ -1294,7 +1294,7 @@ export function WindowsWorkbench({
                           }}
                           title="扩展管理"
                           aria-label={`${w.pluginAll ? '扩展 全部' : `扩展 ${boundExtCount}`}，管理 ${w.name}`}
-                          className="hit-target-24 group inline-flex w-fit items-center gap-1 whitespace-nowrap py-0.5 text-left text-[11.5px] leading-4 transition-colors"
+                          className="hit-target-24 group inline-flex w-fit items-center gap-1 whitespace-nowrap py-0.5 text-left text-label-sm leading-4 transition-colors"
                           style={{
                             background: 'transparent',
                             color: w.pluginAll || boundExtCount > 0 ? 'var(--w-brand)' : 'var(--w-text-faint)'
@@ -1307,7 +1307,7 @@ export function WindowsWorkbench({
                         </button>
                       </AriaTableCell>
 
-                      <AriaTableCell className="col-span-2 flex items-center justify-end gap-1.5">
+                      <AriaTableCell className="flex items-center justify-end gap-1.5 md:col-span-2">
                         <motion.button
                           type="button"
                           whileTap={{ scale: 0.92 }}
@@ -1326,7 +1326,7 @@ export function WindowsWorkbench({
                           whileTap={{ scale: 0.95 }}
                           transition={SPRING_POP}
                           onClick={() => void handleToggleRun(w)}
-                          className="inline-flex min-w-[62px] items-center justify-center gap-1.5 rounded-[8px] px-3 py-1.5 text-[12.5px] font-medium disabled:cursor-not-allowed"
+                          className="inline-flex min-w-[62px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-[8px] px-3 py-1.5 text-body-sm font-medium disabled:cursor-not-allowed"
                           style={
                             isPending
                               ? {

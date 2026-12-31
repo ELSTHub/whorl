@@ -80,7 +80,7 @@ function MagnifyDockItem({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 2, scale: 0.95 }}
             transition={{ duration: 0.1, ease: EASE_OUT }}
-            className="pointer-events-none absolute -top-8 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-medium"
+            className="pointer-events-none absolute -top-8 whitespace-nowrap rounded-full px-2.5 py-0.5 text-label-sm font-medium"
             style={{
               background: 'var(--w-accent)',
               color: 'var(--w-accent-fg)',

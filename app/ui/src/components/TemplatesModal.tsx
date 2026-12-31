@@ -111,8 +111,8 @@ export function TemplatesModal({ open, onClose, onUseTemplate }: TemplatesModalP
         >
               <div className="flex items-start justify-between px-5 py-4" style={{ borderBottom: '1px solid var(--w-border)' }}>
                 <div>
-                  <DialogTitle className="text-[15.5px] font-semibold text-inherit">窗口模板</DialogTitle>
-                  <DialogDescription className="mt-0.5 text-[12px]" style={{ color: 'var(--w-text-muted)' }}>
+                  <DialogTitle className="text-title-md font-semibold text-inherit">窗口模板</DialogTitle>
+                  <DialogDescription className="mt-0.5 text-label-md" style={{ color: 'var(--w-text-muted)' }}>
                     保存调好的环境参数，新建窗口时自动套用并生成全新独立指纹
                   </DialogDescription>
                 </div>
@@ -130,7 +130,7 @@ export function TemplatesModal({ open, onClose, onUseTemplate }: TemplatesModalP
 
               <div className="flex flex-col gap-5 overflow-y-auto px-5 py-4">
                 <section className="rounded-[12px] p-3.5" style={{ background: 'var(--w-surface-subtle)', border: '1px solid var(--w-border)' }}>
-                  <h3 className="text-[12.5px] font-semibold" style={{ color: 'var(--w-text-secondary)' }}>从已有窗口创建</h3>
+                  <h3 className="text-body-sm font-semibold" style={{ color: 'var(--w-text-secondary)' }}>从已有窗口创建</h3>
                   <div className="mt-2.5 flex flex-col gap-2">
                     <select
                       aria-label="来源窗口"
@@ -143,7 +143,7 @@ export function TemplatesModal({ open, onClose, onUseTemplate }: TemplatesModalP
                           if (w) setTplName(`${w.name} 模板`.slice(0, 80));
                         }
                       }}
-                      className="w-full rounded-[9px] px-3 py-2 text-[13px] outline-none"
+                      className="w-full rounded-[9px] px-3 py-2 text-body-sm outline-none"
                       style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
                     >
                       <option value="">选择来源窗口…</option>
@@ -157,7 +157,7 @@ export function TemplatesModal({ open, onClose, onUseTemplate }: TemplatesModalP
                       onChange={(e) => setTplName(e.target.value)}
                       placeholder="模板名称（留空则按来源窗口命名）"
                       maxLength={80}
-                      className="w-full rounded-[9px] px-3 py-2 text-[13px] outline-none"
+                      className="w-full rounded-[9px] px-3 py-2 text-body-sm outline-none"
                       style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
                     />
                     <div className="flex items-center gap-2">
@@ -166,14 +166,14 @@ export function TemplatesModal({ open, onClose, onUseTemplate }: TemplatesModalP
                         value={tplDesc}
                         onChange={(e) => setTplDesc(e.target.value)}
                         placeholder="描述（可选，如适用场景说明）"
-                        className="min-w-0 flex-1 rounded-[9px] px-3 py-2 text-[13px] outline-none"
+                        className="min-w-0 flex-1 rounded-[9px] px-3 py-2 text-body-sm outline-none"
                         style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
                       />
                       <button
                         type="button"
                         disabled={creating}
                         onClick={() => void handleCreate()}
-                        className="inline-flex shrink-0 items-center gap-1 rounded-[9px] px-3.5 py-2 text-[12.5px] font-medium disabled:opacity-60"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-[9px] px-3.5 py-2 text-body-sm font-medium disabled:opacity-60"
                         style={{ background: 'var(--w-accent)', color: 'var(--w-accent-fg)' }}
                       >
                         {creating ? <Loader2 className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />}
@@ -185,19 +185,19 @@ export function TemplatesModal({ open, onClose, onUseTemplate }: TemplatesModalP
 
                 <section className="flex flex-col gap-2.5">
                   <div className="flex items-center justify-between">
-                    <h3 className="text-[12.5px] font-semibold" style={{ color: 'var(--w-text-secondary)' }}>
+                    <h3 className="text-body-sm font-semibold" style={{ color: 'var(--w-text-secondary)' }}>
                       已存模板（{templates.length}）
                     </h3>
                   </div>
                   {templatesQuery.isLoading ? (
-                    <div className="flex items-center justify-center gap-2 py-8 text-[13px]" style={{ color: 'var(--w-text-muted)' }}>
+                    <div className="flex items-center justify-center gap-2 py-8 text-body-sm" style={{ color: 'var(--w-text-muted)' }}>
                       <Loader2 className="size-4 animate-spin" />
                       <span>正在加载模板…</span>
                     </div>
                   ) : templatesQuery.isError ? (
-                    <p className="py-4 text-center text-[12.5px]" style={{ color: 'var(--w-danger)' }}>模板加载失败</p>
+                    <p className="py-4 text-center text-body-sm" style={{ color: 'var(--w-danger)' }}>模板加载失败</p>
                   ) : templates.length === 0 ? (
-                    <p className="py-6 text-center text-[12.5px]" style={{ color: 'var(--w-text-muted)' }}>
+                    <p className="py-6 text-center text-body-sm" style={{ color: 'var(--w-text-muted)' }}>
                       还没有模板。可从上方选择已有窗口提取配置，或在编辑窗口时点「存为模板」。
                     </p>
                   ) : (
@@ -209,11 +209,11 @@ export function TemplatesModal({ open, onClose, onUseTemplate }: TemplatesModalP
                       >
                         <div className="flex items-start justify-between gap-3">
                           <div className="min-w-0 flex-1">
-                            <p className="truncate text-[13px] font-semibold">{tpl.name}</p>
+                            <p className="truncate text-body-sm font-semibold">{tpl.name}</p>
                             {tpl.description && (
-                              <p className="mt-0.5 truncate text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>{tpl.description}</p>
+                              <p className="mt-0.5 truncate text-label-sm" style={{ color: 'var(--w-text-muted)' }}>{tpl.description}</p>
                             )}
-                            <p className="mt-1 text-[11.5px]" style={{ color: 'var(--w-text-faint)' }}>{templateSummaryText(tpl)}</p>
+                            <p className="mt-1 text-label-sm" style={{ color: 'var(--w-text-faint)' }}>{templateSummaryText(tpl)}</p>
                           </div>
                           <div className="flex shrink-0 items-center gap-1.5">
                             <button
@@ -231,7 +231,7 @@ export function TemplatesModal({ open, onClose, onUseTemplate }: TemplatesModalP
                                 onUseTemplate(tpl);
                                 onClose();
                               }}
-                              className="rounded-[8px] px-3 py-1.5 text-[12px] font-medium"
+                              className="rounded-[8px] px-3 py-1.5 text-label-md font-medium"
                               style={{
                                 background: 'var(--w-surface)',
                                 color: 'var(--w-brand)',

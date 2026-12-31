@@ -162,6 +162,7 @@ describe('V01Titlebar 平台窗口控制按钮', () => {
     const trigger = await screen.findByRole('button', { name: /版本与服务状态/ });
     expect(trigger).toHaveAttribute('type', 'button');
     expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(trigger.closest('.hidden')).toBeNull();
 
     trigger.focus();
     expect(document.activeElement).toBe(trigger);

@@ -728,8 +728,8 @@ export function WindowFormModal({
       >
             <div className="flex items-center justify-between px-5 py-4" style={{ borderBottom: '1px solid var(--w-border)' }}>
               <div>
-                <DialogTitle className="text-[15.5px] font-semibold leading-tight text-inherit">{editing ? '编辑窗口' : '新建窗口'}</DialogTitle>
-                <DialogDescription className="mt-0.5 text-[12px]" style={{ color: 'var(--w-text-muted)' }}>
+                <DialogTitle className="text-title-md font-semibold leading-tight text-inherit">{editing ? '编辑窗口' : '新建窗口'}</DialogTitle>
+                <DialogDescription className="mt-0.5 text-label-md" style={{ color: 'var(--w-text-muted)' }}>
                   {lockProxyFingerprint ? (proxyUnlocked ? '本窗口代理已临时解锁（保存后恢复锁定，全局锁定与指纹仍受保护）' : '代理与指纹已锁定（可单独解锁本窗口代理），支持按出口对齐时区与语言') : editing ? '指纹标识已锁定保护，仅调整名称、网络与窗口尺寸' : '后台自动生成独立防关联指纹，无需手动调参'}
                 </DialogDescription>
               </div>
@@ -748,7 +748,7 @@ export function WindowFormModal({
             <ScrollArea className="flex flex-col gap-5 px-5 py-4">
               {!editing && availableTemplates.length > 0 && (
                 <div className="flex flex-col gap-1.5">
-                  <label htmlFor="v01-template" className="text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>
+                  <label htmlFor="v01-template" className="text-label-md font-medium" style={{ color: 'var(--w-text-secondary)' }}>
                     套用模板
                   </label>
                   <select
@@ -756,7 +756,7 @@ export function WindowFormModal({
                     aria-label="套用模板"
                     value={selectedTemplateId}
                     onChange={(e) => handleApplyTemplate(e.target.value)}
-                    className="rounded-[9px] px-3 py-2 text-[13px] outline-none"
+                    className="rounded-[9px] px-3 py-2 text-body-sm outline-none"
                     style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
                   >
                     <option value="">不使用模板（纯随机指纹）</option>
@@ -764,7 +764,7 @@ export function WindowFormModal({
                       <option key={t.id} value={t.id}>{t.name}</option>
                     ))}
                   </select>
-                  <p className="text-[11px]" style={{ color: 'var(--w-text-faint)' }}>
+                  <p className="text-label-sm" style={{ color: 'var(--w-text-faint)' }}>
                     套用后自动生成全新随机指纹，不影响已选代理
                   </p>
                 </div>
@@ -772,14 +772,14 @@ export function WindowFormModal({
               {editing && (
                 <div className="rounded-[10px] px-3 py-2.5" style={{ background: 'var(--w-surface-subtle)', border: '1px solid var(--w-border)' }}>
                   <div className="flex items-center justify-between">
-                    <span className="text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>窗口环境模板</span>
+                    <span className="text-label-md font-medium" style={{ color: 'var(--w-text-secondary)' }}>窗口环境模板</span>
                     <button
                       type="button"
                       onClick={() => {
                         setSaveTplName((prev) => prev || `${editing.name} 模板`.slice(0, 80));
                         setSaveTplOpen((v) => !v);
                       }}
-                      className="rounded-[7px] px-2.5 py-1 text-[12px] font-medium hover:bg-[var(--w-surface)]"
+                      className="rounded-[7px] px-2.5 py-1 text-label-md font-medium hover:bg-[var(--w-surface)]"
                       style={{ color: 'var(--w-brand)', border: '1px solid var(--w-border)' }}
                     >
                       存为模板
@@ -793,7 +793,7 @@ export function WindowFormModal({
                         onChange={(e) => setSaveTplName(e.target.value)}
                         placeholder="模板名称"
                         maxLength={80}
-                        className="rounded-[8px] px-2.5 py-1.5 text-[12.5px] outline-none"
+                        className="rounded-[8px] px-2.5 py-1.5 text-body-sm outline-none"
                         style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
                       />
                       <input
@@ -801,14 +801,14 @@ export function WindowFormModal({
                         value={saveTplDesc}
                         onChange={(e) => setSaveTplDesc(e.target.value)}
                         placeholder="描述（可选）"
-                        className="rounded-[8px] px-2.5 py-1.5 text-[12.5px] outline-none"
+                        className="rounded-[8px] px-2.5 py-1.5 text-body-sm outline-none"
                         style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
                       />
                       <div className="flex justify-end gap-2">
                         <button
                           type="button"
                           onClick={() => setSaveTplOpen(false)}
-                          className="rounded-[7px] px-3 py-1 text-[12px]"
+                          className="rounded-[7px] px-3 py-1 text-label-md"
                           style={{ color: 'var(--w-text-muted)' }}
                         >
                           取消
@@ -817,7 +817,7 @@ export function WindowFormModal({
                           type="button"
                           disabled={savingTpl}
                           onClick={() => void handleSaveAsTemplate()}
-                          className="rounded-[7px] px-3 py-1 text-[12px] font-medium disabled:opacity-60"
+                          className="rounded-[7px] px-3 py-1 text-label-md font-medium disabled:opacity-60"
                           style={{ background: 'var(--w-accent)', color: 'var(--w-accent-fg)' }}
                         >
                           保存模板
@@ -829,7 +829,7 @@ export function WindowFormModal({
               )}
               <div className="flex flex-col gap-3">
                 <div className="flex flex-col gap-1.5">
-                  <label htmlFor="v01-name" className="text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>
+                  <label htmlFor="v01-name" className="text-label-md font-medium" style={{ color: 'var(--w-text-secondary)' }}>
                     窗口名称
                   </label>
                   <input
@@ -840,13 +840,13 @@ export function WindowFormModal({
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     placeholder={`如：主号 / 跨境店铺 A（留空自动命名为「窗口 ${nextAutoNumber}」）`}
-                    className="rounded-[9px] px-3 py-2 text-[13px] outline-none transition-colors focus:border-[var(--w-brand)]"
+                    className="rounded-[9px] px-3 py-2 text-body-sm outline-none transition-colors focus:border-[var(--w-brand)]"
                     style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
                   />
                 </div>
 
                 <div className="flex flex-col gap-1.5">
-                  <label htmlFor="v01-remark" className="text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>
+                  <label htmlFor="v01-remark" className="text-label-md font-medium" style={{ color: 'var(--w-text-secondary)' }}>
                     备注（可选）
                   </label>
                   <input
@@ -855,7 +855,7 @@ export function WindowFormModal({
                     value={remark}
                     onChange={(e) => setRemark(e.target.value)}
                     placeholder="用途、账号归属或节点备忘"
-                    className="rounded-[9px] px-3 py-2 text-[13px] outline-none transition-colors focus:border-[var(--w-brand)]"
+                    className="rounded-[9px] px-3 py-2 text-body-sm outline-none transition-colors focus:border-[var(--w-brand)]"
                     style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
                   />
                 </div>
@@ -863,15 +863,15 @@ export function WindowFormModal({
 
               <div className="flex flex-col gap-2.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>网络代理</span>
+                  <span className="text-label-md font-medium" style={{ color: 'var(--w-text-secondary)' }}>网络代理</span>
                   {proxyFieldsLocked && (
-                    <span className="inline-flex items-center gap-2 text-[11.5px]" style={{ color: 'var(--w-text-faint)' }}>
+                    <span className="inline-flex items-center gap-2 text-label-sm" style={{ color: 'var(--w-text-faint)' }}>
                       <span>{proxyUnlocked ? '已临时解锁本窗口代理' : '已锁定 · 不可切换'}</span>
                       {!proxyUnlocked && (
                         <button
                           type="button"
                           onClick={() => setUnlockConfirmOpen(true)}
-                          className="rounded-[6px] px-2 py-0.5 text-[11.5px] font-medium hover:bg-[var(--w-surface-subtle)]"
+                          className="rounded-[6px] px-2 py-0.5 text-label-sm font-medium hover:bg-[var(--w-surface-subtle)]"
                           style={{ color: 'var(--w-brand)', border: '1px solid var(--w-border)' }}
                         >
                           解锁本窗口代理
@@ -902,7 +902,7 @@ export function WindowFormModal({
                           setErrorField(null);
                           setProxyErrorText('');
                         }}
-                        className="relative rounded-[7px] py-1.5 text-[12px] font-medium transition-colors disabled:cursor-not-allowed"
+                        className="relative rounded-[7px] py-1.5 text-label-md font-medium transition-colors disabled:cursor-not-allowed"
                         style={{ color: active ? 'var(--w-text)' : 'var(--w-text-muted)' }}
                       >
                         {active && (
@@ -955,7 +955,7 @@ export function WindowFormModal({
                                 placeholder="主机地址（支持直接粘贴 socks5://user:pass@host:port）"
                                 aria-label="代理主机"
                                 {...getInputProps()}
-                                className="t-mono col-span-8 rounded-[8px] px-2.5 py-1.5 text-[12.5px] outline-none disabled:cursor-not-allowed"
+                                className="t-mono col-span-8 rounded-[8px] px-2.5 py-1.5 text-mono-md outline-none disabled:cursor-not-allowed"
                                 style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
                               />
                               <input
@@ -968,7 +968,7 @@ export function WindowFormModal({
                                 placeholder="端口"
                                 aria-label="代理端口"
                                 {...getInputProps()}
-                                className="t-mono col-span-4 rounded-[8px] px-2.5 py-1.5 text-[12.5px] outline-none disabled:cursor-not-allowed"
+                                className="t-mono col-span-4 rounded-[8px] px-2.5 py-1.5 text-mono-md outline-none disabled:cursor-not-allowed"
                                 style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
                               />
                             </div>
@@ -984,7 +984,7 @@ export function WindowFormModal({
                             onChange={(e) => { if (proxyFieldsLocked) return; setProxyUser(e.target.value); }}
                             placeholder="用户名（可选）"
                             aria-label="代理用户名"
-                            className="rounded-[8px] px-2.5 py-1.5 text-[12.5px] outline-none disabled:cursor-not-allowed"
+                            className="rounded-[8px] px-2.5 py-1.5 text-body-sm outline-none disabled:cursor-not-allowed"
                             style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
                           />
                           <div className="relative flex items-center">
@@ -997,7 +997,7 @@ export function WindowFormModal({
                               onChange={(e) => { if (proxyFieldsLocked) return; setProxyPass(e.target.value); }}
                               placeholder={sameEndpoint && editingProxy?.hasPassword ? '留空保留原密码' : '密码（可选）'}
                               aria-label="代理密码"
-                              className="w-full rounded-[8px] py-1.5 pl-2.5 pr-8 text-[12.5px] outline-none disabled:cursor-not-allowed"
+                              className="w-full rounded-[8px] py-1.5 pl-2.5 pr-8 text-body-sm outline-none disabled:cursor-not-allowed"
                               style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
                             />
                             <button
@@ -1013,7 +1013,7 @@ export function WindowFormModal({
                         </div>
 
                         {editingProxy?.hasPassword && !sameEndpoint && !proxyPass && (
-                          <p className="text-[12px]" style={{ color: 'var(--w-text-secondary)' }}>
+                          <p className="text-label-md" style={{ color: 'var(--w-text-secondary)' }}>
                             已更换代理或用户名，原密码不会沿用。如需认证，请重新输入密码。
                           </p>
                         )}
@@ -1021,7 +1021,7 @@ export function WindowFormModal({
                           <LiveStatus
                             politeness={testResult && !testResult.ok ? 'assertive' : 'polite'}
                             active={Boolean(testResult)}
-                            className="min-w-0 flex-1 text-[12px]"
+                            className="min-w-0 flex-1 text-label-md"
                           >
                             <AnimatePresence mode="wait">
                               {testResult && (
@@ -1046,7 +1046,7 @@ export function WindowFormModal({
                             whileTap={{ scale: 0.96 }}
                             disabled={testing || proxyFieldsLocked}
                             onClick={() => void handleTestProxy()}
-                            className="inline-flex shrink-0 items-center gap-1.5 rounded-[8px] px-3 py-1 text-[12px] font-medium disabled:opacity-60"
+                            className="inline-flex shrink-0 items-center gap-1.5 rounded-[8px] px-3 py-1 text-label-md font-medium disabled:opacity-60"
                             style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border-control)' }}
                           >
                             {testing && <Loader2 className="size-3 animate-spin" />}
@@ -1061,8 +1061,8 @@ export function WindowFormModal({
 
               <div className="flex flex-col gap-2">
                 <div className="flex items-center justify-between">
-                  <span className="text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>启动窗口大小</span>
-                  <span className="text-[11.5px]" style={{ color: 'var(--w-text-faint)' }}>自动约束在虚拟屏幕可用区内</span>
+                  <span className="text-label-md font-medium" style={{ color: 'var(--w-text-secondary)' }}>启动窗口大小</span>
+                  <span className="text-label-sm" style={{ color: 'var(--w-text-faint)' }}>自动约束在虚拟屏幕可用区内</span>
                 </div>
 
                 <div className="grid grid-cols-4 gap-1.5">
@@ -1085,10 +1085,10 @@ export function WindowFormModal({
                           border: active ? '1px solid var(--w-brand)' : '1px solid transparent'
                         }}
                       >
-                        <span className="t-mono text-[12px] font-semibold" style={{ color: active ? 'var(--w-brand)' : 'var(--w-text)' }}>
+                        <span className="t-mono text-mono-sm font-semibold" style={{ color: active ? 'var(--w-brand)' : 'var(--w-text)' }}>
                           {p.label}
                         </span>
-                        <span className="mt-0.5 text-[10.5px]" style={{ color: 'var(--w-text-muted)' }}>{p.desc}</span>
+                        <span className="mt-0.5 text-label-sm" style={{ color: 'var(--w-text-muted)' }}>{p.desc}</span>
                       </button>
                     );
                   })}
@@ -1102,10 +1102,10 @@ export function WindowFormModal({
                       border: sizePreset === 'custom' ? '1px solid var(--w-brand)' : '1px solid transparent'
                     }}
                   >
-                    <span className="text-[12px] font-semibold" style={{ color: sizePreset === 'custom' ? 'var(--w-brand)' : 'var(--w-text)' }}>
+                    <span className="text-label-md font-semibold" style={{ color: sizePreset === 'custom' ? 'var(--w-brand)' : 'var(--w-text)' }}>
                       自定义宽高
                     </span>
-                    <span className="mt-0.5 text-[10.5px]" style={{ color: 'var(--w-text-muted)' }}>手动输入</span>
+                    <span className="mt-0.5 text-label-sm" style={{ color: 'var(--w-text-muted)' }}>手动输入</span>
                   </button>
                 </div>
 
@@ -1125,7 +1125,7 @@ export function WindowFormModal({
                         {({ getInputProps }) => (
                           <div className="grid grid-cols-2 gap-2 pt-1">
                             <div className="flex items-center gap-2 rounded-[9px] px-3 py-1.5" style={{ background: 'var(--w-surface-subtle)', border: errorField === 'size' ? '1px solid var(--w-danger)' : '1px solid var(--w-border)' }}>
-                              <span className="text-[12px]" style={{ color: 'var(--w-text-muted)' }}>宽</span>
+                              <span className="text-label-md" style={{ color: 'var(--w-text-muted)' }}>宽</span>
                               <input
                                 ref={customWRef}
                                 type="number"
@@ -1135,12 +1135,12 @@ export function WindowFormModal({
                                 value={customW}
                                 onChange={(e) => { setCustomW(e.target.value); setErrorField(null); setSizeErrorText(''); }}
                                 {...getInputProps()}
-                                className="t-mono w-full bg-transparent text-[13px] outline-none"
+                                className="t-mono w-full bg-transparent text-mono-md outline-none"
                               />
-                              <span className="t-mono text-[11px]" style={{ color: 'var(--w-text-faint)' }}>800–3840</span>
+                              <span className="t-mono text-mono-sm" style={{ color: 'var(--w-text-faint)' }}>800–3840</span>
                             </div>
                             <div className="flex items-center gap-2 rounded-[9px] px-3 py-1.5" style={{ background: 'var(--w-surface-subtle)', border: errorField === 'size' ? '1px solid var(--w-danger)' : '1px solid var(--w-border)' }}>
-                              <span className="text-[12px]" style={{ color: 'var(--w-text-muted)' }}>高</span>
+                              <span className="text-label-md" style={{ color: 'var(--w-text-muted)' }}>高</span>
                               <input
                                 ref={customHRef}
                                 type="number"
@@ -1150,9 +1150,9 @@ export function WindowFormModal({
                                 value={customH}
                                 onChange={(e) => { setCustomH(e.target.value); setErrorField(null); setSizeErrorText(''); }}
                                 {...getInputProps()}
-                                className="t-mono w-full bg-transparent text-[13px] outline-none"
+                                className="t-mono w-full bg-transparent text-mono-md outline-none"
                               />
-                              <span className="t-mono text-[11px]" style={{ color: 'var(--w-text-faint)' }}>600–2160</span>
+                              <span className="t-mono text-mono-sm" style={{ color: 'var(--w-text-faint)' }}>600–2160</span>
                             </div>
                           </div>
                         )}
@@ -1167,7 +1167,7 @@ export function WindowFormModal({
                   type="button"
                   onClick={() => setAdvOpen((v) => !v)}
                   aria-expanded={advOpen}
-                  className="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-[12.5px] font-medium"
+                  className="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-body-sm font-medium"
                   style={{ color: 'var(--w-text-secondary)' }}
                 >
                   <span>高级选项（时区语言 / WebRTC / 启动网址）</span>
@@ -1189,8 +1189,8 @@ export function WindowFormModal({
                         <div className="flex flex-col gap-2">
                           <div className="flex items-center justify-between">
                             <div>
-                              <p className="text-[12.5px] font-medium">时区与语言自动跟随出口 IP</p>
-                              <p className="text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>
+                              <p className="text-body-sm font-medium">时区与语言自动跟随出口 IP</p>
+                              <p className="text-label-sm" style={{ color: 'var(--w-text-muted)' }}>
                                 {followExitLocked ? '关闭自动跟随需先解除全局代理与指纹锁定' : '每次启动自动对齐 IANA 时区与语言真值表'}
                               </p>
                             </div>
@@ -1220,7 +1220,7 @@ export function WindowFormModal({
                                 disabled={lockProxyFingerprint}
                                 value={declaredTimezone}
                                 onChange={(e) => setDeclaredTimezone(e.target.value)}
-                                className="t-mono rounded-[8px] px-2.5 py-1.5 text-[12px] outline-none disabled:opacity-60"
+                                className="t-mono rounded-[8px] px-2.5 py-1.5 text-mono-sm outline-none disabled:opacity-60"
                                 style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
                               >
                                 {Array.from(new Set([declaredTimezone, ...COMMON_TIMEZONES])).map((tz) => (
@@ -1235,7 +1235,7 @@ export function WindowFormModal({
                                 value={declaredLocale}
                                 onChange={(e) => setDeclaredLocale(e.target.value)}
                                 placeholder="如 en-US / ja-JP"
-                                className="t-mono rounded-[8px] px-2.5 py-1.5 text-[12px] outline-none disabled:opacity-60"
+                                className="t-mono rounded-[8px] px-2.5 py-1.5 text-mono-sm outline-none disabled:opacity-60"
                                 style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
                               />
                             </div>
@@ -1243,13 +1243,13 @@ export function WindowFormModal({
                         </div>
 
                         <div className="flex items-center justify-between gap-3">
-                          <label htmlFor="v01-webrtc" className="text-[12.5px] font-medium">WebRTC 策略</label>
+                          <label htmlFor="v01-webrtc" className="text-body-sm font-medium">WebRTC 策略</label>
                           <select
                             id="v01-webrtc"
                             disabled={lockProxyFingerprint}
                             value={webrtc}
                             onChange={(e) => setWebrtc(e.target.value as WebRtcPolicy)}
-                            className="rounded-[8px] px-2.5 py-1.5 text-[12.5px] outline-none disabled:opacity-60"
+                            className="rounded-[8px] px-2.5 py-1.5 text-body-sm outline-none disabled:opacity-60"
                             style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
                           >
                             <option value="webRtcProxy">跟随代理（推荐）</option>
@@ -1259,7 +1259,7 @@ export function WindowFormModal({
                         </div>
 
                         <div className="flex flex-col gap-1.5">
-                          <label htmlFor="v01-start-url" className="text-[12.5px] font-medium">启动网址（可选）</label>
+                          <label htmlFor="v01-start-url" className="text-body-sm font-medium">启动网址（可选）</label>
                           <input
                             id="v01-start-url"
                             autoComplete="off"
@@ -1267,7 +1267,7 @@ export function WindowFormModal({
                             value={startUrl}
                             onChange={(e) => setStartUrl(e.target.value)}
                             placeholder="https://example.com（留空打开默认新标签页）"
-                            className="t-mono rounded-[8px] px-2.5 py-1.5 text-[12.5px] outline-none"
+                            className="t-mono rounded-[8px] px-2.5 py-1.5 text-mono-md outline-none"
                             style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
                           />
                         </div>
@@ -1278,7 +1278,7 @@ export function WindowFormModal({
                               type="button"
                               aria-expanded={kernelOptionsOpen}
                               onClick={() => setKernelOptionsOpen((value) => !value)}
-                              className="flex items-center justify-between rounded-[9px] px-3 py-2 text-[12.5px] font-medium hover:bg-[var(--w-surface-subtle)]"
+                              className="flex items-center justify-between rounded-[9px] px-3 py-2 text-body-sm font-medium hover:bg-[var(--w-surface-subtle)]"
                               style={{ border: '1px solid var(--w-border)' }}
                             >
                               内核能力
@@ -1290,10 +1290,10 @@ export function WindowFormModal({
                                 style={{ border: '1px solid var(--w-border)' }}
                               >
                                 <legend className="sr-only">内核能力</legend>
-                                <label className="flex items-start justify-between gap-3 text-[12.5px]">
+                                <label className="flex items-start justify-between gap-3 text-body-sm">
                                   <span>
                                     <span className="block font-medium">指纹噪声</span>
-                                    <span className="block text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>
+                                    <span className="block text-label-sm" style={{ color: 'var(--w-text-muted)' }}>
                                       {noiseBlockedByHostMode
                                         ? '已启用本机硬件模式或本地字体白名单，无法同时开启指纹噪声。'
                                         : '为 Canvas、WebGL 与 Audio 注入固定轻微噪声以防多窗关联（已登录重要账号的老窗口不建议中途切换）。'}
@@ -1308,10 +1308,10 @@ export function WindowFormModal({
                                     className="mt-0.5 size-4 shrink-0 accent-[var(--w-accent)] disabled:opacity-60"
                                   />
                                 </label>
-                                <label className="flex items-start justify-between gap-3 text-[12.5px]">
+                                <label className="flex items-start justify-between gap-3 text-body-sm">
                                   <span>
                                     <span className="block font-medium">本机硬件模式</span>
-                                    <span className="block text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>
+                                    <span className="block text-label-sm" style={{ color: 'var(--w-text-muted)' }}>
                                       隐藏摄像头和麦克风，同时改用本机显卡、CPU、内存和分辨率。
                                     </span>
                                   </span>
@@ -1329,10 +1329,10 @@ export function WindowFormModal({
                                     className="mt-0.5 size-4 shrink-0 accent-[var(--w-accent)] disabled:opacity-60"
                                   />
                                 </label>
-                                <label className="flex items-start justify-between gap-3 text-[12.5px]">
+                                <label className="flex items-start justify-between gap-3 text-body-sm">
                                   <span>
                                     <span className="block font-medium">使用宿主 GPU</span>
-                                    <span className="block text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>
+                                    <span className="block text-label-sm" style={{ color: 'var(--w-text-muted)' }}>
                                       让 WebGL 和 WebGPU 使用这台电脑的实际显卡能力。
                                     </span>
                                   </span>
@@ -1348,12 +1348,12 @@ export function WindowFormModal({
                                   />
                                 </label>
                                 {hideMediaDevices && (
-                                  <p className="text-[11.5px]" style={{ color: 'var(--w-warning)' }}>
+                                  <p className="text-label-sm" style={{ color: 'var(--w-warning)' }}>
                                     开启期间不使用原随机指纹，频繁切换硬件可能触发网站风控。
                                   </p>
                                 )}
                                 {editing && (
-                                  <p className="text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>
+                                  <p className="text-label-sm" style={{ color: 'var(--w-text-muted)' }}>
                                     保存后，重新打开窗口生效。
                                   </p>
                                 )}
@@ -1373,7 +1373,7 @@ export function WindowFormModal({
                 type="button"
                 disabled={saving}
                 onClick={handleClose}
-                className="rounded-[9px] px-4 py-2 text-[13px] font-medium transition-colors hover:bg-[var(--w-surface-subtle)] disabled:opacity-50"
+                className="rounded-[9px] px-4 py-2 text-body-sm font-medium transition-colors hover:bg-[var(--w-surface-subtle)] disabled:opacity-50"
                 style={{ color: 'var(--w-text-secondary)' }}
               >
                 取消
@@ -1383,7 +1383,7 @@ export function WindowFormModal({
                 whileTap={{ scale: 0.97 }}
                 disabled={saving}
                 onClick={() => void handleSave()}
-                className="inline-flex items-center gap-1.5 rounded-[9px] px-5 py-2 text-[13px] font-medium disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 rounded-[9px] px-5 py-2 text-body-sm font-medium disabled:opacity-60"
                 style={{ background: 'var(--w-accent)', color: 'var(--w-accent-fg)' }}
               >
                 {saving && <Loader2 className="size-3.5 animate-spin" />}

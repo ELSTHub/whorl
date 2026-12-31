@@ -541,7 +541,7 @@ describe('WindowsWorkbench 真实数据接线', () => {
       'title',
       '旧版创建的窗口未开启指纹噪声，多窗并发易关联；已登录重要账号建议保持原样，其他窗口可在「编辑窗口 → 高级选项 → 内核能力」中手动开启'
     );
-    expect(pill.closest('.col-span-3')?.textContent).toContain('窗 1440×900');
+    expect(pill.closest('[role="cell"]')?.textContent).toContain('窗 1440×900');
 
     fireEvent.click(pill);
     expect(onEditWindow).toHaveBeenCalledTimes(1);

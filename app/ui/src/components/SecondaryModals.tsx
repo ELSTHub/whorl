@@ -114,16 +114,16 @@ export function KernelOnboardingModal({ open, onComplete, onClose }: KernelOnboa
               {stage === 'done' ? <AnimatedCheckDraw className="size-6" /> : <Download className="size-5" />}
             </div>
 
-            <DialogTitle className="mt-4 text-[16px] font-semibold text-inherit">安装浏览器内核</DialogTitle>
-            <DialogDescription className="mt-1.5 text-[12.5px]" style={{ color: 'var(--w-text-muted)' }}>
+            <DialogTitle className="mt-4 text-title-md font-semibold text-inherit">安装浏览器内核</DialogTitle>
+            <DialogDescription className="mt-1.5 text-body-sm" style={{ color: 'var(--w-text-muted)' }}>
               首次启动需下载浏览器内核
             </DialogDescription>
-            <p className="t-mono mt-1.5 text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>
+            <p className="t-mono mt-1.5 text-mono-sm" style={{ color: 'var(--w-text-muted)' }}>
               {DEFAULT_KERNEL_LABEL}
             </p>
 
             <div className={stage !== 'idle' ? 'mt-5 text-left' : undefined}>
-              <div className={stage !== 'idle' ? 'flex items-center justify-between text-[12px]' : undefined}>
+              <div className={stage !== 'idle' ? 'flex items-center justify-between text-label-md' : undefined}>
                 <LiveStatus
                   politeness={stage === 'error' ? 'assertive' : 'polite'}
                   active={stage !== 'idle'}
@@ -166,7 +166,7 @@ export function KernelOnboardingModal({ open, onComplete, onClose }: KernelOnboa
                 whileTap={{ scale: 0.98 }}
                 disabled={busy}
                 onClick={() => void handleStart()}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-[10px] px-4 py-2.5 text-[13px] font-medium disabled:opacity-60"
+                className="inline-flex w-full items-center justify-center gap-2 rounded-[10px] px-4 py-2.5 text-body-sm font-medium disabled:opacity-60"
                 style={{ background: 'var(--w-accent)', color: 'var(--w-accent-fg)' }}
               >
                 {(stage === 'downloading' || stage === 'verifying') && <Loader2 className="size-3.5 animate-spin" />}
@@ -266,8 +266,8 @@ export function RiskCheckModal({ target, onClose, onAlign }: RiskCheckModalProps
         >
             <div className="flex items-start justify-between gap-3">
               <div>
-                <DialogTitle className="text-[15.5px] font-semibold text-inherit">出口 IP 与时区核验</DialogTitle>
-                <DialogDescription className="mt-0.5 text-[12px]" style={{ color: 'var(--w-text-muted)' }}>{target.name}</DialogDescription>
+                <DialogTitle className="text-title-md font-semibold text-inherit">出口 IP 与时区核验</DialogTitle>
+                <DialogDescription className="mt-0.5 text-label-md" style={{ color: 'var(--w-text-muted)' }}>{target.name}</DialogDescription>
               </div>
               <button
                 type="button"
@@ -283,7 +283,7 @@ export function RiskCheckModal({ target, onClose, onAlign }: RiskCheckModalProps
 
             <div className="mt-4 rounded-[12px] p-3.5" style={{ background: 'var(--w-surface-subtle)', border: '1px solid var(--w-border)' }}>
               <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>
+                <span className="inline-flex items-center gap-1.5 text-label-md font-medium" style={{ color: 'var(--w-text-secondary)' }}>
                   <Globe className="size-3.5" />
                   当前探测出口
                 </span>
@@ -291,7 +291,7 @@ export function RiskCheckModal({ target, onClose, onAlign }: RiskCheckModalProps
                   type="button"
                   disabled={checking || aligning}
                   onClick={() => void runProbe(target, false)}
-                  className="inline-flex items-center gap-1 text-[11.5px] font-medium disabled:opacity-50"
+                  className="inline-flex items-center gap-1 text-label-sm font-medium disabled:opacity-50"
                   style={{ color: 'var(--w-brand)' }}
                 >
                   <RefreshCw className={`size-3 ${checking ? 'animate-spin' : ''}`} />
@@ -299,16 +299,16 @@ export function RiskCheckModal({ target, onClose, onAlign }: RiskCheckModalProps
                 </button>
               </div>
               <LiveStatus politeness={probe?.error ? 'assertive' : 'polite'}>
-                <p className="t-mono mt-1.5 text-[15px] font-semibold">
+                <p className="t-mono mt-1.5 text-title-md font-semibold">
                   {checking && !probe ? '正在探测…' : probe?.exitIp || target.proxy?.exitIp || '未探测到出口 IP'}
                 </p>
-                <p className="mt-0.5 text-[12px]" style={{ color: 'var(--w-text-muted)' }}>
+                <p className="mt-0.5 text-label-md" style={{ color: 'var(--w-text-muted)' }}>
                   {probe?.error
                     ? probe.error
                     : [probe?.country, probe?.city, probe?.isp].filter(Boolean).join(' · ') || '直连或尚未返回地理信息'}
                 </p>
                 {(probe?.baseline || prevText) && (
-                  <p className="mt-2 inline-flex items-center gap-1 text-[11.5px] font-medium" style={{ color: 'var(--w-warning)' }}>
+                  <p className="mt-2 inline-flex items-center gap-1 text-label-sm font-medium" style={{ color: 'var(--w-warning)' }}>
                     <AlertTriangle className="size-3.5" />
                     {probe?.baseline ? '已记录当前出口为基线' : `上次记录变化：${prevText}`}
                     {target.risk?.last?.at ? ` · ${fmtRiskTime(target.risk.last.at)}` : ''}
@@ -318,7 +318,7 @@ export function RiskCheckModal({ target, onClose, onAlign }: RiskCheckModalProps
             </div>
 
             <div className="mt-3.5 flex flex-col gap-2">
-              <div className="flex items-center justify-between rounded-[10px] px-3.5 py-2.5 text-[12.5px]" style={{ border: '1px solid var(--w-border)' }}>
+              <div className="flex items-center justify-between rounded-[10px] px-3.5 py-2.5 text-body-sm" style={{ border: '1px solid var(--w-border)' }}>
                 <span style={{ color: 'var(--w-text-muted)' }}>时区</span>
                 <div className="t-mono flex items-center gap-2">
                   <span style={{ color: tzMismatch ? 'var(--w-warning)' : 'var(--w-text)' }}>{declaredTz || '跟随出口'}</span>
@@ -333,12 +333,12 @@ export function RiskCheckModal({ target, onClose, onAlign }: RiskCheckModalProps
                 </div>
               </div>
 
-              <div className="flex items-center justify-between rounded-[10px] px-3.5 py-2.5 text-[12.5px]" style={{ border: '1px solid var(--w-border)' }}>
+              <div className="flex items-center justify-between rounded-[10px] px-3.5 py-2.5 text-body-sm" style={{ border: '1px solid var(--w-border)' }}>
                 <span style={{ color: 'var(--w-text-muted)' }}>语言</span>
                 <div className="t-mono flex items-center gap-2">
                   <span style={{ color: locMismatch ? 'var(--w-warning)' : 'var(--w-text)' }}>{declaredLoc || '跟随出口'}</span>
                   {locMismatch ? (
-                    <span className="text-[11px]" style={{ color: 'var(--w-warning)' }}>与出口地区不匹配</span>
+                    <span className="text-label-sm" style={{ color: 'var(--w-warning)' }}>与出口地区不匹配</span>
                   ) : (
                     <AnimatedCheckDraw className="size-4" />
                   )}
@@ -347,11 +347,11 @@ export function RiskCheckModal({ target, onClose, onAlign }: RiskCheckModalProps
             </div>
 
             {probe?.alignNote && (
-              <p className="mt-3 text-[12px]" style={{ color: 'var(--w-text-muted)' }}>{probe.alignNote}</p>
+              <p className="mt-3 text-label-md" style={{ color: 'var(--w-text-muted)' }}>{probe.alignNote}</p>
             )}
 
             {isWindowRunning(target) && needsAlign && (
-              <p className="mt-3 text-[12px]" style={{ color: 'var(--w-warning)' }}>
+              <p className="mt-3 text-label-md" style={{ color: 'var(--w-warning)' }}>
                 该窗口当前正在运行，对齐后的时区与语言将在下次重启窗口后生效。
               </p>
             )}
@@ -360,7 +360,7 @@ export function RiskCheckModal({ target, onClose, onAlign }: RiskCheckModalProps
               <button
                 type="button"
                 onClick={onClose}
-                className="rounded-[9px] px-4 py-2 text-[13px] font-medium hover:bg-[var(--w-surface-subtle)]"
+                className="rounded-[9px] px-4 py-2 text-body-sm font-medium hover:bg-[var(--w-surface-subtle)]"
                 style={{ color: 'var(--w-text-secondary)' }}
               >
                 关闭
@@ -382,14 +382,14 @@ export function RiskCheckModal({ target, onClose, onAlign }: RiskCheckModalProps
                       await runProbe(target, true);
                     }
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-[9px] px-4 py-2 text-[13px] font-medium disabled:opacity-60"
+                  className="inline-flex items-center gap-1.5 rounded-[9px] px-4 py-2 text-body-sm font-medium disabled:opacity-60"
                   style={{ background: 'var(--w-accent)', color: 'var(--w-accent-fg)' }}
                 >
                   {aligning ? <Loader2 className="size-3.5 animate-spin" /> : <ShieldCheck className="size-3.5" />}
                   <span>按出口一键对齐</span>
                 </motion.button>
               ) : probe && !checking && !probe.error && probe.checked !== false ? (
-                <span className="inline-flex items-center gap-1.5 px-2 text-[12.5px] font-medium" style={{ color: 'var(--w-running)' }}>
+                <span className="inline-flex items-center gap-1.5 px-2 text-body-sm font-medium" style={{ color: 'var(--w-running)' }}>
                   已完全自洽
                 </span>
               ) : null}
@@ -536,8 +536,8 @@ export function BundleModal({ mode, targetWindow = null, targetName, onClose, on
                   {mode === 'import' ? <Upload className="size-4" /> : <FileArchive className="size-4" />}
                 </div>
                 <div>
-                  <DialogTitle className="text-[15px] font-semibold text-inherit">{mode === 'import' ? '导入加密备份 (.whorl)' : '导出加密备份 (.whorl)'}</DialogTitle>
-                  <DialogDescription className="text-[12px]" style={{ color: 'var(--w-text-muted)' }}>
+                  <DialogTitle className="text-title-md font-semibold text-inherit">{mode === 'import' ? '导入加密备份 (.whorl)' : '导出加密备份 (.whorl)'}</DialogTitle>
+                  <DialogDescription className="text-label-md" style={{ color: 'var(--w-text-muted)' }}>
                     {mode === 'import' ? '从本地 .whorl 归档恢复独立窗口环境' : targetName || targetWindow?.name || '当前选中窗口'}
                   </DialogDescription>
                 </div>
@@ -571,7 +571,7 @@ export function BundleModal({ mode, targetWindow = null, targetName, onClose, on
 
             <FormFieldGroup
               error={errorText}
-              errorClassName="mt-3 text-[12px]"
+              errorClassName="mt-3 text-label-md"
               errorStyle={{ color: 'var(--w-danger)' }}
             >
               {({ getInputProps }) => (
@@ -581,7 +581,7 @@ export function BundleModal({ mode, targetWindow = null, targetName, onClose, on
                   className="mt-4 flex flex-col gap-3"
                 >
                   <div className="flex flex-col gap-1.5">
-                    <label htmlFor="v01-bundle-pass" className="text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>
+                    <label htmlFor="v01-bundle-pass" className="text-label-md font-medium" style={{ color: 'var(--w-text-secondary)' }}>
                       {mode === 'import' ? '解密口令' : '设置归档加密口令'}
                     </label>
                     <input
@@ -594,14 +594,14 @@ export function BundleModal({ mode, targetWindow = null, targetName, onClose, on
                       onChange={(e) => { setPassphrase(e.target.value); setErrorText(''); }}
                       placeholder="输入至少 8 个字符"
                       {...getInputProps()}
-                      className="rounded-[9px] px-3 py-2 text-[13px] outline-none"
+                      className="rounded-[9px] px-3 py-2 text-body-sm outline-none"
                       style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text)', border: errorText ? '1px solid var(--w-danger)' : '1px solid var(--w-border)' }}
                     />
                   </div>
 
                   {mode === 'export' && (
                     <div className="flex flex-col gap-1.5">
-                      <label htmlFor="v01-bundle-confirm" className="text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>
+                      <label htmlFor="v01-bundle-confirm" className="text-label-md font-medium" style={{ color: 'var(--w-text-secondary)' }}>
                         确认口令
                       </label>
                       <input
@@ -613,7 +613,7 @@ export function BundleModal({ mode, targetWindow = null, targetName, onClose, on
                         onChange={(e) => { setConfirmPass(e.target.value); setErrorText(''); }}
                         placeholder="再次输入以确认"
                         {...getInputProps()}
-                        className="rounded-[9px] px-3 py-2 text-[13px] outline-none"
+                        className="rounded-[9px] px-3 py-2 text-body-sm outline-none"
                         style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text)', border: errorText ? '1px solid var(--w-danger)' : '1px solid var(--w-border)' }}
                       />
                     </div>
@@ -623,7 +623,7 @@ export function BundleModal({ mode, targetWindow = null, targetName, onClose, on
                     <button
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
-                      className="flex items-center justify-between rounded-[10px] px-3 py-2 text-left text-[12px] transition-colors hover:bg-[var(--w-surface-hover)]"
+                      className="flex items-center justify-between rounded-[10px] px-3 py-2 text-left text-label-md transition-colors hover:bg-[var(--w-surface-hover)]"
                       style={{ border: '1px dashed var(--w-border-strong)', color: 'var(--w-text-secondary)' }}
                     >
                       <span className="truncate">{selectedFile ? selectedFile.name : '点击选择 .whorl 文件（选完自动导入）'}</span>
@@ -632,7 +632,7 @@ export function BundleModal({ mode, targetWindow = null, targetName, onClose, on
                   )}
 
                   <div className="flex items-center justify-between rounded-[10px] px-3 py-2.5" style={{ background: 'var(--w-surface-subtle)' }}>
-                    <span className="text-[12.5px]">包含代理节点与鉴权凭据</span>
+                    <span className="text-body-sm">包含代理节点与鉴权凭据</span>
                     <button
                       type="button"
                       role="switch"
@@ -659,7 +659,7 @@ export function BundleModal({ mode, targetWindow = null, targetName, onClose, on
                 type="button"
                 disabled={busy}
                 onClick={onClose}
-                className="rounded-[9px] px-4 py-2 text-[13px] font-medium hover:bg-[var(--w-surface-subtle)] disabled:opacity-50"
+                className="rounded-[9px] px-4 py-2 text-body-sm font-medium hover:bg-[var(--w-surface-subtle)] disabled:opacity-50"
                 style={{ color: 'var(--w-text-secondary)' }}
               >
                 取消
@@ -669,7 +669,7 @@ export function BundleModal({ mode, targetWindow = null, targetName, onClose, on
                 whileTap={{ scale: 0.97 }}
                 disabled={busy}
                 onClick={handleSubmit}
-                className="inline-flex items-center gap-1.5 rounded-[9px] px-4 py-2 text-[13px] font-medium disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 rounded-[9px] px-4 py-2 text-body-sm font-medium disabled:opacity-60"
                 style={{ background: 'var(--w-accent)', color: 'var(--w-accent-fg)' }}
               >
                 {busy && <Loader2 className="size-3.5 animate-spin" />}
@@ -801,7 +801,7 @@ export function DeleteConfirmModal({ target, onClose, onConfirm }: DeleteConfirm
           {running && (
             <span
               data-testid="delete-running-warning"
-              className="flex items-start gap-2 rounded-[10px] px-3 py-2 text-[12px] font-medium leading-relaxed"
+              className="flex items-start gap-2 rounded-[10px] px-3 py-2 text-label-md font-medium leading-relaxed"
               style={{
                 background: 'var(--w-warning-soft)',
                 color: 'var(--w-warning)',
@@ -830,7 +830,7 @@ export function DeleteConfirmModal({ target, onClose, onConfirm }: DeleteConfirm
             className="size-3.5 shrink-0 accent-[var(--w-danger)]"
           />
           <span
-            className="text-[12.5px] font-medium"
+            className="text-body-sm font-medium"
             style={{ color: skipTrash ? 'var(--w-danger)' : 'var(--w-text-secondary)' }}
           >
             跳过回收站，立即彻底删除（不可恢复）
@@ -916,7 +916,7 @@ export function UpdateGuardModal({ open, runningCount, targetVersion, onClose, o
       description="安装更新会先关闭所有运行中的指纹窗口并重启 Whorl，确认继续？"
       note={
         <span
-          className="t-mono inline-block break-all rounded-[6px] px-2 py-0.5 text-[11px]"
+          className="t-mono inline-block break-all rounded-[6px] px-2 py-0.5 text-mono-sm"
           style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text-secondary)', border: '1px solid var(--w-border)' }}
         >
           目标版本：{targetVersion}

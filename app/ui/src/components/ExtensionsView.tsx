@@ -193,7 +193,7 @@ function ImportExtensionModal({
                 >
                   <PackagePlus className="size-4" />
                 </span>
-                <DialogTitle className="text-[15px] font-semibold text-inherit">导入扩展</DialogTitle>
+                <DialogTitle className="text-title-md font-semibold text-inherit">导入扩展</DialogTitle>
               </div>
               <button
                 type="button"
@@ -219,7 +219,7 @@ function ImportExtensionModal({
                       key={t.id}
                       type="button"
                       onClick={() => setTab(t.id)}
-                      className="rounded-[7px] px-3 py-1 text-[12.5px] font-medium transition-colors"
+                      className="rounded-[7px] px-3 py-1 text-body-sm font-medium transition-colors"
                       style={{
                         background: active ? 'var(--w-surface)' : 'transparent',
                         color: active ? 'var(--w-text)' : 'var(--w-text-muted)',
@@ -262,8 +262,8 @@ function ImportExtensionModal({
                     style={{ borderColor: 'var(--w-border-control)', background: 'var(--w-surface-subtle)' }}
                   >
                     <Upload className="size-5" style={{ color: 'var(--w-brand)' }} />
-                    <span className="text-[13px] font-medium">{pkgFile ? pkgFile.name : '选择 ZIP 或 CRX 文件'}</span>
-                    <span className="text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>
+                    <span className="text-body-sm font-medium">{pkgFile ? pkgFile.name : '选择 ZIP 或 CRX 文件'}</span>
+                    <span className="text-label-sm" style={{ color: 'var(--w-text-muted)' }}>
                       {pkgFile ? fmtBytes(pkgFile.size) : '支持 Chrome 扩展压缩包与安装包'}
                     </span>
                   </button>
@@ -277,8 +277,8 @@ function ImportExtensionModal({
                     style={{ borderColor: 'var(--w-border-control)', background: 'var(--w-surface-subtle)' }}
                   >
                     <FolderOpen className="size-5" style={{ color: 'var(--w-brand)' }} />
-                    <span className="text-[13px] font-medium">选择本地文件夹</span>
-                    <span className="text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>读取目录内的 manifest.json</span>
+                    <span className="text-body-sm font-medium">选择本地文件夹</span>
+                    <span className="text-label-sm" style={{ color: 'var(--w-text-muted)' }}>读取目录内的 manifest.json</span>
                   </button>
 
                   <LiveStatus
@@ -287,7 +287,7 @@ function ImportExtensionModal({
                   >
                     {picked && (
                       <div
-                        className="rounded-[10px] border px-3 py-2.5 text-[12px]"
+                        className="rounded-[10px] border px-3 py-2.5 text-label-md"
                         style={{
                           borderColor: picked.error ? 'var(--w-danger)' : 'var(--w-border)',
                           background: 'var(--w-surface)'
@@ -300,7 +300,7 @@ function ImportExtensionModal({
                             <p className="font-medium" style={{ color: 'var(--w-text)' }}>
                               {picked.manifestName || picked.rootName} {picked.version ? `· v${picked.version}` : ''}
                             </p>
-                            <p className="mt-0.5 text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>
+                            <p className="mt-0.5 text-label-sm" style={{ color: 'var(--w-text-muted)' }}>
                               共 {picked.files.length} 个文件 · {fmtBytes(picked.files.reduce((a, f) => a + f.size, 0))}
                             </p>
                           </>
@@ -310,14 +310,14 @@ function ImportExtensionModal({
                   </LiveStatus>
 
                   <div>
-                    <label className="mb-1.5 block text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>
+                    <label className="mb-1.5 block text-label-md font-medium" style={{ color: 'var(--w-text-secondary)' }}>
                       目录路径
                     </label>
                     <input
                       value={path}
                       onChange={(e) => setPath(e.target.value)}
                       placeholder="输入绝对路径，如 F:\Extensions\my-extension"
-                      className="t-mono w-full rounded-[8px] border bg-transparent px-3 py-2 text-[12px] outline-none focus:border-[var(--w-brand)]"
+                      className="t-mono w-full rounded-[8px] border bg-transparent px-3 py-2 text-mono-sm outline-none focus:border-[var(--w-brand)]"
                       style={{ borderColor: 'var(--w-border)', color: 'var(--w-text)' }}
                     />
                   </div>
@@ -330,7 +330,7 @@ function ImportExtensionModal({
                 type="button"
                 disabled={busy}
                 onClick={resetAndClose}
-                className="rounded-[9px] px-4 py-1.5 text-[13px] font-medium transition-colors hover:bg-[var(--w-surface-subtle)] disabled:opacity-50"
+                className="rounded-[9px] px-4 py-1.5 text-body-sm font-medium transition-colors hover:bg-[var(--w-surface-subtle)] disabled:opacity-50"
                 style={{ color: 'var(--w-text-secondary)' }}
               >
                 取消
@@ -339,7 +339,7 @@ function ImportExtensionModal({
                 type="button"
                 disabled={!canSubmit}
                 onClick={() => void submit()}
-                className="inline-flex items-center gap-1.5 rounded-[9px] px-4 py-1.5 text-[13px] font-medium disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-[9px] px-4 py-1.5 text-body-sm font-medium disabled:opacity-50"
                 style={{ background: 'var(--w-accent)', color: 'var(--w-accent-fg)' }}
               >
                 {busy && <Loader2 className="size-3.5 animate-spin" />}
@@ -387,11 +387,11 @@ function ExtensionCard({
         )}
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
-            <h2 className="truncate text-[14px] font-semibold" style={{ color: 'var(--w-text)' }} title={ext.name}>
+            <h2 className="truncate text-body-md font-semibold" style={{ color: 'var(--w-text)' }} title={ext.name}>
               {ext.name}
             </h2>
           </div>
-          <p className="t-mono mt-0.5 text-[11.5px]" style={{ color: 'var(--w-text-faint)' }}>
+          <p className="t-mono mt-0.5 text-mono-sm" style={{ color: 'var(--w-text-faint)' }}>
             v{ext.version} · MV{ext.manifestVersion || 3} · {fmtBytes(ext.sizeBytes || 0)}
           </p>
         </div>
@@ -399,7 +399,7 @@ function ExtensionCard({
       </div>
 
       <p
-        className="mt-2.5 line-clamp-2 min-h-[34px] text-[12px] leading-[17px]"
+        className="mt-2.5 line-clamp-2 min-h-[34px] text-label-md leading-[17px]"
         style={{ color: 'var(--w-text-muted)' }}
         title={ext.description}
       >
@@ -408,7 +408,7 @@ function ExtensionCard({
 
 
       <div className="mt-3.5 flex items-center justify-between gap-2 border-t pt-3" style={{ borderColor: 'var(--w-border)' }}>
-        <span className="t-mono text-[11px]" style={{ color: 'var(--w-text-faint)' }}>{ext.id}</span>
+        <span className="t-mono text-mono-sm" style={{ color: 'var(--w-text-faint)' }}>{ext.id}</span>
 
         <div className="flex items-center gap-1">
           {originPath && developerModeCardEnabled && (
@@ -543,12 +543,12 @@ export function ExtensionsView() {
   };
 
   return (
-    <div className="mx-auto flex min-h-0 w-full max-w-[1080px] flex-1 flex-col gap-4 px-5 pt-6 pb-4">
+    <div className="mx-auto flex min-h-0 w-full max-w-[1080px] flex-1 flex-col gap-4 px-3 pt-4 pb-4 sm:px-5 sm:pt-6">
       {/* 顶部标题与主操作（固定吸附顶部） */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-3">
         <div>
           <div className="flex items-center gap-2.5">
-            <h1 className="text-[18px] font-semibold tracking-tight">扩展管理</h1>
+            <h1 className="text-headline-md font-semibold tracking-tight">扩展管理</h1>
           </div>
         </div>
 
@@ -556,10 +556,10 @@ export function ExtensionsView() {
           <button
             type="button"
             onClick={() => setImportOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-[9px] border px-3 py-1.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--w-surface-subtle)]"
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-[9px] border px-3 py-1.5 text-body-sm font-medium transition-colors hover:bg-[var(--w-surface-subtle)]"
             style={{ borderColor: 'var(--w-border)', background: 'var(--w-surface)', color: 'var(--w-text-secondary)' }}
           >
-            <PackagePlus className="size-3.5" />
+            <PackagePlus className="size-3.5 shrink-0" />
             <span>导入扩展</span>
           </button>
 
@@ -567,10 +567,10 @@ export function ExtensionsView() {
             type="button"
             disabled={Boolean(storeSessionId)}
             onClick={() => void handleOpenStoreBrowser()}
-            className="inline-flex items-center gap-1.5 rounded-[9px] border px-3 py-1.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--w-surface-subtle)]"
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-[9px] border px-3 py-1.5 text-body-sm font-medium transition-colors hover:bg-[var(--w-surface-subtle)]"
             style={{ borderColor: 'var(--w-border)', background: 'var(--w-surface)', color: 'var(--w-text-secondary)' }}
           >
-            <Store className="size-3.5" />
+            <Store className="size-3.5 shrink-0" />
             <span>{storeSessionId ? '等待安装…' : '商店安装'}</span>
           </button>
 
@@ -587,7 +587,7 @@ export function ExtensionsView() {
                 message.error(`设置失败：${formatApiError(err)}`);
               }
             }}
-            className="inline-flex items-center gap-2 rounded-[9px] border px-3 py-1.5 text-[12.5px] font-medium transition-colors"
+            className="inline-flex items-center gap-2 whitespace-nowrap rounded-[9px] border px-3 py-1.5 text-body-sm font-medium transition-colors"
             style={{
               borderColor: developerMode ? 'var(--w-brand)' : 'var(--w-border)',
               background: developerMode ? 'var(--w-brand-soft)' : 'var(--w-surface)',
@@ -613,15 +613,15 @@ export function ExtensionsView() {
 
       {/* 工具栏（固定吸附顶部） */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-3">
-        <LiveStatus politeness="polite" className="text-[12.5px]" style={{ color: 'var(--w-text-muted)' }}>
+        <LiveStatus politeness="polite" className="text-body-sm" style={{ color: 'var(--w-text-muted)' }}>
           {q.trim()
             ? `已安装 ${extensions.length} 个扩展 · 匹配 ${filtered.length} 个`
             : `已安装 ${extensions.length} 个扩展`}
         </LiveStatus>
 
-        <div className="flex items-center gap-2">
+        <div className="flex w-full items-center gap-2 sm:w-auto">
           <div
-            className="focus-ring-within flex w-[240px] items-center gap-2 rounded-[9px] border px-3 py-1.5"
+            className="focus-ring-within flex w-full items-center gap-2 rounded-[9px] border px-3 py-1.5 sm:w-60"
             style={{ borderColor: 'var(--w-border)', background: 'var(--w-surface)' }}
           >
             <Search className="size-3.5 shrink-0" style={{ color: 'var(--w-text-faint)' }} aria-hidden="true" />
@@ -630,7 +630,7 @@ export function ExtensionsView() {
               onChange={(e) => setQ(e.target.value)}
               placeholder="搜索名称或描述"
               aria-label="搜索名称或描述"
-              className="w-full bg-transparent text-[12.5px] outline-none"
+              className="w-full bg-transparent text-body-sm outline-none"
               style={{ color: 'var(--w-text)' }}
             />
           </div>
@@ -638,12 +638,12 @@ export function ExtensionsView() {
       </div>
 
       {/* 卡片网格（仅卡片区域滚动） */}
-      <ScrollArea>
+      <ScrollArea responsive>
         <LiveStatus politeness="polite">
           {filtered.length === 0 && (
             <div className="v01-card flex flex-col items-center justify-center gap-2 py-16 text-center">
               <Puzzle className="size-7" style={{ color: 'var(--w-text-faint)' }} />
-              <p className="text-[13px]" style={{ color: 'var(--w-text-muted)' }}>没有匹配的扩展</p>
+              <p className="text-body-sm" style={{ color: 'var(--w-text-muted)' }}>没有匹配的扩展</p>
             </div>
           )}
         </LiveStatus>
@@ -669,11 +669,11 @@ export function ExtensionsView() {
             style={{ background: 'var(--w-surface)', borderColor: 'var(--w-border)', boxShadow: 'var(--w-shadow-float)' }}
           >
             <Loader2 className="size-4 animate-spin" style={{ color: 'var(--w-brand)' }} />
-            <span className="text-[12.5px]" style={{ color: 'var(--w-text)' }}>在商店窗口点「添加至 Chrome」，装好后自动关闭</span>
+            <span className="text-body-sm" style={{ color: 'var(--w-text)' }}>在商店窗口点「添加至 Chrome」，装好后自动关闭</span>
             <button
               type="button"
               onClick={() => void handleCancelStoreSession()}
-              className="text-[12px]"
+              className="text-label-md"
               style={{ color: 'var(--w-text-muted)' }}
             >
               关闭

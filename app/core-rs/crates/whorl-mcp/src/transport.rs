@@ -9,8 +9,9 @@ use std::sync::{Arc, Mutex};
 use anyhow::bail;
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::State;
-use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde_json::{Value, json};
@@ -25,6 +26,7 @@ const HEADER_MCP_SESSION_ID: &str = "mcp-session-id";
 struct HttpState {
     service: Arc<McpService>,
     sessions: Arc<Mutex<HashSet<String>>>,
+    loopback_only: bool,
 }
 
 /// 401/403/404 等 HTTP 层的简单 JSON 错误响应。
@@ -57,6 +59,7 @@ impl StreamableHttpEndpoint {
             state: HttpState {
                 service,
                 sessions: Arc::new(Mutex::new(HashSet::new())),
+                loopback_only: false,
             },
         }
     }
@@ -208,7 +211,7 @@ where
 
 /// 在独立监听地址上启动 MCP Streamable HTTP 传输（`GET /health`、`POST /mcp`、`DELETE /mcp`）。
 ///
-/// 非回环地址必须显式配置非空 `config.token`，否则拒绝绑定。
+/// 所有监听地址（含回环地址）均必须配置非空 `config.token`，否则拒绝绑定。
 ///
 /// # Errors
 /// 监听地址不满足安全策略、TCP 绑定失败或服务运行异常时返回错误。
@@ -218,22 +221,34 @@ pub async fn serve_streamable_http(service: Arc<McpService>, listen: &str) -> an
         .token
         .as_deref()
         .is_some_and(|t| !t.trim().is_empty());
-    if !is_loopback_listen_addr(listen) && !has_token {
-        bail!("refusing to bind non-loopback address {listen} without a non-empty auth token");
+    if !has_token {
+        if !is_loopback_listen_addr(listen) {
+            bail!("refusing to bind non-loopback address {listen} without a non-empty auth token");
+        }
+        bail!("refusing to bind {listen} without a non-empty auth token");
     }
     let listener = TcpListener::bind(listen).await?;
     serve_streamable_http_on_listener(service, listener).await
 }
 
 /// 构建 Streamable HTTP 的 `axum::Router`（供生产入口与离线测试共用）。
+#[allow(dead_code)]
 pub(crate) fn build_http_router(service: Arc<McpService>) -> Router {
+    let loopback_only = service.config.http_addr.trim().is_empty()
+        || is_loopback_listen_addr(&service.config.http_addr);
+    build_http_router_with_host_guard(service, loopback_only)
+}
+
+fn build_http_router_with_host_guard(service: Arc<McpService>, loopback_only: bool) -> Router {
     let state = HttpState {
         service,
         sessions: Arc::new(Mutex::new(HashSet::new())),
+        loopback_only,
     };
     Router::new()
         .route("/health", get(handle_health))
         .route("/mcp", post(handle_mcp_post).delete(handle_mcp_delete))
+        .layer(middleware::from_fn_with_state(state.clone(), host_mw))
         .with_state(state)
 }
 
@@ -242,9 +257,23 @@ pub(crate) async fn serve_streamable_http_on_listener(
     service: Arc<McpService>,
     listener: TcpListener,
 ) -> anyhow::Result<()> {
-    let app = build_http_router(service);
+    let loopback_only = listener.local_addr().is_ok_and(|a| a.ip().is_loopback());
+    let app = build_http_router_with_host_guard(service, loopback_only);
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+/// 防 DNS Rebinding：回环监听时若携带 `Host` 头，必须指向本机回环地址。
+async fn host_mw(State(state): State<HttpState>, req: Request, next: Next) -> Response {
+    if state.loopback_only {
+        let mut hosts = req.headers().get_all(header::HOST).iter();
+        if let Some(first) = hosts.next()
+            && (hosts.next().is_some() || !first.to_str().ok().is_some_and(is_loopback_host))
+        {
+            return json_error_response(StatusCode::FORBIDDEN, "forbidden host");
+        }
+    }
+    next.run(req).await
 }
 
 async fn handle_health() -> impl IntoResponse {
@@ -266,8 +295,14 @@ async fn handle_mcp_post(
     if !check_bearer_auth(&state.service, &headers) {
         return json_error_response(StatusCode::UNAUTHORIZED, "unauthorized");
     }
-    if !check_origin(&state.service, &headers) {
+    if !check_origin(&state, &headers) {
         return json_error_response(StatusCode::FORBIDDEN, "forbidden origin");
+    }
+    if !is_json_content_type(&headers) {
+        return json_error_response(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unsupported media type: expected application/json",
+        );
     }
     let endpoint = StreamableHttpEndpoint { state };
     let (status, headers, body) = endpoint.handle_post(headers, &body).await;
@@ -287,7 +322,7 @@ async fn handle_mcp_delete(State(state): State<HttpState>, headers: HeaderMap) -
     if !check_bearer_auth(&state.service, &headers) {
         return json_error_response(StatusCode::UNAUTHORIZED, "unauthorized");
     }
-    if !check_origin(&state.service, &headers) {
+    if !check_origin(&state, &headers) {
         return json_error_response(StatusCode::FORBIDDEN, "forbidden origin");
     }
     let endpoint = StreamableHttpEndpoint { state };
@@ -336,9 +371,12 @@ fn check_bearer_auth(service: &McpService, headers: &HeaderMap) -> bool {
         .map(str::trim)
         .filter(|t| !t.is_empty())
     else {
-        return true;
+        return false;
     };
-    let Some(auth) = headers.get("authorization").and_then(|v| v.to_str().ok()) else {
+    let Some(auth) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    else {
         return false;
     };
     let Some(provided) = auth
@@ -347,7 +385,7 @@ fn check_bearer_auth(service: &McpService, headers: &HeaderMap) -> bool {
     else {
         return false;
     };
-    constant_time_eq(provided.as_bytes(), expected.as_bytes())
+    constant_time_eq(provided.trim().as_bytes(), expected.as_bytes())
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -361,61 +399,93 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-fn check_origin(service: &McpService, headers: &HeaderMap) -> bool {
-    let Some(origin) = headers
-        .get("origin")
-        .and_then(|v| v.to_str().ok())
+/// 判断 `Host` 头（可带端口）是否指向本机回环（`localhost` / `127.0.0.1` / `[::1]`）。
+fn is_loopback_host(host: &str) -> bool {
+    let h = host.trim();
+    if h.is_empty() {
+        return false;
+    }
+    let valid_port = |p: &str| p.parse::<u16>().is_ok();
+    if let Some(rest) = h.strip_prefix('[') {
+        let Some(port) = rest.strip_prefix("::1]") else {
+            return false;
+        };
+        return if port.is_empty() {
+            true
+        } else {
+            port.strip_prefix(':').is_some_and(valid_port)
+        };
+    }
+    if let Some((name, port)) = h.rsplit_once(':') {
+        (name.eq_ignore_ascii_case("localhost") || name == "127.0.0.1") && valid_port(port)
+    } else {
+        h.eq_ignore_ascii_case("localhost") || h == "127.0.0.1"
+    }
+}
+
+/// 校验 `Origin` 头：无 `Origin` 时放行（非浏览器客户端）；携带 `Origin` 时必须命中
+/// 显式 `allowed_origins` 或与当前请求 `Host` 精确同源（`http://{host}` / `https://{host}`）。
+fn check_origin(state: &HttpState, headers: &HeaderMap) -> bool {
+    let Some(origin_val) = headers.get(header::ORIGIN) else {
+        return true;
+    };
+    let Some(origin) = origin_val
+        .to_str()
+        .ok()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     else {
-        return true;
+        return false;
     };
-    if is_loopback_origin(origin) {
-        return true;
-    }
-    service
+    if state
+        .service
         .config
         .allowed_origins
         .iter()
         .any(|allowed| allowed == "*" || allowed.eq_ignore_ascii_case(origin))
+    {
+        return true;
+    }
+    headers
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .is_some_and(|host| {
+            (!state.loopback_only || is_loopback_host(host))
+                && (origin.eq_ignore_ascii_case(&format!("http://{host}"))
+                    || origin.eq_ignore_ascii_case(&format!("https://{host}")))
+        })
 }
 
-fn is_loopback_origin(origin: &str) -> bool {
-    let lower = origin.to_ascii_lowercase();
-    let Some(rest) = lower
-        .strip_prefix("http://")
-        .or_else(|| lower.strip_prefix("https://"))
+/// 校验 `POST /mcp` 的 `Content-Type` 为 `application/json`（允许携带 `charset=...` 等参数）。
+fn is_json_content_type(headers: &HeaderMap) -> bool {
+    let Some(raw) = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
     else {
         return false;
     };
-    if rest.is_empty()
-        || rest.contains(['@', '/', '?', '#'])
-        || rest.chars().any(char::is_whitespace)
-    {
+    let mut parts = raw.split(';');
+    let Some(essence) = parts.next() else {
+        return false;
+    };
+    if !essence.trim().eq_ignore_ascii_case("application/json") {
         return false;
     }
-    let (host, port_part) = if let Some(after) = rest.strip_prefix('[') {
-        let Some((ipv6, tail)) = after.split_once(']') else {
+    for param in parts {
+        let trimmed = param.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some((name, value)) = trimmed.split_once('=') else {
             return false;
         };
-        if tail.is_empty() {
-            (ipv6, None)
-        } else if let Some(p) = tail.strip_prefix(':') {
-            (ipv6, Some(p))
-        } else {
+        if name.trim().is_empty() || value.trim().is_empty() {
             return false;
         }
-    } else if let Some((h, p)) = rest.split_once(':') {
-        (h, Some(p))
-    } else {
-        (rest, None)
-    };
-    if let Some(p) = port_part
-        && (p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) || p.parse::<u16>().is_err())
-    {
-        return false;
     }
-    matches!(host, "127.0.0.1" | "localhost" | "::1")
+    true
 }
 
 fn is_loopback_listen_addr(listen: &str) -> bool {
@@ -447,19 +517,102 @@ mod tests {
         assert!(!is_loopback_listen_addr("0.0.0.0:52801"));
         assert!(!is_loopback_listen_addr("localhost:80@evil.com"));
 
-        assert!(is_loopback_origin("http://127.0.0.1"));
-        assert!(is_loopback_origin("http://127.0.0.1:52801"));
-        assert!(is_loopback_origin("https://localhost:3000"));
-        assert!(is_loopback_origin("http://[::1]:8080"));
-        assert!(!is_loopback_origin("127.0.0.1:52801"));
-        assert!(!is_loopback_origin("http://127.0.0.1:80@evil.com"));
-        assert!(!is_loopback_origin("http://[::1].evil.com"));
-        assert!(!is_loopback_origin("http://localhost:99999"));
-        assert!(!is_loopback_origin("http://127.0.0.1/path"));
+        assert!(is_loopback_host("127.0.0.1"));
+        assert!(is_loopback_host("127.0.0.1:52801"));
+        assert!(is_loopback_host("localhost:3000"));
+        assert!(is_loopback_host("LOCALHOST"));
+        assert!(is_loopback_host("[::1]"));
+        assert!(is_loopback_host("[::1]:8080"));
+        assert!(!is_loopback_host(""));
+        assert!(!is_loopback_host("untrusted.example"));
+        assert!(!is_loopback_host("127.0.0.1:80@evil.com"));
+        assert!(!is_loopback_host("[::1].evil.com"));
+        assert!(!is_loopback_host("localhost:99999"));
+        assert!(!is_loopback_host("127.0.0.1/path"));
 
         assert!(constant_time_eq(b"secret", b"secret"));
         assert!(!constant_time_eq(b"secret", b"secrex"));
         assert!(!constant_time_eq(b"secret", b"short"));
+    }
+
+    #[test]
+    fn bearer_auth_fails_closed_when_token_unset() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let store = Store::open(tmp.path()).expect("store");
+        let mgr = Arc::new(Manager::new(tmp.path(), "no-such-kernel"));
+        let pool =
+            CrawlerPool::new(Arc::clone(&mgr), store.clone(), PoolConfig::default()).expect("pool");
+        let svc = McpService::new(McpConfig::default(), store, mgr, pool);
+
+        let headers = HeaderMap::new();
+        assert!(!check_bearer_auth(&svc, &headers));
+    }
+
+    #[test]
+    fn content_type_and_origin_guards_enforce_strict_rules() {
+        let mut h = HeaderMap::new();
+        assert!(!is_json_content_type(&h));
+
+        h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+        assert!(!is_json_content_type(&h));
+
+        h.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        assert!(is_json_content_type(&h));
+
+        h.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("Application/JSON; charset=utf-8"),
+        );
+        assert!(is_json_content_type(&h));
+
+        let tmp = tempfile::tempdir().expect("tmp");
+        let store = Store::open(tmp.path()).expect("store");
+        let mgr = Arc::new(Manager::new(tmp.path(), "no-such-kernel"));
+        let pool =
+            CrawlerPool::new(Arc::clone(&mgr), store.clone(), PoolConfig::default()).expect("pool");
+        let cfg = McpConfig {
+            token: Some("tok".to_string()),
+            allowed_origins: vec!["https://allowed.example".to_string()],
+            ..McpConfig::default()
+        };
+        let state = HttpState {
+            service: McpService::new(cfg, store, mgr, pool),
+            sessions: Arc::new(Mutex::new(HashSet::new())),
+            loopback_only: true,
+        };
+
+        // Absent Origin is allowed (non-browser client).
+        let mut origin_headers = HeaderMap::new();
+        origin_headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:52801"));
+        assert!(check_origin(&state, &origin_headers));
+
+        // Same-origin matching exact Host is allowed.
+        origin_headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://127.0.0.1:52801"),
+        );
+        assert!(check_origin(&state, &origin_headers));
+
+        // Cross-port loopback Origin is rejected.
+        origin_headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://localhost:3000"),
+        );
+        assert!(!check_origin(&state, &origin_headers));
+
+        // Explicitly allowlisted Origin is allowed.
+        origin_headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://allowed.example"),
+        );
+        assert!(check_origin(&state, &origin_headers));
+
+        // Empty Origin header is rejected.
+        origin_headers.insert(header::ORIGIN, HeaderValue::from_static("   "));
+        assert!(!check_origin(&state, &origin_headers));
     }
 
     #[tokio::test]

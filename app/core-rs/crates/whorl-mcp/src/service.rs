@@ -58,9 +58,9 @@ pub struct McpConfig {
     pub home: PathBuf,
     /// HTTP Streamable 监听地址（例如 `127.0.0.1:52801`）；仅 `serve_streamable_http` 使用。
     pub http_addr: String,
-    /// HTTP Streamable 可选 Bearer 鉴权 token（None / 空 = 不校验）。
+    /// HTTP Streamable Bearer 鉴权 token（`serve_streamable_http` 要求非空；CLI 默认回退到存储 API Key）。
     pub token: Option<String>,
-    /// 允许跨域来源（默认空 = 仅回环）。
+    /// 允许跨域来源（默认空 = 仅允许与当前服务端 `Host` 精确同源的 `Origin`）。
     pub allowed_origins: Vec<String>,
     /// `ServerInfo` 里报告的版本号。
     pub server_version: String,

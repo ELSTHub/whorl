@@ -331,7 +331,7 @@ export function LocalApiMcpCard() {
               disabled={fromEnv || saving || restarting}
               onClick={() => { setEnabled((v) => !v); setListenError(null); }}
               className="relative h-5 w-9 shrink-0 rounded-full p-0.5 transition-colors disabled:opacity-60"
-              style={{ background: enabled ? 'var(--w-running)' : 'var(--w-border-strong)' }}
+              style={{ background: enabled ? 'var(--w-running)' : 'var(--w-border-control)' }}
             >
               <motion.span
                 layout

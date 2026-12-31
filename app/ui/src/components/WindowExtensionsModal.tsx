@@ -308,7 +308,7 @@ export function WindowExtensionsModal({ window: target, onClose, onSaved }: Wind
                           className="flex size-[18px] shrink-0 items-center justify-center rounded-[5px] border"
                           style={{
                             background: checked ? 'var(--w-brand)' : 'transparent',
-                            borderColor: checked ? 'var(--w-brand)' : 'var(--w-border-strong)',
+                            borderColor: checked ? 'var(--w-brand)' : 'var(--w-border-control)',
                             color: '#fff'
                           }}
                         >

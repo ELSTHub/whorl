@@ -1013,7 +1013,7 @@ export function WindowFormModal({
                             disabled={testing || proxyFieldsLocked}
                             onClick={() => void handleTestProxy()}
                             className="inline-flex shrink-0 items-center gap-1.5 rounded-[8px] px-3 py-1 text-[12px] font-medium disabled:opacity-60"
-                            style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border-strong)' }}
+                            style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border-control)' }}
                           >
                             {testing && <Loader2 className="size-3 animate-spin" />}
                             <span>{testing ? '测试中…' : '测试连通'}</span>
@@ -1162,7 +1162,7 @@ export function WindowFormModal({
                               aria-checked={autoFollowExit}
                               onClick={() => setAutoFollowExit((v) => !v)}
                               className="relative h-5 w-9 shrink-0 rounded-full p-0.5 transition-colors disabled:cursor-not-allowed disabled:opacity-60"
-                              style={{ background: autoFollowExit ? 'var(--w-running)' : 'var(--w-border-strong)' }}
+                              style={{ background: autoFollowExit ? 'var(--w-running)' : 'var(--w-border-control)' }}
                             >
                               <motion.span
                                 layout

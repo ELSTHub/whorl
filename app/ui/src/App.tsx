@@ -55,11 +55,13 @@ function WorkbenchApp() {
   const [themeId, setThemeId] = useState<ThemeId>(() => getV01Theme());
   const [lastLightTheme, setLastLightTheme] = useState<ThemeId>(() => {
     const id = getV01Theme();
-    return (V01_THEMES.find((t) => t.id === id) ?? V01_THEMES[0]).mode === 'light' ? id : 'light';
+    if ((V01_THEMES.find((t) => t.id === id) ?? V01_THEMES[0]).mode === 'light') return id;
+    return id === 'high-contrast-dark' ? 'high-contrast-light' : 'light';
   });
   const [lastDarkTheme, setLastDarkTheme] = useState<ThemeId>(() => {
     const id = getV01Theme();
-    return (V01_THEMES.find((t) => t.id === id) ?? V01_THEMES[0]).mode === 'dark' ? id : 'deep-reef';
+    if ((V01_THEMES.find((t) => t.id === id) ?? V01_THEMES[0]).mode === 'dark') return id;
+    return id === 'high-contrast-light' ? 'high-contrast-dark' : 'deep-reef';
   });
 
   const currentThemeMeta = V01_THEMES.find((t) => t.id === themeId) ?? V01_THEMES[0];

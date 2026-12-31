@@ -18,9 +18,11 @@ export function splitVersionTag(raw: string): { short: string; build: string | n
 
 export type ThemeId =
   | 'light'
+  | 'high-contrast-light'
   | 'glacier-slate'
   | 'birch-paper'
   | 'dark'
+  | 'high-contrast-dark'
   | 'deep-reef'
   | 'midnight-pine'
   | 'volcanic-basalt';
@@ -38,9 +40,11 @@ export const V01_THEME_STORAGE_KEY = 'whorl.v01.theme';
 
 export const V01_THEMES: ThemeMeta[] = [
   { id: 'light', label: '经典极简', mode: 'light', contrast: 'AAA 16.4:1', desc: '中性冷灰白底 + 纯黑主按钮', swatches: ['#F7F8FA', '#FFFFFF', '#18181B'] },
+  { id: 'high-contrast-light', label: '高对比浅色', mode: 'light', contrast: 'AAA 21.0:1', desc: '纯白高对比底色，满足 WCAG AAA 7:1 增强阅读标准', swatches: ['#FFFFFF', '#F2F4F7', '#004099'] },
   { id: 'glacier-slate', label: '冰川板岩', mode: 'light', contrast: 'AAA 13.7:1', desc: '清爽冰蓝灰 + 冷静青蓝强调', swatches: ['#F2F6F9', '#E1EAF0', '#1F6F8B'] },
   { id: 'birch-paper', label: '白桦暖纸', mode: 'light', contrast: 'AAA 15.2:1', desc: '柔和纸质米白，长时专注护眼', swatches: ['#FAF8F2', '#EFEADC', '#7A5D0F'] },
   { id: 'dark', label: '经典暗夜', mode: 'dark', contrast: 'AAA 15.6:1', desc: '纯净深炭灰 + 高对比素白强调', swatches: ['#111318', '#181B22', '#F1F5F9'] },
+  { id: 'high-contrast-dark', label: '高对比深色', mode: 'dark', contrast: 'AAA 21.0:1', desc: '纯黑高对比底色，满足 WCAG AAA 7:1 增强阅读标准', swatches: ['#000000', '#0A0D12', '#67E8F9'] },
   { id: 'deep-reef', label: '深海暗礁', mode: 'dark', contrast: 'AAA 15.1:1', desc: '深海蓝底 + 冰青色 AI 工具感', swatches: ['#0C1620', '#13222F', '#3FD0C9'] },
   { id: 'midnight-pine', label: '午夜松林', mode: 'dark', contrast: 'AAA 15.3:1', desc: '极客松针深绿 + 翡翠青绿点缀', swatches: ['#0E1714', '#172420', '#5FC79A'] },
   { id: 'volcanic-basalt', label: '火山玄武岩', mode: 'dark', contrast: 'AAA 14.9:1', desc: '沉稳深灰玄武岩 + 暖橙强调', swatches: ['#15171A', '#1F2328', '#F0915A'] }
@@ -54,6 +58,15 @@ export function getV01Theme(): ThemeId {
   try {
     const raw = localStorage.getItem(V01_THEME_STORAGE_KEY);
     if (isThemeId(raw)) return raw;
+  } catch { /* ignore */ }
+  try {
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      if (window.matchMedia('(prefers-contrast: more)').matches) {
+        return window.matchMedia('(prefers-color-scheme: dark)').matches
+          ? 'high-contrast-dark'
+          : 'high-contrast-light';
+      }
+    }
   } catch { /* ignore */ }
   return 'light';
 }

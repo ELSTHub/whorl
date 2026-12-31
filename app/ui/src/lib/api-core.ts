@@ -123,9 +123,16 @@ function stripSensitiveQueryParams(): void {
   }
 }
 
+const storedBase = shellKind() === 'tauri' ? null : storageGet(LS_BASE);
+const webBase = normalizeWebBaseUrl(storedBase);
+if (storedBase !== null && !webBase) {
+  storageRemove(LS_KEY);
+  storageRemove(LS_BASE);
+}
+
 export const state: ApiState = {
-  baseUrl: shellKind() === 'tauri' ? '' : normalizeWebBaseUrl(storageGet(LS_BASE)) || DEFAULT_BASE,
-  apiKey: shellKind() === 'tauri' ? '' : storageGet(LS_KEY) || seed.apiKey.value,
+  baseUrl: shellKind() === 'tauri' ? '' : webBase || DEFAULT_BASE,
+  apiKey: shellKind() === 'tauri' || (storedBase !== null && !webBase) ? '' : storageGet(LS_KEY) || seed.apiKey.value,
   mockMode: 'auto',
   degraded: false,
   lastError: null,

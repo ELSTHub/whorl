@@ -13,6 +13,15 @@ const loadApi = async (search = '', seedStorage?: () => void) => {
   return import('../api');
 };
 
+it('discards a legacy remote key when falling back to loopback', async () => {
+  await loadApi('', () => {
+    localStorage.setItem('whorl.baseUrl', 'https://example.org');
+    localStorage.setItem('whorl.apiKey', 'legacy');
+  });
+  expect(localStorage.getItem('whorl.apiKey')).toBeNull();
+  expect((await import('../api-core')).state.apiKey).toBe('');
+});
+
 function stubTauriInvoke(impl: (cmd: string, args?: Record<string, unknown>) => unknown) {
   const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => impl(cmd, args));
   (window as Window & { __TAURI__?: unknown }).__TAURI__ = { core: { invoke } };

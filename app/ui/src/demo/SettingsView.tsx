@@ -350,7 +350,7 @@ export function SettingsView({
             aria-checked={autoCheckUpdate}
             onClick={() => setAutoCheckUpdate((v) => !v)}
             className="relative h-5 w-9 shrink-0 rounded-full p-0.5 transition-colors"
-            style={{ background: autoCheckUpdate ? 'var(--w-running)' : 'var(--w-border-strong)' }}
+            style={{ background: autoCheckUpdate ? 'var(--w-running)' : 'var(--w-border-control)' }}
           >
             <motion.span
               layout

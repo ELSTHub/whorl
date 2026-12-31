@@ -1035,7 +1035,7 @@ export function SettingsView({
                         <NumberFlow value={updateProgress} />%
                       </span>
                     </div>
-                    <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full" style={{ background: 'var(--w-border-strong)' }}>
+                    <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full" style={{ background: 'var(--w-border-control)' }}>
                       <motion.div
                         className="h-full rounded-full"
                         style={{ background: 'var(--w-running)' }}

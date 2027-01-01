@@ -8,6 +8,7 @@
 
 pub mod cdp;
 pub mod cli;
+pub mod consistency;
 pub mod probe;
 pub mod report;
 pub mod run;
@@ -17,6 +18,12 @@ pub mod sites_cli;
 pub mod tls_probe;
 
 pub use cdp::{CdpError, Client, ClientError};
+pub use consistency::{
+    BrandVersion, CrossOriginSnapshot, HttpClientHints, JsUserAgentData, LocaleTimezoneInput,
+    VoiceSample, WebGlSummary, WebGpuSummary, classify_gpu_vendor, evaluate_client_hints_parity,
+    evaluate_cross_origin_iframe_consistency, evaluate_locale_timezone_consistency,
+    evaluate_webgl_webgpu_consistency, parse_sec_ch_ua_brands, unquote_sf_string,
+};
 pub use probe::{Evaluator, ProbeError, probe, probe_script};
 pub use report::{Item, Report, Summary, summarize};
 pub use run::{DEFAULT_TIMEOUT, ProbePage, RunError, run, run_with_timeout};

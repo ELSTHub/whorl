@@ -173,8 +173,12 @@ mod tests {
             "native.receiver",
             "descriptors.shape",
             "iframe.consistency",
+            "iframe.crossorigin.consistency",
             "matchmedia.consistency",
             "webgl.platform",
+            "webgl.webgpu.consistency",
+            "clienthints.parity",
+            "locale.timezone.consistency",
         ] {
             assert!(s.contains(id), "probe script missing check id {id:?}");
         }

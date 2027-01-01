@@ -463,7 +463,8 @@
   if (isLoopbackHttp) {
     try {
       var hr = await fetch(new URL("/whorl-context/headers", location.href).href, { cache: "no-store" });
-      if (hr.ok) httpHeaders = await hr.json();
+      if (!hr.ok) throw new Error("HTTP " + hr.status);
+      httpHeaders = await hr.json();
     } catch (e) { httpHeaders = { error: String(e) }; }
     try {
       var mr = await fetch(new URL("/whorl-context/meta.json", location.href).href, { cache: "no-store" });
@@ -542,6 +543,9 @@
   }
 
   var chIssues = [];
+  if (isLoopbackHttp && (!httpHeaders || httpHeaders.error || typeof httpHeaders.userAgent !== "string" || !httpHeaders.userAgent.trim())) {
+    chIssues.push("HTTP capture unavailable: " + ((httpHeaders && httpHeaders.error) || "missing User-Agent"));
+  }
   if (jsUaData.error) chIssues.push("userAgentData error: " + jsUaData.error);
   if (httpHeaders && !httpHeaders.error) {
     if (httpHeaders.userAgent && httpHeaders.userAgent !== jsUaData.userAgent) {

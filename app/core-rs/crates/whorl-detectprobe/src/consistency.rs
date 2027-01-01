@@ -331,6 +331,13 @@ fn extract_chrome_major_from_ua(ua: &str) -> Option<&str> {
 pub fn evaluate_client_hints_parity(http: &HttpClientHints, js: &JsUserAgentData) -> Item {
     let mut issues: Vec<String> = Vec::new();
 
+    if http
+        .user_agent
+        .as_deref()
+        .is_none_or(|ua| ua.trim().is_empty())
+    {
+        issues.push("HTTP capture unavailable: missing User-Agent".into());
+    }
     if let Some(http_ua) = http.user_agent.as_deref()
         && !http_ua.is_empty()
         && !js.user_agent.is_empty()
@@ -864,6 +871,10 @@ mod tests {
                 },
             ],
         };
+        let missing = evaluate_client_hints_parity(&HttpClientHints::default(), &js);
+        assert!(!missing.ok);
+        assert!(missing.detail.contains("HTTP capture unavailable"));
+
         let ok = evaluate_client_hints_parity(&http, &js);
         assert!(ok.ok, "{}", ok.detail);
 

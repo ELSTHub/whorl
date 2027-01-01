@@ -22,6 +22,24 @@ use crate::runtime::{
 use crate::util::{decode_struct, ok, path_segment, query_get, read_body};
 use crate::wire::proxy_of_window;
 
+fn consistency_block(
+    win: &Window,
+    proxy: Option<&Proxy>,
+    audit_ctx: &whorl_consistency::AuditContext,
+) -> Option<Response> {
+    let report = whorl_consistency::audit_window(win, proxy, audit_ctx);
+    if report.has_errors() {
+        let mut err = AppError::new(
+            StatusCode::CONFLICT,
+            codes::CONSISTENCY_GATE_BLOCKED,
+            report.format_blocking_error(),
+        );
+        err.extra.insert("audit".into(), json!(report));
+        return Some(err.into_response());
+    }
+    None
+}
+
 /// open 请求体：只认 `display`（per-window 覆盖）、`ignoreRisk`（出口归属地闸门确认重试）
 /// 与 `swiftshader`（无 GPU 服务器显式开启软渲染）；未知字段拒绝（Go `DisallowUnknownFields`）。
 #[derive(Debug, Default, Deserialize)]
@@ -418,15 +436,8 @@ pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response
             headful_display,
             ..whorl_consistency::AuditContext::default()
         };
-        let report = whorl_consistency::audit_window(&win, px.as_ref(), &audit_ctx);
-        if report.has_errors() {
-            let mut err = AppError::new(
-                StatusCode::CONFLICT,
-                codes::CONSISTENCY_GATE_BLOCKED,
-                report.format_blocking_error(),
-            );
-            err.extra.insert("audit".into(), json!(report));
-            return err.into_response();
+        if let Some(response) = consistency_block(&win, px.as_ref(), &audit_ctx) {
+            return response;
         }
     }
 
@@ -1281,6 +1292,16 @@ async fn verify_inner(
     {
         return verify_cdp_unavailable();
     }
+    if live.is_none()
+        && app.strict_consistency_gate
+        && let Some(response) = consistency_block(
+            win,
+            px.as_ref(),
+            &whorl_consistency::AuditContext::default(),
+        )
+    {
+        return response;
+    }
     // verify 同样是"核对实际出口"：走和真 open 同一条网络链路。
     let net_state = app.store.network_state();
     let (res, net_err) = runtime::ensure_network_for(net_state.clone(), px.clone()).await;
@@ -1369,7 +1390,7 @@ async fn verify_inner(
             suppress_cleanup: false,
             no_activate: false,
             swiftshader: whorl_launcher::resolve_swiftshader(None),
-            strict_consistency_gate: false,
+            strict_consistency_gate: app.strict_consistency_gate,
         };
         match app.runtime().open(oreq).await {
             Ok(s) => {

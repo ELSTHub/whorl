@@ -2387,6 +2387,24 @@ async fn open_strict_consistency_gate_blocks_errors_and_allows_clean_window() {
     assert!(blocked.json["audit"]["errorCount"].as_u64().unwrap_or(0) >= 2);
     assert_eq!(rt.opens(), 0);
 
+    let mut strict_cfg = Config::new(store.clone(), key.clone());
+    strict_cfg.strict_consistency_gate = true;
+    strict_cfg.debug_cdp = true;
+    strict_cfg.runtime = Some(rt.clone());
+    let strict_router = build_router(Arc::new(App::new(strict_cfg)));
+    let verified = send(
+        &strict_router,
+        Method::GET,
+        &format!("/windows/{bad_id}/verify"),
+        Some(&key),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(verified.code(), 409, "{}", verified.raw);
+    assert_eq!(verified.err_code(), "consistency_gate_blocked");
+    assert_eq!(rt.opens(), 0);
+
     // 修正为自洽窗口后再次开启 strictConsistencyGate=true：放行并成功打开。
     store
         .patch_window(&bad_id, |w| {

@@ -17,7 +17,7 @@ pub use persona::{PersonaBaseline, PersonaHardware, PersonaObservation, PersonaS
 pub use preset::{HIGH_RISK_WINDOWS_PRESET, HighRiskPreset, apply_high_risk_windows_preset};
 pub use similarity::{
     DEFAULT_SIMILARITY_THRESHOLD, FingerprintSimilarityReport, PairSimilarity,
-    check_window_similarity,
+    check_window_similarity, check_window_similarity_with_explain,
 };
 
 /// 一次对齐做了什么（也描述「为什么什么都没做」）。响应契约的一部分。

@@ -1160,7 +1160,7 @@ pub async fn args_window(State(app): State<SharedApp>, req: Request) -> Response
         Some(p) => Value::Object(crate::wire::new_proxy_view(p)),
         None => Value::Null,
     };
-    ok(&json!({
+    let mut payload = json!({
         "windowId": id,
         "core": core,
         "compat": compat_v,
@@ -1169,7 +1169,16 @@ pub async fn args_window(State(app): State<SharedApp>, req: Request) -> Response
         "env": plan.env,
         "proxy": proxy_v,
         "network": Value::Object(net_view(&res, net_err.as_deref())),
-    }))
+    });
+    if plan_flavor == whorl_kernel::KernelFlavor::AliasModeChromium {
+        let drift_warnings = whorl_kernel::kernel_drift_warnings(&win, None);
+        if !drift_warnings.is_empty()
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.insert("kernelDriftWarnings".into(), json!(drift_warnings));
+        }
+    }
+    ok(&payload)
 }
 
 // ---- GET /windows/{id}/verify ----
@@ -1482,9 +1491,10 @@ async fn verify_inner(
     let sum = whorl_launcher::summarize(&rows);
     // 屏幕声明自洽性提醒：只提示、不进 fail、不改状态码；空数组而非 null。
     let warnings = whorl_fpgen::screen_warnings(win, &fp);
+    let drift_warnings = whorl_kernel::kernel_drift_warnings(win, actual.native_persona.as_ref());
     let elapsed = whorl_model::now_millis().saturating_sub(sess.started_at);
     let _ = &px;
-    ok(&json!({
+    let mut payload = json!({
         "windowId": id,
         "port": sess.port,
         "pid": sess.pid,
@@ -1498,7 +1508,13 @@ async fn verify_inner(
         "actual": actual,
         "ephemeral": ephemeral_flag,
         "network": Value::Object(net_view(&res, net_err.as_deref())),
-    }))
+    });
+    if !drift_warnings.is_empty()
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert("kernelDriftWarnings".into(), json!(drift_warnings));
+    }
+    ok(&payload)
 }
 
 fn verify_cdp_unavailable() -> Response {

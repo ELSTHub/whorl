@@ -267,7 +267,10 @@ fn use_explicit_screen(p: &Window) -> bool {
     !host_device_profile(p)
 }
 
-fn host_device_profile(p: &Window) -> bool {
+/// 是否进入宿主设备模式（`--apostate-profile`）：只要声明了本地字体白名单或隐藏媒体设备，
+/// 内核将下发 `--apostate-profile` 并跳过 `--fingerprint` 等种子派生开关。
+#[must_use]
+pub fn host_device_profile(p: &Window) -> bool {
     !p.allowed_local_fonts.is_empty() || p.hide_media_devices
 }
 
@@ -320,7 +323,7 @@ fn dpr_for_overridden_screen(sw: i64, sh: i64, o: &Opts) -> f64 {
 /// - 非宿主设备模式下若 `o.screen_width` / `o.screen_height` 有效覆盖了分辨率，
 ///   同步更新 `dpr`，避免 `--force-device-scale-factor` 或 `--ozone-override-screen-size`
 ///   继续沿用 `screen_for_launch` 的旧 DPR。
-fn effective_screen_for_launch(
+pub(crate) fn effective_screen_for_launch(
     p: &Window,
     fp: &whorl_fpgen::Fingerprint,
     o: &Opts,
@@ -517,7 +520,7 @@ pub fn clamp_aliasmode_device_memory(m: i64) -> i64 {
 }
 
 /// 按宿主逻辑核心数 clamp `--fingerprint-hardware-concurrency`；`host_cpu_cores <= 0` 不限。
-fn effective_aliasmode_cpu(requested: i64, host_cpu_cores: i64) -> Option<i64> {
+pub(crate) fn effective_aliasmode_cpu(requested: i64, host_cpu_cores: i64) -> Option<i64> {
     if requested <= 0 {
         return None;
     }
@@ -535,7 +538,10 @@ fn effective_aliasmode_cpu(requested: i64, host_cpu_cores: i64) -> Option<i64> {
 
 /// 按宿主物理内存校验 `--fingerprint-device-memory`：超限时省略参数让内核继承宿主有效值
 /// （例如 1.93 GiB 云主机传 `2` 会被内核直接 exit 1 拒绝启动）。
-fn effective_aliasmode_device_memory(requested: i64, host_memory_bytes: u64) -> Option<i64> {
+pub(crate) fn effective_aliasmode_device_memory(
+    requested: i64,
+    host_memory_bytes: u64,
+) -> Option<i64> {
     if requested <= 0 {
         return None;
     }
@@ -558,7 +564,7 @@ fn effective_aliasmode_device_memory(requested: i64, host_memory_bytes: u64) -> 
 /// 宿主 OS 对齐后的 persona：`windows` / `macos` / `linux`。
 /// aliasmode-chromium 159.0.8154.113 原生支持 `--fingerprint-platform=linux`；
 /// 跨 OS persona（如 Windows 宿主发 `macos`）会让 GPU 进程启动失败（`error_code=63`）或存在跨 OS 伪装风险。
-fn aligned_persona_for(o: &Opts) -> &'static str {
+pub(crate) fn aligned_persona_for(o: &Opts) -> &'static str {
     match host_platform(o) {
         crate::manifest::PLATFORM_WINDOWS => "windows",
         crate::manifest::PLATFORM_MACOS => "macos",

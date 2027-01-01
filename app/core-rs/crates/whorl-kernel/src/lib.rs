@@ -9,6 +9,7 @@ pub mod brandpak;
 pub mod download;
 pub mod explain;
 mod manifest;
+pub mod persona;
 mod screenleak;
 mod version;
 #[cfg(any(windows, test))]
@@ -21,7 +22,7 @@ pub use anchor::{
 pub use args::{
     Arg, DEFAULT_DISABLE_FEATURES, FONT_ENV_KEYS, LOCALE_ENV_KEYS, PROXY_FEATURE_DROPS, args,
     dedupe, desktop_pointer_blink_settings, env, explain, explain_all, explain_all_for,
-    explain_for, extension_load_list, flag, host_resolver_rules,
+    explain_for, extension_load_list, flag, host_device_profile, host_resolver_rules,
     ignored_window_fields_for_aliasmode, is_abs_path, is_positional, kernel_supports, kw,
     locale_to_accept_language, merge_blink_features, merge_blink_settings, override_env,
     platform_name, proxy_active, proxy_url, split_arg, touch_pointer_blink_settings_laptop,
@@ -46,6 +47,11 @@ pub use manifest::{
     find_installed_exec, find_installed_exec_for, load_manifest_from_env, load_manifest_source,
     lookup, lookup_dir, lookup_for, manifest_entries, parse_manifest_json, platform, platform_for,
     select_entry_for_target, target_for, validate_dir_name, validate_exec_rel_path,
+};
+pub use persona::{
+    DriftField, EffectivePersona, GpuSource, KernelAlignmentReport, PersonaSource,
+    kernel_drift_warnings, resolve_effective_persona, resolve_effective_persona_with_opts,
+    validate_kernel_alignment,
 };
 pub use screenleak::{
     HeadfulScreenLeak, evaluate_headful_screen, expected_physical, expected_physical_from_expected,

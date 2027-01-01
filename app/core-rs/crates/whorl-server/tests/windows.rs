@@ -2338,3 +2338,73 @@ async fn decorate_one_matches_decorator_decorate_exactly() {
         );
     }
 }
+
+#[tokio::test]
+async fn test_window_kernel_drift_warnings_non_breaking() {
+    let s = new_test_server();
+    unlock_proxy_fingerprint(&s);
+
+    // Default clean Windows window omits kernelDriftWarnings (non-breaking schema).
+    let created = do_req(
+        &s,
+        "POST",
+        "/windows",
+        &s.key,
+        Some(json!({"name": "clean-win", "os": "windows", "count": 1})),
+    )
+    .await;
+    assert_eq!(created.code(), 201, "{}", created.raw);
+    let id = created.json["id"].as_str().unwrap().to_string();
+    assert!(
+        created.json.get("kernelDriftWarnings").is_none(),
+        "default windows profile should omit kernelDriftWarnings: {}",
+        created.raw
+    );
+
+    let got_clean = do_req(&s, "GET", &format!("/windows/{id}"), &s.key, None).await;
+    assert_eq!(got_clean.code(), 200, "{}", got_clean.raw);
+    assert!(got_clean.json.get("kernelDriftWarnings").is_none());
+
+    // Patching ignored/conflicting fields surfaces kernelDriftWarnings on PUT and GET.
+    let patched = do_req(
+        &s,
+        "PUT",
+        &format!("/windows/{id}"),
+        &s.key,
+        Some(json!({
+            "brand": "Edge",
+            "webGlRandomSwitch": true,
+            "hostGpu": true
+        })),
+    )
+    .await;
+    assert_eq!(patched.code(), 200, "{}", patched.raw);
+    let warnings = patched.json["kernelDriftWarnings"]
+        .as_array()
+        .expect("kernelDriftWarnings array on patch");
+    assert!(
+        warnings
+            .iter()
+            .any(|v| v.as_str().unwrap_or("").contains("brand")),
+        "expected brand drift warning: {warnings:?}"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|v| v.as_str().unwrap_or("").contains("webGlRandomSwitch")),
+        "expected webGlRandomSwitch warning: {warnings:?}"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|v| v.as_str().unwrap_or("").contains("hostGpu")),
+        "expected hostGpu drift warning: {warnings:?}"
+    );
+
+    let got_drifted = do_req(&s, "GET", &format!("/windows/{id}"), &s.key, None).await;
+    assert_eq!(got_drifted.code(), 200, "{}", got_drifted.raw);
+    let get_warnings = got_drifted.json["kernelDriftWarnings"]
+        .as_array()
+        .expect("kernelDriftWarnings array on GET");
+    assert!(!get_warnings.is_empty());
+}

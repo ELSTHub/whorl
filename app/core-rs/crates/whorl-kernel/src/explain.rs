@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 const EXPLAIN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// `--fingerprint-explain` 的结构化结果。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct NativePersona {
     /// Chromium 版本号（`159.0.8154.34`）。
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -26,6 +26,9 @@ pub struct NativePersona {
     /// 指纹种子。
     #[serde(default)]
     pub seed: i64,
+    /// WebGL vendor（若 `--fingerprint-explain` 显式输出）。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub webgl_vendor: String,
     /// GPU identity（WebGL renderer 来源）。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub gpu_identity: String,
@@ -53,6 +56,12 @@ pub struct NativePersona {
     /// `screen.height`。
     #[serde(default)]
     pub screen_height: i64,
+    /// 设备像素比（若 `--fingerprint-explain` 显式输出）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_pixel_ratio: Option<f64>,
+    /// 内核实际暴露的 User-Agent（若 `--fingerprint-explain` 显式输出）。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub user_agent: String,
     /// 已知限制条目。
     #[serde(default)]
     pub limitations: Vec<String>,
@@ -69,8 +78,11 @@ impl NativePersona {
             && self.memory_gib == 0
             && self.screen_width == 0
             && self.screen_height == 0
+            && self.device_pixel_ratio.is_none()
+            && self.webgl_vendor.is_empty()
             && self.gpu_identity.is_empty()
             && self.webgpu.is_empty()
+            && self.user_agent.is_empty()
     }
 
     /// 期望的 `navigator.platform`：windows → `Win32`，macos → `MacIntel`。
@@ -131,6 +143,25 @@ fn first_i64(s: &str) -> i64 {
         }
     }
     digits.parse().unwrap_or(0)
+}
+
+fn first_f64(s: &str) -> Option<f64> {
+    let mut token = String::new();
+    let mut seen_dot = false;
+    for c in s.chars() {
+        if c.is_ascii_digit() {
+            token.push(c);
+        } else if c == '.' && !seen_dot && !token.is_empty() {
+            seen_dot = true;
+            token.push(c);
+        } else if !token.is_empty() {
+            break;
+        }
+    }
+    token
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v > 0.0)
 }
 
 fn first_u2(s: &str) -> Option<(i64, i64)> {
@@ -243,10 +274,12 @@ pub fn parse_fingerprint_explain(raw: &str) -> Result<NativePersona, String> {
             }
             "host platform" | "host os" | "host" => out.host_platform = value.to_string(),
             "seed" | "fingerprint seed" => out.seed = first_i64(value),
+            "gpu vendor" | "webgl vendor" => out.webgl_vendor = value.to_string(),
             "gpu identity" | "gpu" | "gpu renderer" | "webgl renderer" => {
                 out.gpu_identity = value.to_string();
             }
             "webgpu" | "webgpu info" | "webgpu adapter" => out.webgpu = value.to_string(),
+            "user agent" | "ua" => out.user_agent = value.to_string(),
             "cpu" | "cpu cores" | "cores" | "hardware concurrency" => {
                 out.cpu_cores = first_i64(value);
             }
@@ -273,6 +306,13 @@ pub fn parse_fingerprint_explain(raw: &str) -> Result<NativePersona, String> {
             "locale timezone" | "timezone" => out.locale_timezone = value.to_string(),
             "screen width" | "width" => out.screen_width = first_i64(value),
             "screen height" | "height" => out.screen_height = first_i64(value),
+            "dpr"
+            | "device pixel ratio"
+            | "screen dpr"
+            | "screen device pixel ratio"
+            | "scale factor" => {
+                out.device_pixel_ratio = first_f64(value);
+            }
             "limitations" | "limitation" => {
                 if value.is_empty() {
                     in_limitations = true;
@@ -443,6 +483,22 @@ limitations
     fn rejects_empty_or_unknown_output() {
         assert!(parse_fingerprint_explain("").is_err());
         assert!(parse_fingerprint_explain("nothing useful here\n").is_err());
+    }
+
+    #[test]
+    fn parses_vendor_dpr_and_user_agent_fields() {
+        let raw = "\
+webgl vendor: Google Inc. (NVIDIA)
+webgl renderer: ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11 vs_5_0 ps_5_0, D3D11)
+device pixel ratio: 1.5
+user agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.8154.113 Safari/537.36
+";
+        let p = parse_fingerprint_explain(raw).expect("parse");
+        assert_eq!(p.webgl_vendor, "Google Inc. (NVIDIA)");
+        assert!(p.gpu_identity.contains("RTX 4070"));
+        assert_eq!(p.device_pixel_ratio, Some(1.5));
+        assert!(p.user_agent.contains("Chrome/159.0.8154.113"));
+        assert!(!p.is_empty());
     }
 
     #[test]

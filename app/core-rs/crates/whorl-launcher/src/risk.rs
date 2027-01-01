@@ -38,27 +38,48 @@ pub struct RiskEnv {
     pub store: whorl_store::Store,
     /// 数据目录（`<home>/risk-events.json` 落盘位置）。
     pub home: std::path::PathBuf,
-    /// 启动前按出口实时对齐时区/语言（对应原 `App::preopen_locale_align`）。
+    /// 启动前按出口实时对齐时区/语言（对应原 `App::preopen_locale_align`，默认 `true` 与 CLI 一致）。
     pub preopen_locale_align: bool,
     /// 启动前对齐探测端点覆盖（空 = `WHORL_IPCHECK_URL` / 默认值）。
     pub preopen_align_endpoint: String,
     /// 出口归属地检测端点覆盖（空 = `WHORL_IPCHECK_URL` / 默认值）。
     pub risk_check_endpoint: String,
+    /// 可选的 fail-closed 启动前一致性门禁（默认 `false` 保持向后兼容；开启时存在 `Error` 级自洽问题即拒绝启动）。
+    pub strict_consistency_gate: bool,
 }
 
 impl RiskEnv {
-    /// 以 `store` 的数据目录构造默认配置（对齐关闭，端点走环境变量/默认值）。
+    /// 以 `store` 的数据目录构造默认配置（`preopen_locale_align=true`，`strict_consistency_gate=false`，端点走环境变量/默认值）。
     #[must_use]
     pub fn new(store: whorl_store::Store) -> Self {
         let home = store.home().to_path_buf();
         Self {
             store,
             home,
-            preopen_locale_align: false,
+            preopen_locale_align: true,
             preopen_align_endpoint: String::new(),
             risk_check_endpoint: String::new(),
+            strict_consistency_gate: false,
         }
     }
+}
+
+/// 执行严格启动前一致性门禁检查：返回完整审计报告；若存在 `Error` 级阻断发现则返回 [`crate::LauncherError::ConsistencyGate`]。
+///
+/// # Errors
+/// 审计报告包含至少一条 [`whorl_consistency::AuditSeverity::Error`] 时返回结构化阻断错误。
+pub fn check_strict_consistency_gate(
+    win: &Window,
+    px: Option<&Proxy>,
+    ctx: &whorl_consistency::AuditContext,
+) -> Result<whorl_consistency::ConsistencyAuditReport, crate::LauncherError> {
+    let report = whorl_consistency::audit_window(win, px, ctx);
+    if report.has_errors() {
+        return Err(crate::LauncherError::ConsistencyGate(
+            report.format_blocking_error(),
+        ));
+    }
+    Ok(report)
 }
 
 /// 一次出口归属地变化记录（Go `RiskEvent`）。
@@ -1710,6 +1731,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = whorl_store::Store::open(dir.path()).expect("store");
         let app = RiskEnv {
+            preopen_locale_align: false,
             risk_check_endpoint: endpoint,
             ..RiskEnv::new(store)
         };
@@ -1896,6 +1918,7 @@ mod tests {
         let store = whorl_store::Store::open(dir.path()).unwrap();
         let app = RiskEnv {
             preopen_locale_align: true,
+            preopen_align_endpoint: format!("http://127.0.0.1:{port}/json"),
             risk_check_endpoint: format!("http://127.0.0.1:{port}/json"),
             ..RiskEnv::new(store.clone())
         };
@@ -2517,5 +2540,60 @@ mod tests {
         direct_srv.stop();
         proxy_srv.stop();
         socks_srv.stop();
+    }
+
+    #[test]
+    fn risk_env_defaults_preopen_locale_align_true_and_strict_gate_false() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = whorl_store::Store::open(dir.path()).expect("store");
+        let env = RiskEnv::new(store);
+        assert!(
+            env.preopen_locale_align,
+            "RiskEnv::new 应默认开启 preopen_locale_align"
+        );
+        assert!(
+            !env.strict_consistency_gate,
+            "RiskEnv::new 应默认关闭 strict_consistency_gate 以保持向后兼容"
+        );
+    }
+
+    #[test]
+    fn strict_consistency_gate_blocks_errors_and_allows_clean_windows() {
+        let mut w = whorl_model::defaults::default_window_fingerprint("windows");
+        w.seed = 2026;
+        let fp = whorl_fpgen::generate("windows", w.seed);
+        whorl_fpgen::apply(&mut w, &fp);
+        whorl_consistency::apply_high_risk_windows_preset(&mut w);
+        w.timezone = "America/New_York".to_string();
+        w.language_view = "en-US".to_string();
+        w.geolocation_override = Some([40.7128, -74.0060]);
+
+        let px = Proxy {
+            id: "px-1".to_string(),
+            exit_ip: "198.51.100.1".to_string(),
+            country: "United States".to_string(),
+            timezone: "America/New_York".to_string(),
+            ..Proxy::default()
+        };
+        let ok_report = check_strict_consistency_gate(
+            &w,
+            Some(&px),
+            &whorl_consistency::AuditContext::default(),
+        )
+        .expect("自洽窗口应通过严格一致性门禁");
+        assert!(ok_report.passed);
+
+        // 时区与出口不一致 → 阻断启动并返回结构化错误。
+        let mut bad_px = px.clone();
+        bad_px.timezone = "Asia/Tokyo".to_string();
+        let err = check_strict_consistency_gate(
+            &w,
+            Some(&bad_px),
+            &whorl_consistency::AuditContext::default(),
+        )
+        .expect_err("时区与代理出口矛盾时严格门禁必须阻断");
+        assert!(err.is_consistency_gate());
+        let msg = err.to_string();
+        assert!(msg.contains("timezone_mismatch"), "msg={msg}");
     }
 }

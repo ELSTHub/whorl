@@ -55,6 +55,8 @@ pub enum RuntimeError {
     },
     /// 窗口未在运行（Go `WindowNotRunning` / 重复 close）。
     WindowNotRunning(String),
+    /// 严格一致性门禁阻断启动。
+    ConsistencyGate(String),
     /// 其余失败（文案取底层错误 Display）。
     Failed(String),
 }
@@ -72,13 +74,20 @@ impl RuntimeError {
         matches!(self, Self::PortOwnerMismatch { .. })
     }
 
+    /// 是否属于"严格一致性门禁阻断"。
+    #[must_use]
+    pub fn is_consistency_gate(&self) -> bool {
+        matches!(self, Self::ConsistencyGate(_))
+    }
+
     /// 错误文案（进 `error.message`）。
     #[must_use]
     pub fn message(&self) -> String {
         match self {
-            Self::InjectionUnavailable(m) | Self::WindowNotRunning(m) | Self::Failed(m) => {
-                m.clone()
-            }
+            Self::InjectionUnavailable(m)
+            | Self::WindowNotRunning(m)
+            | Self::ConsistencyGate(m)
+            | Self::Failed(m) => m.clone(),
             Self::PortOwnerMismatch {
                 port,
                 expected,
@@ -120,6 +129,7 @@ impl From<LauncherError> for RuntimeError {
             LauncherError::WindowNotRunning(id) => {
                 Self::WindowNotRunning(format!("窗口 {id} 未在运行"))
             }
+            LauncherError::ConsistencyGate(m) => Self::ConsistencyGate(m),
             other => Self::Failed(other.to_string()),
         }
     }
@@ -213,6 +223,8 @@ pub struct OpenRequest {
     pub no_activate: bool,
     /// 显式允许 `--enable-unsafe-swiftshader`（无 GPU 服务器软渲染）。默认 false。
     pub swiftshader: bool,
+    /// 可选 fail-closed 启动前一致性门禁。默认 false。
+    pub strict_consistency_gate: bool,
 }
 
 /// verify 的"先认领、再新建"输入（Go `AdoptOrOpen`）。
@@ -648,7 +660,8 @@ impl WindowRuntime for LauncherRuntime {
                 .with_control(req.enable_control)
                 .with_suppress_cleanup(req.suppress_cleanup)
                 .with_no_activate(req.no_activate)
-                .with_swiftshader(req.swiftshader);
+                .with_swiftshader(req.swiftshader)
+                .with_strict_consistency_gate(req.strict_consistency_gate);
             opts.route = req.route.clone();
             let s = self
                 .manager
@@ -1283,6 +1296,7 @@ async fn auto_open_inner(app: &App, id: &str) {
         suppress_cleanup: false,
         no_activate: false,
         swiftshader: whorl_launcher::resolve_swiftshader(None),
+        strict_consistency_gate: app.strict_consistency_gate,
     };
     match app.runtime().open(req).await {
         Ok(_) => {

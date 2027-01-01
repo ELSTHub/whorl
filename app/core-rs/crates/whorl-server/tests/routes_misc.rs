@@ -1168,6 +1168,7 @@ async fn risk_check_force_without_proxy_or_direct_and_empty_body() {
         let key = store.ensure_api_key().expect("api key");
         let mut cfg = whorl_server::Config::new(store, key.clone());
         cfg.kernel_path = "/x/chrome".to_string();
+        cfg.preopen_locale_align = false;
         cfg.risk_check_endpoint = endpoint;
         let app = std::sync::Arc::new(whorl_server::App::new(cfg));
         let router = whorl_server::build_router(app.clone());
@@ -1354,6 +1355,7 @@ async fn risk_check_end_to_end_align_and_override_manual_via_mock_proxy() {
         let key = store.ensure_api_key().expect("api key");
         let mut cfg = whorl_server::Config::new(store, key.clone());
         cfg.kernel_path = "/x/chrome".to_string();
+        cfg.preopen_locale_align = false;
         cfg.risk_check_endpoint = endpoint;
         let app = std::sync::Arc::new(whorl_server::App::new(cfg));
         let router = whorl_server::build_router(app.clone());

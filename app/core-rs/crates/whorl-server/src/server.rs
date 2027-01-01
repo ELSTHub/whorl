@@ -253,9 +253,30 @@ pub async fn create_window(State(app): State<SharedApp>, req: Request) -> Respon
     if count > 200 {
         return AppError::bad_request("单次最多创建 200 个").into_response();
     }
+    let mut preset = None;
+    if let Some(raw_preset) = in_map.get("preset") {
+        if let Some(s) = raw_preset.as_str() {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                let Some(parsed) = whorl_consistency::HighRiskPreset::parse(trimmed) else {
+                    return AppError::invalid(format!(
+                        "未知 preset: {trimmed}（当前支持: {}）",
+                        whorl_consistency::HIGH_RISK_WINDOWS_PRESET
+                    ))
+                    .into_response();
+                };
+                preset = Some(parsed);
+            }
+        } else if !raw_preset.is_null() {
+            return AppError::invalid("preset 必须是字符串").into_response();
+        }
+    }
     let mut os_val = raw_str(&in_map, "osType");
     if os_val.is_empty() {
         os_val = raw_str(&in_map, "os");
+    }
+    if os_val.is_empty() && preset == Some(whorl_consistency::HighRiskPreset::WindowsAntiTamper) {
+        os_val = os_type::WINDOWS.to_string();
     }
     if os_val.is_empty() {
         os_val = app.store.settings().default_os_type;
@@ -324,6 +345,9 @@ pub async fn create_window(State(app): State<SharedApp>, req: Request) -> Respon
         whorl_fpgen::apply(&mut win, &fp);
         if let Some(tpl) = &template {
             tpl.apply_to(&mut win);
+        }
+        if let Some(p) = preset {
+            p.apply(&mut win);
         }
         apply_patch(&mut win, &in_map);
         win.seed = seed;

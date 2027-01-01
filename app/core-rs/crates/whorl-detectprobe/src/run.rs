@@ -1,6 +1,7 @@
 //! 一次完整检测：临时探针页 + CDP 建 target / attach / 等待就绪 / 跑探针 / 关 target。
 
 use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{SecondsFormat, Utc};
@@ -11,6 +12,7 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::cdp::{Client, ClientError};
+use crate::consistency::HttpClientHints;
 use crate::probe::{Evaluator, probe};
 use crate::report::{Item, Report, summarize};
 use crate::tls_probe::{TlsCaptureServer, evaluate_chrome_tls_consistency};
@@ -63,25 +65,110 @@ impl std::fmt::Display for RunError {
 
 impl std::error::Error for RunError {}
 
-/// `startProbePage`：启动 `127.0.0.1` 临时探针服务。
+/// 探针页发送的 `Accept-CH` 头：请求 Chromium 下发高熵 Client Hints，供 HTTP ↔ JS 对账。
+pub const ACCEPT_CH_HEADER: &str = "Sec-CH-UA, Sec-CH-UA-Mobile, Sec-CH-UA-Platform, Sec-CH-UA-Platform-Version, Sec-CH-UA-Arch, Sec-CH-UA-Model, Sec-CH-UA-Full-Version-List";
+
+/// 跨源 iframe 探针页 HTML：在独立 loopback 端口（不同 origin）采集核心指纹字段并 postMessage 回传。
+pub const CROSS_ORIGIN_FRAME_HTML: &str = r#"<!doctype html><html><head><meta charset="utf-8"><title>whorl-cross-origin-probe</title></head><body><script>
+(async function () {
+  var token = "";
+  try { token = new URLSearchParams(location.search).get("token") || ""; } catch (e) {}
+  function readGl(kind) {
+    try {
+      var c = document.createElement("canvas");
+      var gl = c.getContext(kind);
+      if (!gl) return null;
+      var ext = gl.getExtension("WEBGL_debug_renderer_info");
+      var vendor = ext ? gl.getParameter(ext.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR);
+      var renderer = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+      var out = {
+        vendor: String(vendor),
+        renderer: String(renderer),
+        maxTextureSize: gl.getParameter(gl.MAX_TEXTURE_SIZE),
+        maxRenderbufferSize: gl.getParameter(gl.MAX_RENDERBUFFER_SIZE)
+      };
+      var lose = gl.getExtension("WEBGL_lose_context");
+      if (lose) lose.loseContext();
+      return out;
+    } catch (e) { return { error: String(e) }; }
+  }
+  var uaCh = null;
+  try {
+    if (navigator.userAgentData && typeof navigator.userAgentData.getHighEntropyValues === "function") {
+      var he = await navigator.userAgentData.getHighEntropyValues([
+        "platform", "platformVersion", "architecture", "model", "fullVersionList"
+      ]);
+      uaCh = {
+        mobile: navigator.userAgentData.mobile,
+        platform: he.platform || navigator.userAgentData.platform || "",
+        platformVersion: he.platformVersion || "",
+        architecture: he.architecture || "",
+        model: he.model || ""
+      };
+    }
+  } catch (e) { uaCh = { error: String(e) }; }
+  var ro = {};
+  try { ro = new Intl.DateTimeFormat().resolvedOptions(); } catch (e) {}
+  var data = {
+    origin: location.origin,
+    userAgent: navigator.userAgent,
+    platform: navigator.platform,
+    language: navigator.language,
+    languages: Array.from(navigator.languages || []),
+    hardwareConcurrency: navigator.hardwareConcurrency,
+    timeZone: ro.timeZone || "",
+    locale: ro.locale || "",
+    tzOffset: new Date().getTimezoneOffset(),
+    screenWidth: screen.width,
+    screenHeight: screen.height,
+    devicePixelRatio: window.devicePixelRatio,
+    uaCh: uaCh,
+    webgl1: readGl("webgl"),
+    webgl2: readGl("webgl2")
+  };
+  try { parent.postMessage({ __detectprobe_xorigin: token, data: data }, "*"); } catch (e) {}
+})();
+</script></body></html>"#;
+
+/// `startProbePage`：启动 `127.0.0.1` 临时探针服务（含独立端口的跨源 iframe 服务）。
 ///
 /// 作用：给探针一个真实的 http 文档（secure context、非 about:blank 初始文档），
-/// 测量页面、工作线程和音频工作处理器都从该临时服务读取固定探针资源。
+/// 测量页面、工作线程、音频工作处理器和跨源 iframe 都从该临时服务读取固定探针资源，
+/// 同时捕获 Chromium 发来的 `Sec-CH-UA-*` HTTP 请求头做跨层校验。
 pub struct ProbePage {
     /// 例如 `http://127.0.0.1:54321/`。
     pub url: String,
+    /// 独立端口的跨源 iframe URL，例如 `http://127.0.0.1:54322/whorl-context/cross-origin-frame`。
+    pub cross_origin_url: String,
+    last_headers: Arc<Mutex<Option<HttpClientHints>>>,
     stop: watch::Sender<bool>,
     accept_task: tokio::task::JoinHandle<()>,
+    cross_origin_task: tokio::task::JoinHandle<()>,
 }
 
 impl ProbePage {
-    /// 监听 `127.0.0.1:0` 并开始服务。
+    /// 监听两个 `127.0.0.1:0` 端口（主探针页 + 跨源 iframe）并开始服务。
     pub async fn start() -> Result<ProbePage, RunError> {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .map_err(RunError::Listen)?;
         let addr: SocketAddr = listener.local_addr().map_err(RunError::Listen)?;
+
+        let cross_listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(RunError::Listen)?;
+        let cross_addr: SocketAddr = cross_listener.local_addr().map_err(RunError::Listen)?;
+        let cross_origin_url = format!(
+            "http://127.0.0.1:{}/whorl-context/cross-origin-frame",
+            cross_addr.port()
+        );
+
+        let last_headers: Arc<Mutex<Option<HttpClientHints>>> = Arc::new(Mutex::new(None));
         let (stop, mut stop_rx) = watch::channel(false);
+        let mut cross_stop_rx = stop.subscribe();
+
+        let primary_cross_url = cross_origin_url.clone();
+        let primary_headers = last_headers.clone();
         let accept_task = tokio::spawn(async move {
             loop {
                 tokio::select! {
@@ -89,22 +176,48 @@ impl ProbePage {
                     _ = stop_rx.changed() => break,
                     res = listener.accept() => {
                         let Ok((stream, _peer)) = res else { continue };
-                        tokio::spawn(serve_probe_conn(stream));
+                        let cu = primary_cross_url.clone();
+                        let lh = primary_headers.clone();
+                        tokio::spawn(serve_probe_conn(stream, cu, lh));
                     }
                 }
             }
         });
+
+        let cross_origin_task = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = cross_stop_rx.changed() => break,
+                    res = cross_listener.accept() => {
+                        let Ok((stream, _peer)) = res else { continue };
+                        tokio::spawn(serve_cross_origin_conn(stream));
+                    }
+                }
+            }
+        });
+
         Ok(ProbePage {
             url: format!("http://127.0.0.1:{}/", addr.port()),
+            cross_origin_url,
+            last_headers,
             stop,
             accept_task,
+            cross_origin_task,
         })
+    }
+
+    /// 返回最近一次捕获到的 HTTP Client Hints 请求头（若尚未收到请求返回 `None`）。
+    #[must_use]
+    pub fn captured_client_hints(&self) -> Option<HttpClientHints> {
+        self.last_headers.lock().ok().and_then(|g| g.clone())
     }
 
     /// 对应 Go 的 `shutdown()`：停止接收新连接（已建立的连接随响应写完关闭）。
     pub fn shutdown(&self) {
         let _ = self.stop.send(true);
         self.accept_task.abort();
+        self.cross_origin_task.abort();
     }
 }
 
@@ -114,54 +227,153 @@ impl Drop for ProbePage {
     }
 }
 
-/// 极简 HTTP/1.1：只提供内置探针资源，`Connection: close`。
-async fn serve_probe_conn(mut stream: tokio::net::TcpStream) {
+fn parse_client_hints_from_head(head: &str) -> HttpClientHints {
+    let mut hints = HttpClientHints::default();
+    for line in head.lines().skip(1) {
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        let val = v.trim().to_string();
+        if val.is_empty() {
+            continue;
+        }
+        if k.eq_ignore_ascii_case("user-agent") {
+            hints.user_agent = Some(val);
+        } else if k.eq_ignore_ascii_case("accept-language") {
+            hints.accept_language = Some(val);
+        } else if k.eq_ignore_ascii_case("sec-ch-ua") {
+            hints.sec_ch_ua = Some(val);
+        } else if k.eq_ignore_ascii_case("sec-ch-ua-mobile") {
+            hints.sec_ch_ua_mobile = Some(val);
+        } else if k.eq_ignore_ascii_case("sec-ch-ua-platform") {
+            hints.sec_ch_ua_platform = Some(val);
+        } else if k.eq_ignore_ascii_case("sec-ch-ua-platform-version") {
+            hints.sec_ch_ua_platform_version = Some(val);
+        } else if k.eq_ignore_ascii_case("sec-ch-ua-arch") {
+            hints.sec_ch_ua_arch = Some(val);
+        } else if k.eq_ignore_ascii_case("sec-ch-ua-model") {
+            hints.sec_ch_ua_model = Some(val);
+        } else if k.eq_ignore_ascii_case("sec-ch-ua-full-version-list") {
+            hints.sec_ch_ua_full_version_list = Some(val);
+        }
+    }
+    hints
+}
+
+async fn read_http_head(stream: &mut tokio::net::TcpStream) -> Option<String> {
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
     loop {
         let n = match tokio::time::timeout(Duration::from_secs(5), stream.read(&mut chunk)).await {
             Ok(Ok(n)) => n,
-            _ => return,
+            _ => return None,
         };
         if n == 0 {
-            return;
+            return None;
         }
         buf.extend_from_slice(&chunk[..n]);
         if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() > 16 * 1024 {
             break;
         }
     }
-    let head = String::from_utf8_lossy(&buf);
-    let method = head
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().next())
-        .unwrap_or("");
-    let path = head
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .unwrap_or("/");
-    let resource = match (method, path) {
-        ("GET" | "HEAD", "/" | "/whorl-context/frame") => Some(("text/html", PROBE_PAGE_HTML)),
-        ("GET", "/whorl-context/probe.js") => {
-            Some(("text/javascript", include_str!("contexts/probe.js")))
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// 极简 HTTP/1.1：提供内置探针资源、Client Hints 回显与元信息，`Connection: close`。
+async fn serve_probe_conn(
+    mut stream: tokio::net::TcpStream,
+    cross_origin_url: String,
+    last_headers: Arc<Mutex<Option<HttpClientHints>>>,
+) {
+    let Some(head) = read_http_head(&mut stream).await else {
+        return;
+    };
+    let first_line = head.lines().next().unwrap_or("");
+    let method = first_line.split_whitespace().next().unwrap_or("");
+    let raw_path = first_line.split_whitespace().nth(1).unwrap_or("/");
+    let path = raw_path.split('?').next().unwrap_or(raw_path);
+
+    let extra_headers = if path == "/" || path == "/whorl-context/headers" {
+        format!(
+            "Accept-CH: {ACCEPT_CH_HEADER}\r\nCritical-CH: Sec-CH-UA-Platform-Version, Sec-CH-UA-Arch, Sec-CH-UA-Model, Sec-CH-UA-Full-Version-List\r\n"
+        )
+    } else {
+        String::new()
+    };
+
+    let dynamic_body: Option<(&str, String)> = match (method, path) {
+        ("GET", "/whorl-context/headers") => {
+            let hints = parse_client_hints_from_head(&head);
+            if let Ok(mut guard) = last_headers.lock() {
+                *guard = Some(hints.clone());
+            }
+            let body = serde_json::to_string(&hints).unwrap_or_else(|_| "{}".to_string());
+            Some(("application/json", body))
         }
-        ("GET", "/whorl-context/snapshot.js") => {
-            Some(("text/javascript", include_str!("contexts/snapshot.js")))
-        }
-        ("GET", "/whorl-context/worker.js") => {
-            Some(("text/javascript", include_str!("contexts/worker.js")))
-        }
-        ("GET", "/whorl-context/worklet.js") => {
-            Some(("text/javascript", include_str!("contexts/worklet.js")))
+        ("GET", "/whorl-context/meta.json") => {
+            let body = json!({ "crossOriginFrameUrl": cross_origin_url }).to_string();
+            Some(("application/json", body))
         }
         _ => None,
     };
-    let (status, mime, body) = resource.map_or(
-        ("404 Not Found", "text/plain", "404 page not found\n"),
-        |(mime, body)| ("200 OK", mime, body),
+
+    let (status, mime, body_owned): (&str, &str, String) = if let Some((mime, body)) = dynamic_body
+    {
+        ("200 OK", mime, body)
+    } else {
+        let resource = match (method, path) {
+            ("GET" | "HEAD", "/" | "/whorl-context/frame") => Some(("text/html", PROBE_PAGE_HTML)),
+            ("GET", "/whorl-context/probe.js") => {
+                Some(("text/javascript", include_str!("contexts/probe.js")))
+            }
+            ("GET", "/whorl-context/snapshot.js") => {
+                Some(("text/javascript", include_str!("contexts/snapshot.js")))
+            }
+            ("GET", "/whorl-context/worker.js") => {
+                Some(("text/javascript", include_str!("contexts/worker.js")))
+            }
+            ("GET", "/whorl-context/worklet.js") => {
+                Some(("text/javascript", include_str!("contexts/worklet.js")))
+            }
+            _ => None,
+        };
+        resource.map_or_else(
+            || {
+                (
+                    "404 Not Found",
+                    "text/plain",
+                    "404 page not found\n".to_string(),
+                )
+            },
+            |(mime, body)| ("200 OK", mime, body.to_string()),
+        )
+    };
+
+    let resp = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {mime}; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body_owned.len(),
+        if method == "HEAD" { "" } else { &body_owned },
     );
+    let _ = stream.write_all(resp.as_bytes()).await;
+    let _ = stream.shutdown().await;
+}
+
+/// 跨源 iframe 专用极简 HTTP/1.1 服务（绑定独立 loopback 端口）。
+async fn serve_cross_origin_conn(mut stream: tokio::net::TcpStream) {
+    let Some(head) = read_http_head(&mut stream).await else {
+        return;
+    };
+    let first_line = head.lines().next().unwrap_or("");
+    let method = first_line.split_whitespace().next().unwrap_or("");
+    let raw_path = first_line.split_whitespace().nth(1).unwrap_or("/");
+    let path = raw_path.split('?').next().unwrap_or(raw_path);
+
+    let (status, mime, body) = match (method, path) {
+        ("GET" | "HEAD", "/whorl-context/cross-origin-frame") => {
+            ("200 OK", "text/html", CROSS_ORIGIN_FRAME_HTML)
+        }
+        _ => ("404 Not Found", "text/plain", "404 page not found\n"),
+    };
     let resp = format!(
         "HTTP/1.1 {status}\r\nContent-Type: {mime}; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         body.len(),

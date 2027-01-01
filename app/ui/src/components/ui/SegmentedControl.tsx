@@ -118,7 +118,7 @@ export function SegmentedControl<T extends string = string>({
             }}
             onKeyDown={(e) => handleKeyDown(e, idx)}
             className={cn(
-              'relative rounded-[7px] px-3 py-1 text-[12.5px] font-medium transition-colors',
+              'relative rounded-[7px] px-3 py-1 text-body-sm font-medium transition-colors',
               'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--w-brand)]',
               'disabled:cursor-not-allowed disabled:opacity-50',
               optionClassName

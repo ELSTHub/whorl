@@ -72,12 +72,12 @@ export function Switch({
     <div className="flex items-center justify-between gap-3 select-none">
       <span className="flex min-w-0 flex-col gap-0.5">
         {label && (
-          <span id={labelId} className="text-[13px] font-medium" style={{ color: 'var(--w-text)' }}>
+          <span id={labelId} className="text-body-sm font-medium" style={{ color: 'var(--w-text)' }}>
             {label}
           </span>
         )}
         {description && (
-          <span id={descriptionId} className="text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>
+          <span id={descriptionId} className="text-label-sm" style={{ color: 'var(--w-text-muted)' }}>
             {description}
           </span>
         )}

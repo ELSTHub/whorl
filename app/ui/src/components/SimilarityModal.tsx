@@ -132,8 +132,8 @@ export function SimilarityModal({ open, onClose, groupId }: SimilarityModalProps
       >
             <div className="flex items-start justify-between px-5 py-4" style={{ borderBottom: '1px solid var(--w-border)' }}>
               <div>
-                <DialogTitle className="text-[15.5px] font-semibold text-inherit">相似度检查</DialogTitle>
-                <DialogDescription className="mt-0.5 text-[12px]" style={{ color: 'var(--w-text-muted)' }}>
+                <DialogTitle className="text-title-md font-semibold text-inherit">相似度检查</DialogTitle>
+                <DialogDescription className="mt-0.5 text-label-md" style={{ color: 'var(--w-text-muted)' }}>
                   检查多窗口是否共享相同 Seed 或过多指纹维度，降低账号关联风险
                 </DialogDescription>
               </div>
@@ -153,7 +153,7 @@ export function SimilarityModal({ open, onClose, groupId }: SimilarityModalProps
               <div className="flex flex-col gap-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2">
-                    <span id="v01-similarity-threshold-label" className="text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>
+                    <span id="v01-similarity-threshold-label" className="text-label-md font-medium" style={{ color: 'var(--w-text-secondary)' }}>
                       告警阈值
                     </span>
                     <div className="flex items-center gap-1 rounded-[10px] p-1" style={{ background: 'var(--w-surface-subtle)' }} role="group" aria-labelledby="v01-similarity-threshold-label">
@@ -166,7 +166,7 @@ export function SimilarityModal({ open, onClose, groupId }: SimilarityModalProps
                             aria-pressed={active}
                             disabled={loading}
                             onClick={() => setThreshold(t)}
-                            className="rounded-[7px] px-3 py-1 text-[12px] font-medium transition-colors disabled:opacity-60"
+                            className="rounded-[7px] px-3 py-1 text-label-md font-medium transition-colors disabled:opacity-60"
                             style={{
                               background: active ? 'var(--w-surface)' : 'transparent',
                               color: active ? 'var(--w-text)' : 'var(--w-text-muted)',
@@ -183,14 +183,14 @@ export function SimilarityModal({ open, onClose, groupId }: SimilarityModalProps
                     type="button"
                     disabled={loading}
                     onClick={() => void runCheck(threshold)}
-                    className="inline-flex items-center gap-1.5 rounded-[8px] px-3 py-1.5 text-[12px] font-medium hover:bg-[var(--w-surface-subtle)] disabled:opacity-60"
+                    className="inline-flex items-center gap-1.5 rounded-[8px] px-3 py-1.5 text-label-md font-medium hover:bg-[var(--w-surface-subtle)] disabled:opacity-60"
                     style={{ color: 'var(--w-brand)', border: '1px solid var(--w-border)' }}
                   >
                     <RefreshCw className={`size-3.5 ${loading ? 'animate-spin' : ''}`} />
                     <span>重新检查</span>
                   </button>
                 </div>
-                <p className="text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>
+                <p className="text-label-sm" style={{ color: 'var(--w-text-muted)' }}>
                   {SIMILARITY_THRESHOLD_HINTS[threshold.toFixed(2)]}
                 </p>
               </div>
@@ -198,7 +198,7 @@ export function SimilarityModal({ open, onClose, groupId }: SimilarityModalProps
               <LiveStatus politeness="assertive" active={Boolean(errorText)}>
                 {errorText && (
                   <div
-                    className="flex items-start gap-2 rounded-[10px] px-3 py-2.5 text-[12.5px]"
+                    className="flex items-start gap-2 rounded-[10px] px-3 py-2.5 text-body-sm"
                     style={{ background: 'var(--w-warning-soft)', color: 'var(--w-warning)' }}
                   >
                     <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
@@ -210,40 +210,40 @@ export function SimilarityModal({ open, onClose, groupId }: SimilarityModalProps
               {report && (
                 <div className="grid grid-cols-3 gap-2.5">
                   <div className="rounded-[10px] px-3 py-2.5" style={{ background: 'var(--w-surface-subtle)' }}>
-                    <p className="text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>检查窗口数</p>
-                    <p className="t-nums mt-0.5 text-[18px] font-semibold">{report.totalWindows}</p>
+                    <p className="text-label-sm" style={{ color: 'var(--w-text-muted)' }}>检查窗口数</p>
+                    <p className="t-nums mt-0.5 text-headline-md font-semibold">{report.totalWindows}</p>
                   </div>
                   <div className="rounded-[10px] px-3 py-2.5" style={{ background: 'var(--w-surface-subtle)' }}>
-                    <p className="text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>检查对数</p>
-                    <p className="t-nums mt-0.5 text-[18px] font-semibold">{report.checkedPairs}</p>
+                    <p className="text-label-sm" style={{ color: 'var(--w-text-muted)' }}>检查对数</p>
+                    <p className="t-nums mt-0.5 text-headline-md font-semibold">{report.checkedPairs}</p>
                   </div>
                   <div className="rounded-[10px] px-3 py-2.5" style={{ background: 'var(--w-surface-subtle)' }}>
-                    <p className="text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>最高相似度</p>
-                    <p className="t-nums mt-0.5 text-[18px] font-semibold">{maxPct}%</p>
+                    <p className="text-label-sm" style={{ color: 'var(--w-text-muted)' }}>最高相似度</p>
+                    <p className="t-nums mt-0.5 text-headline-md font-semibold">{maxPct}%</p>
                   </div>
                 </div>
               )}
 
               <LiveStatus politeness="polite">
                 {loading && !report ? (
-                  <div className="flex items-center justify-center gap-2 py-10 text-[13px]" style={{ color: 'var(--w-text-muted)' }}>
+                  <div className="flex items-center justify-center gap-2 py-10 text-body-sm" style={{ color: 'var(--w-text-muted)' }}>
                     <Loader2 className="size-4 animate-spin" />
                     <span>正在检查窗口指纹相似度…</span>
                   </div>
                 ) : !report && !errorText ? null : hasRisk ? (
-                  <div className="flex items-center gap-2 text-[12.5px] font-medium" style={{ color: 'var(--w-danger)' }}>
+                  <div className="flex items-center gap-2 text-body-sm font-medium" style={{ color: 'var(--w-danger)' }}>
                     <AlertTriangle className="size-3.5" />
                     <span>发现 {pairs.length} 对高关联风险窗口</span>
                   </div>
                 ) : report ? (
                   <div
-                    className="flex items-center gap-2.5 rounded-[12px] px-4 py-5 text-[13px] font-medium"
+                    className="flex items-center gap-2.5 rounded-[12px] px-4 py-5 text-body-sm font-medium"
                     style={{ background: 'var(--w-running-soft)', color: 'var(--w-running)' }}
                   >
                     <ShieldCheck className="size-5 shrink-0" />
                     <div>
                       <p>通过：未发现高关联风险窗口对</p>
-                      <p className="mt-0.5 text-[11.5px] font-normal opacity-80">
+                      <p className="mt-0.5 text-label-sm font-normal opacity-80">
                         当前阈值 {report.threshold.toFixed(2)} 下，各窗口指纹保持独立
                       </p>
                     </div>
@@ -264,10 +264,10 @@ export function SimilarityModal({ open, onClose, groupId }: SimilarityModalProps
                       >
                         <div className="flex items-center justify-between gap-3">
                           <div className="min-w-0 flex-1">
-                            <p className="truncate text-[13px] font-semibold">
+                            <p className="truncate text-body-sm font-semibold">
                               {pairNameA(pair)} ↔ {bName}
                             </p>
-                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-label-sm">
                               <span
                                 className="t-mono rounded-full px-2 py-0.5 font-semibold"
                                 style={{ background: 'var(--w-danger-soft)', color: 'var(--w-danger)' }}
@@ -298,7 +298,7 @@ export function SimilarityModal({ open, onClose, groupId }: SimilarityModalProps
                             disabled={busy}
                             title={`为「${bName}」重新生成随机 Seed`}
                             onClick={() => void handleRegen(pair.windowB, bName)}
-                            className="inline-flex shrink-0 items-center gap-1.5 rounded-[8px] px-3 py-1.5 text-[12px] font-medium disabled:opacity-60"
+                            className="inline-flex shrink-0 items-center gap-1.5 rounded-[8px] px-3 py-1.5 text-label-md font-medium disabled:opacity-60"
                             style={{
                               background: 'var(--w-surface)',
                               color: 'var(--w-text)',

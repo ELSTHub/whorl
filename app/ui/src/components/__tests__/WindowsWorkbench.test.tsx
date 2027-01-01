@@ -332,7 +332,8 @@ describe('WindowsWorkbench 真实数据接线', () => {
     const successCall = (toast.success as ReturnType<typeof vi.fn>).mock.calls.find(
       (c) => String(c[0]).includes('已移入回收站')
     )!;
-    const opts = successCall[1] as { action: { onClick: () => void } };
+    const opts = successCall[1] as { duration?: number; action: { onClick: () => void } };
+    expect(opts.duration).toBeUndefined();
     opts.action.onClick();
     await waitFor(() => expect(mockedApi.restoreTrash).toHaveBeenCalledWith(['w2']));
   });
@@ -445,13 +446,13 @@ describe('WindowsWorkbench 真实数据接线', () => {
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
       '打开「美西店铺」失败：尚未安装浏览器内核',
       expect.objectContaining({
-        duration: 6000,
         action: expect.objectContaining({ label: '去下载' })
       })
     ));
 
     const calls = (toast.error as ReturnType<typeof vi.fn>).mock.calls;
-    const lastOpts = calls[calls.length - 1]?.[1] as { action?: { label: string; onClick: () => void } };
+    const lastOpts = calls[calls.length - 1]?.[1] as { duration?: number; action?: { label: string; onClick: () => void } };
+    expect(lastOpts.duration).toBeUndefined();
     expect(lastOpts.action?.label).toBe('去下载');
     lastOpts.action?.onClick();
     expect(onOpenKernelSetup).toHaveBeenCalledTimes(1);
@@ -476,6 +477,7 @@ describe('WindowsWorkbench 真实数据接线', () => {
     const lastOpts = calls[calls.length - 1]?.[1] as Record<string, unknown>;
     expect(calls[calls.length - 1]?.[0]).toContain('尚未安装浏览器内核');
     expect('action' in lastOpts).toBe(false);
+    expect(lastOpts.duration).toBe(6000);
   });
 
   it('普通打开失败错误走 formatApiError 并展示具体原因', async () => {
@@ -539,7 +541,7 @@ describe('WindowsWorkbench 真实数据接线', () => {
       'title',
       '旧版创建的窗口未开启指纹噪声，多窗并发易关联；已登录重要账号建议保持原样，其他窗口可在「编辑窗口 → 高级选项 → 内核能力」中手动开启'
     );
-    expect(pill.closest('.col-span-3')?.textContent).toContain('窗 1440×900');
+    expect(pill.closest('[role="cell"]')?.textContent).toContain('窗 1440×900');
 
     fireEvent.click(pill);
     expect(onEditWindow).toHaveBeenCalledTimes(1);
@@ -803,6 +805,79 @@ describe('WindowsWorkbench 真实数据接线', () => {
     await waitFor(() => {
       const statuses = screen.getAllByRole('status');
       expect(statuses.some((el) => el.getAttribute('aria-live') === 'polite' && el.textContent?.includes('没有符合筛选条件的窗口'))).toBe(true);
+    });
+  });
+
+  it('受控 trashOpen 与 onTrashOpenChange 由父组件托管回收站切换', async () => {
+    mockedApi.listTrash.mockResolvedValue({ items: [], total: 0, totalBytes: 0 });
+    const onTrashOpenChange = vi.fn();
+
+    const { rerender } = wrap(<WindowsWorkbench trashOpen={false} onTrashOpenChange={onTrashOpenChange} />);
+    await screen.findByText('东京主号');
+
+    fireEvent.click(screen.getByRole('button', { name: /回收站/ }));
+    expect(onTrashOpenChange).toHaveBeenCalledWith(true);
+    // 受控模式下未更新 prop 时仍留在窗口列表
+    expect(screen.getByText('东京主号')).toBeInTheDocument();
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    rerender(
+      <QueryClientProvider client={qc}>
+        <MotionConfig reducedMotion="always" transition={{ duration: 0 }}>
+          <WindowsWorkbench trashOpen={true} onTrashOpenChange={onTrashOpenChange} />
+        </MotionConfig>
+      </QueryClientProvider>
+    );
+
+    expect(await screen.findByText('回收站为空')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '← 返回窗口列表' }));
+    expect(onTrashOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('状态筛选 tablist 支持 roving tabIndex、方向键切换并与 tabpanel 建立 aria-controls 关联', async () => {
+    wrap(<WindowsWorkbench />);
+    await screen.findByText('东京主号');
+
+    const tablist = screen.getByRole('tablist', { name: '窗口状态筛选' });
+    expect(tablist).toBeInTheDocument();
+
+    const allTab = screen.getByRole('tab', { name: /全部/ });
+    const runningTab = screen.getByRole('tab', { name: /运行中/ });
+    const panel = screen.getByRole('tabpanel');
+
+    expect(allTab).toHaveAttribute('aria-selected', 'true');
+    expect(runningTab).toHaveAttribute('aria-selected', 'false');
+    expect(allTab).toHaveAttribute('aria-controls', panel.id);
+    expect(panel).toHaveAttribute('aria-labelledby', allTab.id);
+
+    // Entering the tablist via Tab focuses the active tab and establishes roving tabIndex
+    fireEvent.focus(allTab);
+    await waitFor(() => {
+      expect(allTab).toHaveAttribute('tabindex', '0');
+      expect(runningTab).toHaveAttribute('tabindex', '-1');
+    });
+
+    fireEvent.keyDown(allTab, { key: 'ArrowRight' });
+
+    await waitFor(() => {
+      expect(runningTab).toHaveAttribute('aria-selected', 'true');
+      expect(runningTab).toHaveAttribute('tabindex', '0');
+      expect(allTab).toHaveAttribute('tabindex', '-1');
+      expect(screen.getByText('东京主号')).toBeInTheDocument();
+      expect(screen.queryByText('美西店铺')).toBeNull();
+    });
+
+    const runningPanel = screen.getByRole('tabpanel');
+    expect(runningTab).toHaveAttribute('aria-controls', runningPanel.id);
+    expect(runningPanel).toHaveAttribute('aria-labelledby', runningTab.id);
+
+    fireEvent.keyDown(runningTab, { key: 'ArrowLeft' });
+
+    await waitFor(() => {
+      expect(allTab).toHaveAttribute('aria-selected', 'true');
+      expect(allTab).toHaveAttribute('tabindex', '0');
+      expect(runningTab).toHaveAttribute('tabindex', '-1');
+      expect(screen.getByText('美西店铺')).toBeInTheDocument();
     });
   });
 });

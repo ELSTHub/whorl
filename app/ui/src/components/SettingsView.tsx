@@ -591,7 +591,7 @@ export function SettingsView({
             type="button"
             whileTap={{ scale: 0.94 }}
             onClick={onBack}
-            className="inline-flex items-center gap-1.5 rounded-[8px] px-2.5 py-1 text-[12.5px] font-medium transition-colors hover:bg-[var(--w-surface-subtle)]"
+            className="inline-flex items-center gap-1.5 rounded-[8px] px-2.5 py-1 text-body-sm font-medium transition-colors hover:bg-[var(--w-surface-subtle)]"
             style={{ color: 'var(--w-text-secondary)' }}
           >
             <ArrowLeft className="size-3.5" />
@@ -610,11 +610,11 @@ export function SettingsView({
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 id="settings-kernel-heading" className="text-[15px] font-semibold">浏览器内核</h2>
-            <p className="t-mono mt-0.5 text-[12px]" style={{ color: 'var(--w-text-muted)' }}>{kernelUpdateInfo.currentVersion ? `当前 ${kernelUpdateInfo.currentVersion} · 最新 ${kernelUpdateInfo.targetVersion}` : kernelUpdateInfo.targetVersion}</p>
+            <h2 id="settings-kernel-heading" className="text-title-md font-semibold">浏览器内核</h2>
+            <p className="t-mono mt-0.5 text-mono-sm" style={{ color: 'var(--w-text-muted)' }}>{kernelUpdateInfo.currentVersion ? `当前 ${kernelUpdateInfo.currentVersion} · 最新 ${kernelUpdateInfo.targetVersion}` : kernelUpdateInfo.targetVersion}</p>
           </div>
           <span
-            className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11.5px] font-medium"
+            className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-label-sm font-medium"
             style={
               kernelBusy === 'remove'
                 ? { background: 'var(--w-brand-soft)', color: 'var(--w-brand)' }
@@ -631,7 +631,7 @@ export function SettingsView({
         </div>
 
         {kernelError && (
-          <p role="alert" className="mt-3 text-[12px]" style={{ color: 'var(--w-danger)' }}>{kernelError}</p>
+          <p role="alert" className="mt-3 text-label-md" style={{ color: 'var(--w-danger)' }}>{kernelError}</p>
         )}
 
         <div className="mt-4 flex flex-wrap items-center gap-2">
@@ -640,7 +640,7 @@ export function SettingsView({
             whileTap={{ scale: 0.97 }}
             disabled={kernelBusy !== null}
             onClick={handleKernelDownload}
-            className="inline-flex items-center gap-1.5 rounded-[9px] px-3.5 py-1.5 text-[12.5px] font-medium disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-[9px] px-3.5 py-1.5 text-body-sm font-medium disabled:opacity-50"
             style={kernelUpdateInfo.available
               ? { background: 'var(--w-brand)', color: 'var(--w-on-brand, #fff)', border: '1px solid transparent' }
               : { background: 'var(--w-surface-subtle)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
@@ -654,7 +654,7 @@ export function SettingsView({
             whileTap={{ scale: 0.97 }}
             disabled={kernelBusy !== null}
             onClick={() => void handleKernelIntegrity()}
-            className="inline-flex items-center gap-1.5 rounded-[9px] px-3.5 py-1.5 text-[12.5px] font-medium disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-[9px] px-3.5 py-1.5 text-body-sm font-medium disabled:opacity-50"
             style={{ background: 'var(--w-surface)', color: 'var(--w-text-secondary)', border: '1px solid var(--w-border)' }}
           >
             {kernelBusy === 'verify' ? <Loader2 className="size-3.5 animate-spin" /> : <ShieldCheck className="size-3.5" />}
@@ -670,7 +670,7 @@ export function SettingsView({
                 else message.error(`打开数据目录失败：${res.error || '请检查目录权限'}`);
               });
             }}
-            className="inline-flex items-center gap-1.5 rounded-[9px] px-3.5 py-1.5 text-[12.5px] font-medium"
+            className="inline-flex items-center gap-1.5 rounded-[9px] px-3.5 py-1.5 text-body-sm font-medium"
             style={{ background: 'var(--w-surface)', color: 'var(--w-text-secondary)', border: '1px solid var(--w-border)' }}
           >
             <FolderOpen className="size-3.5" />
@@ -683,7 +683,7 @@ export function SettingsView({
               whileTap={{ scale: 0.97 }}
               disabled={kernelBusy !== null}
               onClick={() => setRemoveKernelOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-[9px] px-3.5 py-1.5 text-[12.5px] font-medium disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-[9px] px-3.5 py-1.5 text-body-sm font-medium disabled:opacity-50"
               style={{ background: 'var(--w-danger-soft)', color: 'var(--w-danger)', border: '1px solid transparent' }}
             >
               <Trash2 className="size-3.5" />
@@ -701,13 +701,13 @@ export function SettingsView({
         transition={{ duration: 0.22, delay: 0.04, ease: EASE_OUT }}
         className="v01-card p-5"
       >
-        <h2 id="settings-preferences-heading" className="text-[15px] font-semibold">常规偏好</h2>
+        <h2 id="settings-preferences-heading" className="text-title-md font-semibold">常规偏好</h2>
         <div className="mt-1 divide-y divide-[var(--w-border)]">
 
         {/* Close Action */}
         <div className="flex flex-wrap items-center justify-between gap-3 py-3">
           <div>
-            <p id={closeActionLabelId} className="text-[13px] font-medium">关闭主窗口时</p>
+            <p id={closeActionLabelId} className="text-body-sm font-medium">关闭主窗口时</p>
           </div>
           <SegmentedControl
             value={closeAction}
@@ -723,7 +723,7 @@ export function SettingsView({
 
         {/* Default Display Mode */}
         <div className="flex flex-wrap items-center justify-between gap-3 py-3">
-          <p id={displayModeLabelId} className="text-[13px] font-medium">默认显示模式</p>
+          <p id={displayModeLabelId} className="text-body-sm font-medium">默认显示模式</p>
           <SegmentedControl
             value={displayMode}
             onChange={(next) => void handleDisplayModeChange(next === 'headless')}
@@ -739,8 +739,8 @@ export function SettingsView({
         {/* Lock Proxy & Fingerprint Switching */}
         <div className="flex items-center justify-between gap-4 py-3">
           <div className="min-w-0">
-            <p className="text-[13px] font-medium">禁止切换代理与指纹</p>
-            <p className="mt-0.5 text-[12px]" style={{ color: 'var(--w-text-muted)' }}>
+            <p className="text-body-sm font-medium">禁止切换代理与指纹</p>
+            <p className="mt-0.5 text-label-md" style={{ color: 'var(--w-text-muted)' }}>
               锁定窗口代理与指纹，出口对齐不受影响
             </p>
           </div>
@@ -756,8 +756,8 @@ export function SettingsView({
         <div className="flex flex-col gap-3 py-3">
           <div className="flex items-center justify-between gap-4">
             <div className="min-w-0">
-              <p className="text-[13px] font-medium">默认代理</p>
-              <p className="mt-0.5 text-[12px]" style={{ color: 'var(--w-text-muted)' }}>
+              <p className="text-body-sm font-medium">默认代理</p>
+              <p className="mt-0.5 text-label-md" style={{ color: 'var(--w-text-muted)' }}>
                 供扩展商店临时浏览器使用，不影响窗口代理
               </p>
             </div>
@@ -772,13 +772,13 @@ export function SettingsView({
           {defaultProxyEnabled && (
             <div className="flex flex-col gap-2.5 rounded-[10px] p-3" style={{ background: 'var(--w-surface-subtle)' }}>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span id={defaultProxyProtocolLabelId} className="text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>代理方式</span>
+                <span id={defaultProxyProtocolLabelId} className="text-label-md font-medium" style={{ color: 'var(--w-text-secondary)' }}>代理方式</span>
                 <SegmentedControl
                   value={defaultProxyProtocol}
                   onChange={(next) => void handleDefaultProxyProtocolChange(next)}
                   aria-labelledby={defaultProxyProtocolLabelId}
                   style={{ background: 'var(--w-surface)', border: '1px solid var(--w-border)' }}
-                  optionClassName="px-2.5 text-[12px]"
+                  optionClassName="px-2.5 text-label-md"
                   activeOptionStyle={{ background: 'var(--w-brand-soft)', color: 'var(--w-brand)' }}
                   inactiveOptionStyle={{ background: 'transparent', color: 'var(--w-text-muted)' }}
                   options={[
@@ -800,7 +800,7 @@ export function SettingsView({
                       value={defaultProxyHost}
                       onChange={(e) => { setDefaultProxyHost(e.target.value); setDefaultProxyPass(''); setDefaultProxyError(null); }}
                       placeholder="代理地址，如 127.0.0.1"
-                      className="t-mono min-w-0 flex-1 rounded-[9px] px-3 py-1.5 text-[12.5px] outline-none focus:border-[var(--w-brand)]"
+                      className="t-mono min-w-0 flex-1 rounded-[9px] px-3 py-1.5 text-mono-md outline-none focus:border-[var(--w-brand)]"
                       style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
                     />
                     <input
@@ -811,7 +811,7 @@ export function SettingsView({
                       value={defaultProxyPort}
                       onChange={(e) => { setDefaultProxyPort(e.target.value); setDefaultProxyPass(''); setDefaultProxyError(null); }}
                       placeholder="端口"
-                      className="t-mono w-24 rounded-[9px] px-3 py-1.5 text-[12.5px] outline-none focus:border-[var(--w-brand)]"
+                      className="t-mono w-24 rounded-[9px] px-3 py-1.5 text-mono-md outline-none focus:border-[var(--w-brand)]"
                       style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
                     />
                   </div>
@@ -823,7 +823,7 @@ export function SettingsView({
                       value={defaultProxyUser}
                       onChange={(e) => { setDefaultProxyUser(e.target.value); setDefaultProxyPass(''); }}
                       placeholder="用户名（可选）"
-                      className="min-w-0 flex-1 rounded-[9px] px-3 py-1.5 text-[12.5px] outline-none focus:border-[var(--w-brand)]"
+                      className="min-w-0 flex-1 rounded-[9px] px-3 py-1.5 text-body-sm outline-none focus:border-[var(--w-brand)]"
                       style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
                     />
                     <input
@@ -833,7 +833,7 @@ export function SettingsView({
                       value={defaultProxyPass}
                       onChange={(e) => setDefaultProxyPass(e.target.value)}
                       placeholder={keepDefaultProxyPassword ? '密码（留空保持不变）' : defaultProxyHasPassword ? '连接已变更，请重新输入密码' : '密码（可选）'}
-                      className="min-w-0 flex-1 rounded-[9px] px-3 py-1.5 text-[12.5px] outline-none focus:border-[var(--w-brand)]"
+                      className="min-w-0 flex-1 rounded-[9px] px-3 py-1.5 text-body-sm outline-none focus:border-[var(--w-brand)]"
                       style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
                     />
                   </div>
@@ -846,7 +846,7 @@ export function SettingsView({
                   aria-label="保存默认代理"
                   disabled={defaultProxySaving}
                   onClick={() => void handleSaveDefaultProxy()}
-                  className="rounded-[8px] px-3 py-1 text-[12px] font-medium disabled:opacity-50"
+                  className="rounded-[8px] px-3 py-1 text-label-md font-medium disabled:opacity-50"
                   style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
                 >
                   {defaultProxySaving ? '保存中…' : '保存'}
@@ -856,7 +856,7 @@ export function SettingsView({
           )}
 
           {defaultProxyError && (
-            <p role="alert" className="text-[11.5px]" style={{ color: 'var(--w-danger)' }}>{defaultProxyError}</p>
+            <p role="alert" className="text-label-sm" style={{ color: 'var(--w-danger)' }}>{defaultProxyError}</p>
           )}
         </div>
         </div>
@@ -874,15 +874,15 @@ export function SettingsView({
       >
           <div className="flex items-center justify-between gap-3">
             <div>
-              <h2 id="settings-update-heading" className="text-[15px] font-semibold">软件更新</h2>
-              <p className="mt-0.5 text-[12px]" style={{ color: 'var(--w-text-muted)' }}>通过 GitHub Releases 检查与安装新版本</p>
+              <h2 id="settings-update-heading" className="text-title-md font-semibold">软件更新</h2>
+              <p className="mt-0.5 text-label-md" style={{ color: 'var(--w-text-muted)' }}>通过 GitHub Releases 检查与安装新版本</p>
             </div>
             <motion.button
               type="button"
               whileTap={{ scale: 0.97 }}
               disabled={checkingUpdate || updateInstalling}
               onClick={() => void handleCheckUpdate()}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-[9px] px-3.5 py-1.5 text-[12.5px] font-medium disabled:opacity-50"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-[9px] px-3.5 py-1.5 text-body-sm font-medium disabled:opacity-50"
               style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
             >
               <RefreshCw className={`size-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
@@ -893,8 +893,8 @@ export function SettingsView({
         {/* Auto-check toggle */}
         <div className="flex items-center justify-between gap-4">
           <div>
-            <p className="text-[13px] font-medium">启动时自动检查更新</p>
-            <p className="text-[12px]" style={{ color: 'var(--w-text-muted)' }}>
+            <p className="text-body-sm font-medium">启动时自动检查更新</p>
+            <p className="text-label-md" style={{ color: 'var(--w-text-muted)' }}>
               发现新版本时在顶部提示，不自动重启
             </p>
           </div>
@@ -907,7 +907,7 @@ export function SettingsView({
 
         {/* Optional Update Proxy */}
         <div className="flex flex-col gap-1.5" style={lockProxyFingerprint ? { opacity: 0.55 } : undefined}>
-          <label htmlFor="v01-updater-proxy" className="text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>
+          <label htmlFor="v01-updater-proxy" className="text-label-md font-medium" style={{ color: 'var(--w-text-secondary)' }}>
             更新代理地址（可选）{lockProxyFingerprint ? ' · 已锁定' : ''}
           </label>
           <div className="flex items-center gap-2">
@@ -919,7 +919,7 @@ export function SettingsView({
               value={updaterProxy}
               onChange={(e) => { setUpdaterProxy(e.target.value); setProxyError(null); }}
               placeholder="例如 http://127.0.0.1:7890（留空跟随系统代理）"
-              className="t-mono min-w-0 flex-1 rounded-[9px] px-3 py-1.5 text-[12.5px] outline-none focus:border-[var(--w-brand)] disabled:cursor-not-allowed"
+              className="t-mono min-w-0 flex-1 rounded-[9px] px-3 py-1.5 text-mono-md outline-none focus:border-[var(--w-brand)] disabled:cursor-not-allowed"
               style={{
                 background: 'var(--w-surface-subtle)',
                 color: 'var(--w-text)',
@@ -930,14 +930,14 @@ export function SettingsView({
               type="button"
               disabled={proxySaving || lockProxyFingerprint}
               onClick={() => void handleSaveUpdaterProxy()}
-              className="inline-flex shrink-0 items-center rounded-[9px] px-3 py-1.5 text-[12px] font-medium disabled:opacity-50"
+              className="inline-flex shrink-0 items-center rounded-[9px] px-3 py-1.5 text-label-md font-medium disabled:opacity-50"
               style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text-secondary)', border: '1px solid var(--w-border)' }}
             >
               {proxySaving ? '保存中…' : '保存'}
             </button>
           </div>
           {proxyError && (
-            <p role="alert" className="text-[11.5px]" style={{ color: 'var(--w-danger)' }}>{proxyError}</p>
+            <p role="alert" className="text-label-sm" style={{ color: 'var(--w-danger)' }}>{proxyError}</p>
           )}
         </div>
 
@@ -955,11 +955,11 @@ export function SettingsView({
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[13px] font-medium">发现新版本</span>
-                      <span className="t-mono text-[13.5px] font-semibold">Whorl {nextVer.short}</span>
+                      <span className="text-body-sm font-medium">发现新版本</span>
+                      <span className="t-mono text-body-md font-semibold">Whorl {nextVer.short}</span>
                       {nextVer.build && (
                         <span
-                          className="t-mono rounded-[6px] px-1.5 py-0.5 text-[11px]"
+                          className="t-mono rounded-[6px] px-1.5 py-0.5 text-mono-sm"
                           style={{ background: 'var(--w-surface)', color: 'var(--w-text-muted)', border: '1px solid var(--w-border)' }}
                         >
                           {nextVer.build}
@@ -972,7 +972,7 @@ export function SettingsView({
                     whileTap={{ scale: 0.97 }}
                     disabled={updateInstalling}
                     onClick={handleRequestInstallUpdate}
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-[9px] px-4 py-1.5 text-[12.5px] font-medium disabled:opacity-60"
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-[9px] px-4 py-1.5 text-body-sm font-medium disabled:opacity-60"
                     style={{ background: 'var(--w-accent)', color: 'var(--w-accent-fg)' }}
                   >
                     {updateInstalling && <Loader2 className="size-3.5 animate-spin" />}
@@ -981,14 +981,14 @@ export function SettingsView({
                 </div>
 
                 {runningCount > 0 && !updateInstalling && (
-                  <p className="mt-2 text-[11.5px]" style={{ color: 'var(--w-warning)' }}>
+                  <p className="mt-2 text-label-sm" style={{ color: 'var(--w-warning)' }}>
                     当前有 {runningCount} 个窗口正在运行，点击更新前会弹出二次确认保护。
                   </p>
                 )}
 
                 {updateInstalling && (
                   <div className="mt-3">
-                    <div className="flex items-center justify-between text-[12px]">
+                    <div className="flex items-center justify-between text-label-md">
                       <span style={{ color: 'var(--w-text-secondary)' }}>正在下载并验证 minisign 签名…</span>
                       <span className="t-mono font-semibold">
                         <NumberFlow value={updateProgress} />%
@@ -1017,7 +1017,7 @@ export function SettingsView({
                 initial={{ opacity: 0, y: -4 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0 }}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] px-3.5 py-2.5 text-[12.5px]"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] px-3.5 py-2.5 text-body-sm"
                 style={{ background: 'var(--w-danger-soft)', color: 'var(--w-danger)' }}
               >
                 <span className="inline-flex items-center gap-1.5">
@@ -1057,8 +1057,8 @@ export function SettingsView({
           />
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-baseline gap-2">
-              <h2 id="settings-about-heading" className="text-[16px] font-semibold">关于 Whorl</h2>
-              <span className="t-mono text-[12.5px] font-semibold" style={{ color: 'var(--w-text-secondary)' }}>
+              <h2 id="settings-about-heading" className="text-title-md font-semibold">关于 Whorl</h2>
+              <span className="t-mono text-mono-md font-semibold" style={{ color: 'var(--w-text-secondary)' }}>
                 {curVer.short || '…'}
               </span>
               {curVer.build && (
@@ -1066,7 +1066,7 @@ export function SettingsView({
                   type="button"
                   onClick={handleCopyVersion}
                   title={`点击复制完整版本号：${curVer.full}`}
-                  className="hit-target-24 t-mono inline-flex items-center gap-1.5 rounded-[6px] px-2 py-0.5 text-[11px] transition-colors hover:brightness-95"
+                  className="hit-target-24 t-mono inline-flex items-center gap-1.5 rounded-[6px] px-2 py-0.5 text-mono-sm transition-colors hover:brightness-95"
                   style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text-secondary)', border: '1px solid var(--w-border)' }}
                 >
                   <span>{curVer.build}</span>
@@ -1074,10 +1074,10 @@ export function SettingsView({
                 </button>
               )}
             </div>
-            <p className="mt-1 text-[12.5px] leading-relaxed" style={{ color: 'var(--w-text-secondary)' }}>
+            <p className="mt-1 text-body-sm leading-relaxed" style={{ color: 'var(--w-text-secondary)' }}>
               本地优先的个人指纹浏览器工作台：为每个窗口提供独立的浏览器 Profile、代理网络与软硬件指纹隔离，支持代理出口 IP / 时区 / 语言自动对齐与数据本地加密存储，保护个人隐私与多账号环境互不串号。
             </p>
-            <div className="mt-2 flex flex-wrap items-center gap-3 text-[12px]">
+            <div className="mt-2 flex flex-wrap items-center gap-3 text-label-md">
               <button
                 type="button"
                 onClick={() => void openExternalUrl(GITHUB_RELEASES_URL)}

@@ -7,6 +7,7 @@ import { initHostConnection, state as apiState } from './lib/api';
 import { onUpdateAvailable } from './lib/host';
 import { getKernelUpdateInfo, isKernelRowInstalled } from './lib/kernel-download';
 import { V01_THEMES, getV01Theme, persistV01Theme, type ThemeId } from './lib/v01';
+import { useDocumentTitle } from './lib/document-title';
 import type { WindowModel, WindowTemplate } from './lib/types';
 import { queryClient } from './queries/client';
 import { queryKeys } from './queries/keys';
@@ -52,6 +53,8 @@ function WorkbenchApp() {
   );
 
   const [route, setRouteState] = useState<RouteId>(initialHash.route);
+  const [trashOpen, setTrashOpen] = useState(false);
+  useDocumentTitle(route === 'windows' && trashOpen ? 'trash' : route);
   const [themeId, setThemeId] = useState<ThemeId>(() => getV01Theme());
   const [lastLightTheme, setLastLightTheme] = useState<ThemeId>(() => {
     const id = getV01Theme();
@@ -104,11 +107,13 @@ function WorkbenchApp() {
     const onHashChange = () => {
       const h = window.location.hash.replace(/^#/, '');
       if (h === '/windows/new') {
+        setTrashOpen(false);
         setEditingWin(null);
         setFormOpen(true);
         window.history.replaceState(null, '', '#/windows');
         return;
       }
+      setTrashOpen(false);
       setRouteState(routeFromHash(window.location.hash).route);
     };
     window.addEventListener('hashchange', onHashChange);
@@ -169,6 +174,7 @@ function WorkbenchApp() {
   }), []);
 
   const navigate = useCallback((next: RouteId) => {
+    setTrashOpen(false);
     setRouteState(next);
     const targetHash = next === 'settings' ? '#/settings' : next === 'extensions' ? '#/extensions' : '#/windows';
     if (window.location.hash !== targetHash) {
@@ -202,14 +208,14 @@ function WorkbenchApp() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="flex h-dvh flex-col overflow-hidden" style={{ background: 'var(--w-bg)', color: 'var(--w-text)' }}>
+      <div className="whorl-app-shell flex flex-col" style={{ background: 'var(--w-bg)', color: 'var(--w-text)' }}>
         <a
           href="#main-content"
           onClick={(e) => {
             e.preventDefault();
             document.getElementById('main-content')?.focus();
           }}
-          className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[120] focus:rounded-[8px] focus:px-3 focus:py-1.5 focus:text-[13px] focus:font-medium focus:shadow-md focus:outline-none focus:ring-2 focus:ring-[var(--w-brand)]"
+          className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[120] focus:rounded-[8px] focus:px-3 focus:py-1.5 focus:text-body-sm focus:font-medium focus:shadow-md focus:outline-none focus:ring-2 focus:ring-[var(--w-brand)]"
           style={{
             background: 'var(--w-surface)',
             color: 'var(--w-text)',
@@ -238,8 +244,8 @@ function WorkbenchApp() {
           tabIndex={-1}
           className={
             route === 'settings'
-              ? 'whorl-scroll min-h-0 flex-1 overflow-y-auto overflow-x-hidden pb-24 focus:outline-none'
-              : 'flex min-h-0 flex-1 flex-col overflow-hidden pb-20 focus:outline-none'
+              ? 'whorl-scroll whorl-main-scroll pb-24 focus:outline-none'
+              : 'whorl-main-split pb-20 focus:outline-none'
           }
         >
           <AnimatePresence mode="wait">
@@ -253,6 +259,8 @@ function WorkbenchApp() {
                 className="flex min-h-0 flex-1 flex-col"
               >
                 <WindowsWorkbench
+                  trashOpen={trashOpen}
+                  onTrashOpenChange={setTrashOpen}
                   onNewWindow={openNewWindowModal}
                   onApplyTemplate={(tpl) => {
                     setEditingWin(null);
@@ -359,6 +367,9 @@ function WorkbenchApp() {
           position="top-center"
           offset={60}
           duration={2400}
+          closeButton
+          containerAriaLabel="通知"
+          toastOptions={{ closeButtonAriaLabel: '关闭提示' }}
           theme={resolvedDark ? 'dark' : 'light'}
         />
       </div>

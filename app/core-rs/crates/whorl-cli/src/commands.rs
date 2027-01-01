@@ -108,6 +108,19 @@ pub fn cmd_create(args: &CreateArgs) -> Result<()> {
     if !matches!(args.core_type.as_str(), "chrome" | "miniblink") {
         return Err(anyhow!("--core-type 必须是 chrome|miniblink"));
     }
+    let preset = if args.preset.trim().is_empty() {
+        None
+    } else {
+        Some(
+            whorl_consistency::HighRiskPreset::parse(&args.preset).ok_or_else(|| {
+                anyhow!(
+                    "未知 --preset: {}（当前支持: {}）",
+                    args.preset.trim(),
+                    whorl_consistency::HIGH_RISK_WINDOWS_PRESET
+                )
+            })?,
+        )
+    };
     let hardware = args
         .persona
         .as_deref()
@@ -147,6 +160,9 @@ pub fn cmd_create(args: &CreateArgs) -> Result<()> {
         }
         let fp = whorl_fpgen::generate(&args.os_type, s);
         whorl_fpgen::apply(&mut w, &fp);
+        if let Some(p) = preset {
+            p.apply(&mut w);
+        }
         if args.seed == 0 {
             let (nw, nh) = whorl_fpgen::natural_window_dims(
                 s,
@@ -187,10 +203,18 @@ pub fn cmd_create(args: &CreateArgs) -> Result<()> {
         if let Some(n) = args.noise {
             w.fingerprint_noise = n;
         }
-        w.host_gpu = args.host_gpu;
-        w.geolocation_override = args.geolocation;
-        w.allowed_local_fonts.clone_from(&args.allowed_local_fonts);
-        w.hide_media_devices = args.hide_media_devices;
+        if args.host_gpu {
+            w.host_gpu = true;
+        }
+        if args.geolocation.is_some() {
+            w.geolocation_override = args.geolocation;
+        }
+        if !args.allowed_local_fonts.is_empty() {
+            w.allowed_local_fonts.clone_from(&args.allowed_local_fonts);
+        }
+        if args.hide_media_devices {
+            w.hide_media_devices = true;
+        }
         if !w.allowed_local_fonts.is_empty() || w.hide_media_devices {
             w.fingerprint_noise = false;
         }
@@ -1406,6 +1430,7 @@ pub async fn cmd_open(args: &OpenArgs) -> Result<()> {
     opts = opts.with_detach(args.detach);
     opts = opts.with_debug_cdp(args.debug_cdp);
     opts = opts.with_swiftshader(whorl_launcher::resolve_swiftshader(args.swiftshader));
+    opts = opts.with_strict_consistency_gate(args.strict_consistency_gate);
     opts.route = Some(res.kernel_route());
     if !args.display.is_empty() && !cfg!(windows) {
         opts = opts.with_display(args.display.clone());

@@ -10,6 +10,7 @@ rust-version.workspace = true
 whorl-model = { workspace = true }
 whorl-fpgen = { workspace = true }
 whorl-kernel = { workspace = true }
+chrono = { workspace = true }
 chrono-tz = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }

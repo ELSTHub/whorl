@@ -564,6 +564,9 @@ pub struct CreateArgs {
     /// 图形/音频确定性噪声开关（true|false，省略保持默认）
     #[arg(long, value_parser = BoolishValueParser::new())]
     pub noise: Option<bool>,
+    /// 高风控预设（high-risk-windows：面向 Google/Outlook 的零篡改模式，开启 hostGpu、关闭 fingerprintNoise 通过 measureText 线性检测、自动代理时区/定位与 WebRTC 防泄漏；适合高价值单号，同机多开请用默认种子噪声模式）
+    #[arg(long, default_value = "")]
+    pub preset: String,
     /// 内核类型: chrome（默认 aliasmode-chromium）| miniblink（Windows 嵌入式 DLL，需 mb132_x64.dll）
     #[arg(long = "core-type", default_value = "chrome")]
     pub core_type: String,
@@ -645,6 +648,17 @@ pub struct OpenArgs {
         value_parser = BoolishValueParser::new()
     )]
     pub swiftshader: Option<bool>,
+    /// 开启 fail-closed 启动前一致性门禁：存在 Error 级自洽问题（时区/语言/坐标矛盾等）时拒绝启动
+    #[arg(
+        long = "strict-consistency-gate",
+        action = ArgAction::Set,
+        num_args = 0..=1,
+        default_missing_value = "true",
+        default_value = "false",
+        require_equals = true,
+        value_parser = BoolishValueParser::new()
+    )]
+    pub strict_consistency_gate: bool,
     #[arg(value_name = "ID")]
     pub query: Vec<String>,
 }

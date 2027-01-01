@@ -229,6 +229,7 @@ fn harness() -> Harness {
     let mut cfg = Config::new(store, key.clone());
     cfg.kernel_path = "/x/chrome".to_string();
     cfg.runtime = Some(rt.clone());
+    cfg.preopen_locale_align = false;
     let app = Arc::new(App::new(cfg));
     let router = build_router(app.clone());
     Harness {

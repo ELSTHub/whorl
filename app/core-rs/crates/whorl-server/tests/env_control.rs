@@ -159,6 +159,7 @@ fn server_with_runtime(runtime: Arc<dyn WindowRuntime>) -> (Router, String, temp
     let mut cfg = Config::new(store, key.clone());
     cfg.kernel_path = String::new();
     cfg.runtime = Some(runtime);
+    cfg.preopen_locale_align = false;
     let app = Arc::new(App::new(cfg));
     (build_router(app), key, dir)
 }

@@ -2154,6 +2154,7 @@ dependencies = [
 name = "whorl-consistency"
 version = "0.1.10-20261228.73dc0c9"
 dependencies = [
+ "chrono",
  "chrono-tz",
  "serde",
  "serde_json",

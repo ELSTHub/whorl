@@ -22,6 +22,24 @@ use crate::runtime::{
 use crate::util::{decode_struct, ok, path_segment, query_get, read_body};
 use crate::wire::proxy_of_window;
 
+fn consistency_block(
+    win: &Window,
+    proxy: Option<&Proxy>,
+    audit_ctx: &whorl_consistency::AuditContext,
+) -> Option<Response> {
+    let report = whorl_consistency::audit_window(win, proxy, audit_ctx);
+    if report.has_errors() {
+        let mut err = AppError::new(
+            StatusCode::CONFLICT,
+            codes::CONSISTENCY_GATE_BLOCKED,
+            report.format_blocking_error(),
+        );
+        err.extra.insert("audit".into(), json!(report));
+        return Some(err.into_response());
+    }
+    None
+}
+
 /// open 请求体：只认 `display`（per-window 覆盖）、`ignoreRisk`（出口归属地闸门确认重试）
 /// 与 `swiftshader`（无 GPU 服务器显式开启软渲染）；未知字段拒绝（Go `DisallowUnknownFields`）。
 #[derive(Debug, Default, Deserialize)]
@@ -34,11 +52,19 @@ struct OpenInput {
     #[serde(rename = "confirmExitChange")]
     confirm_exit_change: bool,
     swiftshader: Option<bool>,
+    /// 可选 fail-closed 启动前一致性门禁（覆盖 `App::strict_consistency_gate`）。
+    #[serde(rename = "strictConsistencyGate")]
+    strict_consistency_gate: Option<bool>,
 }
 
 impl OpenInput {
-    const JSON_KEYS: &'static [&'static str] =
-        &["display", "ignoreRisk", "confirmExitChange", "swiftshader"];
+    const JSON_KEYS: &'static [&'static str] = &[
+        "display",
+        "ignoreRisk",
+        "confirmExitChange",
+        "swiftshader",
+        "strictConsistencyGate",
+    ];
 }
 
 fn parse_query_bool(raw: &str) -> Option<bool> {
@@ -397,6 +423,24 @@ pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response
     }
     win = aligned_win;
 
+    let strict_gate = input
+        .strict_consistency_gate
+        .unwrap_or(app.strict_consistency_gate);
+    if strict_gate {
+        let headful_display = if !headless {
+            Some(display_geometry(&display).await)
+        } else {
+            None
+        };
+        let audit_ctx = whorl_consistency::AuditContext {
+            headful_display,
+            ..whorl_consistency::AuditContext::default()
+        };
+        if let Some(response) = consistency_block(&win, px.as_ref(), &audit_ctx) {
+            return response;
+        }
+    }
+
     let start = Instant::now();
     let oreq = OpenRequest {
         window: win.clone(),
@@ -410,6 +454,7 @@ pub async fn open_window(State(app): State<SharedApp>, req: Request) -> Response
         suppress_cleanup: false,
         no_activate: false,
         swiftshader: whorl_launcher::resolve_swiftshader(input.swiftshader),
+        strict_consistency_gate: strict_gate,
     };
     let open_fut = app.runtime().open(oreq);
     let sess: SessionView = match open_with_budget(&app, &id, Duration::from_secs(32), open_fut)
@@ -553,7 +598,17 @@ where
 /// 内核缺失/不可用 → 500 `kernel_not_found` + status=error；
 /// 其余（含 45s 超时）→ 500 `open_failed` + status=error。
 async fn open_failure(app: &SharedApp, id: &str, e: &RuntimeError) -> Response {
-    if e.is_injection_unavailable() {
+    if e.is_consistency_gate() {
+        let _ = app
+            .store
+            .patch_window(id, |w| w.status = whorl_model::status::IDLE.to_string());
+        AppError::new(
+            StatusCode::CONFLICT,
+            codes::CONSISTENCY_GATE_BLOCKED,
+            e.message(),
+        )
+        .into_response()
+    } else if e.is_injection_unavailable() {
         let _ = app
             .store
             .patch_window(id, |w| w.status = whorl_model::status::IDLE.to_string());
@@ -1246,6 +1301,16 @@ async fn verify_inner(
     {
         return verify_cdp_unavailable();
     }
+    if live.is_none()
+        && app.strict_consistency_gate
+        && let Some(response) = consistency_block(
+            win,
+            px.as_ref(),
+            &whorl_consistency::AuditContext::default(),
+        )
+    {
+        return response;
+    }
     // verify 同样是"核对实际出口"：走和真 open 同一条网络链路。
     let net_state = app.store.network_state();
     let (res, net_err) = runtime::ensure_network_for(net_state.clone(), px.clone()).await;
@@ -1334,6 +1399,7 @@ async fn verify_inner(
             suppress_cleanup: false,
             no_activate: false,
             swiftshader: whorl_launcher::resolve_swiftshader(None),
+            strict_consistency_gate: app.strict_consistency_gate,
         };
         match app.runtime().open(oreq).await {
             Ok(s) => {
@@ -1515,6 +1581,7 @@ mod tests {
         cfg.kernel_path = "/x/chrome".to_string();
         cfg.runtime = Some(rt);
         cfg.debug_cdp = debug_cdp;
+        cfg.preopen_locale_align = false;
         (dir, Arc::new(App::new(cfg)))
     }
 
@@ -1758,6 +1825,7 @@ mod tests {
             suppress_cleanup: false,
             no_activate: false,
             swiftshader: false,
+            strict_consistency_gate: false,
         });
         let out = open_with_budget(&app, &id, Duration::from_millis(200), fut).await;
         assert!(out.is_err());

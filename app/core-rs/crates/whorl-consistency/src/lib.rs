@@ -7,10 +7,14 @@
 use serde::{Deserialize, Serialize};
 use whorl_model::{Proxy, Window};
 
+mod audit;
 mod persona;
+mod preset;
 mod similarity;
 
+pub use audit::{AuditContext, AuditFinding, AuditSeverity, ConsistencyAuditReport, audit_window};
 pub use persona::{PersonaBaseline, PersonaHardware, PersonaObservation, PersonaScreen};
+pub use preset::{HIGH_RISK_WINDOWS_PRESET, HighRiskPreset, apply_high_risk_windows_preset};
 pub use similarity::{
     DEFAULT_SIMILARITY_THRESHOLD, FingerprintSimilarityReport, PairSimilarity,
     check_window_similarity, check_window_similarity_with_explain,

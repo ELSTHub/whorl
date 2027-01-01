@@ -40,12 +40,14 @@ pub struct Config {
     pub allowed_origins: Vec<String>,
     /// 显式打开 CDP 调试端口（验收/排障/RPA）；生产默认 false（零 CDP）。
     pub debug_cdp: bool,
-    /// 启动窗口前实时探测出口 IP 并按需对齐时区/语言；生产 `serve` 开启，测试默认关闭避免外网请求。
+    /// 启动窗口前实时探测出口 IP 并按需对齐时区/语言；默认开启（与 CLI 一致），避免服务端/嵌入式调用静默跳过对齐。
     pub preopen_locale_align: bool,
     /// 启动前对齐探测地址覆盖（空 = `WHORL_IPCHECK_URL` 或默认 `DEFAULT_IP_CHECK_URL`）；供测试注入本地 mock。
     pub preopen_align_endpoint: String,
     /// 出口风险检测的端点覆盖（空 = `WHORL_IPCHECK_URL` 或默认 `DEFAULT_IP_CHECK_URL`）；供测试注入本地 mock。
     pub risk_check_endpoint: String,
+    /// 可选 fail-closed 启动前一致性门禁（默认 false 保持向后兼容；开启时存在 `Error` 级自洽问题即阻断启动）。
+    pub strict_consistency_gate: bool,
 }
 
 impl Config {
@@ -62,9 +64,10 @@ impl Config {
             ui_dir: String::new(),
             allowed_origins: Vec::new(),
             debug_cdp: false,
-            preopen_locale_align: false,
+            preopen_locale_align: true,
             preopen_align_endpoint: String::new(),
             risk_check_endpoint: String::new(),
+            strict_consistency_gate: false,
         }
     }
 }
@@ -92,6 +95,8 @@ pub struct App {
     pub preopen_locale_align: bool,
     pub preopen_align_endpoint: String,
     pub risk_check_endpoint: String,
+    /// 可选 fail-closed 启动前一致性门禁（来自 `Config::strict_consistency_gate`）。
+    pub strict_consistency_gate: bool,
     /// 内嵌 MCP 服务的 Streamable HTTP 端点（首次 `/mcp` 请求时惰性装配，进程内单例）。
     mcp: std::sync::OnceLock<Result<whorl_mcp::StreamableHttpEndpoint, String>>,
 }
@@ -128,6 +133,7 @@ impl App {
             preopen_locale_align: cfg.preopen_locale_align,
             preopen_align_endpoint: cfg.preopen_align_endpoint,
             risk_check_endpoint: cfg.risk_check_endpoint,
+            strict_consistency_gate: cfg.strict_consistency_gate,
             mcp: std::sync::OnceLock::new(),
         }
     }

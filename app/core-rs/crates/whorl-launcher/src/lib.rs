@@ -170,6 +170,9 @@ pub enum LauncherError {
     /// 窗口当前没有运行中的实例。
     #[error("窗口 {0} 未在运行")]
     WindowNotRunning(String),
+    /// 严格一致性门禁阻断启动（`strict_consistency_gate=true` 且存在 `Error` 级自洽问题）。
+    #[error("{0}")]
+    ConsistencyGate(String),
     /// 其他启动器错误（文案与 Go 对齐）。
     #[error("{0}")]
     Other(String),
@@ -186,6 +189,12 @@ impl LauncherError {
     #[must_use]
     pub fn is_injection_unavailable(&self) -> bool {
         matches!(self, Self::InjectionUnavailable(_))
+    }
+
+    /// 是否是 [`LauncherError::ConsistencyGate`]。
+    #[must_use]
+    pub fn is_consistency_gate(&self) -> bool {
+        matches!(self, Self::ConsistencyGate(_))
     }
 }
 

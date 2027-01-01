@@ -168,6 +168,7 @@ fn server_with_debug(
     cfg.kernel_path = String::new();
     cfg.debug_cdp = debug_cdp;
     cfg.runtime = Some(runtime);
+    cfg.preopen_locale_align = false;
     let app = Arc::new(App::new(cfg));
     let router = build_router(app.clone());
     (app, router, key, dir)

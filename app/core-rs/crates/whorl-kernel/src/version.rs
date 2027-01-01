@@ -155,16 +155,33 @@ mod tests {
     use super::*;
 
     fn write_script(dir: &std::path::Path, name: &str, body: &str) -> std::path::PathBuf {
+        let tmp = dir.join(format!("{name}.tmp"));
         let path = dir.join(name);
-        std::fs::write(&path, body).unwrap();
+        std::fs::write(&tmp, body).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mut perm = std::fs::metadata(&path).unwrap().permissions();
+            let mut perm = std::fs::metadata(&tmp).unwrap().permissions();
             perm.set_mode(0o755);
-            std::fs::set_permissions(&path, perm).unwrap();
+            std::fs::set_permissions(&tmp, perm).unwrap();
         }
+        std::fs::rename(&tmp, &path).unwrap();
         path
+    }
+
+    fn query_version_retry_busy(path: &str) -> Result<String, String> {
+        let mut last_err = String::new();
+        for attempt in 0..10u64 {
+            match query_version(path) {
+                Ok(out) => return Ok(out),
+                Err(err) if err.contains("Text file busy") || err.contains("os error 26") => {
+                    last_err = err;
+                    std::thread::sleep(Duration::from_millis(10 * (attempt + 1)));
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Err(last_err)
     }
 
     #[test]
@@ -196,9 +213,9 @@ mod tests {
                 "#!/bin/sh\necho Chromium 159.0.8154.34 >&2\n",
             ),
         );
-        let out = query_version(stdout_cmd.to_str().unwrap()).expect("stdout");
+        let out = query_version_retry_busy(stdout_cmd.to_str().unwrap()).expect("stdout");
         assert!(out.contains("159.0.8154.34"), "stdout={out}");
-        let err = query_version(stderr_cmd.to_str().unwrap()).expect("stderr fallback");
+        let err = query_version_retry_busy(stderr_cmd.to_str().unwrap()).expect("stderr fallback");
         assert!(err.contains("159.0.8154.34"), "stderr={err}");
         assert_eq!(parse_version(&out), "159.0.8154.34");
     }

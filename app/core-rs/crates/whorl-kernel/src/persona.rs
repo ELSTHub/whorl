@@ -401,12 +401,16 @@ pub fn resolve_effective_persona_with_opts(
         None
     };
 
-    // 屏幕尺寸与 DPR 对齐
+    // 无完整 explain 时，与启动命令共用同一套屏幕覆盖及 DPR 规则。
+    let launch_screen = opts
+        .filter(|_| !apostate_profile)
+        .map(|o| crate::args::effective_screen_for_launch(w, &derived_fp, o))
+        .unwrap_or((exp.screen_width, exp.screen_height, exp.device_pixel_ratio));
     let (screen_width, screen_height, device_pixel_ratio) = if let Some(np) = explain
         && np.screen_width > 0
         && np.screen_height > 0
     {
-        let dpr = np.device_pixel_ratio.unwrap_or(exp.device_pixel_ratio);
+        let dpr = np.device_pixel_ratio.unwrap_or(launch_screen.2);
         if np.screen_width != exp.screen_width || np.screen_height != exp.screen_height {
             drift_fields.push(DriftField {
                 field: "screen".into(),
@@ -430,7 +434,7 @@ pub fn resolve_effective_persona_with_opts(
         }
         (sw, sh, dpr)
     } else {
-        (exp.screen_width, exp.screen_height, exp.device_pixel_ratio)
+        launch_screen
     };
 
     // User-Agent 与品牌漂移
@@ -672,6 +676,21 @@ mod tests {
         assert!(eff.webgl_vendor.is_empty());
         assert!(eff.webgl_renderer.is_empty());
         assert!(eff.drift_fields.iter().any(|d| d.field == "gpu"));
+    }
+
+    #[test]
+    fn screen_override_matches_launch_without_explain() {
+        let mut w = make_window("windows", 880303);
+        w.screen_preset = None;
+        let opts = Opts {
+            screen_width: 4096,
+            screen_height: 2304,
+            host_screen: Some((4096, 2304, 4096, 2264, 1.75)),
+            ..Opts::default()
+        };
+        let eff = resolve_effective_persona_with_opts(&w, Some(&opts), None);
+        assert_eq!((eff.screen_width, eff.screen_height), (4096, 2304));
+        assert!((eff.device_pixel_ratio - 1.75).abs() < 1e-9);
     }
 
     #[test]

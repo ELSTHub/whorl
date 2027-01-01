@@ -323,7 +323,7 @@ fn dpr_for_overridden_screen(sw: i64, sh: i64, o: &Opts) -> f64 {
 /// - 非宿主设备模式下若 `o.screen_width` / `o.screen_height` 有效覆盖了分辨率，
 ///   同步更新 `dpr`，避免 `--force-device-scale-factor` 或 `--ozone-override-screen-size`
 ///   继续沿用 `screen_for_launch` 的旧 DPR。
-fn effective_screen_for_launch(
+pub(crate) fn effective_screen_for_launch(
     p: &Window,
     fp: &whorl_fpgen::Fingerprint,
     o: &Opts,

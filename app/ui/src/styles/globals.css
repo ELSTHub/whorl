@@ -363,18 +363,87 @@
   --w-inset-top: inset 0 1px 0 rgba(255, 255, 255, 0.10);
 }
 
-html, body {
+html {
   margin: 0;
   padding: 0;
-  height: 100%;
-  overflow: hidden;
+  min-height: 100%;
+  overflow-x: clip;
+  overflow-y: auto;
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  overflow-x: clip;
+  overflow-y: visible;
   font-family: var(--font-sans);
   background-color: var(--w-bg);
   color: var(--w-text);
-  font-size: 13.5px;
+  font-size: 0.84375rem;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+/* Responsive layout shell: document scroll on narrow (<768px) or short (<480px) viewports (WCAG C34),
+   preserving fixed-height split scrolling on large desktop viewports. */
+.whorl-app-shell {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+.whorl-main-split {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  min-height: 0;
+  overflow: visible;
+}
+
+.whorl-main-scroll {
+  flex: 1 0 auto;
+  min-height: 0;
+  overflow: visible;
+}
+
+.whorl-scroll-responsive {
+  flex: 0 0 auto;
+  overflow-y: visible;
+  overflow-x: hidden;
+}
+
+@media (min-width: 768px) and (min-height: 480px) {
+  html, body {
+    height: 100%;
+    overflow: hidden;
+  }
+
+  .whorl-app-shell {
+    height: 100vh;
+    height: 100dvh;
+    overflow: hidden;
+  }
+
+  .whorl-main-split {
+    flex: 1 1 0%;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .whorl-main-scroll {
+    flex: 1 1 0%;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+
+  .whorl-scroll-responsive {
+    flex: 1 1 0%;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
 }
 
 h1, h2, h3 {
@@ -469,7 +538,7 @@ p {
   gap: 10px !important;
   align-items: center !important;
   border-radius: 14px !important;
-  font-size: 12.5px !important;
+  font-size: 0.78125rem !important;
   line-height: 1.4 !important;
   background: var(--w-surface) !important;
   color: var(--w-text) !important;
@@ -500,7 +569,7 @@ p {
 }
 
 [data-sonner-toaster] [data-sonner-toast] [data-description] {
-  font-size: 11.5px !important;
+  font-size: 0.71875rem !important;
   color: var(--w-text-muted) !important;
   margin-top: 2px !important;
   line-height: 1.45 !important;
@@ -519,7 +588,7 @@ p {
   height: 26px !important;
   padding: 0 11px !important;
   border-radius: 8px !important;
-  font-size: 12px !important;
+  font-size: 0.75rem !important;
   font-weight: 500 !important;
   line-height: 1 !important;
   white-space: nowrap !important;
@@ -534,6 +603,40 @@ p {
 [data-sonner-toaster] [data-sonner-toast] [data-button]:hover {
   background: color-mix(in srgb, var(--w-brand) 16%, transparent) !important;
   border-color: color-mix(in srgb, var(--w-brand) 38%, transparent) !important;
+}
+
+[data-sonner-toaster] [data-sonner-toast] [data-close-button] {
+  position: static !important;
+  transform: none !important;
+  order: 99 !important;
+  flex-shrink: 0 !important;
+  align-self: center !important;
+  margin: 0 0 0 -2px !important;
+  width: 24px !important;
+  height: 24px !important;
+  border-radius: 8px !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  padding: 0 !important;
+  background: transparent !important;
+  color: var(--w-text-secondary) !important;
+  border: 1px solid transparent !important;
+  box-shadow: none !important;
+  cursor: pointer !important;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease !important;
+}
+
+[data-sonner-toaster] [data-sonner-toast] [data-close-button]:hover {
+  background: var(--w-surface-hover) !important;
+  color: var(--w-text) !important;
+  border-color: var(--w-border) !important;
+}
+
+[data-sonner-toaster] [data-sonner-toast] [data-close-button]:focus-visible {
+  outline: 2px solid var(--w-brand) !important;
+  outline-offset: 2px !important;
+  box-shadow: 0 0 0 2px var(--w-surface) !important;
 }
 
 /* 7-11 View Transitions dark/light circular wipe */

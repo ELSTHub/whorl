@@ -17,6 +17,7 @@ import {
   type MotionValue
 } from 'motion/react';
 import { EASE_OUT } from './motion';
+import { VIEW_LABELS } from '../lib/document-title';
 
 export type RouteId = 'windows' | 'extensions' | 'settings';
 export type DemoRouteId = RouteId;
@@ -28,8 +29,8 @@ export interface NavItemDef {
 }
 
 export const MODERN_NAV_ITEMS: NavItemDef[] = [
-  { id: 'windows', label: '窗口', Icon: Monitor },
-  { id: 'extensions', label: '扩展', Icon: Puzzle }
+  { id: 'windows', label: VIEW_LABELS.windows, Icon: Monitor },
+  { id: 'extensions', label: VIEW_LABELS.extensions, Icon: Puzzle }
 ];
 
 const ZONE_PADDING_PX = 6;
@@ -79,7 +80,7 @@ function MagnifyDockItem({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 2, scale: 0.95 }}
             transition={{ duration: 0.1, ease: EASE_OUT }}
-            className="pointer-events-none absolute -top-8 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-medium"
+            className="pointer-events-none absolute -top-8 whitespace-nowrap rounded-full px-2.5 py-0.5 text-label-sm font-medium"
             style={{
               background: 'var(--w-accent)',
               color: 'var(--w-accent-fg)',

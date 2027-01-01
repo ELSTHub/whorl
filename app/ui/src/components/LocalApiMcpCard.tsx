@@ -284,14 +284,14 @@ export function LocalApiMcpCard() {
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 id={headingId} className="text-[15px] font-semibold">Local API 与 MCP</h2>
-          <p className="mt-0.5 text-[12px]" style={{ color: 'var(--w-text-muted)' }}>
+          <h2 id={headingId} className="text-title-md font-semibold">Local API 与 MCP</h2>
+          <p className="mt-0.5 text-label-md" style={{ color: 'var(--w-text-muted)' }}>
             供本地 AI Agent 直连 /mcp 或调用 HTTP API（37 个工具含网络抓包）
           </p>
         </div>
         {statusPill && (
           <span
-            className="t-mono inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11.5px] font-medium"
+            className="t-mono inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-mono-sm font-medium"
             style={pillStyle}
           >
             {statusPill.text}
@@ -303,14 +303,14 @@ export function LocalApiMcpCard() {
         <div className="flex flex-col gap-3">
           {fromEnv && (
             <div
-              className="rounded-[10px] px-3 py-2 text-[12px] leading-relaxed"
+              className="rounded-[10px] px-3 py-2 text-label-md leading-relaxed"
               style={{ background: 'var(--w-warning-soft)', color: 'var(--w-warning)' }}
             >
               <span>当前由环境变量 </span>
               <code className="t-mono">WHORL_DESKTOP_HTTP_ADDR</code>
               <span> 覆盖</span>
               {activeAddr && (
-                <div className="t-mono mt-1 text-[12px]" style={{ color: 'var(--w-text)' }}>
+                <div className="t-mono mt-1 text-mono-sm" style={{ color: 'var(--w-text)' }}>
                   实际地址：http://{activeAddr}
                 </div>
               )}
@@ -319,8 +319,8 @@ export function LocalApiMcpCard() {
 
           <div className="flex items-center justify-between gap-4">
             <div className="min-w-0">
-              <p className="text-[13px] font-medium">启用本机回环监听</p>
-              <p className="mt-0.5 text-[12px]" style={{ color: 'var(--w-text-muted)' }}>
+              <p className="text-body-sm font-medium">启用本机回环监听</p>
+              <p className="mt-0.5 text-label-md" style={{ color: 'var(--w-text-muted)' }}>
                 仅绑定 127.0.0.1，供本机 MCP 客户端与脚本访问
               </p>
             </div>
@@ -344,7 +344,7 @@ export function LocalApiMcpCard() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <label htmlFor="v01-local-api-port" className="text-[12px] font-medium" style={{ color: 'var(--w-text-secondary)' }}>
+            <label htmlFor="v01-local-api-port" className="text-label-md font-medium" style={{ color: 'var(--w-text-secondary)' }}>
               监听端口
             </label>
             <input
@@ -357,7 +357,7 @@ export function LocalApiMcpCard() {
               value={portText}
               disabled={fromEnv}
               onChange={(e) => { setPortText(e.target.value); setListenError(null); }}
-              className="t-mono w-28 rounded-[9px] px-3 py-1.5 text-[12.5px] outline-none focus:border-[var(--w-brand)] disabled:cursor-not-allowed"
+              className="t-mono w-28 rounded-[9px] px-3 py-1.5 text-mono-md outline-none focus:border-[var(--w-brand)] disabled:cursor-not-allowed"
               style={{
                 background: 'var(--w-surface-subtle)',
                 color: 'var(--w-text)',
@@ -368,7 +368,7 @@ export function LocalApiMcpCard() {
               type="button"
               disabled={fromEnv || saving || restarting}
               onClick={() => void handleSave()}
-              className="inline-flex items-center gap-1.5 rounded-[9px] px-3.5 py-1.5 text-[12px] font-medium disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-[9px] px-3.5 py-1.5 text-label-md font-medium disabled:opacity-50"
               style={{ background: 'var(--w-surface)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
             >
               {saving && <Loader2 className="size-3.5 animate-spin" />}
@@ -378,7 +378,7 @@ export function LocalApiMcpCard() {
               type="button"
               disabled={saving || restarting}
               onClick={() => void handleApplyAndRestart()}
-              className="inline-flex items-center gap-1.5 rounded-[9px] px-3.5 py-1.5 text-[12px] font-medium disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-[9px] px-3.5 py-1.5 text-label-md font-medium disabled:opacity-50"
               style={{ background: 'var(--w-brand)', color: 'var(--w-on-brand, #fff)', border: '1px solid transparent' }}
             >
               {restarting ? <Loader2 className="size-3.5 animate-spin" /> : <RotateCcw className="size-3.5" />}
@@ -387,20 +387,20 @@ export function LocalApiMcpCard() {
           </div>
 
           {listenError && (
-            <p role="alert" className="text-[12px]" style={{ color: 'var(--w-danger)' }}>{listenError}</p>
+            <p role="alert" className="text-label-md" style={{ color: 'var(--w-danger)' }}>{listenError}</p>
           )}
 
-          <p className="text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>
+          <p className="text-label-sm" style={{ color: 'var(--w-text-muted)' }}>
             改动将在重启本机服务后生效；已打开的浏览器窗口会保留并自动接管。
           </p>
         </div>
       ) : (
         <div className="flex flex-col gap-1.5 rounded-[10px] p-3" style={{ background: 'var(--w-surface-subtle)' }}>
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-body-sm">
             <span style={{ color: 'var(--w-text-secondary)' }}>当前监听地址</span>
             <span className="t-mono font-medium">{state.baseUrl || 'http://127.0.0.1:52800'}</span>
           </div>
-          <p className="text-[12px]" style={{ color: 'var(--w-text-muted)' }}>
+          <p className="text-label-md" style={{ color: 'var(--w-text-muted)' }}>
             监听地址由 whorl serve 启动参数控制，修改请重启 whorl serve 时指定 --addr / --port。
           </p>
         </div>
@@ -409,12 +409,12 @@ export function LocalApiMcpCard() {
       {/* API Key */}
       <div className="flex flex-col gap-2 border-t pt-3.5" style={{ borderColor: 'var(--w-border)' }}>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-[13px] font-medium">API Key</span>
+          <span className="text-body-sm font-medium">API Key</span>
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={() => setShowKey((v) => !v)}
-              className="inline-flex items-center gap-1 rounded-[8px] px-2.5 py-1 text-[12px] font-medium"
+              className="inline-flex items-center gap-1 rounded-[8px] px-2.5 py-1 text-label-md font-medium"
               style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text-secondary)', border: '1px solid var(--w-border)' }}
             >
               {showKey ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
@@ -423,7 +423,7 @@ export function LocalApiMcpCard() {
             <button
               type="button"
               onClick={handleCopyKey}
-              className="inline-flex items-center gap-1 rounded-[8px] px-2.5 py-1 text-[12px] font-medium"
+              className="inline-flex items-center gap-1 rounded-[8px] px-2.5 py-1 text-label-md font-medium"
               style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text-secondary)', border: '1px solid var(--w-border)' }}
             >
               <Copy className="size-3.5" />
@@ -432,7 +432,7 @@ export function LocalApiMcpCard() {
             <button
               type="button"
               onClick={() => setResetOpen(true)}
-              className="inline-flex items-center gap-1 rounded-[8px] px-2.5 py-1 text-[12px] font-medium"
+              className="inline-flex items-center gap-1 rounded-[8px] px-2.5 py-1 text-label-md font-medium"
               style={{ background: 'var(--w-warning-soft)', color: 'var(--w-warning)', border: '1px solid transparent' }}
             >
               <RotateCcw className="size-3.5" />
@@ -441,14 +441,14 @@ export function LocalApiMcpCard() {
           </div>
         </div>
         <div
-          className="t-mono select-all break-all rounded-[9px] px-3 py-2 text-[12.5px]"
+          className="t-mono select-all break-all rounded-[9px] px-3 py-2 text-mono-md"
           style={{ background: 'var(--w-surface-subtle)', color: realKey ? 'var(--w-text)' : 'var(--w-text-muted)', border: '1px solid var(--w-border)' }}
           data-testid="local-api-key-value"
         >
           {showKey && realKey ? realKey : KEY_MASK}
         </div>
         {keyError && (
-          <p role="alert" className="text-[12px]" style={{ color: 'var(--w-danger)' }}>{keyError}</p>
+          <p role="alert" className="text-label-md" style={{ color: 'var(--w-danger)' }}>{keyError}</p>
         )}
       </div>
 
@@ -457,10 +457,10 @@ export function LocalApiMcpCard() {
         <div className="flex flex-col gap-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[13px] font-medium">客户端接入配置（Streamable HTTP）</span>
+              <span className="text-body-sm font-medium">客户端接入配置（Streamable HTTP）</span>
               {mcpNotReady && (
                 <span
-                  className="rounded-full px-2 py-0.5 text-[11px] font-medium"
+                  className="rounded-full px-2 py-0.5 text-label-sm font-medium"
                   style={{ background: 'var(--w-warning-soft)', color: 'var(--w-warning)' }}
                 >
                   启用并重启服务后可用
@@ -470,7 +470,7 @@ export function LocalApiMcpCard() {
             <button
               type="button"
               onClick={handleCopyMcpJson}
-              className="inline-flex items-center gap-1 rounded-[8px] px-2.5 py-1 text-[12px] font-medium"
+              className="inline-flex items-center gap-1 rounded-[8px] px-2.5 py-1 text-label-md font-medium"
               style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text-secondary)', border: '1px solid var(--w-border)' }}
             >
               <Copy className="size-3.5" />
@@ -478,7 +478,7 @@ export function LocalApiMcpCard() {
             </button>
           </div>
           <pre
-            className="t-mono m-0 overflow-x-auto rounded-[10px] p-3 text-[11.5px] leading-relaxed"
+            className="t-mono m-0 overflow-x-auto rounded-[10px] p-3 text-mono-sm leading-relaxed"
             style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
             data-testid="local-api-mcp-preview"
           >{mcpPreview}</pre>
@@ -486,14 +486,14 @@ export function LocalApiMcpCard() {
 
         <div className="flex flex-col gap-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium">
+            <span className="inline-flex items-center gap-1.5 text-body-sm font-medium">
               <Terminal className="size-3.5" style={{ color: 'var(--w-text-muted)' }} />
               <span>CLI stdio 备用命令</span>
             </span>
             <button
               type="button"
               onClick={handleCopyCli}
-              className="inline-flex items-center gap-1 rounded-[8px] px-2.5 py-1 text-[12px] font-medium"
+              className="inline-flex items-center gap-1 rounded-[8px] px-2.5 py-1 text-label-md font-medium"
               style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text-secondary)', border: '1px solid var(--w-border)' }}
             >
               <Copy className="size-3.5" />
@@ -501,10 +501,10 @@ export function LocalApiMcpCard() {
             </button>
           </div>
           <pre
-            className="t-mono m-0 overflow-x-auto rounded-[10px] px-3 py-2 text-[12px]"
+            className="t-mono m-0 overflow-x-auto rounded-[10px] px-3 py-2 text-mono-sm"
             style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text)', border: '1px solid var(--w-border)' }}
           >{CLI_SNIPPET}</pre>
-          <p className="text-[11.5px]" style={{ color: 'var(--w-text-muted)' }}>
+          <p className="text-label-sm" style={{ color: 'var(--w-text-muted)' }}>
             仅支持 stdio 的客户端可改用独立 stdio 模式；统一可执行文件可将首项写为 Whorl.exe 并附加参数 CLI mcp。
           </p>
         </div>

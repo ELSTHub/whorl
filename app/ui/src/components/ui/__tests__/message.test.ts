@@ -39,6 +39,35 @@ describe('公共 message：强制单行短提示', () => {
     expect(errArg.length).toBeLessThanOrEqual(80);
   });
 
+  it('含 action 的交互提示强制设置 duration: Infinity 与 closeButton: true，普通提示保持原有时长', () => {
+    const onUndo = vi.fn();
+    message.success('已移入回收站「美西店铺」', {
+      action: { label: '撤销', onClick: onUndo }
+    });
+    expect(sonnerMock.success).toHaveBeenCalledWith('已移入回收站「美西店铺」', {
+      action: { label: '撤销', onClick: onUndo },
+      duration: Infinity,
+      closeButton: true
+    });
+
+    const onDownload = vi.fn();
+    message.error('打开失败：尚未安装浏览器内核', {
+      id: 'open-1',
+      duration: 6000,
+      closeButton: false,
+      action: { label: '去下载', onClick: onDownload }
+    });
+    expect(sonnerMock.error).toHaveBeenCalledWith('打开失败：尚未安装浏览器内核', {
+      id: 'open-1',
+      duration: Infinity,
+      closeButton: true,
+      action: { label: '去下载', onClick: onDownload }
+    });
+
+    message.warning('连接超时', { duration: 4000 });
+    expect(sonnerMock.warning).toHaveBeenCalledWith('连接超时', { duration: 4000 });
+  });
+
   it('messageError 生成单行「动作：原因」文案', () => {
     expect(messageError('安装失败', new Error('网络超时'))).toBe('安装失败：网络超时');
     expect(messageError('安装失败', '')).toBe('安装失败');

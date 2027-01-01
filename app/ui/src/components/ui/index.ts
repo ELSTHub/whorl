@@ -21,6 +21,12 @@ export { Textarea, type TextareaProps } from './Textarea';
 export { Select, SelectItem, type SelectProps, type SelectOption } from './Select';
 export { Switch, type SwitchProps } from './Switch';
 export {
+  RadioGroup,
+  RadioGroupItem,
+  type RadioGroupProps,
+  type RadioGroupItemProps
+} from './RadioGroup';
+export {
   SegmentedControl,
   type SegmentedControlProps,
   type SegmentedControlOption

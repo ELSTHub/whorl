@@ -15,6 +15,7 @@ import {
 } from '../lib/host';
 import { state as apiState, subscribeApiState } from '../lib/api';
 import { formatTagVersion, isDevMode } from '../lib/appVersion';
+import { VIEW_LABELS } from '../lib/document-title';
 import { useHealth } from '../queries/hooks';
 import { MODERN_NAV_ITEMS, type RouteId } from './ModernNavs';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/Popover';
@@ -145,7 +146,7 @@ export function V01Titlebar({
 
   const routeMeta =
     MODERN_NAV_ITEMS.find((i) => i.id === route) ||
-    (route === 'settings' ? { id: 'settings' as RouteId, label: '设置' } : undefined);
+    (route === 'settings' ? { id: 'settings' as RouteId, label: VIEW_LABELS.settings } : undefined);
   const currentTheme = V01_THEMES.find((t) => t.id === themeId) ?? V01_THEMES[0];
   const hasUpdate = Boolean(updateVersion && updateVersion.trim());
   const inSettings = route === 'settings';
@@ -187,31 +188,31 @@ export function V01Titlebar({
     >
       <div
         data-testid="titlebar-inner"
-        className={`flex h-full w-full items-center justify-between ${desktop && isMac ? 'pl-[84px] pr-4' : 'px-4'}`}
+        className={`flex h-full w-full items-center justify-between gap-1.5 ${desktop && isMac ? 'pl-[84px] pr-4' : 'px-4'}`}
       >
-        <div className="flex items-center gap-2.5">
+        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2.5">
           <motion.button
             type="button"
             whileTap={{ scale: 0.94 }}
             transition={SPRING_POP}
             onClick={() => onNavigate('windows')}
-            className="focus-ring flex items-center gap-2.5 rounded-[8px] px-1 py-0.5 transition-opacity hover:opacity-90"
+            className="focus-ring flex shrink-0 items-center gap-2 rounded-[8px] px-1 py-0.5 transition-opacity hover:opacity-90 sm:gap-2.5"
           >
             <AnimatedWhorlMark size={34} />
-            <span className="text-[15px] font-semibold tracking-tight" style={{ color: 'var(--w-text)' }}>
+            <span className="text-title-md font-semibold tracking-tight" style={{ color: 'var(--w-text)' }}>
               Whorl
             </span>
           </motion.button>
 
           {versionLabel.text && (
-            <div data-no-drag="true" className="hidden sm:block">
+            <div data-no-drag="true" className="shrink-0">
               <Popover>
                 <PopoverTrigger asChild>
                   <button
                     type="button"
                     data-no-drag="true"
                     aria-label={`版本与服务状态：${versionLabel.text}`}
-                    className="t-mono inline-flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11.5px] font-medium transition-colors hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--w-brand)]"
+                    className="t-mono inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-label-sm font-medium transition-colors hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--w-brand)] sm:px-2.5"
                     style={{
                       background: 'var(--w-surface-subtle)',
                       color: 'var(--w-text-secondary)',
@@ -231,10 +232,10 @@ export function V01Titlebar({
                   side="bottom"
                   align="start"
                   sideOffset={8}
-                  className="w-[264px] space-y-2 p-3 text-left"
+                  className="w-[264px] max-w-[calc(100vw-24px)] space-y-2 p-3 text-left"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[12px] font-medium" style={{ color: 'var(--w-text)' }}>
+                    <span className="text-label-md font-medium" style={{ color: 'var(--w-text)' }}>
                       {versionLabel.dev
                         ? '开发模式 · 热更新生效'
                         : versionLabel.web
@@ -242,7 +243,7 @@ export function V01Titlebar({
                           : 'Whorl 桌面端'}
                     </span>
                     <span
-                      className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-label-sm font-medium"
                       style={{ background: serviceBadgeBg, color: serviceBadgeColor }}
                     >
                       <span
@@ -255,18 +256,18 @@ export function V01Titlebar({
                   </div>
 
                   <div
-                    className="t-mono truncate rounded-[8px] px-2.5 py-1.5 text-[11.5px]"
+                    className="t-mono truncate rounded-[8px] px-2.5 py-1.5 text-mono-sm"
                     style={{ background: 'var(--w-surface-subtle)', color: 'var(--w-text)' }}
                   >
                     {versionLabel.full}
                   </div>
 
                   <div
-                    className="t-mono flex items-center justify-between text-[11px]"
+                    className="t-mono flex items-center justify-between gap-2 text-mono-sm"
                     style={{ color: 'var(--w-text-muted)' }}
                   >
-                    <span>本机接口</span>
-                    <span>{endpointDisplay}</span>
+                    <span className="shrink-0">本机接口</span>
+                    <span className="truncate">{endpointDisplay}</span>
                   </div>
                 </PopoverContent>
               </Popover>
@@ -281,11 +282,11 @@ export function V01Titlebar({
                 animate={{ opacity: 1, x: 0 }}
                 exit={{ opacity: 0, x: -4 }}
                 transition={{ duration: 0.14, ease: EASE_OUT }}
-                className="flex items-center gap-2 text-[13px]"
+                className="hidden min-w-0 items-center gap-2 text-body-sm sm:flex"
                 style={{ color: 'var(--w-text-muted)' }}
               >
                 <span style={{ color: 'var(--w-border-strong)' }}>/</span>
-                <span className="font-medium" style={{ color: 'var(--w-text-secondary)' }}>
+                <span className="truncate font-medium" style={{ color: 'var(--w-text-secondary)' }}>
                   {routeMeta.label}
                 </span>
               </motion.div>
@@ -293,7 +294,7 @@ export function V01Titlebar({
           </AnimatePresence>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
           <AnimatePresence>
             {hasUpdate && (
               <motion.button
@@ -305,7 +306,7 @@ export function V01Titlebar({
                 whileHover={{ scale: 1.02 }}
                 whileTap={{ scale: 0.96 }}
                 onClick={onClickUpdatePill}
-                className="mr-1 inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[12px] font-medium"
+                className="mr-1 inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-label-md font-medium"
                 style={{
                   background: 'var(--w-brand-soft)',
                   color: 'var(--w-brand)'
@@ -326,7 +327,7 @@ export function V01Titlebar({
               title={`切换主题色板（当前：${currentTheme.label}）`}
               aria-label={`${currentTheme.label}，切换主题色板`}
               aria-expanded={paletteOpen}
-              className="inline-flex h-8 items-center gap-1.5 rounded-[8px] px-2.5 text-[12px] font-medium transition-colors hover:bg-[var(--w-surface-subtle)]"
+              className="inline-flex h-8 items-center gap-1.5 rounded-[8px] px-2 text-label-md font-medium transition-colors hover:bg-[var(--w-surface-subtle)] sm:px-2.5"
               style={{
                 background: paletteOpen ? 'var(--w-surface-subtle)' : 'transparent',
                 color: paletteOpen ? 'var(--w-text)' : 'var(--w-text-muted)'
@@ -346,9 +347,9 @@ export function V01Titlebar({
                   exit={{ opacity: 0, scale: 0.96, y: -4 }}
                   transition={{ duration: 0.14, ease: EASE_OUT }}
                   style={{ transformOrigin: 'top right' }}
-                  className="v01-popover absolute right-0 top-10 z-50 w-[236px] p-1.5"
+                  className="v01-popover absolute right-0 top-10 z-50 w-[236px] max-w-[calc(100vw-24px)] p-1.5"
                 >
-                  <div className="px-2 py-1 text-[10.5px] font-semibold uppercase tracking-wider" style={{ color: 'var(--w-text-faint)' }}>
+                  <div className="px-2 py-1 text-label-sm font-semibold uppercase tracking-wider" style={{ color: 'var(--w-text-faint)' }}>
                     浅色主题
                   </div>
                   {V01_THEMES.filter((t) => t.mode === 'light').map((t) => {
@@ -360,7 +361,7 @@ export function V01Titlebar({
                         role="radio"
                         aria-checked={active}
                         onClick={(e) => handlePickTheme(t.id, e)}
-                        className="flex w-full items-center justify-between rounded-[8px] px-2 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--w-surface-subtle)]"
+                        className="flex w-full items-center justify-between rounded-[8px] px-2 py-1.5 text-left text-body-sm transition-colors hover:bg-[var(--w-surface-subtle)]"
                         style={{ background: active ? 'var(--w-surface-subtle)' : undefined }}
                       >
                         <span className="flex items-center gap-2">
@@ -376,7 +377,7 @@ export function V01Titlebar({
                     );
                   })}
 
-                  <div className="mt-1 px-2 py-1 text-[10.5px] font-semibold uppercase tracking-wider" style={{ color: 'var(--w-text-faint)' }}>
+                  <div className="mt-1 px-2 py-1 text-label-sm font-semibold uppercase tracking-wider" style={{ color: 'var(--w-text-faint)' }}>
                     深色主题
                   </div>
                   {V01_THEMES.filter((t) => t.mode === 'dark').map((t) => {
@@ -388,7 +389,7 @@ export function V01Titlebar({
                         role="radio"
                         aria-checked={active}
                         onClick={(e) => handlePickTheme(t.id, e)}
-                        className="flex w-full items-center justify-between rounded-[8px] px-2 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--w-surface-subtle)]"
+                        className="flex w-full items-center justify-between rounded-[8px] px-2 py-1.5 text-left text-body-sm transition-colors hover:bg-[var(--w-surface-subtle)]"
                         style={{ background: active ? 'var(--w-surface-subtle)' : undefined }}
                       >
                         <span className="flex items-center gap-2">

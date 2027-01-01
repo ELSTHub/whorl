@@ -24,11 +24,18 @@ function cleanTitle(title: unknown): string {
   return raw.length > MAX_MESSAGE_LEN ? `${raw.slice(0, MAX_MESSAGE_LEN - 1)}…` : raw;
 }
 
-/** 显式剥离 description / desc，保证传给底层渲染器的只有一行文本。 */
+/** 显式剥离 description / desc，保证传给底层渲染器的只有一行文本；含交互动作的提示保持常驻并显示关闭按钮。 */
 function singleLineOpts(opts?: MessageOptions): ExternalToast | undefined {
   if (!opts) return undefined;
   const { description: _desc, ...rest } = opts as Record<string, unknown>;
   void _desc;
+  if (rest.action) {
+    return {
+      ...(rest as ExternalToast),
+      duration: Infinity,
+      closeButton: true
+    };
+  }
   return rest as ExternalToast;
 }
 

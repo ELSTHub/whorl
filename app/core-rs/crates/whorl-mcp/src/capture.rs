@@ -376,6 +376,8 @@ struct SessionCapture {
     include_bodies: bool,
     filter: EntryFilter,
     entries: VecDeque<CaptureEntry>,
+    head_offset: u64,
+    by_request_id: HashMap<String, Vec<u64>>,
     attached_pages: HashMap<String, String>,
     known_page_sessions: HashMap<String, String>,
     seq_counter: u64,
@@ -386,34 +388,60 @@ struct SessionCapture {
 
 impl SessionCapture {
     fn active_pos(&self, sid: &str, rid: &str) -> Option<usize> {
-        self.entries
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(_, e)| {
-                e.request_id == rid
-                    && !e.is_redirect_hop
-                    && (e.session_id == sid || e.session_id.is_empty() || sid.is_empty())
-            })
-            .or_else(|| {
-                self.entries
-                    .iter()
-                    .enumerate()
-                    .rev()
-                    .find(|(_, e)| e.request_id == rid && !e.is_redirect_hop)
-            })
-            .map(|(i, _)| i)
+        let positions = self.by_request_id.get(rid)?;
+        let mut fallback: Option<usize> = None;
+        for &pos in positions.iter().rev() {
+            let Some(idx) = pos
+                .checked_sub(self.head_offset)
+                .and_then(|d| usize::try_from(d).ok())
+            else {
+                continue;
+            };
+            let Some(e) = self.entries.get(idx) else {
+                continue;
+            };
+            if e.is_redirect_hop {
+                continue;
+            }
+            if e.session_id == sid || e.session_id.is_empty() || sid.is_empty() {
+                return Some(idx);
+            }
+            if fallback.is_none() {
+                fallback = Some(idx);
+            }
+        }
+        fallback
     }
 
     fn entry_by_public_id(&self, id: &str) -> Option<&CaptureEntry> {
-        let numeric: Option<u64> = id.strip_prefix("req_").unwrap_or(id).parse::<u64>().ok();
-        self.entries
-            .iter()
-            .rev()
-            .find(|e| (numeric.is_some_and(|n| n == e.seq)) || e.request_id == id)
+        let seq_idx = id
+            .strip_prefix("req_")
+            .unwrap_or(id)
+            .parse::<u64>()
+            .ok()
+            .and_then(|n| self.entries.binary_search_by_key(&n, |e| e.seq).ok());
+        let rid_idx = self.by_request_id.get(id).and_then(|positions| {
+            positions
+                .last()
+                .and_then(|&pos| pos.checked_sub(self.head_offset))
+                .and_then(|d| usize::try_from(d).ok())
+                .filter(|&idx| idx < self.entries.len())
+        });
+        let best_idx = match (seq_idx, rid_idx) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }?;
+        self.entries.get(best_idx)
     }
 
     fn push_entry(&mut self, entry: CaptureEntry) {
+        let pos = self.head_offset + self.entries.len() as u64;
+        self.by_request_id
+            .entry(entry.request_id.clone())
+            .or_default()
+            .push(pos);
         self.entries.push_back(entry);
         self.total_captured += 1;
         self.enforce_capacity();
@@ -422,6 +450,18 @@ impl SessionCapture {
     fn enforce_capacity(&mut self) {
         while self.entries.len() > self.max_entries {
             if let Some(removed) = self.entries.pop_front() {
+                let evicted_pos = self.head_offset;
+                self.head_offset += 1;
+                if let Some(positions) = self.by_request_id.get_mut(&removed.request_id) {
+                    if positions.first().copied() == Some(evicted_pos) {
+                        positions.remove(0);
+                    } else {
+                        positions.retain(|&p| p != evicted_pos);
+                    }
+                    if positions.is_empty() {
+                        self.by_request_id.remove(&removed.request_id);
+                    }
+                }
                 if let Some(b) = &removed.body {
                     self.bodies_bytes = self.bodies_bytes.saturating_sub(b.size_bytes);
                 }
@@ -429,6 +469,17 @@ impl SessionCapture {
             } else {
                 break;
             }
+        }
+    }
+
+    fn rebuild_indexes(&mut self) {
+        self.head_offset = 0;
+        self.by_request_id.clear();
+        for (i, entry) in self.entries.iter().enumerate() {
+            self.by_request_id
+                .entry(entry.request_id.clone())
+                .or_default()
+                .push(i as u64);
         }
     }
 }
@@ -1079,6 +1130,8 @@ async fn exec_capture_start(service: &McpService, args: &Value) -> Result<Value,
         include_bodies,
         filter,
         entries: VecDeque::new(),
+        head_offset: 0,
+        by_request_id: HashMap::new(),
         attached_pages: HashMap::new(),
         known_page_sessions: HashMap::new(),
         seq_counter: 0,
@@ -2020,21 +2073,17 @@ async fn fetch_body_into(
     sid: &str,
     rid: &str,
 ) -> Result<BodyRecord, String> {
-    {
-        let guard = lock_capture(handle);
-        if let Some(idx) = guard.active_pos(sid, rid)
-            && let Some(b) = &guard.entries[idx].body
-        {
-            return Ok(b.clone());
-        }
-    }
     // 尝试条目当前记录的 session（跨进程导航后新 session 持有响应体），失败再回退传入 sid。
     let preferred_sid = {
         let guard = lock_capture(handle);
-        guard
-            .active_pos(sid, rid)
-            .map(|idx| guard.entries[idx].session_id.clone())
-            .unwrap_or_else(|| sid.to_string())
+        if let Some(idx) = guard.active_pos(sid, rid) {
+            if let Some(b) = &guard.entries[idx].body {
+                return Ok(b.clone());
+            }
+            guard.entries[idx].session_id.clone()
+        } else {
+            sid.to_string()
+        }
     };
     let mut res = transport
         .send(
@@ -2421,10 +2470,8 @@ async fn exec_network_requests(service: &McpService, args: &Value) -> Result<Val
 
             let guard = lock_capture(&handle);
             let detail = guard
-                .entries
-                .iter()
-                .rev()
-                .find(|e| e.request_id == rid && !e.is_redirect_hop)
+                .active_pos("", &rid)
+                .and_then(|idx| guard.entries.get(idx))
                 .map(|e| entry_detail_json(e, body_rec.is_some(), max_chars))
                 .unwrap_or_else(|| json!({ "requestId": rid }));
             drop(guard);
@@ -2505,6 +2552,7 @@ fn clear_handle(
         .iter()
         .filter_map(|e| e.body.as_ref().map(|b| b.size_bytes))
         .sum();
+    guard.rebuild_indexes();
     removed
 }
 
@@ -2752,6 +2800,8 @@ mod tests {
             include_bodies: false,
             filter: EntryFilter::default(),
             entries: VecDeque::new(),
+            head_offset: 0,
+            by_request_id: HashMap::new(),
             attached_pages: HashMap::new(),
             known_page_sessions: HashMap::new(),
             seq_counter: 0,
@@ -2858,5 +2908,379 @@ mod tests {
         assert!(s.contains("\"page\"") && s.contains("\"3\""), "{s}");
         assert!(s.contains("application/json"), "{s}");
         assert!(s.contains("hi"), "{s}");
+    }
+
+    async fn make_test_capture(
+        max_entries: usize,
+    ) -> (tempfile::TempDir, Arc<Mutex<SessionCapture>>) {
+        let tmp = tempfile::tempdir().unwrap();
+        let rpath = tmp.path().join("r.pipe");
+        let wpath = tmp.path().join("w.pipe");
+        tokio::fs::write(&rpath, b"").await.unwrap();
+        let reader = tokio::fs::File::open(&rpath).await.unwrap();
+        let writer = tokio::fs::File::create(&wpath).await.unwrap();
+        let handle = Arc::new(Mutex::new(SessionCapture {
+            transport: CaptureTransport::Pipe(PipeCdp::new(reader, writer)),
+            capturing: true,
+            window_id: "w".into(),
+            lease_id: None,
+            tab_id: None,
+            binding_key: "win:w|tab:".into(),
+            started_at_ms: 0,
+            max_entries,
+            max_body_bytes: 1024,
+            include_bodies: false,
+            filter: EntryFilter::default(),
+            entries: VecDeque::new(),
+            head_offset: 0,
+            by_request_id: HashMap::new(),
+            attached_pages: HashMap::new(),
+            known_page_sessions: HashMap::new(),
+            seq_counter: 0,
+            total_captured: 0,
+            total_dropped: 0,
+            bodies_bytes: 0,
+        }));
+        (tmp, handle)
+    }
+
+    fn make_entry(seq: u64, sid: &str, rid: &str, url: &str) -> CaptureEntry {
+        CaptureEntry {
+            seq,
+            request_id: rid.into(),
+            session_id: sid.into(),
+            url: url.into(),
+            method: "GET".into(),
+            resource_type: "XHR".into(),
+            ..Default::default()
+        }
+    }
+
+    fn linear_active_pos(cap: &SessionCapture, sid: &str, rid: &str) -> Option<usize> {
+        cap.entries
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, e)| {
+                e.request_id == rid
+                    && !e.is_redirect_hop
+                    && (e.session_id == sid || e.session_id.is_empty() || sid.is_empty())
+            })
+            .or_else(|| {
+                cap.entries
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find(|(_, e)| e.request_id == rid && !e.is_redirect_hop)
+            })
+            .map(|(i, _)| i)
+    }
+
+    fn linear_entry_by_public_id<'a>(
+        cap: &'a SessionCapture,
+        id: &str,
+    ) -> Option<&'a CaptureEntry> {
+        let numeric: Option<u64> = id.strip_prefix("req_").unwrap_or(id).parse::<u64>().ok();
+        cap.entries
+            .iter()
+            .rev()
+            .find(|e| (numeric.is_some_and(|n| n == e.seq)) || e.request_id == id)
+    }
+
+    #[tokio::test]
+    async fn active_pos_handles_session_match_fallback_cross_process_and_redirects() {
+        let (_tmp, handle) = make_test_capture(20).await;
+        {
+            let mut g = lock_capture(&handle);
+            // Duplicate requestId across two sessions + an empty-session entry + a redirect hop.
+            let mut hop = make_entry(1, "S1", "R1", "https://a.test/hop");
+            hop.is_redirect_hop = true;
+            g.push_entry(hop);
+            g.push_entry(make_entry(2, "S1", "R1", "https://a.test/s1"));
+            g.push_entry(make_entry(3, "S2", "R1", "https://a.test/s2"));
+            g.push_entry(make_entry(4, "", "R_EMPTY", "https://a.test/empty"));
+
+            // Exact session match picks S1 even though S2 is newer.
+            assert_eq!(g.active_pos("S1", "R1"), Some(1));
+            // Exact session match picks S2.
+            assert_eq!(g.active_pos("S2", "R1"), Some(2));
+            // Empty query sid picks newest non-redirect entry (S2).
+            assert_eq!(g.active_pos("", "R1"), Some(2));
+            // Cross-session fallback picks newest non-redirect entry (S2).
+            assert_eq!(g.active_pos("S_OTHER", "R1"), Some(2));
+            // Entry with empty session_id matches any sid.
+            assert_eq!(g.active_pos("S99", "R_EMPTY"), Some(3));
+            // Missing requestId returns None immediately.
+            assert_eq!(g.active_pos("S1", "NO_SUCH"), None);
+
+            // Archived redirect hop is still reachable via entry_by_public_id.
+            assert_eq!(
+                g.entry_by_public_id("req_1").map(|e| e.url.as_str()),
+                Some("https://a.test/hop")
+            );
+            // Raw requestId resolves to newest entry (including if it were a redirect hop).
+            assert_eq!(g.entry_by_public_id("R1").map(|e| e.seq), Some(3));
+        }
+
+        // Cross-process navigation mutates session_id in place via on_response_received and mark_loading_finished.
+        on_response_received(
+            &handle,
+            &CdpEvent {
+                method: "Network.responseReceived".into(),
+                session_id: "S3_NEW".into(),
+                params: json!({
+                    "requestId": "R1",
+                    "response": { "url": "https://a.test/s2", "status": 200, "statusText": "OK", "headers": {}, "mimeType": "text/plain" }
+                }),
+            },
+        );
+        {
+            let g = lock_capture(&handle);
+            // Fallback matched idx 2 (S2) and updated its session_id in place to S3_NEW.
+            assert_eq!(g.entries[2].session_id, "S3_NEW");
+            assert_eq!(g.active_pos("S3_NEW", "R1"), Some(2));
+            // S1 still matches idx 1.
+            assert_eq!(g.active_pos("S1", "R1"), Some(1));
+        }
+
+        let should_fetch = mark_loading_finished(
+            &handle,
+            &CdpEvent {
+                method: "Network.loadingFinished".into(),
+                session_id: "S4_FINAL".into(),
+                params: json!({ "requestId": "R1", "encodedDataLength": 42.0 }),
+            },
+        );
+        assert!(!should_fetch);
+        {
+            let g = lock_capture(&handle);
+            assert!(g.entries[2].finished_at_ms.is_some());
+            assert_eq!(g.entries[2].session_id, "S4_FINAL");
+            assert_eq!(g.active_pos("S4_FINAL", "R1"), Some(2));
+        }
+    }
+
+    #[tokio::test]
+    async fn ring_buffer_eviction_and_clear_handle_keep_indexes_consistent() {
+        let (_tmp, handle) = make_test_capture(4).await;
+        {
+            let mut g = lock_capture(&handle);
+            g.push_entry(make_entry(1, "S1", "DUP", "https://a.test/1"));
+            g.push_entry(make_entry(2, "S1", "U2", "https://a.test/2"));
+            g.push_entry(make_entry(3, "S1", "U3", "https://a.test/3"));
+            g.push_entry(make_entry(4, "S1", "DUP", "https://a.test/4"));
+            // Push 2 more to evict seq 1 ("DUP") and seq 2 ("U2").
+            g.push_entry(make_entry(5, "S1", "U5", "https://b.test/5"));
+            g.push_entry(make_entry(6, "S1", "U6", "https://b.test/6"));
+
+            assert_eq!(g.entries.len(), 4);
+            assert_eq!(g.head_offset, 2);
+            // Evicted unique key U2 must be removed from by_request_id.
+            assert!(!g.by_request_id.contains_key("U2"));
+            // DUP still has its newer entry at deque index 1 (seq 4).
+            assert_eq!(g.by_request_id.get("DUP").map(Vec::len), Some(1));
+            assert_eq!(g.active_pos("S1", "DUP"), Some(1));
+            assert_eq!(g.active_pos("S1", "U3"), Some(0));
+            assert_eq!(g.active_pos("S1", "U6"), Some(3));
+            assert!(g.entry_by_public_id("req_2").is_none());
+            assert_eq!(g.entry_by_public_id("req_4").map(|e| e.seq), Some(4));
+        }
+
+        // Filtered clear removes b.test entries (seq 5 and 6), leaving seq 3 and 4.
+        let filter = EntryFilter {
+            url_pattern: Some("https://b.test/*".into()),
+            ..Default::default()
+        };
+        let removed = clear_handle(&handle, &filter, None);
+        assert_eq!(removed, 2);
+        {
+            let g = lock_capture(&handle);
+            assert_eq!(g.head_offset, 0);
+            assert_eq!(g.entries.len(), 2);
+            assert!(!g.by_request_id.contains_key("U5"));
+            assert!(!g.by_request_id.contains_key("U6"));
+            assert_eq!(g.active_pos("S1", "U3"), Some(0));
+            assert_eq!(g.active_pos("S1", "DUP"), Some(1));
+            assert_eq!(g.entry_by_public_id("req_3").map(|e| e.seq), Some(3));
+            assert_eq!(g.entry_by_public_id("DUP").map(|e| e.seq), Some(4));
+        }
+
+        // Single-entry clear removes req_3, leaving a gap if another entry is pushed.
+        let removed_one = clear_handle(&handle, &EntryFilter::default(), Some("req_3"));
+        assert_eq!(removed_one, 1);
+        {
+            let mut g = lock_capture(&handle);
+            g.push_entry(make_entry(10, "S1", "U10", "https://c.test/10"));
+            assert!(g.entry_by_public_id("req_3").is_none());
+            assert_eq!(g.entry_by_public_id("req_4").map(|e| e.seq), Some(4));
+            assert_eq!(g.entry_by_public_id("req_10").map(|e| e.seq), Some(10));
+            assert_eq!(g.active_pos("S1", "U10"), Some(1));
+        }
+
+        // Full clear empties entries and index.
+        let removed_all = clear_handle(&handle, &EntryFilter::default(), None);
+        assert_eq!(removed_all, 2);
+        {
+            let g = lock_capture(&handle);
+            assert!(g.entries.is_empty());
+            assert!(g.by_request_id.is_empty());
+            assert_eq!(g.head_offset, 0);
+            assert_eq!(g.active_pos("S1", "U10"), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn entry_by_public_id_resolves_seq_raw_request_id_and_tie_breaks_by_newest() {
+        let (_tmp, handle) = make_test_capture(10).await;
+        let mut g = lock_capture(&handle);
+        // Entry at idx 0 has seq=1, rid="2"
+        g.push_entry(make_entry(1, "S1", "2", "https://a.test/first"));
+        // Entry at idx 1 has seq=2, rid="req_3"
+        g.push_entry(make_entry(2, "S1", "req_3", "https://a.test/second"));
+        // Entry at idx 2 has seq=3, rid="1"
+        g.push_entry(make_entry(3, "S1", "1", "https://a.test/third"));
+
+        // "2" matches idx 0 by request_id and idx 1 by seq -> higher idx (1) wins.
+        assert_eq!(g.entry_by_public_id("2").map(|e| e.seq), Some(2));
+        // "1" matches idx 0 by seq and idx 2 by request_id -> higher idx (2) wins.
+        assert_eq!(g.entry_by_public_id("1").map(|e| e.seq), Some(3));
+        // "req_3" matches idx 1 by request_id and idx 2 by seq -> higher idx (2) wins.
+        assert_eq!(g.entry_by_public_id("req_3").map(|e| e.seq), Some(3));
+        assert_eq!(g.entry_by_public_id("req_1").map(|e| e.seq), Some(1));
+        assert!(g.entry_by_public_id("req_999").is_none());
+    }
+
+    #[tokio::test]
+    async fn indexed_lookups_match_linear_reference_and_stay_fast_at_max_entries() {
+        // Part 1: Differential equivalence against naive linear scan across mixed mutations.
+        let (_tmp, handle) = make_test_capture(32).await;
+        let sids = ["", "S1", "S2", "S3"];
+        let rids = ["R0", "R1", "R2", "R3", "R4", "10", "MISSING"];
+        let pub_ids = ["req_1", "req_10", "req_45", "10", "R0", "R2", "MISSING"];
+
+        for step in 1..=80u64 {
+            {
+                let mut g = lock_capture(&handle);
+                let rid = format!("R{}", step % 5);
+                let sid = sids[(step as usize) % sids.len()];
+                if step % 7 == 0
+                    && let Some(prev) = g.active_pos(sid, &rid)
+                {
+                    g.entries[prev].is_redirect_hop = true;
+                }
+                if step % 11 == 0
+                    && let Some(prev) = g.active_pos("", &rid)
+                {
+                    g.entries[prev].session_id = "S3".into();
+                }
+                let entry_rid = if step % 13 == 0 {
+                    "10".to_string()
+                } else {
+                    rid
+                };
+                g.push_entry(make_entry(
+                    step,
+                    sid,
+                    &entry_rid,
+                    &format!("https://host{}.test/{step}", step % 3),
+                ));
+            }
+            if step == 50 {
+                let filter = EntryFilter {
+                    url_pattern: Some("https://host1.test/*".into()),
+                    ..Default::default()
+                };
+                clear_handle(&handle, &filter, None);
+            } else if step == 65 {
+                clear_handle(&handle, &EntryFilter::default(), None);
+            }
+
+            let g = lock_capture(&handle);
+            for sid in sids {
+                for rid in rids {
+                    assert_eq!(
+                        g.active_pos(sid, rid),
+                        linear_active_pos(&g, sid, rid),
+                        "active_pos mismatch at step={step} sid={sid:?} rid={rid:?}"
+                    );
+                }
+            }
+            for pid in pub_ids {
+                assert_eq!(
+                    g.entry_by_public_id(pid).map(|e| e.seq),
+                    linear_entry_by_public_id(&g, pid).map(|e| e.seq),
+                    "entry_by_public_id mismatch at step={step} pid={pid:?}"
+                );
+            }
+        }
+
+        // Part 2: Performance regression check at N = MAX_MAX_ENTRIES (5_000) with non-zero head_offset.
+        let (_tmp2, perf_handle) = make_test_capture(MAX_MAX_ENTRIES).await;
+        {
+            let mut g = lock_capture(&perf_handle);
+            for i in 1..=(MAX_MAX_ENTRIES as u64 + 250) {
+                g.push_entry(make_entry(
+                    i,
+                    "S1",
+                    &format!("rid_{i}"),
+                    "https://perf.example.com/item",
+                ));
+            }
+            assert_eq!(g.entries.len(), MAX_MAX_ENTRIES);
+            assert_eq!(g.head_offset, 250);
+            assert_eq!(g.active_pos("S1", "rid_251"), Some(0));
+            assert_eq!(g.active_pos("S1", "rid_missing"), None);
+
+            let iters = 2_000u32;
+            let t_miss = std::time::Instant::now();
+            for _ in 0..iters {
+                std::hint::black_box(g.active_pos(
+                    std::hint::black_box("S1"),
+                    std::hint::black_box("rid_missing"),
+                ));
+            }
+            let miss_elapsed = t_miss.elapsed();
+
+            let t_hit = std::time::Instant::now();
+            for _ in 0..iters {
+                std::hint::black_box(
+                    g.active_pos(std::hint::black_box("S1"), std::hint::black_box("rid_251")),
+                );
+            }
+            let hit_elapsed = t_hit.elapsed();
+
+            let t_linear = std::time::Instant::now();
+            for _ in 0..200u32 {
+                std::hint::black_box(linear_active_pos(
+                    &g,
+                    std::hint::black_box("S1"),
+                    std::hint::black_box("rid_missing"),
+                ));
+            }
+            let linear_per_op_ns = t_linear.elapsed().as_nanos() / 200;
+            let miss_per_op_ns = miss_elapsed.as_nanos() / u128::from(iters);
+            let hit_per_op_ns = hit_elapsed.as_nanos() / u128::from(iters);
+
+            // Indexed lookups must be dramatically faster than linear scans even in debug builds.
+            assert!(
+                miss_per_op_ns * 10 < linear_per_op_ns,
+                "expected indexed miss ({miss_per_op_ns} ns) to be >10x faster than linear ({linear_per_op_ns} ns)"
+            );
+            assert!(
+                hit_per_op_ns * 10 < linear_per_op_ns,
+                "expected indexed oldest-entry hit ({hit_per_op_ns} ns) to be >10x faster than linear ({linear_per_op_ns} ns)"
+            );
+            #[cfg(not(debug_assertions))]
+            {
+                assert!(
+                    miss_per_op_ns < 1_000,
+                    "expected sub-microsecond miss latency in release, got {miss_per_op_ns} ns"
+                );
+                assert!(
+                    hit_per_op_ns < 1_000,
+                    "expected sub-microsecond oldest-entry hit latency in release, got {hit_per_op_ns} ns"
+                );
+            }
+        }
     }
 }

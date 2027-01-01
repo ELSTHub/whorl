@@ -22,4 +22,12 @@ describe('ScrollArea', () => {
     expect(el.className).toContain('overflow-auto');
     expect(el.className).not.toContain('overflow-x-hidden');
   });
+
+  it('supports responsive natural-height expansion via responsive prop', () => {
+    const { container } = render(<ScrollArea responsive />);
+    const el = container.firstElementChild as HTMLElement;
+    expect(el.className).toContain('whorl-scroll');
+    expect(el.className).toContain('whorl-scroll-responsive');
+    expect(el.className).not.toContain('overflow-y-auto');
+  });
 });

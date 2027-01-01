@@ -909,4 +909,68 @@ describe('WindowFormModal 无障碍表单校验与状态播报', () => {
       expect(status.textContent).toContain('86ms');
     });
   });
+
+  it('代理模式 radiogroup 支持 roving tabIndex 与方向键循环切换，锁定时禁用键盘和点击切换', async () => {
+    wrap(<WindowFormModal open onClose={() => {}} />);
+
+    const direct = screen.getByRole('radio', { name: '跟随全局网络设置' });
+    const socks5 = screen.getByRole('radio', { name: 'SOCKS5' });
+    const http = screen.getByRole('radio', { name: 'HTTP' });
+    const https = screen.getByRole('radio', { name: 'HTTPS' });
+
+    expect(direct).toHaveAttribute('aria-checked', 'true');
+    expect(direct).toHaveAttribute('tabindex', '0');
+    expect(socks5).toHaveAttribute('tabindex', '-1');
+    expect(http).toHaveAttribute('tabindex', '-1');
+    expect(https).toHaveAttribute('tabindex', '-1');
+
+    direct.focus();
+    fireEvent.keyDown(direct, { key: 'ArrowRight' });
+    expect(socks5).toHaveAttribute('aria-checked', 'true');
+    expect(socks5).toHaveAttribute('tabindex', '0');
+    expect(direct).toHaveAttribute('tabindex', '-1');
+    expect(document.activeElement).toBe(socks5);
+
+    fireEvent.keyDown(socks5, { key: 'ArrowRight' });
+    expect(http).toHaveAttribute('aria-checked', 'true');
+    expect(document.activeElement).toBe(http);
+
+    fireEvent.keyDown(http, { key: 'ArrowRight' });
+    expect(https).toHaveAttribute('aria-checked', 'true');
+    expect(document.activeElement).toBe(https);
+
+    // Wrap-around from HTTPS to 跟随全局网络设置
+    fireEvent.keyDown(https, { key: 'ArrowRight' });
+    expect(direct).toHaveAttribute('aria-checked', 'true');
+    expect(document.activeElement).toBe(direct);
+
+    // Wrap-around backward from 跟随全局网络设置 to HTTPS
+    fireEvent.keyDown(direct, { key: 'ArrowLeft' });
+    expect(https).toHaveAttribute('aria-checked', 'true');
+    expect(document.activeElement).toBe(https);
+
+    // Locked proxy state disables all radio options and blocks arrow/click changes
+    cleanup();
+    mockedApi.getSettings.mockResolvedValue({ lockProxyFingerprint: true });
+    const editing: WindowModel = {
+      id: 'w-locked',
+      name: '锁定窗口',
+      status: 'stopped',
+      proxyId: 'p-locked',
+      proxy: { id: 'p-locked', protocol: 'socks5', host: '203.0.113.10', port: 1080 }
+    };
+    wrap(<WindowFormModal open editing={editing} onClose={() => {}} />);
+
+    const lockedSocks5 = screen.getByRole('radio', { name: 'SOCKS5' });
+    const lockedHttp = screen.getByRole('radio', { name: 'HTTP' });
+    await waitFor(() => expect(lockedSocks5).toBeDisabled());
+    expect(lockedHttp).toBeDisabled();
+    expect(lockedSocks5).toHaveAttribute('tabindex', '-1');
+    expect(lockedHttp).toHaveAttribute('tabindex', '-1');
+
+    fireEvent.keyDown(lockedSocks5, { key: 'ArrowRight' });
+    fireEvent.click(lockedHttp);
+    expect(lockedSocks5).toHaveAttribute('aria-checked', 'true');
+    expect(lockedHttp).toHaveAttribute('aria-checked', 'false');
+  });
 });

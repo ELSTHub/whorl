@@ -208,7 +208,7 @@ export function FormFieldGroup({
       <LiveStatus id={errorId} politeness="assertive" active={invalid}>
         {invalid && (
           <p
-            className={cn('mt-1.5 text-[11.5px] font-medium', !errorStyle?.color && 'text-error', errorClassName)}
+            className={cn('mt-1.5 text-label-sm font-medium', !errorStyle?.color && 'text-error', errorClassName)}
             style={errorStyle}
           >
             {error}
